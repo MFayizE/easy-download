@@ -1,0 +1,551 @@
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use dm_core::scheduler::BLOCK_SIZE;
+use dm_core::traits::{MetadataStore, SegmentCheckpoint, VerifiedBlockCv};
+use dm_db::{
+    DbConfig, MIN_SAFE_SQLITE_VERSION_NUMBER, NewDownloadRecord, PartialAuditResult, RecoveryHooks,
+    SqliteStore, sqlite_version_number, sqlite_version_string,
+};
+use dm_platform::resolve_app_dirs;
+use dm_protocol::v1::{DownloadState, FilePresence, PriorityMode};
+use proptest::prelude::*;
+use tempfile::TempDir;
+
+fn sample_record(id: Option<&str>, url: &str, filename: &str, dest_dir: &str) -> NewDownloadRecord {
+    NewDownloadRecord {
+        id: id.map(ToOwned::to_owned),
+        state: DownloadState::Queued,
+        scheme: "https".to_owned(),
+        original_url: url.to_owned(),
+        referrer_url: Some("https://example.com/ref".to_owned()),
+        source_title: Some(format!("Title for {filename}")),
+        filename: filename.to_owned(),
+        dest_dir: dest_dir.to_owned(),
+        final_path: Some(format!("{dest_dir}/{filename}")),
+        temp_path: Some(format!("{dest_dir}/{filename}.edpart")),
+        total_bytes: Some(2 * BLOCK_SIZE),
+        priority_mode: PriorityMode::NormalSegmented,
+        expected_checksum: None,
+        category: "General".to_owned(),
+        tags: vec!["phase1".to_owned()],
+        notes: "integration test".to_owned(),
+    }
+}
+
+struct FsRecoveryHooks;
+
+impl RecoveryHooks for FsRecoveryHooks {
+    fn file_len(&self, path: &Path) -> Option<u64> {
+        fs::metadata(path).ok().map(|m| m.len())
+    }
+
+    fn verify_block_cv(&self, path: &Path, block_index: u64, expected_cv: [u8; 32]) -> bool {
+        let Ok(bytes) = fs::read(path) else {
+            return false;
+        };
+        let start = usize::try_from(block_index.saturating_mul(BLOCK_SIZE)).unwrap_or(usize::MAX);
+        if start >= bytes.len() {
+            return false;
+        }
+        let end = (start + usize::try_from(BLOCK_SIZE).unwrap_or(0)).min(bytes.len());
+        let cv = if bytes.len() <= usize::try_from(BLOCK_SIZE).unwrap_or(0) {
+            *blake3::hash(&bytes).as_bytes()
+        } else {
+            use blake3::hazmat::HasherExt as _;
+            let mut h = blake3::Hasher::new();
+            h.set_input_offset(block_index.saturating_mul(BLOCK_SIZE));
+            h.update(&bytes[start..end]);
+            h.finalize_non_root()
+        };
+        cv == expected_cv
+    }
+
+    fn verify_finalized_file(
+        &self,
+        final_path: &Path,
+        total_bytes: Option<u64>,
+        expected_blake3: &str,
+        _stored_cvs: &[(u64, [u8; 32])],
+    ) -> bool {
+        let Ok(bytes) = fs::read(final_path) else {
+            return false;
+        };
+        if let Some(expected_len) = total_bytes
+            && bytes.len() as u64 != expected_len
+        {
+            return false;
+        }
+        blake3::hash(&bytes)
+            .to_hex()
+            .as_str()
+            .eq_ignore_ascii_case(expected_blake3)
+    }
+
+    fn apply_motw_and_rename(
+        &self,
+        temp_path: &Path,
+        final_path: &Path,
+        _host_url: &str,
+        _referrer_url: Option<&str>,
+    ) -> Result<(), String> {
+        fs::rename(temp_path, final_path).map_err(|e| e.to_string())
+    }
+}
+
+#[tokio::test]
+async fn sqlite_version_is_patched_and_fts_integrity_and_secret_hygiene_hold() {
+    let ver_num = sqlite_version_number();
+    let ver_str = sqlite_version_string();
+    println!("Bundled SQLite version: {ver_str} ({ver_num})");
+    assert!(
+        ver_num >= MIN_SAFE_SQLITE_VERSION_NUMBER,
+        "bundled SQLite {ver_str} ({ver_num}) < 3.54.0"
+    );
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("easy-download.db");
+    let (store, report) = SqliteStore::open(DbConfig::new(db_path.clone())).expect("open store");
+    assert!(report.quarantined_db_path.is_none());
+
+    let id = store
+        .insert_download(sample_record(
+            None,
+            "https://releases.ubuntu.com/24.04/ubuntu-24.04.1-desktop.iso",
+            "ubuntu-24.04.1-desktop.iso",
+            &dir.path().to_string_lossy(),
+        ))
+        .await
+        .expect("insert");
+
+    // Verify zero auth/cookie columns exist in `downloads` table schema.
+    let conn = rusqlite::Connection::open(&db_path).expect("inspect schema");
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(downloads)")
+        .expect("table_info");
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .expect("query cols")
+        .collect::<Result<_, _>>()
+        .expect("collect cols");
+    for forbidden in [
+        "authorization",
+        "cookie",
+        "proxy_authorization",
+        "headers",
+        "token",
+    ] {
+        assert!(
+            !cols.iter().any(|c| c.eq_ignore_ascii_case(forbidden)),
+            "forbidden secret column `{forbidden}` found in downloads table"
+        );
+    }
+    drop(stmt);
+    drop(conn);
+
+    // Trigger INSERT, UPDATE (relink), DELETE and assert FTS5 integrity-check.
+    store
+        .relink_file(&id, &dir.path().join("moved.iso").to_string_lossy())
+        .await
+        .expect("relink");
+    store
+        .fts_integrity_check()
+        .await
+        .expect("fts ok after update");
+    assert!(store.delete_download(&id).await.expect("delete"));
+    store
+        .fts_integrity_check()
+        .await
+        .expect("fts ok after delete");
+    store.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn corrupt_db_is_quarantined_and_fresh_db_opens_cleanly() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("easy-download.db");
+    fs::write(
+        &db_path,
+        b"this is definitely not a valid sqlite database file",
+    )
+    .expect("corrupt");
+
+    let (store, report) = SqliteStore::open(DbConfig::new(db_path.clone())).expect("open recovers");
+    let quarantined = report
+        .quarantined_db_path
+        .expect("corrupt DB must be quarantined");
+    assert!(quarantined.exists(), "quarantined copy must remain on disk");
+    assert!(
+        quarantined.to_string_lossy().contains(".corrupt."),
+        "unexpected quarantine name: {}",
+        quarantined.display()
+    );
+
+    let id = store
+        .insert_download(sample_record(
+            None,
+            "https://example.com/fresh.bin",
+            "fresh.bin",
+            &dir.path().to_string_lossy(),
+        ))
+        .await
+        .expect("fresh insert works");
+    assert_ne!(id, "");
+    store.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn permanent_history_relink_dedup_and_portable_isolation_work() {
+    let dir = TempDir::new().expect("tempdir");
+    let app_dirs = resolve_app_dirs(Some(dir.path()), None).expect("portable dirs");
+    assert!(
+        app_dirs
+            .db_path()
+            .starts_with(dir.path().join("data").join("db"))
+    );
+
+    let (store, _) = SqliteStore::open(DbConfig::new(app_dirs.db_path())).expect("open portable");
+    let orig_path = dir.path().join("archive.tar.zst");
+    let moved_path = dir.path().join("moved-archive.tar.zst");
+    fs::write(&orig_path, b"payload").expect("write orig");
+
+    let b3 = blake3::hash(b"payload").to_hex().to_string();
+    let id = store
+        .insert_download(sample_record(
+            None,
+            "https://example.com/archive.tar.zst",
+            "archive.tar.zst",
+            &dir.path().to_string_lossy(),
+        ))
+        .await
+        .expect("insert");
+    store
+        .mark_completed(&id, &orig_path.to_string_lossy(), 7, &b3)
+        .await
+        .expect("complete");
+
+    // Dedup matches both URL and BLAKE3.
+    let dedup_url = store
+        .find_dedup_match(Some("https://example.com/archive.tar.zst"), None)
+        .await
+        .expect("dedup url");
+    assert_eq!(dedup_url.expect("url match").match_kind, "url");
+
+    let dedup_b3 = store
+        .find_dedup_match(None, Some(&b3))
+        .await
+        .expect("dedup b3");
+    assert_eq!(dedup_b3.expect("b3 match").match_kind, "blake3");
+
+    // Move externally -> marked Missing (record NOT purged).
+    fs::rename(&orig_path, &moved_path).expect("move externally");
+    let presence = store
+        .refresh_file_presence(&id)
+        .await
+        .expect("refresh presence");
+    assert_eq!(presence, FilePresence::Missing);
+
+    // Relink -> marked Relocated and searchable by new filename in FTS5.
+    store
+        .relink_file(&id, &moved_path.to_string_lossy())
+        .await
+        .expect("relink");
+    let found = store
+        .search_history("moved-archive", Some(FilePresence::Relocated), 10, 0)
+        .await
+        .expect("search relocated");
+    assert_eq!(found.items.len(), 1);
+    assert_eq!(found.items[0].file_presence, FilePresence::Relocated);
+
+    store.shutdown().await.expect("shutdown");
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn w1_to_w6_crash_consistency_recovery_scenarios() {
+    let dir = TempDir::new().expect("tempdir");
+    let hooks = Arc::new(FsRecoveryHooks);
+    let (store, _) = SqliteStore::open(DbConfig::new(dir.path().join("crash.db"))).expect("open");
+
+    let block0_bytes = vec![0x11u8; usize::try_from(BLOCK_SIZE).expect("usize")];
+    let block1_bytes = vec![0x22u8; usize::try_from(BLOCK_SIZE).expect("usize")];
+    let mut full_2mib = Vec::with_capacity(block0_bytes.len() + block1_bytes.len());
+    full_2mib.extend_from_slice(&block0_bytes);
+    full_2mib.extend_from_slice(&block1_bytes);
+    let full_b3 = blake3::hash(&full_2mib).to_hex().to_string();
+
+    let cv0 = {
+        use blake3::hazmat::HasherExt as _;
+        let mut h = blake3::Hasher::new();
+        h.set_input_offset(0);
+        h.update(&block0_bytes);
+        h.finalize_non_root()
+    };
+    let cv1 = {
+        use blake3::hazmat::HasherExt as _;
+        let mut h = blake3::Hasher::new();
+        h.set_input_offset(BLOCK_SIZE);
+        h.update(&block1_bytes);
+        h.finalize_non_root()
+    };
+
+    // W1/W2/W3: Corrupted Block 1 on disk -> rolls back to 1 MiB & pauses cleanly.
+    let w3_id = store
+        .insert_download(sample_record(
+            Some("w3-rollback"),
+            "https://example.com/w3.bin",
+            "w3.bin",
+            &dir.path().to_string_lossy(),
+        ))
+        .await
+        .expect("insert w3");
+    let mut corrupted_2mib = full_2mib.clone();
+    corrupted_2mib[usize::try_from(BLOCK_SIZE).expect("usize") + 10] ^= 0xFF;
+    fs::write(dir.path().join("w3.bin.edpart"), &corrupted_2mib).expect("write w3 corrupt");
+    store
+        .commit_checkpoint(
+            &w3_id,
+            2 * BLOCK_SIZE,
+            &[SegmentCheckpoint {
+                segment_id: 0,
+                start_offset: 0,
+                end_offset: 2 * BLOCK_SIZE,
+                verified_cursor: 2 * BLOCK_SIZE,
+                done: false,
+            }],
+            &[
+                VerifiedBlockCv {
+                    block_index: 0,
+                    chaining_value: cv0,
+                },
+                VerifiedBlockCv {
+                    block_index: 1,
+                    chaining_value: cv1,
+                },
+            ],
+        )
+        .await
+        .expect("checkpoint w3");
+
+    // W4: Pre-rename Finalizing (.edpart present, final_path absent).
+    let w4_id = store
+        .insert_download(sample_record(
+            Some("w4-finalize"),
+            "https://example.com/w4.bin",
+            "w4.bin",
+            &dir.path().to_string_lossy(),
+        ))
+        .await
+        .expect("insert w4");
+    fs::write(dir.path().join("w4.bin.edpart"), &full_2mib).expect("write w4");
+    store
+        .mark_finalizing_full(
+            &w4_id,
+            &full_b3,
+            None,
+            Some(&dir.path().join("w4.bin").to_string_lossy()),
+        )
+        .await
+        .expect("mark finalizing w4");
+
+    // W5: Post-rename Finalizing (.edpart absent, final_path present, mandatory computed_blake3 set).
+    let w5_id = store
+        .insert_download(sample_record(
+            Some("w5-commit"),
+            "https://example.com/w5.bin",
+            "w5.bin",
+            &dir.path().to_string_lossy(),
+        ))
+        .await
+        .expect("insert w5");
+    fs::write(dir.path().join("w5.bin"), &full_2mib).expect("write w5 final");
+    store
+        .mark_finalizing_full(
+            &w5_id,
+            &full_b3,
+            None,
+            Some(&dir.path().join("w5.bin").to_string_lossy()),
+        )
+        .await
+        .expect("mark finalizing w5");
+
+    let report = store
+        .reconcile_startup(hooks.clone())
+        .await
+        .expect("reconcile");
+    assert!(report.paused_recovered.contains(&w3_id));
+    assert_eq!(report.rolled_back_blocks, 1);
+    assert!(report.finalized_from_temp.contains(&w4_id));
+    assert!(report.reconciled_completed.contains(&w5_id));
+
+    let w3_detail = store.get_download(&w3_id).await.expect("w3 detail");
+    assert_eq!(w3_detail.summary.state, DownloadState::Paused);
+    assert_eq!(w3_detail.summary.downloaded_bytes, BLOCK_SIZE);
+
+    let w4_detail = store.get_download(&w4_id).await.expect("w4 detail");
+    assert_eq!(w4_detail.summary.state, DownloadState::Completed);
+    assert!(dir.path().join("w4.bin").exists());
+
+    let w5_detail = store.get_download(&w5_id).await.expect("w5 detail");
+    assert_eq!(w5_detail.summary.state, DownloadState::Completed);
+
+    // W6: External truncation/bit-flip on paused `.edpart`.
+    let w6_id = store
+        .insert_download(sample_record(
+            Some("w6-corrupt"),
+            "https://example.com/w6.bin",
+            "w6.bin",
+            &dir.path().to_string_lossy(),
+        ))
+        .await
+        .expect("insert w6");
+    fs::write(dir.path().join("w6.bin.edpart"), &block0_bytes[..1024]).expect("write truncated");
+    store
+        .commit_checkpoint(
+            &w6_id,
+            BLOCK_SIZE,
+            &[SegmentCheckpoint {
+                segment_id: 0,
+                start_offset: 0,
+                end_offset: 2 * BLOCK_SIZE,
+                verified_cursor: BLOCK_SIZE,
+                done: false,
+            }],
+            &[VerifiedBlockCv {
+                block_index: 0,
+                chaining_value: cv0,
+            }],
+        )
+        .await
+        .expect("checkpoint w6");
+    let audit = store.audit_partial(&w6_id, hooks).await.expect("audit w6");
+    assert_eq!(audit, PartialAuditResult::RolledBack { invalid_blocks: 1 });
+    let w6_detail = store.get_download(&w6_id).await.expect("w6 detail");
+    assert_eq!(w6_detail.summary.state, DownloadState::Failed);
+
+    store.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn fts5_50k_rows_concurrent_search_meets_latency_and_zero_sqlite_busy() {
+    let dir = TempDir::new().expect("tempdir");
+    let (store, _) = SqliteStore::open(DbConfig::new(dir.path().join("scale.db"))).expect("open");
+    let store = Arc::new(store);
+
+    let dest = dir.path().to_string_lossy().into_owned();
+    let records: Vec<NewDownloadRecord> = (0..50_000usize)
+        .map(|i| {
+            let filename = if i % 250 == 0 {
+                format!("ubuntu-24.04.1-desktop-build-{i}.iso")
+            } else {
+                format!("dataset-archive-chunk-{i}.tar.zst")
+            };
+            NewDownloadRecord {
+                id: None,
+                state: DownloadState::Completed,
+                scheme: "https".to_owned(),
+                original_url: format!("https://cdn.example.com/files/{filename}"),
+                referrer_url: None,
+                source_title: Some(format!("Release #{i}")),
+                filename,
+                dest_dir: dest.clone(),
+                final_path: Some(format!("{dest}/file-{i}")),
+                temp_path: None,
+                total_bytes: Some(1_048_576),
+                priority_mode: PriorityMode::NormalSegmented,
+                expected_checksum: None,
+                category: if i % 2 == 0 {
+                    "ISOs".to_owned()
+                } else {
+                    "Data".to_owned()
+                },
+                tags: vec!["bench".to_owned()],
+                notes: "synthetic 50k history row".to_owned(),
+            }
+        })
+        .collect();
+
+    let insert_start = Instant::now();
+    store.bulk_insert(records).await.expect("bulk insert 50k");
+    println!("Inserted 50,000 rows in {:?}", insert_start.elapsed());
+
+    // Run 40 concurrent FTS5 searches alongside active writer inserts (zero SQLITE_BUSY).
+    let writer_store = Arc::clone(&store);
+    let writer_dest = dest.clone();
+    let writer_task = tokio::spawn(async move {
+        for i in 0..20usize {
+            let _ = writer_store
+                .insert_download(sample_record(
+                    None,
+                    &format!("https://cdn.example.com/live/{i}.bin"),
+                    &format!("live-{i}.bin"),
+                    &writer_dest,
+                ))
+                .await
+                .expect("concurrent writer insert");
+        }
+    });
+
+    let queries = [
+        "ubuntu-24.04.1-desktop",
+        "https://cdn.example.com:443",
+        "dataset-archive-chunk-42",
+        "foo\"bar",
+        "NOT OR NEAR",
+    ];
+    let mut latencies_ms: Vec<u128> = Vec::new();
+    for i in 0..40usize {
+        let q = queries[i % queries.len()];
+        let t0 = Instant::now();
+        let res = store.search_history(q, None, 50, 0).await.expect("search");
+        latencies_ms.push(t0.elapsed().as_micros());
+        if i % queries.len() == 0 {
+            assert_ne!(res.items.len(), 0);
+        }
+    }
+    writer_task.await.expect("writer task");
+
+    latencies_ms.sort_unstable();
+    let median_micros = u32::try_from(latencies_ms[latencies_ms.len() / 2]).unwrap_or(u32::MAX);
+    let tail_micros =
+        u32::try_from(latencies_ms[(latencies_ms.len() * 95) / 100]).unwrap_or(u32::MAX);
+    let p50_ms = f64::from(median_micros) / 1000.0;
+    let p95_ms = f64::from(tail_micros) / 1000.0;
+    println!("50,000-row FTS5 search latency: p50={p50_ms:.2} ms, p95={p95_ms:.2} ms");
+    assert!(
+        p95_ms < 50.0,
+        "50k-row FTS5 p95 latency {p95_ms:.2} ms exceeded 50 ms SLO"
+    );
+
+    store.shutdown().await.expect("shutdown");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn arbitrary_unicode_strings_never_cause_fts5_syntax_errors(raw in ".*") {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let dir = TempDir::new().expect("tempdir");
+        let (store, _) = SqliteStore::open(DbConfig::new(dir.path().join("prop.db"))).expect("open");
+        rt.block_on(async {
+            let _ = store
+                .insert_download(sample_record(
+                    None,
+                    "https://example.com/test.iso",
+                    "test.iso",
+                    &dir.path().to_string_lossy(),
+                ))
+                .await
+                .expect("insert");
+            let res = store.search_history(&raw, None, 10, 0).await;
+            assert!(res.is_ok(), "FTS5 query failed for `{raw:?}`: {res:?}");
+            store.shutdown().await.expect("shutdown");
+        });
+    }
+}

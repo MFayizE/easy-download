@@ -101,7 +101,7 @@
 
 #### `blake3`, `sha2`, `bytes`
 - **Official Repos:** `https://github.com/BLAKE3-team/BLAKE3` | `https://github.com/RustCrypto/hashes` | `https://github.com/tokio-rs/bytes`
-- **Verified Versions:** `blake3 1.8.9` (`features = ["hazmat"]` — `hazmat` is **OFF by default** and must be explicitly enabled), `sha2 0.11.3`, `bytes >= 1.11.1` (`1.12.2` target)
+- **Verified Versions:** `blake3 1.8.9` (`blake3::hazmat` is compiled unconditionally — no `hazmat` Cargo feature), `sha2 0.11.3`, `bytes >= 1.11.1` (`1.12.2` target)
 - **Licenses:** `blake3`: `CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception`; `sha2`: `MIT OR Apache-2.0`; `bytes`: `MIT`
 - **Recommendation & Rationale:** **ADOPT all three (Phase 1)** for rolling per-block integrity (`blake3`), standard external checksum verification (`sha2`), and ref-counted coalesced write buffers (`bytes`).
 

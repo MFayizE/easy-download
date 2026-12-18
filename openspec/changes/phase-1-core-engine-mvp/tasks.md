@@ -25,10 +25,10 @@
 
 ## 4. Milestone 1.4 — SQLite WAL Persistence, Sanitized FTS5 & Crash Recovery (`dm-db`)
 
-- [ ] 4.1 Implement `dm-db` schema migrations & `PRAGMA` baseline on `rusqlite >= 0.44.0` (`bundled`, SQLite `3.55.0`): `downloads`, `segments`, `download_block_hashes(blake3_cv)`, `history_fts` + triggers, `routing_rules`, `host_policies`, `settings`, `schema_migrations`; confirm zero plaintext auth secret storage.
-- [ ] 4.2 Implement single-writer actor (`BEGIN IMMEDIATE`, batched `8 MiB`/`2 s` checkpoints) + `2–4` connection read-only pool + `dm_db::fts::sanitize_fts5_query` + startup `PRAGMA quick_check(1)` quarantine guard + permanent *Relocated / Missing* presence & `relink` support.
-- [ ] 4.3 Implement startup crash-consistency reconciler covering all 6 failure windows (`W1–W6`), verifying boundary `download_block_hashes` chaining values on `dirty = 1` and reconciling `Finalizing` rows cleanly.
-- [ ] 4.4 Verify Milestone 1.4: unit + `proptest` FTS5 sanitizer tests (hyphens, colons, quotes, keywords); synthetic `50,000`-row FTS5 latency test (`< 50 ms` p95); `W1–W6` simulated crash-state recovery tests; portable mode zero-leak test.
+- [x] 4.1 Implement `dm-db` schema migrations & `PRAGMA` baseline on `rusqlite >= 0.44.0` (`bundled`, SQLite `3.55.0`): `downloads`, `segments`, `download_block_hashes(blake3_cv)`, `history_fts` + triggers, `routing_rules`, `host_policies`, `settings`, `schema_migrations`; confirm zero plaintext auth secret storage.
+- [x] 4.2 Implement single-writer actor (`BEGIN IMMEDIATE`, batched `8 MiB`/`2 s` checkpoints) + `2–4` connection read-only pool + `dm_db::fts::sanitize_fts5_query` + startup `PRAGMA quick_check(1)` quarantine guard + permanent *Relocated / Missing* presence & `relink` support.
+- [x] 4.3 Implement startup crash-consistency reconciler covering all 6 failure windows (`W1–W6`), verifying boundary `download_block_hashes` chaining values on `dirty = 1` and reconciling `Finalizing` rows cleanly.
+- [x] 4.4 Verify Milestone 1.4: unit + `proptest` FTS5 sanitizer tests (hyphens, colons, quotes, keywords); synthetic `50,000`-row FTS5 latency test (`< 50 ms` p95); `W1–W6` simulated crash-state recovery tests; portable mode zero-leak test.
 
 ## 5. Milestone 1.5 — Secure HTTP/1.1, HTTP/2, Auto-Fallback HTTP/3 & Proxy Transport (`dm-net`)
 

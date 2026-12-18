@@ -33,7 +33,7 @@ rules:
     - Always reference affected locked ADRs (001–009) and explicitly state Non-Goals.
     - Tie capabilities to measurable SLOs from `docs/architecture/01_PRODUCT_SCOPE_AND_SLOS.md`.
   design:
-    - Always pin exact non-default Cargo feature flags for `quinn` (`default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs", "platform-verifier", "bloom"]`), `hyper-rustls` (`default-features = false, features = ["aws-lc-rs", "http1", "http2", "rustls-platform-verifier", "tls12", "logging"]`), `blake3` (`features = ["hazmat"]`), and `rusqlite` (`features = ["bundled"]`).
+    - Always pin exact non-default Cargo feature flags for `quinn` (`default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs", "platform-verifier", "bloom"]`), `hyper-rustls` (`default-features = false, features = ["aws-lc-rs", "http1", "http2", "rustls-platform-verifier", "tls12", "logging"]`), and `rusqlite` (`features = ["bundled"]`). Note `blake3 1.8.9` exposes `blake3::hazmat` unconditionally (no `hazmat` Cargo feature).
     - Enforce mandatory `computed_blake3` persistence in the `Verifying -> Finalizing` SQLite transaction before atomic rename (`W5` deterministic recovery).
   specs:
     - Use RFC 2119 keywords (`SHALL`, `MUST`, `MUST NOT`) and concrete `#### Scenario:` acceptance blocks.

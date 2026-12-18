@@ -1,0 +1,1599 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
+
+use dm_core::error::DbError;
+use dm_core::traits::{BoxFuture, MetadataStore, SegmentCheckpoint, VerifiedBlockCv};
+use dm_protocol::ErrorCode;
+use dm_protocol::v1::{
+    ChecksumAlgo, ChecksumSpec, DedupWarning, DownloadDetail, DownloadState, DownloadSummary,
+    FilePresence, PriorityMode, RoutingRuleSpec, SearchResponse, SegmentState, SegmentView,
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
+use tokio::sync::{mpsc, oneshot};
+use tracing::warn;
+use uuid::Uuid;
+
+use crate::fts::sanitize_fts5_query;
+use crate::migrations::{now_epoch_ms, run_migrations};
+use crate::recovery::{
+    PartialAuditResult, RecoveryHooks, RecoveryReport, audit_partial_file, reconcile_on_startup,
+};
+use crate::schema::{
+    assert_safe_sqlite_version, configure_reader_pragmas, configure_writer_pragmas,
+};
+
+/// Configuration for opening [`SqliteStore`].
+#[derive(Debug, Clone)]
+pub struct DbConfig {
+    pub db_path: PathBuf,
+    pub synchronous_full: bool,
+    pub read_pool_size: usize,
+}
+
+impl DbConfig {
+    pub fn new(db_path: PathBuf) -> Self {
+        Self {
+            db_path,
+            synchronous_full: false,
+            read_pool_size: 3,
+        }
+    }
+}
+
+/// Information emitted when a new download row is created in SQLite.
+#[derive(Debug, Clone)]
+pub struct NewDownloadRecord {
+    pub id: Option<String>,
+    pub state: DownloadState,
+    pub scheme: String,
+    pub original_url: String,
+    pub referrer_url: Option<String>,
+    pub source_title: Option<String>,
+    pub filename: String,
+    pub dest_dir: String,
+    pub final_path: Option<String>,
+    pub temp_path: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub priority_mode: PriorityMode,
+    pub expected_checksum: Option<ChecksumSpec>,
+    pub category: String,
+    pub tags: Vec<String>,
+    pub notes: String,
+}
+
+/// Report returned by [`SqliteStore::open`] capturing any corruption quarantine.
+#[derive(Debug, Clone, Default)]
+pub struct StoreOpenReport {
+    pub quarantined_db_path: Option<PathBuf>,
+    pub sqlite_version: String,
+}
+
+enum WriteCmd {
+    InsertDownload {
+        record: Box<NewDownloadRecord>,
+        reply: oneshot::Sender<Result<String, DbError>>,
+    },
+    UpdateState {
+        id: String,
+        state: DownloadState,
+        dirty: bool,
+        error_code: Option<ErrorCode>,
+        error_message: Option<String>,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    CommitCheckpoint {
+        download_id: String,
+        downloaded_bytes: u64,
+        segments: Vec<SegmentCheckpoint>,
+        block_cvs: Vec<VerifiedBlockCv>,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    MarkFinalizing {
+        download_id: String,
+        computed_blake3: String,
+        computed_sha256: Option<String>,
+        final_path: Option<String>,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    MarkCompleted {
+        download_id: String,
+        final_path: String,
+        total_bytes: u64,
+        computed_blake3: String,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    UpdatePresence {
+        id: String,
+        presence: FilePresence,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    RelinkFile {
+        id: String,
+        new_path: String,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    DeleteDownload {
+        id: String,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+    InsertRule {
+        rule: Box<RoutingRuleSpec>,
+        reply: oneshot::Sender<Result<String, DbError>>,
+    },
+    UpsertHostMaxConns {
+        host_port: String,
+        learned_max_conns: u8,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    ReconcileStartup {
+        hooks: Arc<dyn RecoveryHooks>,
+        reply: oneshot::Sender<Result<RecoveryReport, DbError>>,
+    },
+    AuditPartial {
+        download_id: String,
+        hooks: Arc<dyn RecoveryHooks>,
+        reply: oneshot::Sender<Result<PartialAuditResult, DbError>>,
+    },
+    BulkInsertSynthetic {
+        records: Vec<NewDownloadRecord>,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    RunFtsIntegrityCheck {
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    Shutdown {
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+}
+
+/// Crash-safe SQLite WAL store fronted by a single-writer OS actor thread and
+/// a small read-only connection pool (`2–4` connections).
+pub struct SqliteStore {
+    writer_tx: mpsc::Sender<WriteCmd>,
+    writer_join: Mutex<Option<JoinHandle<()>>>,
+    readers: Vec<Arc<Mutex<Connection>>>,
+    next_reader: AtomicUsize,
+    db_path: PathBuf,
+    open_report: StoreOpenReport,
+}
+
+impl std::fmt::Debug for SqliteStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqliteStore")
+            .field("db_path", &self.db_path)
+            .field("readers", &self.readers.len())
+            .field("sqlite_version", &self.open_report.sqlite_version)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SqliteStore {
+    /// Opens (or creates) the SQLite WAL database, asserts SQLite `>= 3.54.0`
+    /// (`RUSTSEC-2026-0459`), runs `PRAGMA quick_check(1)` with quarantine on
+    /// corruption, applies forward-only migrations, and spawns the single-writer
+    /// actor plus read-only pool.
+    pub fn open(config: DbConfig) -> Result<(Self, StoreOpenReport), DbError> {
+        assert_safe_sqlite_version()?;
+
+        if let Some(parent) = config.db_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| DbError::Backend(e.to_string()))?;
+        }
+
+        let quarantined_db_path = open_and_check_integrity(&config.db_path)?;
+
+        let mut writer_conn = Connection::open(&config.db_path)
+            .map_err(|e| DbError::Backend(format!("failed to open writer connection: {e}")))?;
+        configure_writer_pragmas(&writer_conn, config.synchronous_full)?;
+        run_migrations(&mut writer_conn)?;
+
+        let pool_size = config.read_pool_size.clamp(2, 4);
+        let mut readers = Vec::with_capacity(pool_size);
+        let read_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        for _ in 0..pool_size {
+            let r_conn = Connection::open_with_flags(&config.db_path, read_flags)
+                .map_err(|e| DbError::Backend(format!("failed to open reader connection: {e}")))?;
+            configure_reader_pragmas(&r_conn)?;
+            readers.push(Arc::new(Mutex::new(r_conn)));
+        }
+
+        let (writer_tx, writer_rx) = mpsc::channel::<WriteCmd>(256);
+        let writer_join = thread::Builder::new()
+            .name("ezdl-db-writer".to_owned())
+            .spawn(move || writer_actor_loop(writer_conn, writer_rx))
+            .map_err(|e| DbError::Backend(format!("failed to spawn db writer thread: {e}")))?;
+
+        let open_report = StoreOpenReport {
+            quarantined_db_path,
+            sqlite_version: crate::schema::sqlite_version_string().to_owned(),
+        };
+
+        let store = Self {
+            writer_tx,
+            writer_join: Mutex::new(Some(writer_join)),
+            readers,
+            next_reader: AtomicUsize::new(0),
+            db_path: config.db_path,
+            open_report: open_report.clone(),
+        };
+        Ok((store, open_report))
+    }
+
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    pub fn open_report(&self) -> &StoreOpenReport {
+        &self.open_report
+    }
+
+    /// Inserts a new download row (generating a time-sortable UUIDv7 if `id` is `None`).
+    pub async fn insert_download(&self, record: NewDownloadRecord) -> Result<String, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::InsertDownload {
+                record: Box::new(record),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Updates download lifecycle state and `dirty` flag atomically.
+    pub async fn update_state(
+        &self,
+        id: &str,
+        state: DownloadState,
+        dirty: bool,
+        error_code: Option<ErrorCode>,
+        error_message: Option<String>,
+    ) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::UpdateState {
+                id: id.to_owned(),
+                state,
+                dirty,
+                error_code,
+                error_message,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Mandatory pre-rename `Verifying -> Finalizing` transition persisting
+    /// `computed_blake3` (and optional `computed_sha256`/`final_path`) inside
+    /// `BEGIN IMMEDIATE` BEFORE atomic rename runs (`W5` deterministic recovery).
+    pub async fn mark_finalizing_full(
+        &self,
+        download_id: &str,
+        computed_blake3: &str,
+        computed_sha256: Option<&str>,
+        final_path: Option<&str>,
+    ) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::MarkFinalizing {
+                download_id: download_id.to_owned(),
+                computed_blake3: computed_blake3.to_owned(),
+                computed_sha256: computed_sha256.map(ToOwned::to_owned),
+                final_path: final_path.map(ToOwned::to_owned),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Checks whether an existing permanent-history record matches `url` or `blake3_hex`.
+    pub async fn find_dedup_match(
+        &self,
+        url: Option<&str>,
+        blake3_hex: Option<&str>,
+    ) -> Result<Option<DedupWarning>, DbError> {
+        let reader = self.acquire_reader();
+        let url_owned = url.map(ToOwned::to_owned);
+        let b3_owned = blake3_hex.map(ToOwned::to_owned);
+
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+
+            if let Some(ref b3) = b3_owned {
+                let hit: Option<(String, Option<String>)> = conn
+                    .query_row(
+                        "SELECT id, final_path FROM downloads
+                         WHERE computed_blake3 = ?1 AND state = 'Completed'
+                         ORDER BY completed_at DESC LIMIT 1",
+                        params![b3],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|e| DbError::Backend(e.to_string()))?;
+                if let Some((existing_id, final_path)) = hit {
+                    return Ok(Some(DedupWarning {
+                        existing_id,
+                        final_path,
+                        match_kind: "blake3".to_owned(),
+                    }));
+                }
+            }
+
+            if let Some(ref u) = url_owned {
+                let hit: Option<(String, Option<String>)> = conn
+                    .query_row(
+                        "SELECT id, final_path FROM downloads
+                         WHERE original_url = ?1 AND state != 'Cancelled'
+                         ORDER BY created_at DESC LIMIT 1",
+                        params![u],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|e| DbError::Backend(e.to_string()))?;
+                if let Some((existing_id, final_path)) = hit {
+                    return Ok(Some(DedupWarning {
+                        existing_id,
+                        final_path,
+                        match_kind: "url".to_owned(),
+                    }));
+                }
+            }
+
+            Ok(None)
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("dedup task panicked: {e}")))?
+    }
+
+    /// Checks whether a finalized record's file still exists on disk and marks
+    /// it `Present` or `Missing` without ever deleting the history row.
+    pub async fn refresh_file_presence(&self, id: &str) -> Result<FilePresence, DbError> {
+        let detail = self.get_download(id).await?;
+        let presence = match detail.summary.final_path.as_deref() {
+            Some(p) if Path::new(p).exists() => FilePresence::Present,
+            Some(_) => FilePresence::Missing,
+            None => FilePresence::NotFinalized,
+        };
+
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::UpdatePresence {
+                id: id.to_owned(),
+                presence,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))??;
+        Ok(presence)
+    }
+
+    /// Re-links a moved file in permanent history (`file_presence = 'Relocated'`),
+    /// keeping `history_fts` synchronized via SQLite triggers.
+    pub async fn relink_file(&self, id: &str, new_path: &str) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::RelinkFile {
+                id: id.to_owned(),
+                new_path: new_path.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Explicitly deletes a download row from permanent history.
+    pub async fn delete_download(&self, id: &str) -> Result<bool, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::DeleteDownload {
+                id: id.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Inserts a smart routing rule.
+    pub async fn insert_rule(&self, rule: RoutingRuleSpec) -> Result<String, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::InsertRule {
+                rule: Box::new(rule),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Persists learned per-host concurrency cap (`host_policies`).
+    pub async fn upsert_host_max_conns(
+        &self,
+        host_port: &str,
+        learned_max_conns: u8,
+    ) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::UpsertHostMaxConns {
+                host_port: host_port.to_owned(),
+                learned_max_conns,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Runs `W1–W5` startup crash-consistency reconciliation on the writer thread.
+    pub async fn reconcile_startup(
+        &self,
+        hooks: Arc<dyn RecoveryHooks>,
+    ) -> Result<RecoveryReport, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::ReconcileStartup { hooks, reply: tx })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Audits a paused download's `.edpart` for external truncation/corruption (`W6`).
+    pub async fn audit_partial(
+        &self,
+        download_id: &str,
+        hooks: Arc<dyn RecoveryHooks>,
+    ) -> Result<PartialAuditResult, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::AuditPartial {
+                download_id: download_id.to_owned(),
+                hooks,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Bulk-inserts rows in a single `BEGIN IMMEDIATE` transaction (used for `50,000`-row
+    /// FTS5 scale benchmarks and tests).
+    pub async fn bulk_insert(&self, records: Vec<NewDownloadRecord>) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::BulkInsertSynthetic { records, reply: tx })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Runs FTS5's internal `'integrity-check'` command.
+    pub async fn fts_integrity_check(&self) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::RunFtsIntegrityCheck { reply: tx })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Flushes `PRAGMA wal_checkpoint(TRUNCATE)` and terminates the writer actor cleanly.
+    pub async fn shutdown(&self) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.writer_tx.send(WriteCmd::Shutdown { reply: tx }).await;
+        let res = rx
+            .await
+            .map_err(|_| DbError::Backend("db writer dropped shutdown reply".to_owned()))?;
+        let join = self.writer_join.lock().ok().and_then(|mut g| g.take());
+        if let Some(j) = join {
+            let _ = tokio::task::spawn_blocking(move || j.join()).await;
+        }
+        res
+    }
+
+    fn acquire_reader(&self) -> Arc<Mutex<Connection>> {
+        let idx = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
+        Arc::clone(&self.readers[idx])
+    }
+}
+
+impl MetadataStore for SqliteStore {
+    fn get_download<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<DownloadDetail, DbError>> {
+        let reader = self.acquire_reader();
+        let id_owned = id.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = reader
+                    .lock()
+                    .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+                query_download_detail(&conn, &id_owned)
+            })
+            .await
+            .map_err(|e| DbError::Backend(format!("get_download panicked: {e}")))?
+        })
+    }
+
+    fn list_downloads<'a>(
+        &'a self,
+        state: Option<DownloadState>,
+        category: Option<&'a str>,
+        limit: u32,
+        cursor: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<DownloadSummary>, DbError>> {
+        let reader = self.acquire_reader();
+        let cat_owned = category.map(ToOwned::to_owned);
+        let _ = cursor;
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = reader
+                    .lock()
+                    .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+                query_list_downloads(&conn, state, cat_owned.as_deref(), limit)
+            })
+            .await
+            .map_err(|e| DbError::Backend(format!("list_downloads panicked: {e}")))?
+        })
+    }
+
+    fn search_history<'a>(
+        &'a self,
+        query: &'a str,
+        presence: Option<FilePresence>,
+        limit: u32,
+        offset: u32,
+    ) -> BoxFuture<'a, Result<SearchResponse, DbError>> {
+        let reader = self.acquire_reader();
+        let q_owned = query.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = reader
+                    .lock()
+                    .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+                query_search_history(&conn, &q_owned, presence, limit, offset)
+            })
+            .await
+            .map_err(|e| DbError::Backend(format!("search_history panicked: {e}")))?
+        })
+    }
+
+    fn commit_checkpoint<'a>(
+        &'a self,
+        download_id: &'a str,
+        downloaded_bytes: u64,
+        segments: &'a [SegmentCheckpoint],
+        block_cvs: &'a [VerifiedBlockCv],
+    ) -> BoxFuture<'a, Result<(), DbError>> {
+        let dl_id = download_id.to_owned();
+        let segs = segments.to_vec();
+        let cvs = block_cvs.to_vec();
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            self.writer_tx
+                .send(WriteCmd::CommitCheckpoint {
+                    download_id: dl_id,
+                    downloaded_bytes,
+                    segments: segs,
+                    block_cvs: cvs,
+                    reply: tx,
+                })
+                .await
+                .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+            rx.await
+                .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+        })
+    }
+
+    fn mark_finalizing<'a>(
+        &'a self,
+        download_id: &'a str,
+        computed_blake3: &'a str,
+    ) -> BoxFuture<'a, Result<(), DbError>> {
+        let dl_id = download_id.to_owned();
+        let b3 = computed_blake3.to_owned();
+        Box::pin(async move { self.mark_finalizing_full(&dl_id, &b3, None, None).await })
+    }
+
+    fn mark_completed<'a>(
+        &'a self,
+        download_id: &'a str,
+        final_path: &'a str,
+        total_bytes: u64,
+        computed_blake3: &'a str,
+    ) -> BoxFuture<'a, Result<(), DbError>> {
+        let dl_id = download_id.to_owned();
+        let fpath = final_path.to_owned();
+        let b3 = computed_blake3.to_owned();
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            self.writer_tx
+                .send(WriteCmd::MarkCompleted {
+                    download_id: dl_id,
+                    final_path: fpath,
+                    total_bytes,
+                    computed_blake3: b3,
+                    reply: tx,
+                })
+                .await
+                .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+            rx.await
+                .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+        })
+    }
+
+    fn list_rules(&self) -> BoxFuture<'_, Result<Vec<RoutingRuleSpec>, DbError>> {
+        let reader = self.acquire_reader();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let conn = reader
+                    .lock()
+                    .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+                query_list_rules(&conn)
+            })
+            .await
+            .map_err(|e| DbError::Backend(format!("list_rules panicked: {e}")))?
+        })
+    }
+}
+
+fn open_and_check_integrity(db_path: &Path) -> Result<Option<PathBuf>, DbError> {
+    if !db_path.exists() {
+        return Ok(None);
+    }
+
+    let check_res = Connection::open(db_path).and_then(|conn| {
+        let msg: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        Ok(msg)
+    });
+
+    match check_res {
+        Ok(msg) if msg.eq_ignore_ascii_case("ok") => Ok(None),
+        Ok(msg) => {
+            warn!(db = %db_path.display(), quick_check = %msg, "SQLite DB failed quick_check; quarantining");
+            Ok(Some(quarantine_corrupt_db(db_path)?))
+        }
+        Err(err) => {
+            warn!(db = %db_path.display(), error = %err, "SQLite DB unreadable; quarantining");
+            Ok(Some(quarantine_corrupt_db(db_path)?))
+        }
+    }
+}
+
+fn quarantine_corrupt_db(db_path: &Path) -> Result<PathBuf, DbError> {
+    let ts = now_epoch_ms();
+    let quarantined = PathBuf::from(format!("{}.corrupt.{ts}", db_path.display()));
+    std::fs::rename(db_path, &quarantined).map_err(|e| DbError::Backend(e.to_string()))?;
+
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", db_path.display()));
+        if sidecar.exists() {
+            let sidecar_dst = PathBuf::from(format!("{}{suffix}", quarantined.display()));
+            let _ = std::fs::rename(&sidecar, &sidecar_dst);
+        }
+    }
+    Ok(quarantined)
+}
+
+fn writer_actor_loop(mut conn: Connection, mut rx: mpsc::Receiver<WriteCmd>) {
+    while let Some(cmd) = rx.blocking_recv() {
+        if matches!(cmd, WriteCmd::Shutdown { .. }) {
+            if let WriteCmd::Shutdown { reply } = cmd {
+                let res = conn
+                    .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                    .map_err(|e| DbError::Backend(format!("wal_checkpoint(TRUNCATE) failed: {e}")));
+                let _ = reply.send(res);
+            }
+            break;
+        }
+        dispatch_write_cmd(&mut conn, cmd);
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
+    match cmd {
+        WriteCmd::InsertDownload { record, reply } => {
+            let _ = reply.send(exec_insert_download(conn, &record));
+        }
+        WriteCmd::UpdateState {
+            id,
+            state,
+            dirty,
+            error_code,
+            error_message,
+            reply,
+        } => {
+            let _ = reply.send(exec_update_state(
+                conn,
+                &id,
+                state,
+                dirty,
+                error_code,
+                error_message.as_deref(),
+            ));
+        }
+        WriteCmd::CommitCheckpoint {
+            download_id,
+            downloaded_bytes,
+            segments,
+            block_cvs,
+            reply,
+        } => {
+            let _ = reply.send(exec_commit_checkpoint(
+                conn,
+                &download_id,
+                downloaded_bytes,
+                &segments,
+                &block_cvs,
+            ));
+        }
+        WriteCmd::MarkFinalizing {
+            download_id,
+            computed_blake3,
+            computed_sha256,
+            final_path,
+            reply,
+        } => {
+            let _ = reply.send(exec_mark_finalizing(
+                conn,
+                &download_id,
+                &computed_blake3,
+                computed_sha256.as_deref(),
+                final_path.as_deref(),
+            ));
+        }
+        WriteCmd::MarkCompleted {
+            download_id,
+            final_path,
+            total_bytes,
+            computed_blake3,
+            reply,
+        } => {
+            let _ = reply.send(exec_mark_completed(
+                conn,
+                &download_id,
+                &final_path,
+                total_bytes,
+                &computed_blake3,
+            ));
+        }
+        WriteCmd::UpdatePresence {
+            id,
+            presence,
+            reply,
+        } => {
+            let _ = reply.send(exec_update_presence(conn, &id, presence));
+        }
+        WriteCmd::RelinkFile {
+            id,
+            new_path,
+            reply,
+        } => {
+            let _ = reply.send(exec_relink_file(conn, &id, &new_path));
+        }
+        WriteCmd::DeleteDownload { id, reply } => {
+            let _ = reply.send(exec_delete_download(conn, &id));
+        }
+        WriteCmd::InsertRule { rule, reply } => {
+            let _ = reply.send(exec_insert_rule(conn, &rule));
+        }
+        WriteCmd::UpsertHostMaxConns {
+            host_port,
+            learned_max_conns,
+            reply,
+        } => {
+            let _ = reply.send(exec_upsert_host_max_conns(
+                conn,
+                &host_port,
+                learned_max_conns,
+            ));
+        }
+        WriteCmd::ReconcileStartup { hooks, reply } => {
+            let _ = reply.send(reconcile_on_startup(conn, hooks.as_ref()));
+        }
+        WriteCmd::AuditPartial {
+            download_id,
+            hooks,
+            reply,
+        } => {
+            let _ = reply.send(audit_partial_file(conn, &download_id, hooks.as_ref()));
+        }
+        WriteCmd::BulkInsertSynthetic { records, reply } => {
+            let _ = reply.send(exec_bulk_insert(conn, &records));
+        }
+        WriteCmd::RunFtsIntegrityCheck { reply } => {
+            let res = conn
+                .execute(
+                    "INSERT INTO history_fts(history_fts) VALUES('integrity-check')",
+                    [],
+                )
+                .map(|_| ())
+                .map_err(|e| DbError::Corrupted(format!("FTS5 integrity check failed: {e}")));
+            let _ = reply.send(res);
+        }
+        WriteCmd::Shutdown { .. } => {}
+    }
+}
+
+fn insert_download_in_tx(
+    conn: &Connection,
+    record: &NewDownloadRecord,
+    now: i64,
+) -> Result<String, DbError> {
+    let id = record
+        .id
+        .clone()
+        .unwrap_or_else(|| Uuid::now_v7().to_string());
+    let tags_json = serde_json::to_string(&record.tags).unwrap_or_else(|_| "[]".to_owned());
+    let (algo, expected_hex) = match &record.expected_checksum {
+        Some(spec) => (
+            Some(checksum_algo_to_str(spec.algo)),
+            Some(spec.hex.as_str()),
+        ),
+        None => (None, None),
+    };
+    let total_i64 = record.total_bytes.and_then(|v| i64::try_from(v).ok());
+
+    conn.execute(
+        "INSERT INTO downloads (
+            id, state, scheme, original_url, referrer_url, source_title,
+            filename, dest_dir, final_path, temp_path, total_bytes,
+            priority_mode, checksum_algo, expected_checksum, category,
+            tags_json, notes, created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18)",
+        params![
+            id,
+            download_state_to_str(record.state),
+            record.scheme,
+            record.original_url,
+            record.referrer_url,
+            record.source_title,
+            record.filename,
+            record.dest_dir,
+            record.final_path,
+            record.temp_path,
+            total_i64,
+            priority_mode_to_str(record.priority_mode),
+            algo,
+            expected_hex,
+            record.category,
+            tags_json,
+            record.notes,
+            now
+        ],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    Ok(id)
+}
+
+fn exec_insert_download(
+    conn: &mut Connection,
+    record: &NewDownloadRecord,
+) -> Result<String, DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let id = insert_download_in_tx(&tx, record, now_epoch_ms())?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))?;
+    Ok(id)
+}
+
+fn exec_bulk_insert(conn: &mut Connection, records: &[NewDownloadRecord]) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let now = now_epoch_ms();
+    for rec in records {
+        let _ = insert_download_in_tx(&tx, rec, now)?;
+    }
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_update_state(
+    conn: &mut Connection,
+    id: &str,
+    state: DownloadState,
+    dirty: bool,
+    error_code: Option<ErrorCode>,
+    error_message: Option<&str>,
+) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let code_str = error_code.map(error_code_to_str);
+    tx.execute(
+        "UPDATE downloads
+         SET state = ?2, dirty = ?3, error_code = ?4, error_message = ?5, updated_at = ?6
+         WHERE id = ?1",
+        params![
+            id,
+            download_state_to_str(state),
+            i64::from(dirty),
+            code_str,
+            error_message,
+            now_epoch_ms()
+        ],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_commit_checkpoint(
+    conn: &mut Connection,
+    download_id: &str,
+    downloaded_bytes: u64,
+    segments: &[SegmentCheckpoint],
+    block_cvs: &[VerifiedBlockCv],
+) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let now = now_epoch_ms();
+
+    for seg in segments {
+        let seg_state = if seg.done { "Done" } else { "Active" };
+        tx.execute(
+            "INSERT INTO segments (download_id, segment_id, start_offset, end_offset, verified_cursor, state, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(download_id, segment_id) DO UPDATE SET
+                 start_offset = excluded.start_offset,
+                 end_offset = excluded.end_offset,
+                 verified_cursor = excluded.verified_cursor,
+                 state = excluded.state,
+                 updated_at = excluded.updated_at",
+            params![
+                download_id,
+                i64::from(seg.segment_id),
+                i64::try_from(seg.start_offset).unwrap_or(i64::MAX),
+                i64::try_from(seg.end_offset).unwrap_or(i64::MAX),
+                i64::try_from(seg.verified_cursor).unwrap_or(i64::MAX),
+                seg_state,
+                now
+            ],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    }
+
+    for cv in block_cvs {
+        tx.execute(
+            "INSERT INTO download_block_hashes (download_id, block_index, blake3_cv)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(download_id, block_index) DO UPDATE SET
+                 blake3_cv = excluded.blake3_cv",
+            params![
+                download_id,
+                i64::try_from(cv.block_index).unwrap_or(i64::MAX),
+                cv.chaining_value.as_slice()
+            ],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    }
+
+    tx.execute(
+        "UPDATE downloads SET downloaded_bytes = ?2, dirty = 1, updated_at = ?3 WHERE id = ?1",
+        params![
+            download_id,
+            i64::try_from(downloaded_bytes).unwrap_or(i64::MAX),
+            now
+        ],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_mark_finalizing(
+    conn: &mut Connection,
+    download_id: &str,
+    computed_blake3: &str,
+    computed_sha256: Option<&str>,
+    final_path: Option<&str>,
+) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "UPDATE downloads
+         SET state = 'Finalizing',
+             computed_blake3 = ?2,
+             computed_sha256 = COALESCE(?3, computed_sha256),
+             final_path = COALESCE(?4, final_path),
+             dirty = 1,
+             updated_at = ?5
+         WHERE id = ?1",
+        params![
+            download_id,
+            computed_blake3,
+            computed_sha256,
+            final_path,
+            now_epoch_ms()
+        ],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_mark_completed(
+    conn: &mut Connection,
+    download_id: &str,
+    final_path: &str,
+    total_bytes: u64,
+    computed_blake3: &str,
+) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let now = now_epoch_ms();
+    let total_i64 = i64::try_from(total_bytes).unwrap_or(i64::MAX);
+
+    tx.execute(
+        "UPDATE downloads
+         SET state = 'Completed',
+             final_path = ?2,
+             total_bytes = ?3,
+             downloaded_bytes = ?3,
+             computed_blake3 = ?4,
+             file_presence = 'Present',
+             dirty = 0,
+             error_code = NULL,
+             error_message = NULL,
+             completed_at = ?5,
+             updated_at = ?5
+         WHERE id = ?1",
+        params![download_id, final_path, total_i64, computed_blake3, now],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    tx.execute(
+        "DELETE FROM segments WHERE download_id = ?1",
+        params![download_id],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "DELETE FROM download_block_hashes WHERE download_id = ?1 AND block_index > 0",
+        params![download_id],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))?;
+
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+    Ok(())
+}
+
+fn exec_update_presence(
+    conn: &mut Connection,
+    id: &str,
+    presence: FilePresence,
+) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "UPDATE downloads SET file_presence = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, file_presence_to_str(presence), now_epoch_ms()],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_relink_file(conn: &mut Connection, id: &str, new_path: &str) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let changed = tx
+        .execute(
+            "UPDATE downloads
+             SET final_path = ?2, file_presence = 'Relocated', updated_at = ?3
+             WHERE id = ?1",
+            params![id, new_path, now_epoch_ms()],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(id.to_owned()));
+    }
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_delete_download(conn: &mut Connection, id: &str) -> Result<bool, DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let deleted = tx
+        .execute("DELETE FROM downloads WHERE id = ?1", params![id])
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))?;
+    Ok(deleted > 0)
+}
+
+fn exec_insert_rule(conn: &mut Connection, rule: &RoutingRuleSpec) -> Result<String, DbError> {
+    let id = rule
+        .id
+        .clone()
+        .unwrap_or_else(|| Uuid::now_v7().to_string());
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "INSERT INTO routing_rules (
+            id, priority, enabled, name, match_domain_glob, match_mime_glob,
+            match_ext_glob, match_url_regex, min_size_bytes, max_size_bytes,
+            target_dir, filename_template, category, priority_mode, created_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            id,
+            rule.priority,
+            i64::from(rule.enabled),
+            rule.name,
+            rule.match_domain_glob,
+            rule.match_mime_glob,
+            rule.match_ext_glob,
+            rule.match_url_regex,
+            rule.min_size_bytes.and_then(|v| i64::try_from(v).ok()),
+            rule.max_size_bytes.and_then(|v| i64::try_from(v).ok()),
+            rule.target_dir,
+            rule.filename_template,
+            rule.category,
+            priority_mode_to_str(rule.priority_mode),
+            now_epoch_ms()
+        ],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))?;
+    Ok(id)
+}
+
+fn exec_upsert_host_max_conns(
+    conn: &mut Connection,
+    host_port: &str,
+    learned_max_conns: u8,
+) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "INSERT INTO host_policies (host_port, learned_max_conns, updated_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(host_port) DO UPDATE SET
+             learned_max_conns = excluded.learned_max_conns,
+             updated_at = excluded.updated_at",
+        params![host_port, i64::from(learned_max_conns), now_epoch_ms()],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn query_download_detail(conn: &Connection, id: &str) -> Result<DownloadDetail, DbError> {
+    let (
+        summary,
+        final_url,
+        referrer_url,
+        source_title,
+        accept_ranges,
+        etag,
+        last_modified,
+        content_type,
+        checksum_algo,
+        expected_checksum,
+        computed_sha256,
+        tags_json,
+        notes,
+        error_message,
+    ) = conn
+        .query_row(
+            "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
+                    downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
+                    error_code, created_at, updated_at, completed_at,
+                    final_url, referrer_url, source_title, accept_ranges, etag, last_modified,
+                    content_type, checksum_algo, expected_checksum, computed_sha256,
+                    tags_json, notes, error_message
+             FROM downloads WHERE id = ?1",
+            params![id],
+            |row| {
+                let summary = map_download_summary(row)?;
+                Ok((
+                    summary,
+                    row.get::<_, Option<String>>(16)?,
+                    row.get::<_, Option<String>>(17)?,
+                    row.get::<_, Option<String>>(18)?,
+                    row.get::<_, i64>(19)? != 0,
+                    row.get::<_, Option<String>>(20)?,
+                    row.get::<_, Option<String>>(21)?,
+                    row.get::<_, Option<String>>(22)?,
+                    row.get::<_, Option<String>>(23)?,
+                    row.get::<_, Option<String>>(24)?,
+                    row.get::<_, Option<String>>(25)?,
+                    row.get::<_, String>(26)?,
+                    row.get::<_, String>(27)?,
+                    row.get::<_, Option<String>>(28)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| DbError::Backend(e.to_string()))?
+        .ok_or_else(|| DbError::NotFound(id.to_owned()))?;
+
+    let mut seg_stmt = conn
+        .prepare(
+            "SELECT segment_id, start_offset, end_offset, verified_cursor, state
+             FROM segments WHERE download_id = ?1 ORDER BY segment_id ASC",
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    let seg_rows = seg_stmt
+        .query_map(params![id], |row| {
+            let seg_state_str: String = row.get(4)?;
+            Ok(SegmentView {
+                segment_id: u32::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+                start_offset: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                end_offset: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                verified_cursor: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                state: match seg_state_str.as_str() {
+                    "Active" => SegmentState::Active,
+                    "Done" => SegmentState::Done,
+                    _ => SegmentState::Pending,
+                },
+                speed_bps: 0,
+            })
+        })
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    let mut segments = Vec::new();
+    for s in seg_rows {
+        segments.push(s.map_err(|e| DbError::Backend(e.to_string()))?);
+    }
+
+    let expected = match (checksum_algo.as_deref(), expected_checksum) {
+        (Some(a), Some(hex)) => str_to_checksum_algo(a).map(|algo| ChecksumSpec { algo, hex }),
+        _ => None,
+    };
+    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+
+    Ok(DownloadDetail {
+        summary,
+        final_url,
+        referrer_url,
+        source_title,
+        accept_ranges,
+        etag,
+        last_modified,
+        content_type,
+        expected_checksum: expected,
+        computed_sha256,
+        tags,
+        notes,
+        error_message,
+        segments,
+    })
+}
+
+fn query_list_downloads(
+    conn: &Connection,
+    state: Option<DownloadState>,
+    category: Option<&str>,
+    limit: u32,
+) -> Result<Vec<DownloadSummary>, DbError> {
+    let lim = i64::from(limit.clamp(1, 500));
+    let state_str = state.map(download_state_to_str);
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
+                    downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
+                    error_code, created_at, updated_at, completed_at
+             FROM downloads
+             WHERE (?1 IS NULL OR state = ?1)
+               AND (?2 IS NULL OR category = ?2)
+             ORDER BY created_at DESC, rowid_pk DESC
+             LIMIT ?3",
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    let rows = stmt
+        .query_map(params![state_str, category, lim], map_download_summary)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| DbError::Backend(e.to_string()))?);
+    }
+    Ok(out)
+}
+
+fn query_search_history(
+    conn: &Connection,
+    raw_query: &str,
+    presence: Option<FilePresence>,
+    limit: u32,
+    offset: u32,
+) -> Result<SearchResponse, DbError> {
+    let started = Instant::now();
+    let lim = i64::from(limit.clamp(1, 200));
+    let off = i64::from(offset);
+    let presence_str = presence.map(file_presence_to_str);
+
+    let Some(fts_expr) = sanitize_fts5_query(raw_query) else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
+                        downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
+                        error_code, created_at, updated_at, completed_at
+                 FROM downloads
+                 WHERE (?1 IS NULL OR file_presence = ?1)
+                 ORDER BY created_at DESC, rowid_pk DESC
+                 LIMIT ?2 OFFSET ?3",
+            )
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![presence_str, lim, off], map_download_summary)
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+        let mut items = Vec::new();
+        for r in rows {
+            items.push(r.map_err(|e| DbError::Backend(e.to_string()))?);
+        }
+        let total: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM downloads WHERE (?1 IS NULL OR file_presence = ?1)",
+                params![presence_str],
+                |row| row.get(0),
+            )
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+        return Ok(SearchResponse {
+            items,
+            total_estimate: u64::try_from(total).unwrap_or(0),
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+        });
+    };
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT d.id, d.state, d.original_url, d.filename, d.dest_dir, d.final_path, d.total_bytes,
+                    d.downloaded_bytes, d.category, d.priority_mode, d.file_presence, d.computed_blake3,
+                    d.error_code, d.created_at, d.updated_at, d.completed_at
+             FROM history_fts
+             JOIN downloads d ON d.rowid_pk = history_fts.rowid
+             WHERE history_fts MATCH ?1
+               AND (?2 IS NULL OR d.file_presence = ?2)
+             ORDER BY rank
+             LIMIT ?3 OFFSET ?4",
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    let rows = stmt
+        .query_map(
+            params![fts_expr, presence_str, lim, off],
+            map_download_summary,
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    let mut items = Vec::new();
+    for r in rows {
+        items.push(r.map_err(|e| DbError::Backend(e.to_string()))?);
+    }
+
+    let total: i64 = conn
+        .query_row(
+            "SELECT COUNT(*)
+             FROM history_fts
+             JOIN downloads d ON d.rowid_pk = history_fts.rowid
+             WHERE history_fts MATCH ?1
+               AND (?2 IS NULL OR d.file_presence = ?2)",
+            params![fts_expr, presence_str],
+            |row| row.get(0),
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    Ok(SearchResponse {
+        items,
+        total_estimate: u64::try_from(total).unwrap_or(0),
+        elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+    })
+}
+
+fn query_list_rules(conn: &Connection) -> Result<Vec<RoutingRuleSpec>, DbError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, priority, enabled, name, match_domain_glob, match_mime_glob,
+                    match_ext_glob, match_url_regex, min_size_bytes, max_size_bytes,
+                    target_dir, filename_template, category, priority_mode
+             FROM routing_rules ORDER BY priority ASC",
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            let pmode_str: String = row.get(13)?;
+            Ok(RoutingRuleSpec {
+                id: Some(row.get(0)?),
+                priority: row.get(1)?,
+                enabled: row.get::<_, i64>(2)? != 0,
+                name: row.get(3)?,
+                match_domain_glob: row.get(4)?,
+                match_mime_glob: row.get(5)?,
+                match_ext_glob: row.get(6)?,
+                match_url_regex: row.get(7)?,
+                min_size_bytes: row
+                    .get::<_, Option<i64>>(8)?
+                    .and_then(|v| u64::try_from(v).ok()),
+                max_size_bytes: row
+                    .get::<_, Option<i64>>(9)?
+                    .and_then(|v| u64::try_from(v).ok()),
+                target_dir: row.get(10)?,
+                filename_template: row.get(11)?,
+                category: row.get(12)?,
+                priority_mode: str_to_priority_mode(&pmode_str),
+            })
+        })
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| DbError::Backend(e.to_string()))?);
+    }
+    Ok(out)
+}
+
+fn map_download_summary(row: &Row<'_>) -> rusqlite::Result<DownloadSummary> {
+    let state_str: String = row.get(1)?;
+    let pmode_str: String = row.get(9)?;
+    let presence_str: String = row.get(10)?;
+    let err_code_opt: Option<String> = row.get(12)?;
+    let total_opt: Option<i64> = row.get(6)?;
+    let dl_i64: i64 = row.get(7)?;
+
+    Ok(DownloadSummary {
+        id: row.get(0)?,
+        state: str_to_download_state(&state_str),
+        original_url: row.get(2)?,
+        filename: row.get(3)?,
+        dest_dir: row.get(4)?,
+        final_path: row.get(5)?,
+        total_bytes: total_opt.and_then(|v| u64::try_from(v).ok()),
+        downloaded_bytes: u64::try_from(dl_i64).unwrap_or(0),
+        category: row.get(8)?,
+        priority_mode: str_to_priority_mode(&pmode_str),
+        file_presence: str_to_file_presence(&presence_str),
+        computed_blake3: row.get(11)?,
+        error_code: err_code_opt.as_deref().and_then(str_to_error_code),
+        created_at: row.get(13)?,
+        updated_at: row.get(14)?,
+        completed_at: row.get(15)?,
+    })
+}
+
+const fn download_state_to_str(state: DownloadState) -> &'static str {
+    match state {
+        DownloadState::Queued => "Queued",
+        DownloadState::Probing => "Probing",
+        DownloadState::Running => "Running",
+        DownloadState::Paused => "Paused",
+        DownloadState::AwaitingRefresh => "AwaitingRefresh",
+        DownloadState::Verifying => "Verifying",
+        DownloadState::Finalizing => "Finalizing",
+        DownloadState::Completed => "Completed",
+        DownloadState::Failed => "Failed",
+        DownloadState::Cancelled => "Cancelled",
+    }
+}
+
+fn str_to_download_state(s: &str) -> DownloadState {
+    match s {
+        "Probing" => DownloadState::Probing,
+        "Running" => DownloadState::Running,
+        "Paused" => DownloadState::Paused,
+        "AwaitingRefresh" => DownloadState::AwaitingRefresh,
+        "Verifying" => DownloadState::Verifying,
+        "Finalizing" => DownloadState::Finalizing,
+        "Completed" => DownloadState::Completed,
+        "Failed" => DownloadState::Failed,
+        "Cancelled" => DownloadState::Cancelled,
+        _ => DownloadState::Queued,
+    }
+}
+
+const fn priority_mode_to_str(mode: PriorityMode) -> &'static str {
+    match mode {
+        PriorityMode::NormalSegmented => "NormalSegmented",
+        PriorityMode::Sequential => "Sequential",
+        PriorityMode::HeadTailPreview => "HeadTailPreview",
+    }
+}
+
+fn str_to_priority_mode(s: &str) -> PriorityMode {
+    match s {
+        "Sequential" => PriorityMode::Sequential,
+        "HeadTailPreview" => PriorityMode::HeadTailPreview,
+        _ => PriorityMode::NormalSegmented,
+    }
+}
+
+const fn file_presence_to_str(p: FilePresence) -> &'static str {
+    match p {
+        FilePresence::NotFinalized => "NotFinalized",
+        FilePresence::Present => "Present",
+        FilePresence::Relocated => "Relocated",
+        FilePresence::Missing => "Missing",
+    }
+}
+
+fn str_to_file_presence(s: &str) -> FilePresence {
+    match s {
+        "Present" => FilePresence::Present,
+        "Relocated" => FilePresence::Relocated,
+        "Missing" => FilePresence::Missing,
+        _ => FilePresence::NotFinalized,
+    }
+}
+
+const fn checksum_algo_to_str(algo: ChecksumAlgo) -> &'static str {
+    match algo {
+        ChecksumAlgo::Blake3 => "blake3",
+        ChecksumAlgo::Sha256 => "sha256",
+        ChecksumAlgo::Sha512 => "sha512",
+        ChecksumAlgo::Md5 => "md5",
+    }
+}
+
+fn str_to_checksum_algo(s: &str) -> Option<ChecksumAlgo> {
+    match s {
+        "blake3" => Some(ChecksumAlgo::Blake3),
+        "sha256" => Some(ChecksumAlgo::Sha256),
+        "sha512" => Some(ChecksumAlgo::Sha512),
+        "md5" => Some(ChecksumAlgo::Md5),
+        _ => None,
+    }
+}
+
+const fn error_code_to_str(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::Unauthorized => "UNAUTHORIZED",
+        ErrorCode::InvalidUrl => "INVALID_URL",
+        ErrorCode::SsrfBlocked => "SSRF_BLOCKED",
+        ErrorCode::Fat32SizeLimit => "FAT32_SIZE_LIMIT",
+        ErrorCode::InsufficientDiskSpace => "INSUFFICIENT_DISK_SPACE",
+        ErrorCode::RemoteFileChanged => "REMOTE_FILE_CHANGED",
+        ErrorCode::RefreshIdentityMismatch => "REFRESH_IDENTITY_MISMATCH",
+        ErrorCode::LocalFileCorrupted => "LOCAL_FILE_CORRUPTED",
+        ErrorCode::NotFound => "NOT_FOUND",
+        ErrorCode::Conflict => "CONFLICT",
+        ErrorCode::PayloadTooLarge => "PAYLOAD_TOO_LARGE",
+        ErrorCode::InternalError => "INTERNAL_ERROR",
+    }
+}
+
+fn str_to_error_code(s: &str) -> Option<ErrorCode> {
+    match s {
+        "UNAUTHORIZED" => Some(ErrorCode::Unauthorized),
+        "INVALID_URL" => Some(ErrorCode::InvalidUrl),
+        "SSRF_BLOCKED" => Some(ErrorCode::SsrfBlocked),
+        "FAT32_SIZE_LIMIT" => Some(ErrorCode::Fat32SizeLimit),
+        "INSUFFICIENT_DISK_SPACE" => Some(ErrorCode::InsufficientDiskSpace),
+        "REMOTE_FILE_CHANGED" => Some(ErrorCode::RemoteFileChanged),
+        "REFRESH_IDENTITY_MISMATCH" => Some(ErrorCode::RefreshIdentityMismatch),
+        "LOCAL_FILE_CORRUPTED" => Some(ErrorCode::LocalFileCorrupted),
+        "NOT_FOUND" => Some(ErrorCode::NotFound),
+        "CONFLICT" => Some(ErrorCode::Conflict),
+        "PAYLOAD_TOO_LARGE" => Some(ErrorCode::PayloadTooLarge),
+        "INTERNAL_ERROR" => Some(ErrorCode::InternalError),
+        _ => None,
+    }
+}
