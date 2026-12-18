@@ -8,7 +8,7 @@ context: |
 
   Toolchain & Dependency Constraints:
   - Rust `edition = "2024"`, MSRV `1.95` (CI verifies both MSRV `1.95` and latest stable `1.100+` across Windows x64/ARM64 [with VS clang-cl], macOS ARM64/Intel `macos-15-intel`, Linux x64/ARM64).
-  - ZERO `ring` crate anywhere in `Cargo.lock` (banned in `deny.toml`; `rustls >= 0.23.49` + `aws-lc-rs` + `rustls-platform-verifier`; `quinn 0.11.12` MUST disable default-features and enable `rustls-aws-lc-rs`).
+  - ZERO `ring` compiled or linked on all 6 Tier-1 targets (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), enforced via `cargo deny check` (`[graph].targets`) and `cargo tree --target <tier1> -i ring` (0 matches on every Tier-1 target; `rustls >= 0.23.49` with `prefer-post-quantum` + `aws-lc-rs` + `rustls-platform-verifier`; `quinn 0.11.12` disables default-features and enables `rustls-aws-lc-rs`; note `Cargo.lock` retains an inactive `wasm32-unknown-unknown`-only metadata entry from upstream `quinn-proto 0.11.19`).
   - ZERO `reqwest` (use `hyper 1.13+` + `hyper-util` + `hyper-rustls` + `fast-socks5 1.0.0` + isolated `quinn`/`h3 0.0.9`/`h3-quinn 0.0.12`).
   - ZERO `SetFileValidData` on Windows (use unprivileged `FSCTL_SET_SPARSE(TRUE)` + `SetEndOfFile`, best-effort `SetSparse = FALSE` at finalize).
   - SQLite via `rusqlite >= 0.44.0` (`bundled`, SQLite `3.55.0`, remediating `RUSTSEC-2026-0459`), single-writer actor (`BEGIN IMMEDIATE`) + read pool.

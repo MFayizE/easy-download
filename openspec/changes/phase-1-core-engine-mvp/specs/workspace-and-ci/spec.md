@@ -16,9 +16,9 @@ The workspace SHALL be organized into 9 crates (`dm-protocol`, `dm-platform`, `d
 - **WHEN** `cargo tree -p dm-cli` is inspected
 - **THEN** `dm-cli` MUST NOT depend on `rusqlite`, `axum`, `quinn`, `dm-core`, or `dm-db`
 
-#### Scenario: Banned cryptography and HTTP crates are absent
-- **WHEN** `cargo tree -i ring` and `cargo tree -i reqwest` are executed against the workspace lockfile
-- **THEN** zero instances of `ring` and zero instances of `reqwest` MUST exist in `Cargo.lock`
+#### Scenario: Banned cryptography and HTTP crates are absent on all Tier-1 targets
+- **WHEN** `cargo deny check` (`[graph].targets`), `cargo tree --target <tier1> -i ring` across all 6 Tier-1 targets (`x86_64`/`aarch64` Windows, Linux, macOS), and `cargo tree -i reqwest` are executed
+- **THEN** zero instances of `ring` MUST be compiled or linked on any Tier-1 target (noting upstream `quinn-proto 0.11.19` adds an inactive `wasm32-unknown-unknown`-only metadata entry in `Cargo.lock`), and zero instances of `reqwest` MUST exist anywhere in `Cargo.lock`
 
 ### Requirement: Permissive License and Supply-Chain Enforcement
 The workspace MUST declare `MIT OR Apache-2.0` licensing and include a `deny.toml` policy verified in CI via `cargo-deny` and `cargo-audit`, banning copyleft crates and known RustSec advisories (`RUSTSEC-2026-0459`, `RUSTSEC-2026-0346`, `RUSTSEC-2026-0349`) while allowlisting only the approved `fast-socks5` duplicates (`socket2 0.5.10`, `thiserror 1.0.69`).
