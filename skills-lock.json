@@ -1,0 +1,250 @@
+{
+  "skills": {
+    "address-sanitizer": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "73407f088a6ac917a512d79af683fb6035fa3020f8b521f635f229fae4023821",
+      "skillPath": "plugins/testing-handbook-skills/skills/address-sanitizer/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "agentic-actions-auditor": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "cc7b3d1a75443e02b5fbd5955adf64da393b4ed202ef7be152ac14a506b6ec95",
+      "skillPath": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "audit-context-building": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "69aff40ecdbfcd0f03f231f9c68c9657512aa911752e68a83d2d912815cf47b6",
+      "skillPath": "plugins/audit-context-building/skills/audit-context-building/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "cargo-fuzz": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "aadcb6ae5be75f384a2c119e2d2cbb352d08c54af3a526b88d097ddbe2e613f4",
+      "skillPath": "plugins/testing-handbook-skills/skills/cargo-fuzz/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "coverage-analysis": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "0cb16e44d959a426b56209677f097fc72bf07501f72e65f36f194d3e46a9457a",
+      "skillPath": "plugins/testing-handbook-skills/skills/coverage-analysis/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "differential-review": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "41b93cf300a463adf697abb9467fc281fd0b6cdadee1092db8f11619e9be4362",
+      "skillPath": "plugins/differential-review/skills/differential-review/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "fp-check": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "364313e5f7c4ae2c1116f5934bb9722ccfa45afc008a7824c24d8820f09f37c0",
+      "skillPath": "plugins/fp-check/skills/fp-check/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "fuzzing-dictionary": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "c091d27b353fd0d99df479837c5b12390578b45ccc0d9242d97dae240847d3ea",
+      "skillPath": "plugins/testing-handbook-skills/skills/fuzzing-dictionary/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "post-patch-validation": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "f22fc753c2eba33bd77dc7313ea92ba3402117c787213d4bfc78f1c854f31e5a",
+      "skillPath": "plugins/post-patch-validation/skills/post-patch-validation/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "property-based-testing": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "1fadba845ba4a8f8916bb58f5b61dda6142780851ffb6a5a5ff82574b7798bfa",
+      "skillPath": "plugins/property-based-testing/skills/property-based-testing/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "rust-api-design": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "4d22eee048a95722b617176ae228c728fd2e802a071ad0724415ad68b297fbf8",
+      "skillPath": "skills/rust-api-design/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-cargo-build": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "4311733a734fbd0c67ed0cb3dbabceafd522bfdf3198d1e0028e271d8b7a3bd0",
+      "skillPath": "skills/rust-cargo-build/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-cli": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "90dd176fb6fd69cd1d60ab1776c3c7ddec981f53e7e6bf9744c2fb71ec24c0f5",
+      "skillPath": "skills/rust-cli/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-code-review": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "21153d99927bc9de0a4871d52e0ec72bb3879461569bbc9897aa8470223a4652",
+      "skillPath": "skills/rust-code-review/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-concurrency": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "237ec1b8b137849a97354aea25ffb365f87f1724aa40110ece008da388e5f942",
+      "skillPath": "skills/rust-concurrency/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-crate-discovery": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "b67092ac757f91e94c15ac72e96a9eadba20120d5227fa1d64d95f9370bf2220",
+      "skillPath": "skills/rust-crate-discovery/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-database": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "455ca02ea6f40edd24fd42c60282f90c804586d175b79eaad6335950dafedc90",
+      "skillPath": "skills/rust-database/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-dependencies": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "5eaee7e00eb91865163e7de4cce84bd0415888ddf11d18b5547af3a6f54eccf2",
+      "skillPath": "skills/rust-dependencies/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-documentation": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "54dce26fcb34494d6d5d20c99492540ce45ae1131cb746142538fbcba61534c6",
+      "skillPath": "skills/rust-documentation/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-http-client": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "a750c1fe17eb2047900533b52062dbf604d1b09a5a3a2a89d2b48c0b357c36a5",
+      "skillPath": "skills/rust-http-client/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-module-layout": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "fd35efc715446d925090fa2868e7f4ff91056f8969a6d21ac30072067a3b16ac",
+      "skillPath": "skills/rust-module-layout/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-observability": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "41f9806123177591a593d676cb9d730bf5cf2e8b3dd043fe1a1d2c126335f584",
+      "skillPath": "skills/rust-observability/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-performance": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "b9e18608000ce21628670936bd1859525de78a2697ff21adbda1d6a9ebc9608c",
+      "skillPath": "skills/rust-performance/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-review": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "76c1eca6f7544650022e51013ab967a6672845ea46d56de600caff171fa924cd",
+      "skillPath": "plugins/rust-review/skills/rust-review/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "rust-semver": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "9a2f388d2d7153ea6eee49027e1cdfebff27f0a65de72a285231f755b71de9d7",
+      "skillPath": "skills/rust-semver/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-stable": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "49f76b44845d0c321e1adaf4941c39a63d70bb4710d9cece692bc19601e257de",
+      "skillPath": "skills/rust-stable/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-stdlib": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "6e200503634085be4aad1cc36820dcd6993c8fa5a1efead8b5844742587d188c",
+      "skillPath": "skills/rust-stdlib/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-style-clippy": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "1702f771faa88ea9a5cfa581a3b904456222bbc83501920ae178e1fc91194466",
+      "skillPath": "skills/rust-style-clippy/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-testing": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "37798f625d90c5b1ec3e2a9b62b660b2faea6bdc42f379dd8b8c4c68831e2cea",
+      "skillPath": "skills/rust-testing/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-unsafe-ffi": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "464a79f292e8bcbe070421c55799f392c7cf87a546305ad41c6671ba365aec84",
+      "skillPath": "skills/rust-unsafe-ffi/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-web": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "d3364c563b6d3554a09c94977fa2d8231bc95d861b6fc1bbc7b7ecb15c09a25b",
+      "skillPath": "skills/rust-web/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-web-security": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "8299ee50c8fa98bb04725fc4058d45ee9aa3992ac8e7b29055e779d81ff4b8df",
+      "skillPath": "skills/rust-web-security/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "rust-workspace": {
+      "commit": "43fa82da8f96bdedbcdad4782e7abd42611a024d",
+      "computedHash": "cabca7dfea36c229ffe7862cf767f80da537ede02443cbefdac5dd9d10c54aab",
+      "skillPath": "skills/rust-workspace/SKILL.md",
+      "source": "full-stack-skills/rust-skills",
+      "sourceType": "github"
+    },
+    "semgrep": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "6ce4dd995d671502bec8f33fa13d66ddf3d0e23e2d91a7d9c0531ae9ac547985",
+      "skillPath": "plugins/static-analysis/skills/semgrep/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    },
+    "sharp-edges": {
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "computedHash": "fa36c2d4f9fa315eebcf03b4687dc760ff6b5805de69a3d2614a6b0fce695c6d",
+      "skillPath": "plugins/sharp-edges/skills/sharp-edges/SKILL.md",
+      "source": "trailofbits/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

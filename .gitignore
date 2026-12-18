@@ -1,0 +1,34 @@
+# Rust build artifacts
+/target/
+**/target/
+**/*.rs.bk
+
+# Partial downloads, portable runtime state & SQLite WAL artifacts
+*.edpart
+data/
+*.db
+*.db-wal
+*.db-shm
+daemon.token
+daemon.lock
+daemon.sock
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Future JS/TS frontends (Phase 2-3)
+node_modules/
+dist/
+.output/
+.wxt/

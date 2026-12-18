@@ -1,0 +1,53 @@
+schema: spec-driven
+skillsScope: project
+
+context: |
+  Project: EASY DOWNLOAD (binaries: `ezdl`, `ezdl-daemon`, Phase 3 `ezdl-native-host`; partial suffix: `.edpart`).
+  License: MIT OR Apache-2.0 for all core crates; copyleft/proprietary helpers (yt-dlp, FFmpeg, UnRAR) strictly isolated as optional external sidecars.
+  Foundational Architecture Reference: `docs/architecture/01..09` (all ADRs 001–009 ACCEPTED).
+
+  Toolchain & Dependency Constraints:
+  - Rust `edition = "2024"`, MSRV `1.95` (CI verifies both MSRV `1.95` and latest stable `1.100+` across Windows x64/ARM64 [with VS clang-cl], macOS ARM64/Intel `macos-15-intel`, Linux x64/ARM64).
+  - ZERO `ring` crate anywhere in `Cargo.lock` (banned in `deny.toml`; `rustls >= 0.23.49` + `aws-lc-rs` + `rustls-platform-verifier`; `quinn 0.11.12` MUST disable default-features and enable `rustls-aws-lc-rs`).
+  - ZERO `reqwest` (use `hyper 1.13+` + `hyper-util` + `hyper-rustls` + `fast-socks5 1.0.0` + isolated `quinn`/`h3 0.0.9`/`h3-quinn 0.0.12`).
+  - ZERO `SetFileValidData` on Windows (use unprivileged `FSCTL_SET_SPARSE(TRUE)` + `SetEndOfFile`, best-effort `SetSparse = FALSE` at finalize).
+  - SQLite via `rusqlite >= 0.44.0` (`bundled`, SQLite `3.55.0`, remediating `RUSTSEC-2026-0459`), single-writer actor (`BEGIN IMMEDIATE`) + read pool.
+
+  Locked SLO Budgets:
+  - Headless `ezdl-daemon` idle RSS `< 25 MB`; Desktop minimized-to-tray `< 40 MB` (`window.destroy()`); Desktop active window `< 180 MB`; Desktop installer `< 20 MB`.
+  - Saturate `>= 1 Gbps` (`>= 125 MB/s`) with bounded per-download write buffer `<= 16 MiB` default (`32 MiB` max).
+  - 100% completion latency `< 50 ms` (`O(1)` same-volume rename + `< 1 ms` `blake3::hazmat` Merkle fold; zero full-file disk re-read unless SHA-256/512/MD5 explicitly requested).
+  - Crash recovery: `0` silent byte corruption; uncheckpointed window `<= 8–16 MiB`; `verified_cursor` advances strictly at completed `1 MiB` block boundaries (plus final EOF block).
+  - History search: `< 50 ms` p95 FTS5 across `50,000+` rows with deterministic FTS5 query sanitizer.
+
+  Mandatory Security Invariants:
+  - Manual per-hop redirect loop (`<= 10` hops, HTTP/HTTPS only, cross-origin stripping of Authorization/Cookie/Proxy-Authorization/sensitive headers per `CVE-2026-64684`, HTTPS->HTTP downgrade blocked by default).
+  - Connect-time IP validation against SSRF/DNS rebinding (proxy-mode allows local `127.0.0.1`/LAN proxy endpoint while still blocking literal private/loopback/metadata/`*.localhost` targets unless `--allow-private-network`).
+  - `SafeDestPath` newtype (`str::floor_char_boundary` UTF-8 clamping `<= 255` bytes incl. `.edpart` + collision suffix, Windows reserved device names, BiDi/ADS colon stripping) + OS non-clobbering atomic rename + Windows Defender sharing-violation backoff retry.
+  - OS MOTW applied BEFORE finalize rename: Windows `:Zone.Identifier` (userinfo/query + all `\r`/`\n`/NUL/control chars stripped to prevent INI CRLF injection), macOS `com.apple.quarantine` (`0081;<unix_ts_hex>;EASY DOWNLOAD;`, omitting `0x0040`), Linux `user.xdg.origin.url`.
+  - `Redacted<T>` for all secrets/headers/tokens; never persist plaintext auth headers in SQLite.
+  - Local IPC: Unix UDS (`0700`/`0600`) or Windows `NamedPipeListener` (`axum::serve::Listener`, SDDL `D:(A;;GA;;;<USER_SID>)`, `reject_remote_clients(true)`, RAII `LocalFree` guards, concurrent pipe rotation) + constant-time 256-bit bearer token.
+
+rules:
+  proposal:
+    - Always reference affected locked ADRs (001–009) and explicitly state Non-Goals.
+    - Tie capabilities to measurable SLOs from `docs/architecture/01_PRODUCT_SCOPE_AND_SLOS.md`.
+  design:
+    - Always pin exact non-default Cargo feature flags for `quinn` (`default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs", "platform-verifier", "bloom"]`), `hyper-rustls` (`default-features = false, features = ["aws-lc-rs", "http1", "http2", "rustls-platform-verifier", "tls12", "logging"]`), `blake3` (`features = ["hazmat"]`), and `rusqlite` (`features = ["bundled"]`).
+    - Enforce mandatory `computed_blake3` persistence in the `Verifying -> Finalizing` SQLite transaction before atomic rename (`W5` deterministic recovery).
+  specs:
+    - Use RFC 2119 keywords (`SHALL`, `MUST`, `MUST NOT`) and concrete `#### Scenario:` acceptance blocks.
+    - Every security invariant and failure mode must have an explicit negative test scenario.
+  tasks:
+    - Group into small, independently compilable and testable vertical milestones.
+    - Every milestone must end with explicit automated verification commands (`cargo test`, `cargo clippy`, `cargo deny`, etc.).
+
+operations:
+  apply:
+    guidance:
+      - Enforce `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all -- --check` after each milestone.
+      - Never add `ring`, `reqwest`, or `SetFileValidData`; keep `dm-core` free of I/O, SQLite, and OS FFI crates.
+      - Before marking a milestone done, run unit, local mock integration, `proptest` invariants (including `blake3::hazmat` equivalence), crash-loop tests, and `cargo tree -i ring` ban assertion.
+  archive:
+    guidance:
+      - Summarize verified SLO measurements, test coverage, and any deferred follow-ups before archiving.

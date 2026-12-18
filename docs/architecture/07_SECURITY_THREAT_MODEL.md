@@ -1,0 +1,144 @@
+# 07 — Security Threat Model & Secure-by-Default Engineering
+
+**Status:** Stage 0C Approved (Locked)  
+**Project:** `EASY DOWNLOAD` (`ezdl` / `ezdl-daemon` / `ezdl-native-host`)  
+**Methodology:** Trust-Boundary Data-Flow Modeling + STRIDE + Sharp-Edges & Insecure-Defaults Analysis + Verified 2026 CVE/RustSec Controls
+
+---
+
+## 1. Trust Boundaries & Security Data-Flow Diagram
+
+A download manager sits at one of the highest-risk intersections on a desktop OS: it ingests **untrusted remote URLs, headers, filenames, and multi-gigabyte byte streams**, handles **privileged browser session cookies**, and writes **executable artifacts to the user's filesystem**.
+
+```mermaid
+flowchart LR
+    subgraph TB1["Untrusted Internet / Remote Hosts (TB-1)"]
+        SRV["Remote HTTP/H2/H3/Redirect Servers"]
+        PROXY["User-Configured HTTP/SOCKS5 Proxy"]
+    end
+
+    subgraph TB2["Untrusted Browser / Web Content (TB-2)"]
+        PAGE["Web Pages & Links"]
+        EXT["Browser Extension (WXT MV3/Firefox, P3)"]
+    end
+
+    subgraph TB3["Desktop Presentation Sandbox (TB-3)"]
+        WV["Tauri v2 WebView (Strict CSP, No FS/HTTP Plugins, P2)"]
+        TAURI["Tauri Rust Bridge (Thin IPC Client, P2)"]
+    end
+
+    subgraph TB4["Trusted Same-User Core Process (TB-4)"]
+        NM["ezdl-native-host (P3)"]
+        CLI["ezdl CLI (P1)"]
+        IPC["dm-ipc (UDS 0600 / Win Pipe SID DACL + Bearer Token)"]
+        DAEMON["ezdl-daemon (dm-core + dm-net + dm-storage + dm-db)"]
+    end
+
+    subgraph TB5["Local OS Storage & Execution Boundary (TB-5)"]
+        FS["User Filesystem (.edpart -> MOTW -> Non-Clobber Rename)"]
+        DB["SQLite WAL (rusqlite 0.44+ / SQLite 3.55.0)"]
+        SIDECAR["Optional Sidecars & Hooks (argv-only, Opt-In, P4)"]
+        WASM["WASM Plugin Sandbox (Deny-by-Default + Fuel/Mem Caps, P6)"]
+    end
+
+    PAGE -->|"Link / Media"| EXT
+    EXT -->|"Length-Prefixed JSON (stdin/stdout)"| NM
+    WV -->|"Least-Priv Tauri Commands"| TAURI
+    NM -->|"Bearer + Local IPC"| IPC
+    TAURI -->|"Bearer + Local IPC"| IPC
+    CLI -->|"Bearer + Local IPC"| IPC
+    IPC --> DAEMON
+    DAEMON <-->|"Manual Per-Hop Redirects + Connect-Time IP Check + rustls"| SRV
+    DAEMON <-->|"Allowed Local Proxy + Blocked Private Target URLs"| PROXY
+    DAEMON -->|"Sanitized Path + MOTW + Non-Clobber Rename"| FS
+    DAEMON <-->|"Single-Writer WAL (No Plaintext Auth Secrets)"| DB
+    DAEMON -.->|"Strict argv Command (Zero Shell)"| SIDECAR
+    DAEMON -.->|"Capability-Scoped WASI"| WASM
+```
+
+### Trust Boundary Summary
+- **TB-1 -> TB-4 (Network Ingress/Egress):** All remote URLs, DNS answers, HTTP headers (`Location`, `Content-Disposition`, `Content-Range`, `ETag`, `Retry-After`), and payloads are **strictly untrusted**.
+- **TB-2 -> TB-4 (Browser Extension / Native Messaging):** Extension messages originate near untrusted web content; all URLs, filenames, and paths passed by the extension are re-validated in `ezdl-daemon`. Ephemeral cookies/headers require explicit user opt-in.
+- **TB-3 -> TB-4 (Tauri WebView -> Rust -> Daemon):** Assume the WebView could be compromised via an XSS bug; therefore the WebView has **zero** direct network egress (`tauri-plugin-http` omitted), **zero** recursive FS write scope (`tauri-plugin-fs` write omitted), and **zero** ability to weaken updater signatures or disable SSRF/MOTW policies.
+- **TB-4 -> TB-5 (Daemon -> OS / Sidecars / Plugins):** Daemon enforces canonical path confinement, MOTW tagging, strict `argv` process execution, and capability-restricted WASM sandboxing.
+
+---
+
+## 2. STRIDE & Concrete Attack-Surface Matrix
+
+### 2.1 Network Egress, SSRF, Redirects & TLS (`dm-net`)
+
+| Threat (STRIDE) | Attack Vector | Mandatory Mitigation | Verifiable Test |
+| :--- | :--- | :--- | :--- |
+| **SSRF / Internal Port Scan** *(Information Disclosure / Elevation)* | Malicious link or `302 Location` points to `http://127.0.0.1:8080/admin`, `http://169.254.169.254/latest/meta-data/`, `[::ffff:127.0.0.1]`, or RFC 1918 LAN services. | **Connect-time IP validation** in `SecureConnector` immediately after `DnsResolver` and prior to `socket2::connect()`, blocking loopback, RFC 1918, link-local/metadata, CGNAT, ULA, unspecified, multicast, and IPv4-mapped IPv6 unless `--allow-private-network` is explicitly passed. | Integration test verifying `SSRF_BLOCKED` on direct URL and on `302` redirect hop to loopback/metadata IPs. |
+| **Proxy-Mode SSRF** *(Information Disclosure)* | User configures a local proxy (`127.0.0.1:1080` Tor/Clash/VPN), and an attacker redirects a download to `http://127.0.0.1:6379/` or `http://metadata.google.internal/` / `*.localhost`. | **Proxy-Mode Distinction:** Explicitly allow the configured proxy *endpoint* on `127.0.0.1`/`::1`/LAN, while **still blocking** literal loopback/private/link-local/metadata IP hostnames and `localhost`/`*.localhost` in target URLs and redirect `Location` headers unless `--allow-private-network` is set. | Proxy integration test: local SOCKS5 proxy at `127.0.0.1` succeeds for public targets, rejects `http://127.0.0.1/` and `http://169.254.169.254/` targets. |
+| **DNS Rebinding (TOCTOU)** *(Spoofing / SSRF)* | Attacker DNS returns public IP with TTL=0 on check #1, then `127.0.0.1` on connect #2. | Resolve **once** via `DnsResolver`, validate the exact `SocketAddr`, and connect directly to that `SocketAddr` (never re-resolving hostname in the connector). | Mock `DnsResolver` test returning alternating public/private IPs verifies single-resolve connect-time enforcement. |
+| **Cross-Origin Auth / Cookie Leakage (`CVE-2026-64684`, `CVE-2026-95623`)** *(Information Disclosure)* | Server issues `307`/`308`/`302` to attacker-controlled origin; auto-redirect client replays `Authorization`, `Cookie`, `X-Api-Key`, or custom headers. | Automatic redirects permanently disabled. Manual per-hop redirect loop (`max 10 hops`, `http`/`https` only) compares `(scheme, host, port)` on every hop and **unconditionally strips** `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Api-Key`, and caller-marked sensitive headers on any origin change; blocks `https -> http` downgrade by default. | Local multi-origin mock-server test asserting zero auth/cookie/custom-secret headers arrive at redirect target origin. |
+| **TLS Downgrade & Session Secret Leak (`RUSTSEC-2026-0346`, `RUSTSEC-2026-0349`)** *(Tampering / Disclosure)* | Weak cert validation, MITM stripping PQ groups, or logging TLS session values. | Pin `rustls >= 0.23.49` + `aws-lc-rs` + `rustls-platform-verifier 0.7.1`; ban `ring` in `deny.toml`; never log TLS session structs; zero certificate-verification skip flags in default/UI paths. | Negative TLS tests (self-signed, expired, mismatched CN/SAN rejected); `cargo-audit` + `cargo tree -i ring` CI gates. |
+
+---
+
+### 2.2 Filesystem, Filenames, Templates & Finalization (`dm-core`, `dm-storage`, `dm-platform`)
+
+| Threat (STRIDE) | Attack Vector | Mandatory Mitigation | Verifiable Test |
+| :--- | :--- | :--- | :--- |
+| **Path Traversal & `Content-Disposition` Spoofing** *(Tampering / Elevation)* | Server returns `Content-Disposition: attachment; filename="../../.ssh/authorized_keys"` or `C:\Windows\System32\evil.dll` or `\\attacker\share\x`. | Extract basename only (strip both `/` and `\` segments), reject empty/`.`/`..`, and assert final joined path remains strictly inside canonical `dest_dir`. | `proptest` + `cargo-fuzz` target on `Content-Disposition` & `sanitize_filename` asserting output never escapes `dest_dir`. |
+| **Filename-Template Injection** *(Tampering)* | Smart Router template `{domain}/{date}/{name}.{ext}` receives crafted `{name}` or `{domain}` containing `../` or path separators. | Sanitize **each interpolated variable individually** (forbidding path separators & `..`) *before* template substitution, then verify the rendered relative path contains only `Component::Normal` segments inside `dest_dir`. | Unit + `proptest` tests injecting `../`, `\`, NUL bytes into every template variable. |
+| **OS-Specific Filename Traps** *(Denial of Service / Spoofing)* | Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`, including `CON.txt`), trailing `.` or space, NTFS ADS colons (`invoice.pdf:evil`, `::$DATA`), Unicode BiDi spoofing (`U+202E` RLO turning `exe.fdp` into `pdf.exe`), control chars (`0x00..0x1F`, `0x7F`), or `> 255`-byte paths. | `dm_core::sanitize::sanitize_filename` strips all ASCII control chars, all Unicode BiDi override/isolate codepoints (`U+202A..U+202E`, `U+2066..U+2069`, `U+200E`, `U+200F`), all `:` characters (blocking ADS injection), trims trailing dots/spaces, prefixes `_` to reserved Windows device stems (even cross-platform for portable safety!), clamps basename UTF-8 length strictly via **`str::floor_char_boundary`** (stabilized in Rust `1.91.0`, available under MSRV `1.95`—preventing multi-byte CJK/Devanagari/emoji UTF-8 panics!) budgeting `255 - ext_len - 7 (.edpart) - 6 (" (999)")` (max stem `<= 200` bytes) so final + `.edpart` + collision filenames never exceed `255` bytes on ext4/APFS, and uses `\\?\` extended-length paths on Windows when full path approaches `MAX_PATH`. | Exhaustive unit + `proptest` matrix covering all reserved device names, BiDi chars, colons, trailing dots, and 300-byte multi-byte UTF-8 (CJK/Devanagari/emoji) stems asserting zero panics and total bytes `<= 255`. |
+| **Symlink Escape & Finalize Clobber Race (TOCTOU)** *(Tampering / Elevation)* | Attacker pre-places a symlink at `<dest_dir>/target.zip -> ~/.bashrc` before finalize rename. | Never follow symlinks when resolving destination paths; when `Overwrite = false` (default), use OS non-clobbering atomic rename (`renameat2(RENAME_NOREPLACE)` Linux, `renamex_np(RENAME_EXCL)` macOS, `MoveFileExW(..., 0)` Windows) inside the `name (1).ext` collision loop + Defender sharing-violation backoff retry. | Integration test placing a symlink at destination path verifies rename does **not** overwrite symlink target and writes `name (1).ext` instead. |
+
+---
+
+### 2.3 OS Mark-of-the-Web (MOTW) & Phase 4 Archive Extraction (`CVE-2026-58052`)
+
+| Threat (STRIDE) | Attack Vector | Mandatory Mitigation | Verifiable Test |
+| :--- | :--- | :--- | :--- |
+| **MOTW Bypass & `:Zone.Identifier` INI CRLF Injection** *(Elevation of Privilege)* | Downloaded `.exe`/`.msi`/`.dmg`/`.app`/script lacks OS quarantine metadata, OR a crafted `HostUrl`/`ReferrerUrl` injects `\r\nZoneId=0` into Windows `:Zone.Identifier` INI content to neutralize SmartScreen. | Apply OS MOTW to `.edpart` **before** atomic rename:<br>• **Windows:** Write `<file>:Zone.Identifier` (`[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=...\r\nHostUrl=...`). After URL parsing, strip userinfo, query strings, AND **all `\r`, `\n`, NUL, and ASCII control characters** so INI directives (`ZoneId=0`) can never be injected.<br>• **macOS:** Write `com.apple.quarantine` with exact Gatekeeper-recognized semicolon-delimited ASCII format **`0081;<unix_ts_hex>;EASY DOWNLOAD;`** (or `0083;...`, strictly omitting the `0x0040` user-approved bit so Gatekeeper/XProtect fire on first launch), plus optional `com.apple.metadata:kMDItemWhereFroms` binary plist with userinfo/query-stripped URLs.<br>• **Linux:** Best-effort `user.xdg.origin.url` xattr.<br>If MOTW write fails on a volume supporting ADS/xattrs, fail finalization rather than silently dropping quarantine! | OS-specific integration test inspecting `:Zone.Identifier` / `com.apple.quarantine` on finalized files + unit test verifying CRLF-injected URLs cannot inject or alter `ZoneId=3`. |
+| **Archive Zip-Slip & Symlink-Slip (Phase 4)** *(Tampering / Elevation)* | Malicious `.zip`/`.7z`/`.rar`/`.tar.zst` contains `../../../evil` or a symlink pointing outside extraction root followed by a file write through it. | Canonicalize every member path inside target extraction dir, reject absolute paths/`..`, and **reject symlinks & hardlinks inside archives by default** (fail-closed). | Phase 4 security test suite with crafted zip-slip & symlink-slip archive fixtures. |
+| **Decompression Bomb (Phase 4)** *(Denial of Service)* | 10 KB crafted archive expands to 100 GB or 1,000,000 tiny files. | Enforce hard default extraction bounds: `max_total_bytes` (default `10 × archive_size` or configurable cap, e.g., `20 GiB`), `max_file_count` (`50,000`), `max_compression_ratio` (`100:1`, aborting with actionable prompt to override if legitimate). | Phase 4 zip-bomb fixture test verifying clean bounded abort + partial cleanup. |
+| **RAR5 / NTFS ADS MOTW Bypass (`CVE-2026-58052`, Phase 4)** *(Elevation of Privilege)* | Crafted archive embeds NTFS ADS member named `:Zone.Identifier:$DATA`, `foo:Zone.Identifier`, or `::$DATA` to strip/overwrite Windows MOTW on extracted executables. | 1. Reject/strip **any** archive member name or metadata stream containing `:` or NTFS stream specifiers (`:$DATA`, `Zone.Identifier`).<br>2. Unconditionally propagate the parent archive's OS MOTW (`Zone.Identifier` / `com.apple.quarantine` / `user.xdg.origin.url`) onto **every** extracted file before exposing it. | Phase 4 Windows/cross-platform test with synthetic `:Zone.Identifier:$DATA` archive member verifying rejection + MOTW presence on all extracted files. |
+
+---
+
+### 2.4 Local IPC, Tauri Desktop Shell & Browser Handoff
+
+| Threat (STRIDE) | Attack Vector | Mandatory Mitigation | Verifiable Test |
+| :--- | :--- | :--- | :--- |
+| **Local Multi-User Hijacking / CSRF / Localhost DNS Rebinding** *(Spoofing / Elevation)* | Another local user or malicious browser tab sends requests to `ezdl-daemon`. | Zero localhost TCP binding in local mode. Unix: UDS in `0700` dir with `0600` socket. Windows: Named Pipe with SDDL `D:(A;;GA;;;<USER_SID>)` + `reject_remote_clients(true)` + RAII `LocalFree`. Defense-in-depth 256-bit CSPRNG bearer token in `0600`/user-DACL `daemon.token`, verified in constant time. Reject unexpected `Origin` headers. | Cross-user ACL test, missing/wrong bearer token `401` test, unexpected `Origin` rejection test. |
+| **Tauri v2 WebView Escalation (`CVE-2026-42184`, `CVE-2026-95623..95627`)** *(Elevation / XSS-to-RCE)* | XSS or malicious navigation invokes privileged IPC, bypasses CSP nonce via `data:`/`blob:`, expands FS scope via dialog, or triggers updater downgrade. | Pin `tauri >= 2.13.1`, `tauri-plugin-updater >= 2.12.0`; strict CSP forbidding `data:` and `blob:` in `script-src` (`CVE-2026-95626`); omit `tauri-plugin-http` (`CVE-2026-95623`) and frontend `tauri-plugin-fs` write scope (`CVE-2026-95627`); block all external navigations via `on_navigation` (`CVE-2026-42184`); enforce update signature + non-downgrade strictly in Rust (`CVE-2026-95624`/`95625`). | Phase 2 capability audit, CSP lint test, navigation-block test, updater downgrade-rejection test. |
+| **Cookie / Token Leakage in Logs, DB & MOTW** *(Information Disclosure)* | Sensitive query tokens (`?X-Amz-Signature=...`, `?token=...`), `Authorization`, or `Cookie` headers leak into logs, crash dumps, SQLite history, or Windows `:Zone.Identifier` (`HostUrl`). | 1. Wrap auth headers/tokens in `Redacted<T>` (`Debug`/`Display` always prints `[REDACTED]`).<br>2. Never persist `Authorization`/`Cookie`/`Proxy-Authorization` in SQLite `downloads` (ephemeral in-memory only; scrubbed on completion/cancel).<br>3. Strip URL userinfo (`user:pass@`), query strings (`?...`), and all `\r`/`\n`/NUL/control chars from `Zone.Identifier` (`HostUrl`/`ReferrerUrl`) and macOS `kMDItemWhereFroms` before writing! | Unit test scanning serialized logs, DB rows, and `Zone.Identifier` output to verify zero token/cookie substrings and zero CRLF-injected INI lines appear. |
+| **Command Injection in Sidecars & Post-Download Hooks (Phase 4)** *(Elevation / Tampering)* | Filename like `$(rm -rf ~).mp4` or `; calc.exe` passed to `yt-dlp`, `FFmpeg`, or user post-download hook. | **NEVER** invoke `/bin/sh -c` or `cmd.exe /C` with interpolated strings. Invoke all sidecars and hooks strictly via `std::process::Command::new(exe).args(&argv_vec)` with explicit argument array elements (`--` end-of-options separator before paths). Require explicit user opt-in for hooks and managed sidecar SHA-256 verification. | Integration test with metacharacter filenames (`$(touch pwned)`, `; echo hi`, `& calc`) asserting literal argument handling and zero command execution. |
+| **Malicious WASM Plugin Escape (Phase 6)** *(Elevation / DoS)* | Untrusted plugin attempts to read `~/.ssh`, exfiltrate cookies, or spin CPU/RAM infinitely. | `wasmtime` WASI sandbox with **deny-by-default** capabilities (no ambient FS/network), explicit per-plugin capability grants (`allowed_hosts`, read-only paths), Wasmtime fuel metering (CPU cap), and StoreLimiter linear memory cap (e.g., `64 MiB`). | Phase 6 hostile WASM test plugins (OOM bomb, infinite loop, unauthorized FS/net access) verifying deterministic trap & isolation. |
+| **Remote Daemon Exposure (Phase 6)** *(Spoofing / DoS)* | Docker/NAS remote mode exposed to LAN/Internet. | Disabled by default (`--listen-remote` opt-in). Requires TLS (`rustls`), Argon2id-hashed long-lived API keys (never ephemeral local token), strict CORS `Origin` allowlist, and per-IP token-bucket rate limiting on auth failures. | Phase 6 remote auth rate-limit & CORS negative tests. |
+
+---
+
+## 3. Hard Resource-Exhaustion DoS Bounds (Secure Defaults)
+
+Every untrusted parser and queue enforces strict compile-time or bounded-default limits:
+
+| Surface | Hard Default Limit | Behavior on Exceeding Limit |
+| :--- | :--- | :--- |
+| **URL Length** | `8 KiB` (`8,192` bytes) | Reject with `400 INVALID_URL` |
+| **HTTP Response Header Block** | `64 KiB` total / `100` headers max | Abort connection (`NetError::HeadersTooLarge`) |
+| **Redirect Chain** | `10` hops max (plus cycle detection) | Abort with `NetError::TooManyRedirects` |
+| **Per-Download Write Buffer** | `16 MiB` default (`32 MiB` hard ceiling) | Async semaphore backpressure pauses socket reads |
+| **Max Connections Per Download** | Adaptive `1..8` default (`16` hard ceiling) | Clamped at `16`; host policy may clamp lower |
+| **Max Concurrent Active Downloads** | `4` default (`16` hard ceiling) | Remaining tasks stay `Queued` |
+| **IPC HTTP JSON Request Body** | `2 MiB` (`axum::extract::DefaultBodyLimit`) | Reject with `413 Payload Too Large` |
+| **Concurrent Local WS Subscribers** | `32` max, `256`-event bounded channel each | Lagged client receives `Lagged` frame & resyncs |
+| **FTS5 Search Query Input** | `256` chars / `16` sanitized tokens | Deterministically truncated/quoted; never throws syntax error |
+| **Smart Refresh Verification Sample** | `<= 1 MiB` (Block 0) | Hard `Take` byte limit on verification stream |
+
+---
+
+## 4. Sharp-Edges & API Footgun Prevention Checklist
+
+Applying Trail of Bits *Sharp Edges* & *Insecure Defaults* principles to `EASY DOWNLOAD`'s Rust API design:
+
+1. **Make Unsanitized Paths Unrepresentable:** `StorageBackend::prepare` and `finalize` accept a validated newtype `SafeDestPath` constructible **only** via `dm_core::sanitize::resolve_safe_dest(dest_dir, raw_name)`—never raw `PathBuf` or `&str` from HTTP headers.
+2. **Make Unvalidated Redirects Unrepresentable:** `dm-net` exposes no public raw `hyper` client bypassing `SecureConnector` + manual redirect loop; there is **one** audited egress function for all HTTP operations.
+3. **Make Secret Logging Unrepresentable:** Credentials, cookies, proxy passwords, and bearer tokens live exclusively in `Redacted<String>` (wrapping `zeroize` or zero-on-drop semantics where practical, custom `Debug` emitting `[REDACTED]`).
+4. **Make `blake3::hazmat` Misuse Unrepresentable:** `blake3::hazmat` calls are confined strictly inside a single small audited module `dm_storage::merkle` exposing only `hash_aligned_1mib_block(block_index, bytes)` and `fold_chaining_values(total_len, cvs)`—verified exhaustively by `proptest` against `blake3::hash()`.
+5. **Make Win32 Heap Leaks Unrepresentable:** All `windows-sys` `LocalAlloc` outputs (`ConvertSidToStringSidW`, `ConvertStringSecurityDescriptorToSecurityDescriptorW`) are immediately wrapped in `LocalAllocGuard` with `Drop -> LocalFree` inside `dm-platform::windows`.
+6. **Fail-Closed Defaults:** `--allow-private-network` defaults `false`; `https -> http` redirect downgrade defaults `false`; archive symlink extraction defaults `false`; overwrite-existing-file defaults `false`; remote daemon listener defaults `off`; VirusTotal hash lookup & telemetry default `off` (telemetry does not exist).

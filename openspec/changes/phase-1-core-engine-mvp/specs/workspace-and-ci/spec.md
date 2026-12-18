@@ -1,0 +1,42 @@
+# Spec Delta: Workspace & CI Governance
+
+## Purpose
+Enforce the acyclic 9-crate Rust workspace architecture, permissive `MIT OR Apache-2.0` licensing, MSRV `1.95` compatibility, banned-crate hygiene (`ring`, `reqwest`), and Tier-1 cross-platform CI gates for `EASY DOWNLOAD`.
+
+## ADDED Requirements
+
+### Requirement: Acyclic 9-Crate Workspace and Dependency Boundaries
+The workspace SHALL be organized into 9 crates (`dm-protocol`, `dm-platform`, `dm-core`, `dm-net`, `dm-storage`, `dm-db`, `dm-ipc`, `dm-daemon`, `dm-cli`) with `edition = "2024"` and `rust-version = "1.95"`, enforcing strict layer isolation so `dm-core` remains pure/I/O-free and `dm-cli` remains a thin IPC client.
+
+#### Scenario: Pure domain core boundary holds
+- **WHEN** `cargo tree -p dm-core` is inspected
+- **THEN** `dm-core` MUST NOT depend on `hyper`, `quinn`, `rusqlite`, `axum`, `windows-sys`, or direct OS I/O crates
+
+#### Scenario: Thin CLI client boundary holds
+- **WHEN** `cargo tree -p dm-cli` is inspected
+- **THEN** `dm-cli` MUST NOT depend on `rusqlite`, `axum`, `quinn`, `dm-core`, or `dm-db`
+
+#### Scenario: Banned cryptography and HTTP crates are absent
+- **WHEN** `cargo tree -i ring` and `cargo tree -i reqwest` are executed against the workspace lockfile
+- **THEN** zero instances of `ring` and zero instances of `reqwest` MUST exist in `Cargo.lock`
+
+### Requirement: Permissive License and Supply-Chain Enforcement
+The workspace MUST declare `MIT OR Apache-2.0` licensing and include a `deny.toml` policy verified in CI via `cargo-deny` and `cargo-audit`, banning copyleft crates and known RustSec advisories (`RUSTSEC-2026-0459`, `RUSTSEC-2026-0346`, `RUSTSEC-2026-0349`) while allowlisting only the approved `fast-socks5` duplicates (`socket2 0.5.10`, `thiserror 1.0.69`).
+
+#### Scenario: Supply-chain CI gates pass cleanly
+- **WHEN** `cargo deny check` and `cargo audit --deny warnings` run on the workspace
+- **THEN** both commands SHALL exit with status `0` with zero unapproved license violations, advisories, or banned crates
+
+### Requirement: Tier-1 Cross-Platform PR CI Matrix
+The repository SHALL define `.github/workflows/ci.yml` with read-only permissions (`contents: read`), SHA-pinned third-party actions, MSRV `1.95` verification, latest stable Tier-1 OS/arch matrix (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-latest`, `windows-11-arm` with `clang-cl`), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and prebuilt `cargo-fuzz` target compilation checks (`taiki-e/install-action`).
+
+#### Scenario: PR CI workflow avoids retired runners and untrusted publish permissions
+- **WHEN** `.github/workflows/ci.yml` is audited
+- **THEN** it MUST NOT reference retired `macos-13`, MUST NOT grant `contents: write` or `id-token: write`, and MUST include `macos-15-intel` and `windows-11-arm` (`clang-cl`)
+
+### Requirement: Empirical Phase 1 SLO Benchmark Verification
+Phase 1 exit verification SHALL run a reproducible benchmark harness (`benches/`) verifying core SLO targets empirically with zero invented numbers: `BENCH-01` throughput `>= 125 MB/s` (`1 Gbps+`) with write buffer `<= 16 MiB`, `BENCH-04` `10 GiB` finalization latency `< 50 ms`, `BENCH-06` `50,000`-row FTS5 search `< 50 ms` p95, and `BENCH-07` `ezdl-daemon` idle RSS `< 25 MB`.
+
+#### Scenario: Reproducible benchmark suite confirms all Phase 1 SLOs
+- **WHEN** the `benches/` suite executes `BENCH-01`, `BENCH-04`, `BENCH-06`, and `BENCH-07` against local fixtures
+- **THEN** empirical measurements MUST satisfy `>= 125 MB/s` (`<= 16 MiB` buffer), `< 50 ms` `10 GiB` finalization, `< 50 ms` p95 FTS5 search at 50k rows, and `< 25 MB` daemon idle RSS

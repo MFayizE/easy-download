@@ -1,0 +1,53 @@
+# Tasks: Phase 1 — Core Engine, Local Daemon & Thin CLI MVP
+
+> Execute milestones strictly in order. Every milestone MUST end with `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and its milestone verification suite passing before moving on.
+
+## 1. Milestone 1.1 — Acyclic Workspace, Protocol DTOs, `dm-platform` & Supply-Chain Policy
+
+- [ ] 1.1 Initialize workspace root `Cargo.toml` (`edition = "2024"`, `rust-version = "1.95"`, `license = "MIT OR Apache-2.0"`) with all 9 crate members (`dm-protocol`, `dm-platform`, `dm-core`, `dm-net`, `dm-storage`, `dm-db`, `dm-ipc`, `dm-daemon`, `dm-cli`) and `deny.toml` (permissive licenses only, banning `ring` & `reqwest`, allowlisting `fast-socks5` transitive `socket2 0.5.10` & `thiserror 1.0.69`).
+- [ ] 1.2 Implement `dm-protocol` v1 wire DTOs (`DownloadSummary`, `DownloadDetail`, `SegmentView`, `ErrorEnvelope`, `DownloadEvent`, `ProgressBatch`, `RefreshRequest`, `ResumeRequest { restart_from_zero }`, `Redacted<T>` with `[REDACTED]` `Debug`/`Display`).
+- [ ] 1.3 Implement `dm-platform` OS abstractions (`windows.rs`, `macos.rs`, `linux.rs`): portable vs OS directory resolution, single-instance exclusive lockfile (`flock` / `LockFileEx`), filesystem capability probing (`GetVolumeInformationW`/`statfs` for NTFS/APFS/ext4/XFS/Btrfs/exFAT/FAT32), unprivileged sparse/pre-alloc (`FSCTL_SET_SPARSE` + `SetEndOfFile` — NO `SetFileValidData`), CRLF-safe OS MOTW (`:Zone.Identifier`, macOS `0081;<ts_hex>;EASY DOWNLOAD;`, Linux `user.xdg.origin.url`), OS non-clobbering atomic rename (`MoveFileExW(0)` / `renameat2(RENAME_NOREPLACE)` / `renamex_np(RENAME_EXCL)`), and Phase 5 NIC-binding trait stub.
+- [ ] 1.4 Verify Milestone 1.1: unit tests for `Redacted<T>`, MOTW CRLF-injection defense, FS probing, and non-clobbering rename; assert `cargo tree -i ring` and `cargo tree -i reqwest` return zero matches; run `cargo deny check`.
+
+## 2. Milestone 1.2 — Pure Domain Core (`dm-core`): State Machine, Adaptive Scheduler & Sanitizer
+
+- [ ] 2.1 Define core traits in `dm-core::traits` (`DnsResolver`, `HttpTransport`, `ProtocolDriver`, `StorageBackend`, `IntegrityVerifier`, `MetadataStore`, `EventBus`, `SmartRouter`, `PostProcessor`, `PluginHost`).
+- [ ] 2.2 Implement `dm-core::sanitize` (`SafeDestPath` newtype): strip control chars, BiDi overrides (`U+202A..U+202E`, `U+2066..U+2069`, `U+200E`, `U+200F`), `:` ADS colons, trailing dots/spaces; prefix `_` to Windows reserved stems (`CON..LPT9`); clamp UTF-8 via `str::floor_char_boundary` (`<= 255` bytes incl. `.edpart` + collision suffix); implement per-variable-sanitized `SmartRouter` & template renderer.
+- [ ] 2.3 Implement pure download state machine (`Queued`..`Completed`/`Failed`/`Cancelled` + `AwaitingRefresh`), Adaptive Concurrency Controller (EWMA `+10%` delta, `2.0 s` epoch, AIMD `429`/`503`/`403` backoff + `Retry-After` clamping, `4 s` cooldown hysteresis), `1 MiB`-aligned dynamic in-half splitting, tail-chunk hedging, and `NormalSegmented` / `Sequential` / `HeadTailPreview` priority classes.
+- [ ] 2.4 Verify Milestone 1.2: `proptest` invariants for `SafeDestPath` (including 300-byte CJK/Devanagari/emoji stems), segment non-overlapping partition, and legal state transitions; assert `cargo tree -p dm-core` has zero network/SQLite/OS-FFI dependencies.
+
+## 3. Milestone 1.3 — Coalesced Storage Writer, `blake3::hazmat` Merkle & Finalization (`dm-storage`)
+
+- [ ] 3.1 Implement `dm_storage::merkle` using `blake3 = { version = "1.8.9", features = ["hazmat"] }` (`hazmat` is OFF by default): for `total_len <= 1 MiB` (0 or 1 block) finalize directly via `blake3::Hasher::finalize()`; for `total_len > 1 MiB` ($M \ge 2$ blocks) compute each `1 MiB` block's and final tail block's `ChainingValue` via `HasherExt::set_input_offset(block_index * 1_048_576)` + `finalize_non_root()` and fold `cv_0..cv_{M-1}` via BLAKE3's power-of-two binary stack reducer (`merge_subtrees_non_root` on equal-sized left pairs, folding remaining stack right-to-left with `merge_subtrees_root` on the final top pair), plus optional linear `sha2`/`md5` verifier.
+- [ ] 3.2 Implement `CoalescedPositionedStorage`: per-download `16 MiB` (configurable up to `32 MiB`) byte-budgeted semaphore backpressure, per-segment `512 KiB–1 MiB` aligned coalescer, single-owner dedicated disk writer thread (`write_all_at` / `seek_write`), strict `1 MiB` block-boundary `verified_cursor` advancement, and `sync_data()` checkpoint barrier.
+- [ ] 3.3 Implement `finalize()`: `sync_data()` -> `< 1 ms` BLAKE3 root fold -> NTFS `FSCTL_SET_SPARSE(FALSE)` best-effort -> CRLF-safe OS MOTW -> OS non-clobbering atomic rename with Windows Defender `ERROR_SHARING_VIOLATION`/`ERROR_ACCESS_DENIED` exponential backoff (`25 ms..500 ms`, max `5 s`) -> Unix parent directory `fsync`.
+- [ ] 3.4 Verify Milestone 1.3: mandatory `proptest` equivalence `fold_chaining_values == blake3::hash()` across sizes `0`, `1`, `1024`, `1 MiB - 1`, `1 MiB`, `1 MiB + 1`, multi-MiB + tail; backpressure memory bound test; symlink non-clobbering test; FAT32 `> 4 GiB` fail-fast test; Windows sharing-violation retry test.
+
+## 4. Milestone 1.4 — SQLite WAL Persistence, Sanitized FTS5 & Crash Recovery (`dm-db`)
+
+- [ ] 4.1 Implement `dm-db` schema migrations & `PRAGMA` baseline on `rusqlite >= 0.44.0` (`bundled`, SQLite `3.55.0`): `downloads`, `segments`, `download_block_hashes(blake3_cv)`, `history_fts` + triggers, `routing_rules`, `host_policies`, `settings`, `schema_migrations`; confirm zero plaintext auth secret storage.
+- [ ] 4.2 Implement single-writer actor (`BEGIN IMMEDIATE`, batched `8 MiB`/`2 s` checkpoints) + `2–4` connection read-only pool + `dm_db::fts::sanitize_fts5_query` + startup `PRAGMA quick_check(1)` quarantine guard + permanent *Relocated / Missing* presence & `relink` support.
+- [ ] 4.3 Implement startup crash-consistency reconciler covering all 6 failure windows (`W1–W6`), verifying boundary `download_block_hashes` chaining values on `dirty = 1` and reconciling `Finalizing` rows cleanly.
+- [ ] 4.4 Verify Milestone 1.4: unit + `proptest` FTS5 sanitizer tests (hyphens, colons, quotes, keywords); synthetic `50,000`-row FTS5 latency test (`< 50 ms` p95); `W1–W6` simulated crash-state recovery tests; portable mode zero-leak test.
+
+## 5. Milestone 1.5 — Secure HTTP/1.1, HTTP/2, Auto-Fallback HTTP/3 & Proxy Transport (`dm-net`)
+
+- [ ] 5.1 Implement `SecureConnector` (`hyper 1.13+`, `hyper-util 0.1.21+`, `hyper-rustls = { version = "0.27.10", default-features = false, features = ["aws-lc-rs", "http1", "http2", "rustls-platform-verifier", "tls12", "logging"] }`, `rustls >= 0.23.49` + `aws-lc-rs` + `rustls-platform-verifier 0.7.1`, `socket2 >= 0.6.3`, `fast-socks5 1.0.0`): single-resolve connect-time IP SSRF check, proxy-mode distinction (local proxy allowed; private/loopback/metadata/`.localhost` targets blocked unless `--allow-private-network`), HTTP CONNECT & SOCKS5h tunneling.
+- [ ] 5.2 Implement manual per-hop redirect engine (`<= 10` hops, loop detection, HTTP/HTTPS only, SSRF re-check per hop, cross-origin stripping of `Authorization`/`Cookie`/`Proxy-Authorization`/`X-Api-Key`/sensitive headers, default `https -> http` downgrade block).
+- [ ] 5.3 Implement isolated `QuinnH3Driver` (`quinn 0.11.12` with `default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs", "platform-verifier", "bloom"]`, `h3 0.0.9`, `h3-quinn 0.0.12`) with `Alt-Svc` caching, `250 ms` Happy Eyeballs stagger (`H3 -> H2 -> H1.1`), and `30-min` per-host circuit breaker.
+- [ ] 5.4 Verify Milestone 1.5: local mock-server integration suite covering H1.1, H2, H3, UDP-blocked fallback, HTTP CONNECT & SOCKS5h proxies, DNS-rebinding mock, cross-origin 307/308 header stripping, invalid TLS cert rejection, and Smart Refresh verification probe; re-run **`cargo deny check`** and **`cargo tree -i ring`** (asserting zero matches after `dm-net`/`quinn`/`fast-socks5` enter `Cargo.lock`).
+
+## 6. Milestone 1.6 — OS-Secured Local IPC, `ezdl-daemon` & Thin `ezdl` CLI (`dm-ipc`, `dm-daemon`, `dm-cli`)
+
+- [ ] 6.1 Implement `dm-ipc` (`server` feature: `axum 0.8.9`, Unix `UnixListener` `0700`/`0600` + `sun_path` guard, custom Windows `NamedPipeListener` implementing `axum::serve::Listener` with SDDL `D:(A;;GA;;;<USER_SID>)`, `reject_remote_clients(true)`, RAII `LocalFree`, canonical portable pipe hash, bounded transient backoff, concurrent pipe-instance rotation) and constant-time 256-bit bearer token middleware + `/v1/...` HTTP & throttled WebSocket `/v1/events`.
+- [ ] 6.2 Implement `dm-ipc` (`client` feature: `hyper` + `hyper-util` + `tokio-tungstenite 0.30.0` over UDS / Named Pipe, zero `reqwest`).
+- [ ] 6.3 Wire `ezdl-daemon` composition root: queue orchestrator, `HttpProtocolDriver`, Smart Refresh coordinator (`ETag` / Block-0 BLAKE3 / `< 64 KiB` byte-0 restart), single-instance lockfile, graceful `5 s` drain shutdown (`dirty = 0`, WAL truncate, token/socket cleanup).
+- [ ] 6.4 Implement `ezdl` CLI (`clap 4.6+`): auto-daemon spawn, `add` (stdin `-`, `--wait`, `--priority`, `--proxy`, `--checksum`, `--allow-private-network`), `pause`, `resume` (`--restart`), `cancel`, `refresh`, `relink`, `status` (`--watch`), `list`, `search`, `inspect`, `verify`, `daemon <start|stop|status>`, `--portable`, `--json`, `--quiet`.
+- [ ] 6.5 Verify Milestone 1.6: 50-concurrent-client UDS/Named Pipe burst test, cross-user ACL & `401` bearer auth tests, graceful shutdown `dirty = 0` test, end-to-end `ezdl` CLI integration tests; assert `cargo tree -p dm-cli` contains zero SQLite/server crates.
+
+## 7. Milestone 1.7 — Fault/Crash Chaos Suite, Fuzz Targets, Benchmarks & CI Gate
+
+- [ ] 7.1 Implement fault-injection & `SIGKILL`/`TerminateProcess` crash-loop test suite exercising `W1–W6`, `429 Retry-After` storms, slow-tail hedging, `ENOSPC`, and corrupt `.edpart` detection.
+- [ ] 7.2 Add Phase 1 `cargo-fuzz` targets (`fuzz_url_redirect_parser`, `fuzz_content_disposition`, `fuzz_content_range_retry_after`, `fuzz_filename_template_sanitizer`, `fuzz_fts5_query_sanitizer`, `fuzz_ipc_json_payloads`).
+- [ ] 7.3 Build reproducible benchmark harness in `benches/` covering `BENCH-01`..`BENCH-07` (`1 Gbps+` saturation, per-stream throttling, `10 GiB` `< 50 ms` finalization, `50k`-row FTS5 `< 50 ms` p95, `< 25 MB` daemon idle RSS) and record empirical baseline results.
+- [ ] 7.4 Author `.github/workflows/ci.yml` (SHA-pinned Actions, read-only permissions, MSRV `1.95` + Tier-1 OS/ARM64 matrix with `macos-15-intel` & `windows-11-arm` `clang-cl`, `cargo-deny`, `cargo-audit`, `ring`/`reqwest` bans, `taiki-e/install-action` `cargo-fuzz build`) and run full `openspec-verify-change` gate.
