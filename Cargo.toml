@@ -40,10 +40,28 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
+tokio-util = "0.7.20"
 tracing = "0.1.45"
 url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v7"] }
+
+# Networking, TLS & HTTP/3 (Milestone 1.5 — strictly zero `ring` / zero `reqwest`)
+fast-socks5 = "1.0.0"
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
+http = "1.6.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["client", "http1", "http2"] }
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["aws-lc-rs", "http1", "http2", "rustls-platform-verifier", "tls12", "logging"] }
+hyper-util = { version = "0.1.22", features = ["client", "client-legacy", "http1", "http2", "tokio"] }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs", "platform-verifier", "bloom"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
+rustls-pki-types = "1.16.0"
+rustls-platform-verifier = "0.7.1"
+socket2 = "0.6.7"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }
+tower-service = "0.3.3"
 
 # Platform FFI (strictly isolated to dm-platform)
 libc = "0.2.191"
@@ -60,6 +78,7 @@ windows-sys = { version = "0.101.0", default-features = false, features = [
 
 # Dev & Testing
 proptest = "1.12.0"
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 tempfile = "3.27.0"
 
 [workspace.lints.rust]

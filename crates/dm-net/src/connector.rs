@@ -1,0 +1,427 @@
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use dm_core::error::NetError;
+use dm_core::traits::DnsResolver;
+use dm_platform::NetworkInterface;
+use dm_protocol::v1::{ProxyScheme, ProxySpec};
+use http::Uri;
+use hyper_util::client::legacy::connect::{Connected, Connection};
+use hyper_util::rt::TokioIo;
+use rustls::client::ClientConfig;
+use rustls_pki_types::{CertificateDer, ServerName};
+use rustls_platform_verifier::BuilderVerifierExt as _;
+use socket2::{Domain, Protocol, Socket, TcpKeepalive, Type};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpSocket, TcpStream};
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+use tower_service::Service;
+
+use crate::dns::{resolve_and_validate, resolve_proxy_endpoint};
+use crate::proxy::{establish_http_connect_tunnel, establish_socks5_tunnel};
+use crate::ssrf::validate_target_host;
+
+/// Default TCP connect timeout (`10 s`).
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default TLS / QUIC handshake timeout (`10 s`).
+pub const DEFAULT_TLS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Root trust configuration for TLS verification.
+///
+/// Production builds ALWAYS use [`TlsRootPolicy::PlatformVerifier`] backed by
+/// `rustls-platform-verifier` + `aws-lc-rs`. [`TlsRootPolicy::CustomRoots`]
+/// still performs full WebPKI chain, signature, expiry, and hostname
+/// verification against caller-provided trust anchors (used for deterministic
+/// local mock-server CA tests); certificate skipping is never supported.
+#[derive(Debug, Clone, Default)]
+pub enum TlsRootPolicy {
+    #[default]
+    PlatformVerifier,
+    CustomRoots(Vec<CertificateDer<'static>>),
+}
+
+/// Builds a strict TLS 1.2/1.3 `rustls::ClientConfig` explicitly using
+/// `aws-lc-rs` (never `ring`, never uninitialized global provider, never
+/// cert-skipping).
+pub fn build_rustls_client_config(
+    roots: &TlsRootPolicy,
+    alpn_protocols: &[&[u8]],
+) -> Result<ClientConfig, NetError> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|err| NetError::Tls(format!("TLS protocol version config failed: {err}")))?;
+
+    let mut config = match roots {
+        TlsRootPolicy::PlatformVerifier => builder
+            .with_platform_verifier()
+            .map_err(|err| NetError::Tls(format!("platform TLS verifier init failed: {err}")))?
+            .with_no_client_auth(),
+        TlsRootPolicy::CustomRoots(certs) => {
+            let mut store = rustls::RootCertStore::empty();
+            for cert in certs {
+                store
+                    .add(cert.clone())
+                    .map_err(|err| NetError::Tls(format!("invalid custom root cert: {err}")))?;
+            }
+            builder.with_root_certificates(store).with_no_client_auth()
+        }
+    };
+
+    config.alpn_protocols = alpn_protocols.iter().map(|p| (*p).to_vec()).collect();
+    Ok(config)
+}
+
+/// Opens a `socket2`-tuned non-blocking TCP connection to a single pre-validated
+/// [`SocketAddr`] (`TCP_NODELAY = true`, TCP keepalive `30 s` / `10 s`, Phase 5
+/// NIC-binding hook).
+pub async fn dial_tcp_tuned(
+    addr: SocketAddr,
+    nic: Option<&NetworkInterface>,
+    connect_timeout: Duration,
+) -> Result<TcpStream, NetError> {
+    if let Some(interface) = nic {
+        dm_platform::bind_socket_to_interface(interface)
+            .map_err(|err| NetError::Transport(err.to_string()))?;
+    }
+
+    let domain = match addr {
+        SocketAddr::V4(_) => Domain::IPV4,
+        SocketAddr::V6(_) => Domain::IPV6,
+    };
+    let sock = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))
+        .map_err(|err| NetError::Transport(format!("socket create failed: {err}")))?;
+    sock.set_nonblocking(true)
+        .map_err(|err| NetError::Transport(format!("set_nonblocking failed: {err}")))?;
+    sock.set_tcp_nodelay(true)
+        .map_err(|err| NetError::Transport(format!("set_tcp_nodelay failed: {err}")))?;
+
+    let keepalive = TcpKeepalive::new()
+        .with_time(Duration::from_secs(30))
+        .with_interval(Duration::from_secs(10));
+    let _ = sock.set_tcp_keepalive(&keepalive);
+
+    let std_sock: std::net::TcpStream = sock.into();
+    let tokio_sock = TcpSocket::from_std_stream(std_sock);
+
+    tokio::time::timeout(connect_timeout, tokio_sock.connect(addr))
+        .await
+        .map_err(|_| NetError::Timeout(format!("TCP connect timed out to {addr}")))?
+        .map_err(|err| NetError::Transport(format!("TCP connect failed to {addr}: {err}")))
+}
+
+/// Dials the first reachable address in `addrs` sequentially using `dial_tcp_tuned`.
+async fn dial_first_available(
+    addrs: &[SocketAddr],
+    nic: Option<&NetworkInterface>,
+    connect_timeout: Duration,
+) -> Result<TcpStream, NetError> {
+    let mut last_err = None;
+    for &addr in addrs {
+        match dial_tcp_tuned(addr, nic, connect_timeout).await {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| NetError::Transport("no dialable socket addresses".to_owned())))
+}
+
+/// Underlying stream returned by [`SecureRawConnector`] to `hyper-rustls`.
+#[derive(Debug)]
+pub enum RawTransportStream {
+    Plain(TcpStream),
+    HttpsProxy(Box<TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for RawTransportStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            Self::HttpsProxy(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for RawTransportStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            Self::HttpsProxy(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_flush(cx),
+            Self::HttpsProxy(s) => Pin::new(s.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            Self::HttpsProxy(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
+/// Wrapper implementing `hyper_util::client::legacy::connect::Connection` so
+/// `hyper` knows whether a plain HTTP connection is speaking directly to an
+/// HTTP proxy (absolute-URI form) vs tunneled/direct.
+#[derive(Debug)]
+pub struct SecureIo {
+    inner: TokioIo<RawTransportStream>,
+    is_http_proxy: bool,
+}
+
+impl Connection for SecureIo {
+    fn connected(&self) -> Connected {
+        let conn = Connected::new();
+        if self.is_http_proxy {
+            conn.proxy(true)
+        } else {
+            conn
+        }
+    }
+}
+
+impl hyper::rt::Read for SecureIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: hyper::rt::ReadBufCursor<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl hyper::rt::Write for SecureIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Error wrapper carrying typed [`NetError`] across `hyper_util` connector boundary.
+#[derive(Debug)]
+pub struct ConnectorError(pub NetError);
+
+impl std::fmt::Display for ConnectorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for ConnectorError {}
+
+/// Single-resolve SSRF-enforcing TCP & proxy tunnel connector wrapped by `hyper-rustls`.
+#[derive(Clone)]
+pub struct SecureRawConnector {
+    resolver: Arc<dyn DnsResolver>,
+    proxy: Option<ProxySpec>,
+    allow_private_network: bool,
+    connect_timeout: Duration,
+    tls_timeout: Duration,
+    nic: Option<NetworkInterface>,
+    proxy_tls_config: Arc<ClientConfig>,
+}
+
+impl SecureRawConnector {
+    pub fn new(
+        resolver: Arc<dyn DnsResolver>,
+        proxy: Option<ProxySpec>,
+        allow_private_network: bool,
+        connect_timeout: Duration,
+        tls_timeout: Duration,
+        nic: Option<NetworkInterface>,
+        proxy_tls_config: Arc<ClientConfig>,
+    ) -> Self {
+        Self {
+            resolver,
+            proxy,
+            allow_private_network,
+            connect_timeout,
+            tls_timeout,
+            nic,
+            proxy_tls_config,
+        }
+    }
+
+    async fn connect_uri(self, uri: Uri) -> Result<SecureIo, ConnectorError> {
+        let scheme = uri.scheme_str().unwrap_or("http");
+        let is_https = scheme.eq_ignore_ascii_case("https");
+        let host = uri
+            .host()
+            .ok_or_else(|| ConnectorError(NetError::InvalidUrl("URI missing host".to_owned())))?;
+        let port = uri.port_u16().unwrap_or(if is_https { 443 } else { 80 });
+
+        validate_target_host(host, self.allow_private_network).map_err(ConnectorError)?;
+
+        match self.proxy {
+            None => {
+                // Direct Mode: resolve host ONCE via DnsResolver, validate every returned IP,
+                // and dial that exact SocketAddr (eliminates DNS-rebinding TOCTOU).
+                let addrs = resolve_and_validate(
+                    self.resolver.as_ref(),
+                    host,
+                    port,
+                    self.allow_private_network,
+                )
+                .await
+                .map_err(ConnectorError)?;
+                let tcp = dial_first_available(&addrs, self.nic.as_ref(), self.connect_timeout)
+                    .await
+                    .map_err(ConnectorError)?;
+                Ok(SecureIo {
+                    inner: TokioIo::new(RawTransportStream::Plain(tcp)),
+                    is_http_proxy: false,
+                })
+            }
+            Some(ref proxy) => self.connect_via_proxy(proxy, host, port, is_https).await,
+        }
+    }
+
+    async fn connect_via_proxy(
+        &self,
+        proxy: &ProxySpec,
+        target_host: &str,
+        target_port: u16,
+        target_is_https: bool,
+    ) -> Result<SecureIo, ConnectorError> {
+        let proxy_addrs = resolve_proxy_endpoint(self.resolver.as_ref(), &proxy.host, proxy.port)
+            .await
+            .map_err(ConnectorError)?;
+        let tcp = dial_first_available(&proxy_addrs, self.nic.as_ref(), self.connect_timeout)
+            .await
+            .map_err(ConnectorError)?;
+
+        match proxy.scheme {
+            ProxyScheme::Socks5 | ProxyScheme::Socks5h => {
+                let tunneled = tokio::time::timeout(
+                    self.connect_timeout,
+                    establish_socks5_tunnel(
+                        tcp,
+                        target_host,
+                        target_port,
+                        proxy,
+                        self.resolver.as_ref(),
+                        self.allow_private_network,
+                    ),
+                )
+                .await
+                .map_err(|_| {
+                    ConnectorError(NetError::Timeout("SOCKS5 connect timeout".to_owned()))
+                })?
+                .map_err(ConnectorError)?;
+                Ok(SecureIo {
+                    inner: TokioIo::new(RawTransportStream::Plain(tunneled)),
+                    is_http_proxy: false,
+                })
+            }
+            ProxyScheme::Http => {
+                if target_is_https {
+                    let tunneled = tokio::time::timeout(
+                        self.connect_timeout,
+                        establish_http_connect_tunnel(tcp, target_host, target_port, proxy),
+                    )
+                    .await
+                    .map_err(|_| {
+                        ConnectorError(NetError::Timeout("HTTP CONNECT timeout".to_owned()))
+                    })?
+                    .map_err(ConnectorError)?;
+                    Ok(SecureIo {
+                        inner: TokioIo::new(RawTransportStream::Plain(tunneled)),
+                        is_http_proxy: false,
+                    })
+                } else {
+                    // Plain HTTP over HTTP proxy uses standard absolute-URI proxy framing.
+                    Ok(SecureIo {
+                        inner: TokioIo::new(RawTransportStream::Plain(tcp)),
+                        is_http_proxy: true,
+                    })
+                }
+            }
+            ProxyScheme::Https => {
+                let server_name = ServerName::try_from(proxy.host.clone()).map_err(|_| {
+                    ConnectorError(NetError::InvalidUrl(format!(
+                        "invalid HTTPS proxy server name `{}`",
+                        proxy.host
+                    )))
+                })?;
+                let tls = TlsConnector::from(Arc::clone(&self.proxy_tls_config));
+                let proxy_tls =
+                    tokio::time::timeout(self.tls_timeout, tls.connect(server_name, tcp))
+                        .await
+                        .map_err(|_| {
+                            ConnectorError(NetError::Timeout("HTTPS proxy TLS timeout".to_owned()))
+                        })?
+                        .map_err(|err| {
+                            ConnectorError(NetError::Tls(format!(
+                                "HTTPS proxy TLS handshake failed: {err}"
+                            )))
+                        })?;
+
+                if target_is_https {
+                    let tunneled = tokio::time::timeout(
+                        self.connect_timeout,
+                        establish_http_connect_tunnel(proxy_tls, target_host, target_port, proxy),
+                    )
+                    .await
+                    .map_err(|_| {
+                        ConnectorError(NetError::Timeout("HTTPS proxy CONNECT timeout".to_owned()))
+                    })?
+                    .map_err(ConnectorError)?;
+                    Ok(SecureIo {
+                        inner: TokioIo::new(RawTransportStream::HttpsProxy(Box::new(tunneled))),
+                        is_http_proxy: false,
+                    })
+                } else {
+                    Ok(SecureIo {
+                        inner: TokioIo::new(RawTransportStream::HttpsProxy(Box::new(proxy_tls))),
+                        is_http_proxy: true,
+                    })
+                }
+            }
+        }
+    }
+}
+
+impl Service<Uri> for SecureRawConnector {
+    type Response = SecureIo;
+    type Error = ConnectorError;
+    type Future =
+        Pin<Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, req: Uri) -> Self::Future {
+        let this = self.clone();
+        Box::pin(this.connect_uri(req))
+    }
+}

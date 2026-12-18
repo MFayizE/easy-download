@@ -1,0 +1,544 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use bytes::{Bytes, BytesMut};
+use dm_core::error::NetError;
+use dm_core::scheduler::BLOCK_SIZE;
+use dm_core::traits::{
+    BoxFuture, ByteChunkStream, DnsResolver, HttpTransport, ProbeRequest, ProbeResponse,
+    RangeRequest,
+};
+use dm_platform::NetworkInterface;
+use dm_protocol::Redacted;
+use dm_protocol::v1::{Http3Mode, ProxySpec};
+use http::{HeaderMap, Method, StatusCode};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+use crate::connector::TlsRootPolicy;
+use crate::dns::SystemDnsResolver;
+use crate::h1_h2::{HyperH1H2Driver, NetworkTimeouts, RawHttpResponse};
+use crate::h3_driver::{DEFAULT_HAPPY_EYEBALLS_STAGGER, QuinnH3Driver};
+use crate::headers::{
+    parse_alt_svc_h3, parse_content_disposition_filename, parse_content_range,
+    parse_retry_after_clamped,
+};
+use crate::redirect::{MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, validate_request_url};
+
+/// Configuration for [`SecureHttpTransport`].
+#[derive(Debug, Clone)]
+pub struct TransportConfig {
+    pub timeouts: NetworkTimeouts,
+    pub max_redirect_hops: u8,
+    pub allow_https_downgrade: bool,
+    pub happy_eyeballs_stagger: Duration,
+    pub tls_roots: TlsRootPolicy,
+    pub nic: Option<NetworkInterface>,
+}
+
+impl Default for TransportConfig {
+    fn default() -> Self {
+        Self {
+            timeouts: NetworkTimeouts::default(),
+            max_redirect_hops: MAX_REDIRECT_HOPS,
+            allow_https_downgrade: false,
+            happy_eyeballs_stagger: DEFAULT_HAPPY_EYEBALLS_STAGGER,
+            tls_roots: TlsRootPolicy::PlatformVerifier,
+            nic: None,
+        }
+    }
+}
+
+/// Unified HTTP/1.1, HTTP/2, and auto-fallback HTTP/3 transport implementing
+/// [`HttpTransport`].
+#[derive(Clone)]
+pub struct SecureHttpTransport {
+    h1_h2: HyperH1H2Driver,
+    h3: QuinnH3Driver,
+    config: TransportConfig,
+}
+
+impl SecureHttpTransport {
+    pub fn new(config: TransportConfig) -> Result<Self, NetError> {
+        Self::with_resolver(Arc::new(SystemDnsResolver::default()), config)
+    }
+
+    pub fn with_resolver(
+        resolver: Arc<dyn DnsResolver>,
+        config: TransportConfig,
+    ) -> Result<Self, NetError> {
+        let h1_h2 = HyperH1H2Driver::new(
+            Arc::clone(&resolver),
+            config.tls_roots.clone(),
+            config.timeouts,
+            config.nic.clone(),
+        )?;
+        let h3 = QuinnH3Driver::new(resolver, config.tls_roots.clone(), config.timeouts);
+        Ok(Self { h1_h2, h3, config })
+    }
+
+    /// Exposes the isolated H3 driver (e.g. to inspect circuit-breaker or
+    /// `Alt-Svc` state in telemetry and tests).
+    pub const fn h3_driver(&self) -> &QuinnH3Driver {
+        &self.h3
+    }
+
+    /// Probes a URL with structured cancellation (`CancellationToken`).
+    ///
+    /// Executes `HEAD` through the manual per-hop redirect engine; if the
+    /// server responds with `405 Method Not Allowed` or `501 Not Implemented`,
+    /// falls back automatically to `GET` with `Range: bytes=0-0`.
+    pub async fn probe_with_cancel(
+        &self,
+        req: ProbeRequest,
+        cancel: CancellationToken,
+    ) -> Result<ProbeResponse, NetError> {
+        let started = Instant::now();
+        let (final_url, raw) = self
+            .send_with_redirects(
+                Method::HEAD,
+                &req.url,
+                req.headers.clone(),
+                req.referrer_url.as_deref(),
+                None,
+                None,
+                req.proxy.as_ref(),
+                req.allow_private_network,
+                req.http3_mode,
+                cancel.clone(),
+            )
+            .await?;
+
+        if matches!(
+            raw.status,
+            StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+        ) {
+            let (fallback_url, fallback_raw) = self
+                .send_with_redirects(
+                    Method::GET,
+                    &req.url,
+                    req.headers,
+                    req.referrer_url.as_deref(),
+                    Some((0, 0)),
+                    None,
+                    req.proxy.as_ref(),
+                    req.allow_private_network,
+                    req.http3_mode,
+                    cancel,
+                )
+                .await?;
+            return build_probe_response(fallback_url, &fallback_raw, started);
+        }
+
+        build_probe_response(final_url, &raw, started)
+    }
+
+    /// Opens a byte stream with structured cancellation (`CancellationToken`).
+    pub async fn open_range_stream_with_cancel(
+        &self,
+        req: RangeRequest,
+        cancel: CancellationToken,
+    ) -> Result<Box<dyn ByteChunkStream>, NetError> {
+        let (_final_url, raw) = self
+            .send_with_redirects(
+                Method::GET,
+                &req.url,
+                req.headers,
+                req.referrer_url.as_deref(),
+                req.range,
+                req.if_range.as_deref(),
+                req.proxy.as_ref(),
+                req.allow_private_network,
+                req.http3_mode,
+                cancel,
+            )
+            .await?;
+
+        classify_status(raw.status, &raw.headers)?;
+        Ok(raw.body)
+    }
+
+    /// Smart Refresh verification helper: probes the refreshed URL and fetches
+    /// strictly at most `<= 1 MiB` (`Range: bytes=0-1048575`, hard-capped at
+    /// `1_048_576` bytes even if the server replies `200 OK`) so `dm-core::refresh`
+    /// can validate `ETag`, `Content-Length`, and Block-0 `BLAKE3` before resuming.
+    pub async fn fetch_refresh_block0(
+        &self,
+        req: ProbeRequest,
+        cancel: CancellationToken,
+    ) -> Result<(ProbeResponse, Bytes), NetError> {
+        let started = Instant::now();
+        let max_bytes = usize::try_from(BLOCK_SIZE).unwrap_or(1_048_576);
+        let (final_url, mut raw) = self
+            .send_with_redirects(
+                Method::GET,
+                &req.url,
+                req.headers,
+                req.referrer_url.as_deref(),
+                Some((0, BLOCK_SIZE - 1)),
+                None,
+                req.proxy.as_ref(),
+                req.allow_private_network,
+                req.http3_mode,
+                cancel,
+            )
+            .await?;
+
+        let probe = build_probe_response(final_url, &raw, started)?;
+        let mut buf = BytesMut::new();
+        while buf.len() < max_bytes {
+            let Some(chunk_res) = raw.body.next_chunk().await else {
+                break;
+            };
+            let chunk = chunk_res?;
+            let remaining = max_bytes.saturating_sub(buf.len());
+            let take = chunk.len().min(remaining);
+            buf.extend_from_slice(&chunk[..take]);
+            if buf.len() >= max_bytes {
+                break;
+            }
+        }
+        Ok((probe, buf.freeze()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_redirects(
+        &self,
+        initial_method: Method,
+        raw_url: &str,
+        headers: BTreeMap<String, Redacted<String>>,
+        referrer_url: Option<&str>,
+        range: Option<(u64, u64)>,
+        if_range: Option<&str>,
+        proxy: Option<&ProxySpec>,
+        allow_private_network: bool,
+        http3_mode: Http3Mode,
+        cancel: CancellationToken,
+    ) -> Result<(Url, RawHttpResponse), NetError> {
+        let initial_url = validate_request_url(raw_url, allow_private_network)?;
+        let policy = RedirectPolicy {
+            max_hops: self.config.max_redirect_hops,
+            allow_https_downgrade: self.config.allow_https_downgrade,
+            allow_private_network,
+        };
+        let mut state = RedirectState::new(initial_method, initial_url, headers, policy);
+
+        loop {
+            let resp = self
+                .dispatch_hop(
+                    state.current_method().clone(),
+                    state.current_url(),
+                    state.headers(),
+                    referrer_url,
+                    range,
+                    if_range,
+                    proxy,
+                    allow_private_network,
+                    http3_mode,
+                    cancel.clone(),
+                )
+                .await?;
+
+            // Record same-host Alt-Svc H3 advertisement if present on HTTPS responses.
+            if state.current_url().scheme() == "https"
+                && let Some(host) = state.current_url().host_str()
+                && let Some(alt_svc_val) = resp.headers.get(http::header::ALT_SVC)
+                && let Ok(alt_svc_str) = alt_svc_val.to_str()
+            {
+                let origin_port = state.current_url().port_or_known_default().unwrap_or(443);
+                if let Some(hint) = parse_alt_svc_h3(alt_svc_str, origin_port) {
+                    self.h3.record_alt_svc(host, origin_port, hint);
+                }
+            }
+
+            let status = resp.status.as_u16();
+            if RedirectState::is_redirect_status(status) {
+                let location = resp
+                    .headers
+                    .get(http::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or(NetError::HttpStatus { status })?;
+                state.advance(status, location)?;
+                tracing::debug!(
+                    hop = state.hops(),
+                    status,
+                    "following validated HTTP redirect hop"
+                );
+                continue;
+            }
+
+            return Ok((state.current_url().clone(), resp));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    async fn dispatch_hop(
+        &self,
+        method: Method,
+        url: &Url,
+        headers: &BTreeMap<String, Redacted<String>>,
+        referrer_url: Option<&str>,
+        range: Option<(u64, u64)>,
+        if_range: Option<&str>,
+        proxy: Option<&ProxySpec>,
+        allow_private_network: bool,
+        http3_mode: Http3Mode,
+        cancel: CancellationToken,
+    ) -> Result<RawHttpResponse, NetError> {
+        let h3_target = self.select_h3_target(url, proxy, http3_mode);
+
+        let Some((host, udp_port)) = h3_target else {
+            return self
+                .h1_h2
+                .send_once(
+                    method,
+                    url,
+                    headers,
+                    referrer_url,
+                    range,
+                    if_range,
+                    proxy,
+                    allow_private_network,
+                    cancel,
+                )
+                .await;
+        };
+
+        // Happy Eyeballs H3 -> H2/H1.1 race with `250 ms` H3 head start.
+        let h3_cancel = cancel.child_token();
+        let h12_cancel = cancel.child_token();
+
+        let h3_fut = self.h3.send_once(
+            method.clone(),
+            url,
+            udp_port,
+            headers,
+            referrer_url,
+            range,
+            if_range,
+            allow_private_network,
+            h3_cancel.clone(),
+        );
+        tokio::pin!(h3_fut);
+
+        let stagger = self.config.happy_eyeballs_stagger;
+        tokio::select! {
+            biased;
+            h3_res = &mut h3_fut => {
+                match h3_res {
+                    Ok(resp) => {
+                        h12_cancel.cancel();
+                        return Ok(resp);
+                    }
+                    Err(NetError::Cancelled) => return Err(NetError::Cancelled),
+                    Err(NetError::SsrfBlocked(msg)) => return Err(NetError::SsrfBlocked(msg)),
+                    Err(NetError::Tls(msg)) => {
+                        // Never silently downgrade on a TLS certificate validation failure!
+                        return Err(NetError::Tls(msg));
+                    }
+                    Err(err) => {
+                        // UDP blocked or QUIC transport error: trip circuit breaker & immediately fall back.
+                        tracing::warn!(
+                            host = %host,
+                            udp_port,
+                            error = %err,
+                            "HTTP/3 failed; tripping 30-min circuit breaker and falling back to H2/H1.1"
+                        );
+                        self.h3.trip_circuit_breaker(&host, udp_port);
+                        return self.h1_h2.send_once(
+                            method,
+                            url,
+                            headers,
+                            referrer_url,
+                            range,
+                            if_range,
+                            proxy,
+                            allow_private_network,
+                            cancel,
+                        ).await;
+                    }
+                }
+            }
+            () = tokio::time::sleep(stagger) => {}
+        }
+
+        // Stagger elapsed: launch H2/H1.1 concurrently while H3 continues racing.
+        let h12_fut = self.h1_h2.send_once(
+            method,
+            url,
+            headers,
+            referrer_url,
+            range,
+            if_range,
+            proxy,
+            allow_private_network,
+            h12_cancel.clone(),
+        );
+        tokio::pin!(h12_fut);
+
+        tokio::select! {
+            h3_res = &mut h3_fut => {
+                match h3_res {
+                    Ok(resp) => {
+                        h12_cancel.cancel();
+                        Ok(resp)
+                    }
+                    Err(NetError::Cancelled) => Err(NetError::Cancelled),
+                    Err(NetError::SsrfBlocked(msg)) => Err(NetError::SsrfBlocked(msg)),
+                    Err(NetError::Tls(msg)) => Err(NetError::Tls(msg)),
+                    Err(_) => {
+                        self.h3.trip_circuit_breaker(&host, udp_port);
+                        h12_fut.await
+                    }
+                }
+            }
+            h12_res = &mut h12_fut => {
+                match h12_res {
+                    Ok(resp) => {
+                        h3_cancel.cancel();
+                        self.h3.trip_circuit_breaker(&host, udp_port);
+                        Ok(resp)
+                    }
+                    Err(err @ (NetError::Cancelled | NetError::SsrfBlocked(_) | NetError::Tls(_))) => {
+                        h3_cancel.cancel();
+                        Err(err)
+                    }
+                    Err(h12_err) => match h3_fut.await {
+                        Ok(resp) => Ok(resp),
+                        Err(_) => Err(h12_err),
+                    },
+                }
+            }
+        }
+    }
+
+    fn select_h3_target(
+        &self,
+        url: &Url,
+        proxy: Option<&ProxySpec>,
+        mode: Http3Mode,
+    ) -> Option<(String, u16)> {
+        if proxy.is_some() || url.scheme() != "https" || mode == Http3Mode::Disabled {
+            return None;
+        }
+        let host = url.host_str()?.to_owned();
+        let origin_port = url.port_or_known_default().unwrap_or(443);
+
+        let udp_port = match mode {
+            Http3Mode::Disabled => return None,
+            Http3Mode::Prefer => self
+                .h3
+                .cached_h3_port(&host, origin_port)
+                .unwrap_or(origin_port),
+            Http3Mode::Auto => self.h3.cached_h3_port(&host, origin_port)?,
+        };
+
+        if self.h3.is_circuit_open(&host, udp_port) {
+            return None;
+        }
+        Some((host, udp_port))
+    }
+}
+
+impl HttpTransport for SecureHttpTransport {
+    fn probe(&self, req: ProbeRequest) -> BoxFuture<'_, Result<ProbeResponse, NetError>> {
+        Box::pin(self.probe_with_cancel(req, CancellationToken::new()))
+    }
+
+    fn open_range_stream(
+        &self,
+        req: RangeRequest,
+    ) -> BoxFuture<'_, Result<Box<dyn ByteChunkStream>, NetError>> {
+        Box::pin(self.open_range_stream_with_cancel(req, CancellationToken::new()))
+    }
+}
+
+fn classify_status(status: StatusCode, headers: &HeaderMap) -> Result<(), NetError> {
+    let code = status.as_u16();
+    match code {
+        200..=299 => Ok(()),
+        401 | 403 => Err(NetError::AuthExpired { status: code }),
+        429 | 503 => {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let retry_after_secs = headers
+                .get(http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| parse_retry_after_clamped(s, now));
+            Err(NetError::RateLimited {
+                status: code,
+                retry_after_secs,
+            })
+        }
+        _ => Err(NetError::HttpStatus { status: code }),
+    }
+}
+
+fn build_probe_response(
+    final_url: Url,
+    raw: &RawHttpResponse,
+    started: Instant,
+) -> Result<ProbeResponse, NetError> {
+    classify_status(raw.status, &raw.headers)?;
+
+    let content_range = raw
+        .headers
+        .get(http::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_range);
+
+    let content_length = raw
+        .headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+
+    let total_bytes = if raw.status == StatusCode::PARTIAL_CONTENT {
+        content_range.and_then(|cr| cr.total_len)
+    } else {
+        content_length
+    };
+
+    let accept_ranges_header = raw
+        .headers
+        .get(http::header::ACCEPT_RANGES)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("bytes"));
+
+    let accept_ranges = raw.status == StatusCode::PARTIAL_CONTENT || accept_ranges_header;
+
+    let etag = raw
+        .headers
+        .get(http::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_owned());
+    let last_modified = raw
+        .headers
+        .get(http::header::LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_owned());
+    let content_disposition = raw
+        .headers
+        .get(http::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_disposition_filename);
+    let content_type = raw
+        .headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_owned());
+
+    Ok(ProbeResponse {
+        final_url: final_url.into(),
+        total_bytes,
+        accept_ranges,
+        etag,
+        last_modified,
+        content_disposition,
+        content_type,
+        protocol: raw.protocol,
+        ttfb_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    })
+}

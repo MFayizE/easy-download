@@ -1,6 +1,37 @@
 #![forbid(unsafe_code)]
 
-//! Secure HTTP/1.1, HTTP/2, isolated HTTP/3, and proxy transport (implemented in Milestone 1.5).
+//! Secure HTTP/1.1, HTTP/2, isolated auto-fallback HTTP/3, proxy, connect-time
+//! SSRF, and manual per-hop redirect transport for `EASY DOWNLOAD`.
 
+pub mod connector;
+pub mod dns;
+pub mod h1_h2;
+pub mod h3_driver;
+pub mod headers;
+pub mod proxy;
+pub mod redirect;
+pub mod ssrf;
+pub mod transport;
+
+pub use connector::{
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_TLS_TIMEOUT, SecureRawConnector, TlsRootPolicy,
+    build_rustls_client_config, dial_tcp_tuned,
+};
 pub use dm_core;
 pub use dm_platform;
+pub use dns::{DEFAULT_DNS_TIMEOUT, SystemDnsResolver, resolve_and_validate};
+pub use h1_h2::{
+    DEFAULT_IDLE_READ_TIMEOUT, DEFAULT_TTFB_TIMEOUT, HyperH1H2Driver, NetworkTimeouts,
+};
+pub use h3_driver::{DEFAULT_HAPPY_EYEBALLS_STAGGER, H3_CIRCUIT_BREAKER_TTL, QuinnH3Driver};
+pub use headers::{
+    AltSvcH3, ContentRange, MAX_RESPONSE_HEADER_BYTES, MAX_RESPONSE_HEADER_COUNT, MAX_URL_BYTES,
+    enforce_response_header_bounds, parse_alt_svc_h3, parse_content_disposition_filename,
+    parse_content_range, parse_retry_after_clamped,
+};
+pub use redirect::{
+    MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, is_sensitive_header, same_origin,
+    validate_request_url,
+};
+pub use ssrf::{validate_ip, validate_target_host};
+pub use transport::{SecureHttpTransport, TransportConfig};
