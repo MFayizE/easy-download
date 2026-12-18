@@ -1,0 +1,15 @@
+[package]
+name = "dm-core"
+description = "Pure domain logic (state machine, adaptive segmentation, Smart Router, SafeDestPath, traits) for EASY DOWNLOAD."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dm-protocol.workspace = true

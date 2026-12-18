@@ -1,0 +1,25 @@
+[package]
+name = "dm-daemon"
+description = "Headless download engine daemon (ezdl-daemon) for EASY DOWNLOAD."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ezdl-daemon"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+dm-protocol.workspace = true
+dm-platform.workspace = true
+dm-core.workspace = true
+dm-net.workspace = true
+dm-storage.workspace = true
+dm-db.workspace = true
+dm-ipc = { workspace = true, features = ["server"] }

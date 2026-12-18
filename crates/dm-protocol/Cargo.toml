@@ -1,0 +1,16 @@
+[package]
+name = "dm-protocol"
+description = "Versioned zero-I/O wire DTOs, events, errors, and secret redaction primitives for EASY DOWNLOAD."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

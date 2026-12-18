@@ -1,0 +1,16 @@
+[package]
+name = "dm-db"
+description = "SQLite WAL single-writer actor, sanitized FTS5 permanent history, and W1-W6 crash recovery for EASY DOWNLOAD."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dm-core.workspace = true
+dm-platform.workspace = true

@@ -1,0 +1,639 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::ErrorCode;
+use crate::redacted::{Redacted, wire_secret_map, wire_secret_opt};
+
+/// Lifecycle state of a download item (see `04_CORE_ENGINE_DESIGN.md` §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DownloadState {
+    Queued,
+    Probing,
+    Running,
+    Paused,
+    AwaitingRefresh,
+    Verifying,
+    Finalizing,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// Range scheduling priority class (see `04_CORE_ENGINE_DESIGN.md` §2.5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PriorityMode {
+    #[default]
+    NormalSegmented,
+    Sequential,
+    HeadTailPreview,
+}
+
+/// Presence state of a finalized file on disk inside permanent history.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FilePresence {
+    #[default]
+    NotFinalized,
+    Present,
+    Relocated,
+    Missing,
+}
+
+/// Supported integrity digest algorithms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChecksumAlgo {
+    Blake3,
+    Sha256,
+    Sha512,
+    Md5,
+}
+
+/// Expected checksum supplied by caller or verification request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChecksumSpec {
+    pub algo: ChecksumAlgo,
+    pub hex: String,
+}
+
+/// HTTP/3 negotiation posture for `dm-net`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Http3Mode {
+    Disabled,
+    #[default]
+    Auto,
+    Prefer,
+}
+
+/// Negotiated transport protocol reported in live telemetry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProtocolKind {
+    H1,
+    H2,
+    H3,
+    #[default]
+    Unknown,
+}
+
+/// Segment lifecycle state persisted in SQLite `segments`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SegmentState {
+    Pending,
+    Active,
+    Done,
+}
+
+/// Proxy scheme supported in Phase 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyScheme {
+    Http,
+    Https,
+    Socks5,
+    Socks5h,
+}
+
+/// Per-download or per-host proxy configuration.
+///
+/// Passwords are wrapped in [`Redacted`] so they never appear in logs or
+/// `Debug`/`Display` output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxySpec {
+    pub scheme: ProxyScheme,
+    pub host: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "wire_secret_opt"
+    )]
+    pub password: Option<Redacted<String>>,
+}
+
+/// Request payload for `POST /v1/downloads`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnqueueRequest {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referrer_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_title: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "wire_secret_map"
+    )]
+    pub headers: BTreeMap<String, Redacted<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dest_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub priority_mode: PriorityMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_checksum: Option<ChecksumSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<ProxySpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_conns: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bps: Option<u64>,
+    #[serde(default)]
+    pub allow_private_network: bool,
+    #[serde(default)]
+    pub start_paused: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+/// Warning emitted on `POST /v1/downloads` when an existing history entry has
+/// the same `original_url` or completed `computed_blake3`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DedupWarning {
+    pub existing_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_path: Option<String>,
+    pub match_kind: String,
+}
+
+/// Response payload for `POST /v1/downloads` (`201 Created`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnqueueResponse {
+    pub id: String,
+    pub state: DownloadState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedup_warning: Option<DedupWarning>,
+}
+
+/// Compact download summary returned in list and search views.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadSummary {
+    pub id: String,
+    pub state: DownloadState,
+    pub original_url: String,
+    pub filename: String,
+    pub dest_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    pub downloaded_bytes: u64,
+    pub category: String,
+    pub priority_mode: PriorityMode,
+    pub file_presence: FilePresence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computed_blake3: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<ErrorCode>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<i64>,
+}
+
+/// Per-segment progress view returned inside [`DownloadDetail`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SegmentView {
+    pub segment_id: u32,
+    pub start_offset: u64,
+    pub end_offset: u64,
+    pub verified_cursor: u64,
+    pub state: SegmentState,
+    pub speed_bps: u64,
+}
+
+/// Detailed download record returned by `GET /v1/downloads/{id}`.
+///
+/// Intentionally omits any ephemeral authentication headers or secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadDetail {
+    pub summary: DownloadSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referrer_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_title: Option<String>,
+    pub accept_ranges: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_checksum: Option<ChecksumSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computed_sha256: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    pub segments: Vec<SegmentView>,
+}
+
+/// Paginated response for `GET /v1/downloads`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListDownloadsResponse {
+    pub items: Vec<DownloadSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// Request payload for `POST /v1/downloads/{id}/resume`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeRequest {
+    #[serde(default)]
+    pub restart_from_zero: bool,
+}
+
+/// Request payload for `POST /v1/downloads/{id}/cancel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelRequest {
+    #[serde(default = "default_true")]
+    pub delete_partial: bool,
+}
+
+impl Default for CancelRequest {
+    fn default() -> Self {
+        Self {
+            delete_partial: true,
+        }
+    }
+}
+
+/// Request payload for `POST /v1/downloads/{id}/refresh` (1-Click Smart Refresh).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshRequest {
+    pub new_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referrer_url: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "wire_secret_map"
+    )]
+    pub headers: BTreeMap<String, Redacted<String>>,
+}
+
+/// Mechanism that verified identity during Smart Refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshVerificationMethod {
+    Etag,
+    Block0Blake3,
+    RestartFromZero,
+}
+
+/// Response payload for `POST /v1/downloads/{id}/refresh`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshResponse {
+    pub id: String,
+    pub verified_by: RefreshVerificationMethod,
+    pub state: DownloadState,
+}
+
+/// Request payload for `POST /v1/downloads/{id}/relink`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelinkRequest {
+    pub new_path: String,
+    #[serde(default = "default_true")]
+    pub verify_blake3: bool,
+}
+
+/// Response payload for `POST /v1/downloads/{id}/relink`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelinkResponse {
+    pub id: String,
+    pub file_presence: FilePresence,
+    pub final_path: String,
+}
+
+/// Request payload for `POST /v1/downloads/{id}/verify`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algo: Option<ChecksumAlgo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_hex: Option<String>,
+}
+
+/// Response payload for `POST /v1/downloads/{id}/verify`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyResponse {
+    pub matched: bool,
+    pub algo: ChecksumAlgo,
+    pub computed_hex: String,
+    pub blake3_hex: String,
+}
+
+/// Response payload for `GET /v1/history/search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchResponse {
+    pub items: Vec<DownloadSummary>,
+    pub total_estimate: u64,
+    pub elapsed_ms: u64,
+}
+
+/// Response payload for `GET /v1/health`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthResponse {
+    pub api_version: u32,
+    pub daemon_version: String,
+    pub pid: u32,
+    pub portable: bool,
+    pub uptime_ms: u64,
+    pub active_downloads: u32,
+}
+
+/// Request payload for `POST /v1/daemon/shutdown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShutdownRequest {
+    #[serde(default = "default_shutdown_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+impl Default for ShutdownRequest {
+    fn default() -> Self {
+        Self { timeout_ms: 5_000 }
+    }
+}
+
+/// Global daemon settings view returned by `GET /v1/settings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsView {
+    pub default_dest_dir: String,
+    pub max_concurrent_downloads: u8,
+    pub default_max_conns_per_download: u8,
+    pub write_buffer_mb: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_max_bps: Option<u64>,
+    pub http3_mode: Http3Mode,
+    pub overwrite_existing: bool,
+    pub sqlite_synchronous_full: bool,
+}
+
+/// Partial update payload for `PUT /v1/settings`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_dest_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_downloads: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_max_conns_per_download: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_buffer_mb: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_max_bps: Option<Option<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http3_mode: Option<Http3Mode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite_existing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sqlite_synchronous_full: Option<bool>,
+}
+
+/// Smart routing rule specification (`GET/POST /v1/rules`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingRuleSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub priority: i32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_domain_glob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_mime_glob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_ext_glob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_url_regex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_size_bytes: Option<u64>,
+    pub target_dir: String,
+    #[serde(default = "default_filename_template")]
+    pub filename_template: String,
+    pub category: String,
+    #[serde(default)]
+    pub priority_mode: PriorityMode,
+}
+
+/// Compact per-segment telemetry emitted inside [`ProgressBatch`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SegmentProgress {
+    pub id: u32,
+    pub start: u64,
+    pub end: u64,
+    pub cursor: u64,
+    pub bps: u64,
+}
+
+/// Per-download progress telemetry inside [`ProgressBatch`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadProgressItem {
+    pub id: String,
+    pub downloaded_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    pub speed_bps: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eta_secs: Option<u64>,
+    pub active_workers: u8,
+    pub protocol: ProtocolKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<SegmentProgress>,
+}
+
+/// Throttled telemetry batch pushed over `/v1/events` WebSocket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressBatch {
+    pub seq: u64,
+    pub ts_ms: i64,
+    pub global_bps: u64,
+    pub items: Vec<DownloadProgressItem>,
+}
+
+/// Server-to-client WebSocket event union (`/v1/events`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum DownloadEvent {
+    ProgressBatch(ProgressBatch),
+    StateChanged {
+        id: String,
+        from: DownloadState,
+        to: DownloadState,
+        ts_ms: i64,
+    },
+    SmartRefreshRequired {
+        download_id: String,
+        original_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        referrer_url: Option<String>,
+        filename: String,
+    },
+    MediaPreviewReady {
+        id: String,
+        temp_path: String,
+    },
+    Completed {
+        id: String,
+        final_path: String,
+        total_bytes: u64,
+        blake3_hex: String,
+    },
+    DownloadFailed {
+        id: String,
+        code: ErrorCode,
+        message: String,
+        retryable: bool,
+    },
+    Lagged {
+        missed: u64,
+    },
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_shutdown_timeout_ms() -> u64 {
+    5_000
+}
+
+fn default_filename_template() -> String {
+    "{name}.{ext}".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::error::ErrorEnvelope;
+
+    #[test]
+    fn enqueue_request_redacts_in_debug_and_roundtrips_over_wire() {
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "Authorization".to_owned(),
+            Redacted::new("Bearer top-secret-jwt".to_owned()),
+        );
+        headers.insert(
+            "Cookie".to_owned(),
+            Redacted::new("session=opaque-cookie".to_owned()),
+        );
+
+        let req = EnqueueRequest {
+            url: "https://example.com/archive.tar.zst".to_owned(),
+            referrer_url: Some("https://example.com/releases".to_owned()),
+            source_title: None,
+            headers,
+            dest_dir: None,
+            filename: None,
+            priority_mode: PriorityMode::HeadTailPreview,
+            expected_checksum: Some(ChecksumSpec {
+                algo: ChecksumAlgo::Sha256,
+                hex: "deadbeef".to_owned(),
+            }),
+            proxy: Some(ProxySpec {
+                scheme: ProxyScheme::Socks5h,
+                host: "127.0.0.1".to_owned(),
+                port: 1080,
+                username: Some("alice".to_owned()),
+                password: Some(Redacted::new("proxy-pass-999".to_owned())),
+            }),
+            max_conns: Some(8),
+            max_bps: None,
+            allow_private_network: false,
+            start_paused: false,
+            tags: vec!["iso".to_owned()],
+            notes: None,
+        };
+
+        let dbg = format!("{req:?}");
+        assert!(!dbg.contains("top-secret-jwt"));
+        assert!(!dbg.contains("opaque-cookie"));
+        assert!(!dbg.contains("proxy-pass-999"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let wire = serde_json::to_string(&req).expect("serialize wire request");
+        let decoded: EnqueueRequest = serde_json::from_str(&wire).expect("deserialize request");
+        assert_eq!(
+            decoded
+                .headers
+                .get("Authorization")
+                .expect("auth header")
+                .expose_secret(),
+            "Bearer top-secret-jwt"
+        );
+        assert_eq!(
+            decoded
+                .proxy
+                .as_ref()
+                .expect("proxy")
+                .password
+                .as_ref()
+                .expect("password")
+                .expose_secret(),
+            "proxy-pass-999"
+        );
+    }
+
+    #[test]
+    fn error_envelope_and_events_roundtrip_json() {
+        let err = ErrorEnvelope::new(
+            ErrorCode::RefreshIdentityMismatch,
+            "Block 0 BLAKE3 mismatch",
+            false,
+        );
+        let err_json = serde_json::to_string(&err).expect("serialize error");
+        assert!(err_json.contains("\"REFRESH_IDENTITY_MISMATCH\""));
+        let decoded_err: ErrorEnvelope = serde_json::from_str(&err_json).expect("decode error");
+        assert_eq!(decoded_err, err);
+
+        let evt = DownloadEvent::ProgressBatch(ProgressBatch {
+            seq: 42,
+            ts_ms: 1_797_619_200_100,
+            global_bps: 125_000_000,
+            items: vec![DownloadProgressItem {
+                id: "01JTEST".to_owned(),
+                downloaded_bytes: 1_048_576,
+                total_bytes: Some(10_485_760),
+                speed_bps: 125_000_000,
+                eta_secs: Some(1),
+                active_workers: 4,
+                protocol: ProtocolKind::H2,
+                segments: vec![SegmentProgress {
+                    id: 0,
+                    start: 0,
+                    end: 10_485_760,
+                    cursor: 1_048_576,
+                    bps: 125_000_000,
+                }],
+            }],
+        });
+        let evt_json = serde_json::to_string(&evt).expect("serialize event");
+        assert!(evt_json.contains("\"type\":\"ProgressBatch\""));
+        let decoded_evt: DownloadEvent = serde_json::from_str(&evt_json).expect("decode event");
+        assert_eq!(decoded_evt, evt);
+    }
+
+    #[test]
+    fn resume_request_defaults_restart_from_zero_false() {
+        let decoded: ResumeRequest = serde_json::from_str("{}").expect("decode default resume");
+        assert!(!decoded.restart_from_zero);
+    }
+}

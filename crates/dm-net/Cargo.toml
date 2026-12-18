@@ -1,0 +1,16 @@
+[package]
+name = "dm-net"
+description = "Secure HTTP/1.1, HTTP/2, isolated HTTP/3, proxy, SSRF, and manual redirect transport for EASY DOWNLOAD."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dm-core.workspace = true
+dm-platform.workspace = true

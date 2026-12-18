@@ -1,0 +1,21 @@
+[package]
+name = "dm-cli"
+description = "Thin command-line client (ezdl) for EASY DOWNLOAD."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ezdl"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+dm-protocol.workspace = true
+dm-platform.workspace = true
+dm-ipc = { workspace = true, default-features = false, features = ["client"] }

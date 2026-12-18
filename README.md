@@ -1,0 +1,84 @@
+# EASY DOWNLOAD (`ezdl` / `ezdl-daemon`)
+
+A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager written in Rust — engineered as a modern, high-reliability successor to Internet Download Manager (IDM).
+
+> **Current Status:** Phase 1 MVP (`phase-1-core-engine-mvp`) in active implementation. Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–009) and OpenSpec change specs are locked.
+
+---
+
+## Key Differentiators
+
+- **Adaptive Segmentation (AIMD + Throughput-Delta):** Starts conservatively and scales workers only while aggregate throughput improves (`>= +10%`), backing off cleanly on `429`/`503`/`403` rate limits instead of slamming servers with fixed connection counts. Supports `1 MiB`-aligned dynamic in-half splitting, tail-chunk hedging, and `HeadTailPreview` (`moov`-atom) priority scheduling.
+- **Modern Secure Networking (`dm-net`):** HTTP/1.1 & HTTP/2 (`hyper` + `rustls` + `aws-lc-rs` + `rustls-platform-verifier`, zero `ring`, zero `reqwest`), isolated auto-fallback HTTP/3 (`quinn` + `h3`, `250 ms` Happy Eyeballs + circuit breaker), HTTP `CONNECT` & SOCKS5h proxies (`fast-socks5`), connect-time + proxy-mode SSRF defense, and manual per-hop redirect sanitization (`CVE-2026-64684`).
+- **Reduced-Copy Coalesced Disk I/O & Instant `O(1)` Completion:** Bounded `16 MiB` per-download write-back buffer, single-owner positioned disk writers, filesystem capability probing (NTFS unprivileged `FSCTL_SET_SPARSE`, APFS `F_PREALLOCATE`, ext4 `fallocate`, exFAT lazy growth, FAT32 `4 GiB` fail-fast), `< 1 ms` zero-reread BLAKE3 verification via `blake3::hazmat` Merkle folding, CRLF-safe OS Mark-of-the-Web (MOTW), and TOCTOU-safe non-clobbering atomic rename.
+- **Crash-Safe SQLite WAL Ledger & Portable Mode:** Bundled SQLite `3.55.0` (`rusqlite >= 0.44`, patching `RUSTSEC-2026-0459`), single-writer actor (`BEGIN IMMEDIATE`), sanitized FTS5 permanent history (*Relocated/Missing* tracking — never auto-purged), proven `W1–W6` crash recovery, and true portable mode (`./data/`).
+- **OS-Secured Local IPC & Multi-Client Architecture:** Unix Domain Sockets (`0700`/`0600`) and custom Windows Named Pipes (current-user SID DACL + `reject_remote_clients` + concurrent pipe rotation) layered with constant-time 256-bit bearer auth, serving `ezdl` CLI (Phase 1), Tauri v2 Desktop UI (Phase 2), WXT Browser Extensions (Phase 3), and Remote Web UI (Phase 6).
+
+---
+
+## Locked SLO Targets
+
+| Metric | Target SLO |
+| :--- | :--- |
+| Headless `ezdl-daemon` idle RAM | `< 25 MB` RSS |
+| Desktop minimized-to-tray idle RAM (Phase 2) | `< 40 MB` combined RSS (`window.destroy()`) |
+| Desktop active window RAM (50k rows + 4 active) | `< 180 MB` combined RSS |
+| Desktop installer size (excl. optional sidecars) | `< 20 MB` |
+| Peak throughput (loopback / LAN) | `>= 1 Gbps` (`>= 125 MB/s`), `<= 16 MiB` write buffer |
+| `10 GiB` 100% completion latency | `< 50 ms` (`O(1)` rename + `< 1 ms` BLAKE3 fold) |
+| Crash recovery integrity | `0` silent byte corruption (`<= 8–16 MiB` rollback window) |
+| Permanent history FTS5 search (`50,000+` rows) | `< 50 ms` p95 |
+
+---
+
+## Acyclic 9-Crate Rust Workspace (`edition = "2024"`, MSRV `1.95`)
+
+| Crate | Role |
+| :--- | :--- |
+| `crates/dm-protocol` | Zero-I/O versioned `/v1/...` wire DTOs, events, error envelopes, `Redacted<T>` |
+| `crates/dm-platform` | Isolated OS FFI boundary (paths, lockfiles, FS probe, sparse/pre-alloc, MOTW, non-clobber rename, IPC ACLs) |
+| `crates/dm-core` | Pure I/O-free domain core (traits, `SafeDestPath`, `SmartRouter`, state machine, AIMD scheduler, Smart Refresh) |
+| `crates/dm-net` | Secure HTTP/1.1, HTTP/2, isolated auto-fallback HTTP/3, HTTP/SOCKS5h proxies, SSRF & manual redirects |
+| `crates/dm-storage` | Bounded `16 MiB` coalescing positioned disk writer, `blake3::hazmat` Merkle folder, safe finalizer |
+| `crates/dm-db` | SQLite WAL single-writer actor, read pool, sanitized FTS5 permanent history, `W1–W6` crash recovery |
+| `crates/dm-ipc` | Feature-gated (`server` / `client`) `axum` UDS/Named Pipe server and `hyper` + `tokio-tungstenite` client |
+| `crates/dm-daemon` | Composition root binary (`ezdl-daemon`) |
+| `crates/dm-cli` | Thin CLI binary (`ezdl`) with zero SQLite or server dependencies |
+
+---
+
+## Build & Verify
+
+```bash
+# Format & strict Clippy (pedantic + unwrap_used = deny + unsafe_code = deny outside dm-platform)
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Run unit, integration & property-based tests
+cargo test --workspace
+
+# Supply-chain & banned-crate checks
+cargo tree -i ring      # MUST return 0 matches
+cargo tree -i reqwest   # MUST return 0 matches
+cargo deny check
+```
+
+> **Windows Tier-1 Build Notes:** Non-FIPS `x86_64` builds use MSVC + NASM (or `aws-lc-rs` `prebuilt-nasm`). Windows `aarch64` builds require Visual Studio's C++ Clang Compiler (`clang-cl`) alongside MSVC Build Tools.
+
+---
+
+## Documentation & Specs
+
+- **Foundational Architecture & ADRs:** [`docs/architecture/`](docs/architecture/) (`01_PRODUCT_SCOPE_AND_SLOS.md` through `09_PHASED_ROADMAP_AND_OPEN_QUESTIONS.md`)
+- **Executable OpenSpec Proposals & Capability Specs:** [`openspec/`](openspec/) (`openspec/changes/phase-1-core-engine-mvp/`)
+
+---
+
+## License
+
+Dual-licensed under either of:
+
+- **MIT License** ([`LICENSE-MIT`](LICENSE-MIT))
+- **Apache License, Version 2.0** ([`LICENSE-APACHE`](LICENSE-APACHE))
+
+at your option. Optional future external sidecars (`yt-dlp`, `FFmpeg`, `UnRAR`) are strictly isolated across process boundaries and never linked into or distributed with the core binaries.

@@ -1,0 +1,581 @@
+use std::ffi::{OsStr, OsString, c_void};
+use std::fs::{File, OpenOptions};
+use std::io::Write as _;
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::windows::io::AsRawHandle as _;
+use std::path::Path;
+use std::ptr;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GetLastError, HANDLE,
+    HLOCAL, LocalFree,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetVolumeInformationW, GetVolumePathNameW, LOCKFILE_EXCLUSIVE_LOCK,
+    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MoveFileExW, UnlockFileEx,
+};
+use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+use crate::error::PlatformError;
+use crate::motw::{OriginMetadata, format_windows_zone_identifier};
+use crate::{FAT32_MAX_FILE_SIZE, FileSystemKind, VolumeInfo};
+
+/// RAII guard for Win32 heap pointers allocated by APIs requiring `LocalFree`
+/// (such as `ConvertSidToStringSidW` and
+/// `ConvertStringSecurityDescriptorToSecurityDescriptorW`).
+#[derive(Debug)]
+pub struct LocalAllocGuard {
+    ptr: *mut c_void,
+}
+
+impl LocalAllocGuard {
+    /// Wraps a non-null `LocalAlloc`-allocated pointer.
+    ///
+    /// # Safety
+    /// `ptr` must be null or a valid pointer allocated by Windows `LocalAlloc`
+    /// that is exclusively owned by this guard and not freed elsewhere.
+    pub unsafe fn from_raw(ptr: *mut c_void) -> Self {
+        Self { ptr }
+    }
+
+    pub const fn as_ptr(&self) -> *mut c_void {
+        self.ptr
+    }
+}
+
+impl Drop for LocalAllocGuard {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            // SAFETY: `self.ptr` was obtained from a Win32 API documented to
+            // allocate via `LocalAlloc` and is exclusively owned by this guard;
+            // nulling avoids any possibility of double-free.
+            unsafe {
+                let _ = LocalFree(self.ptr as HLOCAL);
+            }
+            self.ptr = ptr::null_mut();
+        }
+    }
+}
+
+/// RAII guard for owned Win32 kernel `HANDLE`s.
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is an exclusively owned valid Win32 handle
+            // opened via `OpenProcessToken`.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+            self.0 = ptr::null_mut();
+        }
+    }
+}
+
+/// Owned Windows `SECURITY_DESCRIPTOR` restricting access strictly to the
+/// current OS user (`D:(A;;GA;;;<USER_SID>)`), backed by [`LocalAllocGuard`].
+#[derive(Debug)]
+pub struct OwnedSecurityDescriptor {
+    guard: LocalAllocGuard,
+}
+
+impl OwnedSecurityDescriptor {
+    /// Builds a `SECURITY_DESCRIPTOR` from `D:(A;;GA;;;<CURRENT_USER_SID>)`.
+    pub fn for_current_user() -> Result<Self, PlatformError> {
+        let sddl = build_current_user_sddl()?;
+        let sddl_wide = to_wide_null(OsStr::new(&sddl))?;
+        let mut sd_ptr: *mut c_void = ptr::null_mut();
+
+        // SAFETY: `sddl_wide` is a NUL-terminated UTF-16 string; `sd_ptr` is a
+        // valid stack out-pointer; `SDDL_REVISION_1` is the documented revision.
+        // On success, Windows allocates `*sd_ptr` via `LocalAlloc` and we
+        // immediately transfer ownership to `LocalAllocGuard`.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_wide.as_ptr(),
+                SDDL_REVISION_1,
+                &raw mut sd_ptr,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 || sd_ptr.is_null() {
+            // SAFETY: `GetLastError` is always safe to call after a failed Win32 API.
+            let code = unsafe { GetLastError() };
+            return Err(PlatformError::Win32 {
+                code,
+                context: "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+            });
+        }
+
+        // SAFETY: `sd_ptr` was just allocated by
+        // `ConvertStringSecurityDescriptorToSecurityDescriptorW` via `LocalAlloc`.
+        let guard = unsafe { LocalAllocGuard::from_raw(sd_ptr) };
+        Ok(Self { guard })
+    }
+
+    /// Returns a `SECURITY_ATTRIBUTES` struct borrowing this descriptor.
+    ///
+    /// The returned struct is only valid while `self` remains alive.
+    pub fn as_security_attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0),
+            lpSecurityDescriptor: self.guard.as_ptr(),
+            bInheritHandle: 0,
+        }
+    }
+}
+
+/// Queries the current process user SID as a canonical string (e.g. `S-1-5-21-...`).
+pub fn current_user_sid_string() -> Result<String, PlatformError> {
+    let mut raw_token: HANDLE = ptr::null_mut();
+    // SAFETY: `GetCurrentProcess` returns the pseudo-handle for the current
+    // process; `raw_token` is a valid stack out-pointer.
+    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut raw_token) };
+    if ok == 0 {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        return Err(PlatformError::Win32 {
+            code,
+            context: "OpenProcessToken",
+        });
+    }
+    let token = OwnedHandle(raw_token);
+
+    let mut needed: u32 = 0;
+    // SAFETY: First call with null buffer and zero length queries required
+    // buffer size for `TokenUser` per Microsoft Win32 documentation.
+    let first =
+        unsafe { GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &raw mut needed) };
+    if first == 0 {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        if code != ERROR_INSUFFICIENT_BUFFER || needed == 0 {
+            return Err(PlatformError::Win32 {
+                code,
+                context: "GetTokenInformation(size)",
+            });
+        }
+    }
+
+    // Allocate aligned `u64` backing storage to satisfy `TOKEN_USER` alignment.
+    let buf_words = (needed as usize).div_ceil(size_of::<u64>());
+    let mut aligned_buf = vec![0u64; buf_words];
+    let buf_bytes = aligned_buf.len() * size_of::<u64>();
+
+    // SAFETY: `aligned_buf` is 8-byte aligned and at least `needed` bytes long;
+    // `token.0` is a valid open token handle with `TOKEN_QUERY`.
+    let second = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            aligned_buf.as_mut_ptr().cast::<c_void>(),
+            u32::try_from(buf_bytes).unwrap_or(u32::MAX),
+            &raw mut needed,
+        )
+    };
+    if second == 0 {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        return Err(PlatformError::Win32 {
+            code,
+            context: "GetTokenInformation(data)",
+        });
+    }
+
+    // SAFETY: `GetTokenInformation(TokenUser)` populated `aligned_buf` with a
+    // valid `TOKEN_USER` struct whose `User.Sid` points inside `aligned_buf`.
+    let sid_ptr = unsafe { (*aligned_buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    if sid_ptr.is_null() {
+        return Err(PlatformError::Win32 {
+            code: 0,
+            context: "TOKEN_USER.User.Sid null",
+        });
+    }
+
+    let mut sid_wstr: *mut u16 = ptr::null_mut();
+    // SAFETY: `sid_ptr` points to a valid SID inside live `aligned_buf`;
+    // on success `sid_wstr` is allocated via `LocalAlloc` and immediately
+    // wrapped in `LocalAllocGuard`.
+    let conv_ok = unsafe { ConvertSidToStringSidW(sid_ptr, &raw mut sid_wstr) };
+    if conv_ok == 0 || sid_wstr.is_null() {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        return Err(PlatformError::Win32 {
+            code,
+            context: "ConvertSidToStringSidW",
+        });
+    }
+    // SAFETY: `sid_wstr` was allocated by `ConvertSidToStringSidW` via `LocalAlloc`.
+    let _sid_guard = unsafe { LocalAllocGuard::from_raw(sid_wstr.cast::<c_void>()) };
+
+    // SAFETY: `ConvertSidToStringSidW` guarantees a valid NUL-terminated UTF-16
+    // string live until `_sid_guard` drops.
+    let len = unsafe {
+        let mut n = 0usize;
+        while *sid_wstr.add(n) != 0 {
+            n += 1;
+        }
+        n
+    };
+    // SAFETY: `sid_wstr` is valid for `len` `u16` elements before NUL terminator.
+    let slice = unsafe { std::slice::from_raw_parts(sid_wstr, len) };
+    let sid_os = OsString::from_wide(slice);
+    sid_os
+        .into_string()
+        .map_err(|_| PlatformError::InvalidInput("Windows SID contained invalid UTF-16".to_owned()))
+}
+
+/// Builds the strict current-user SDDL string `D:(A;;GA;;;<USER_SID>)`.
+pub fn build_current_user_sddl() -> Result<String, PlatformError> {
+    let sid = current_user_sid_string()?;
+    Ok(format!("D:(A;;GA;;;{sid})"))
+}
+
+/// Exclusive Windows lockfile guard using `LockFileEx`.
+#[derive(Debug)]
+pub struct WindowsLock {
+    file: File,
+}
+
+impl WindowsLock {
+    pub fn try_acquire(lock_path: &Path) -> Result<Self, PlatformError> {
+        if let Some(parent) = lock_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(lock_path)?;
+
+        let handle = file.as_raw_handle();
+        // SAFETY: `OVERLAPPED` is a plain C POD struct; zero-initialization
+        // sets `Offset = 0, OffsetHigh = 0, hEvent = null` as required for
+        // synchronous `LockFileEx` with `LOCKFILE_FAIL_IMMEDIATELY`.
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        // SAFETY: `handle` is a valid open `File` handle owned by `file`,
+        // `overlapped` is a valid mutable stack struct.
+        let ok = unsafe {
+            LockFileEx(
+                handle,
+                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                0,
+                u32::MAX,
+                u32::MAX,
+                &raw mut overlapped,
+            )
+        };
+        if ok == 0 {
+            // SAFETY: `GetLastError` reads thread-local Win32 error state.
+            let code = unsafe { GetLastError() };
+            if code == ERROR_LOCK_VIOLATION {
+                return Err(PlatformError::LockHeld);
+            }
+            return Err(PlatformError::Win32 {
+                code,
+                context: "LockFileEx",
+            });
+        }
+
+        Ok(Self { file })
+    }
+}
+
+impl Drop for WindowsLock {
+    fn drop(&mut self) {
+        let handle = self.file.as_raw_handle();
+        // SAFETY: Zero-initialized `OVERLAPPED` matches lock offset `(0, 0)`.
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        // SAFETY: `handle` is still open until `self.file` drops after this fn.
+        unsafe {
+            let _ = UnlockFileEx(handle, 0, u32::MAX, u32::MAX, &raw mut overlapped);
+        }
+    }
+}
+
+pub fn probe_volume(dir: &Path) -> Result<VolumeInfo, PlatformError> {
+    let dir_wide = to_wide_null(dir.as_os_str())?;
+    let mut vol_root = vec![0u16; 512];
+
+    // SAFETY: `dir_wide` is NUL-terminated UTF-16; `vol_root` has capacity 512.
+    let ok_root = unsafe {
+        GetVolumePathNameW(
+            dir_wide.as_ptr(),
+            vol_root.as_mut_ptr(),
+            u32::try_from(vol_root.len()).unwrap_or(512),
+        )
+    };
+    if ok_root == 0 {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        return Err(PlatformError::Win32 {
+            code,
+            context: "GetVolumePathNameW",
+        });
+    }
+
+    let mut fs_name_buf = [0u16; 64];
+    // SAFETY: `vol_root` is NUL-terminated from `GetVolumePathNameW`; optional
+    // out-pointers are null per Win32 documentation; `fs_name_buf` is 64 `u16`s.
+    let ok_vol = unsafe {
+        GetVolumeInformationW(
+            vol_root.as_ptr(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            fs_name_buf.as_mut_ptr(),
+            u32::try_from(fs_name_buf.len()).unwrap_or(64),
+        )
+    };
+    if ok_vol == 0 {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        return Err(PlatformError::Win32 {
+            code,
+            context: "GetVolumeInformationW",
+        });
+    }
+
+    let fs_len = fs_name_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(fs_name_buf.len());
+    let fs_name = OsString::from_wide(&fs_name_buf[..fs_len])
+        .to_string_lossy()
+        .to_ascii_uppercase();
+
+    let fs_kind = match fs_name.as_str() {
+        "NTFS" => FileSystemKind::Ntfs,
+        "REFS" => FileSystemKind::Refs,
+        "EXFAT" => FileSystemKind::ExFat,
+        "FAT32" | "FAT" => FileSystemKind::Fat32,
+        _ => FileSystemKind::Unknown,
+    };
+
+    let mut free_bytes_available: u64 = 0;
+    // SAFETY: `dir_wide` is NUL-terminated UTF-16; `free_bytes_available` is a
+    // valid stack out-pointer; unused outputs are null.
+    let ok_space = unsafe {
+        GetDiskFreeSpaceExW(
+            dir_wide.as_ptr(),
+            &raw mut free_bytes_available,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    if ok_space == 0 {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        return Err(PlatformError::Win32 {
+            code,
+            context: "GetDiskFreeSpaceExW",
+        });
+    }
+
+    let (max_file_size, supports_sparse_or_prealloc, supports_motw) = match fs_kind {
+        FileSystemKind::Ntfs | FileSystemKind::Refs => (None, true, true),
+        FileSystemKind::Fat32 => (Some(FAT32_MAX_FILE_SIZE), false, false),
+        _ => (None, false, false),
+    };
+
+    Ok(VolumeInfo {
+        fs_kind,
+        available_bytes: free_bytes_available,
+        max_file_size,
+        supports_sparse_or_prealloc,
+        supports_motw,
+    })
+}
+
+/// Unprivileged sparse pre-allocation on NTFS/ReFS (`FSCTL_SET_SPARSE(TRUE)` +
+/// `SetEndOfFile`); lazy growth on exFAT/FAT32. Never calls `SetFileValidData`.
+pub fn prepare_partial_file(
+    file: &File,
+    total_len: u64,
+    fs_kind: FileSystemKind,
+) -> Result<(), PlatformError> {
+    if matches!(fs_kind, FileSystemKind::Ntfs | FileSystemKind::Refs) {
+        set_sparse_flag(file, true)?;
+        file.set_len(total_len)?;
+    }
+    Ok(())
+}
+
+/// Best-effort clears the NTFS/ReFS sparse attribute once 100% of bytes are written.
+pub fn clear_sparse_flag_best_effort(file: &File, fs_kind: FileSystemKind) {
+    if matches!(fs_kind, FileSystemKind::Ntfs | FileSystemKind::Refs) {
+        let _ = set_sparse_flag(file, false);
+    }
+}
+
+fn set_sparse_flag(file: &File, sparse: bool) -> Result<(), PlatformError> {
+    let mut buf = FILE_SET_SPARSE_BUFFER {
+        SetSparse: u8::from(sparse),
+    };
+    let mut bytes_returned: u32 = 0;
+
+    // SAFETY: `file.as_raw_handle()` is a valid open file handle; `buf` is a
+    // properly sized `FILE_SET_SPARSE_BUFFER` struct; `bytes_returned` is a
+    // valid stack out-pointer; `lpOverlapped` is null for synchronous I/O.
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            (&raw mut buf).cast::<c_void>(),
+            u32::try_from(size_of::<FILE_SET_SPARSE_BUFFER>()).unwrap_or(1),
+            ptr::null_mut(),
+            0,
+            &raw mut bytes_returned,
+            ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        return Err(PlatformError::Win32 {
+            code,
+            context: "DeviceIoControl(FSCTL_SET_SPARSE)",
+        });
+    }
+    Ok(())
+}
+
+/// Writes the sanitized `:Zone.Identifier` NTFS Alternate Data Stream to `path`.
+pub fn write_zone_identifier_ads(path: &Path, meta: &OriginMetadata) -> Result<(), PlatformError> {
+    let mut ads_path = OsString::from(path.as_os_str());
+    ads_path.push(":Zone.Identifier");
+
+    let content = format_windows_zone_identifier(meta);
+    let mut f = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&ads_path)?;
+    f.write_all(content.as_bytes())?;
+    f.flush()?;
+    Ok(())
+}
+
+/// TOCTOU-safe non-clobbering atomic rename using `MoveFileExW(..., 0)`
+/// (explicitly omitting `MOVEFILE_REPLACE_EXISTING`) with bounded exponential
+/// backoff (`25 ms..500 ms`, max `5 s`) for Windows Defender real-time scan locks.
+pub fn rename_noreplace(src: &Path, dst: &Path) -> Result<(), PlatformError> {
+    const BACKOFF_MS: [u64; 5] = [25, 50, 100, 250, 500];
+    const MAX_RETRY_DURATION: Duration = Duration::from_secs(5);
+
+    let src_wide = to_wide_null(src.as_os_str())?;
+    let dst_wide = to_wide_null(dst.as_os_str())?;
+    let started = Instant::now();
+    let mut attempt: usize = 0;
+
+    loop {
+        // SAFETY: Both `src_wide` and `dst_wide` are valid NUL-terminated
+        // UTF-16 paths; `dwFlags = 0` strictly forbids clobbering `dst`.
+        let ok = unsafe { MoveFileExW(src_wide.as_ptr(), dst_wide.as_ptr(), 0) };
+        if ok != 0 {
+            return Ok(());
+        }
+
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        if code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS {
+            return Err(PlatformError::AlreadyExists);
+        }
+
+        if (code == ERROR_SHARING_VIOLATION || code == ERROR_ACCESS_DENIED)
+            && started.elapsed() < MAX_RETRY_DURATION
+        {
+            let delay_ms = BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)];
+            attempt += 1;
+            thread::sleep(Duration::from_millis(delay_ms));
+            continue;
+        }
+
+        return Err(PlatformError::Win32 {
+            code,
+            context: "MoveFileExW(noreplace)",
+        });
+    }
+}
+
+fn to_wide_null(s: &OsStr) -> Result<Vec<u16>, PlatformError> {
+    let mut wide: Vec<u16> = Vec::with_capacity(s.len() + 1);
+    for unit in s.encode_wide() {
+        if unit == 0 {
+            return Err(PlatformError::InvalidInput(
+                "Windows path/string contains embedded NUL".to_owned(),
+            ));
+        }
+        wide.push(unit);
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn current_user_sid_sddl_and_security_descriptor_succeed_and_drop_cleanly() {
+        let sid = current_user_sid_string().expect("query current user SID");
+        assert!(sid.starts_with("S-1-"), "unexpected SID: {sid}");
+
+        let sddl = build_current_user_sddl().expect("build SDDL");
+        assert_eq!(sddl, format!("D:(A;;GA;;;{sid})"));
+
+        let sd = OwnedSecurityDescriptor::for_current_user().expect("create security descriptor");
+        let sa = sd.as_security_attributes();
+        assert!(!sa.lpSecurityDescriptor.is_null());
+        assert_eq!(sa.bInheritHandle, 0);
+        drop(sd);
+    }
+
+    #[test]
+    fn write_zone_identifier_ads_persists_sanitized_motw_on_ntfs() {
+        let dir = TempDir::new().expect("tempdir");
+        let info = probe_volume(dir.path()).expect("probe");
+        if !info.supports_motw {
+            return;
+        }
+
+        let target = dir.path().join("installer.exe.edpart");
+        fs::write(&target, b"MZ-test").expect("write target");
+
+        let meta = OriginMetadata {
+            host_url: "https://user:pass@cdn.example.com/installer.exe?X-Amz-Signature=secret"
+                .to_owned(),
+            referrer_url: Some("https://example.com/download?tok=1".to_owned()),
+            timestamp_secs: 1_797_619_200,
+        };
+        write_zone_identifier_ads(&target, &meta).expect("write Zone.Identifier ADS");
+
+        let mut ads_path = OsString::from(target.as_os_str());
+        ads_path.push(":Zone.Identifier");
+        let content = fs::read_to_string(&ads_path).expect("read Zone.Identifier ADS");
+        assert!(content.starts_with("[ZoneTransfer]\r\nZoneId=3\r\n"));
+        assert!(content.contains("HostUrl=https://cdn.example.com/installer.exe\r\n"));
+        assert!(!content.contains("secret"));
+        assert!(!content.contains("pass"));
+    }
+}

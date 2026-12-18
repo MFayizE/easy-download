@@ -1,0 +1,16 @@
+[package]
+name = "dm-storage"
+description = "Bounded coalescing positioned disk writer, blake3::hazmat Merkle folder, and safe finalizer for EASY DOWNLOAD."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dm-core.workspace = true
+dm-platform.workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "dm-ipc"
+description = "Feature-gated local UDS / Windows Named Pipe HTTP+WS server and client SDK for EASY DOWNLOAD."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["client"]
+client = []
+server = []
+
+[dependencies]
+dm-protocol.workspace = true
+dm-platform.workspace = true

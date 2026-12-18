@@ -1,0 +1,64 @@
+# cargo-deny policy for EASY DOWNLOAD (MIT OR Apache-2.0)
+# Enforces permissive licensing, RustSec advisories, and banned-crate hygiene.
+
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+all-features = true
+
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+unused-allowed-license = "allow"
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "Zlib",
+    "BSL-1.0",
+]
+exceptions = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+# Strictly banned crates per locked ADRs 001 & 002
+deny = [
+    { crate = "ring", reason = "Deprecated in rustls 0.23.48 (no post-quantum support); use aws-lc-rs exclusively (ADR-002)." },
+    { crate = "reqwest", reason = "Requires --cfg reqwest_unstable for HTTP/3 and hides redirect/SSRF controls; use dm-net over hyper (ADR-001)." },
+    { crate = "openssl", reason = "Use pure-Rust rustls + aws-lc-rs + rustls-platform-verifier (ADR-002)." },
+    { crate = "openssl-sys", reason = "Use pure-Rust rustls + aws-lc-rs + rustls-platform-verifier (ADR-002)." },
+    { crate = "native-tls", reason = "Use rustls + rustls-platform-verifier (ADR-002)." },
+]
+
+# Explicitly approved Phase 1 transitive duplicates from fast-socks5 1.0.0 (Stage 0C OQ-04)
+skip = [
+    { crate = "socket2@0.5.10", reason = "Approved Phase 1 transitive dependency of fast-socks5 1.0.0 (Stage 0C OQ-04)." },
+    { crate = "thiserror@1.0.69", reason = "Approved Phase 1 transitive dependency of fast-socks5 1.0.0 (Stage 0C OQ-04)." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
