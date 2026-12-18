@@ -1,0 +1,697 @@
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use bytes::Bytes;
+use dm_core::error::StorageError;
+use dm_core::traits::VerifiedBlockCv;
+use dm_platform::{FileSystemKind, read_at_offset, write_all_at_offset};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+
+use crate::merkle::{
+    MERKLE_BLOCK_SIZE, MERKLE_BLOCK_SIZE_U64, fold_chaining_values, hash_block_chaining_value,
+    hash_single_block_file,
+};
+
+/// Permit granularity for bounded write-buffer backpressure (`64 KiB`).
+pub const PERMIT_UNIT_BYTES: usize = 64 * 1024;
+
+/// Default bounded per-download write-back buffer (`16 MiB`).
+pub const DEFAULT_WRITE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Hard maximum per-download write-back buffer (`32 MiB`).
+pub const MAX_WRITE_BUFFER_BYTES: usize = 32 * 1024 * 1024;
+
+/// Coalescing flush threshold per segment (`512 KiB`).
+pub const COALESCE_FLUSH_THRESHOLD_BYTES: usize = 512 * 1024;
+
+/// Summary returned when the dedicated writer thread closes and hands off `.edpart`
+/// for atomic finalization.
+#[derive(Debug, Clone)]
+pub struct CompletedWriterSummary {
+    pub partial_path: PathBuf,
+    pub total_bytes: u64,
+    pub blake3_hex: String,
+    pub fs_kind: FileSystemKind,
+    pub supports_motw: bool,
+    pub peak_inflight_bytes: usize,
+}
+
+enum WriterCmd {
+    Write {
+        segment_id: u32,
+        offset: u64,
+        data: Bytes,
+        permit: OwnedSemaphorePermit,
+        byte_charge: usize,
+    },
+    FlushAndSync {
+        reply: oneshot::Sender<Result<Vec<VerifiedBlockCv>, StorageError>>,
+    },
+    VerifyBlock {
+        block_index: u64,
+        expected_cv: [u8; 32],
+        reply: oneshot::Sender<Result<bool, StorageError>>,
+    },
+    FinishAndClose {
+        reply: oneshot::Sender<Result<CompletedWriterSummary, StorageError>>,
+    },
+}
+
+/// Handle to a single-owner dedicated OS writer thread for one active `.edpart`.
+pub struct DownloadWriterHandle {
+    tx: mpsc::Sender<WriterCmd>,
+    budget_sem: Arc<Semaphore>,
+    budget_bytes: usize,
+    inflight_bytes: Arc<AtomicUsize>,
+    peak_inflight_bytes: Arc<AtomicUsize>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for DownloadWriterHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DownloadWriterHandle")
+            .field("budget_bytes", &self.budget_bytes)
+            .field(
+                "inflight_bytes",
+                &self.inflight_bytes.load(Ordering::Relaxed),
+            )
+            .field(
+                "peak_inflight_bytes",
+                &self.peak_inflight_bytes.load(Ordering::Relaxed),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl DownloadWriterHandle {
+    /// Spawns a dedicated single-owner OS writer thread for `file`.
+    ///
+    /// `artificial_write_delay` is strictly for deterministic backpressure tests
+    /// (`None` in production).
+    pub fn spawn(
+        file: File,
+        partial_path: PathBuf,
+        known_total_bytes: Option<u64>,
+        fs_kind: FileSystemKind,
+        supports_motw: bool,
+        requested_buffer_bytes: usize,
+        artificial_write_delay: Option<Duration>,
+    ) -> Result<Self, StorageError> {
+        let clamped_budget = if requested_buffer_bytes == 0 {
+            DEFAULT_WRITE_BUFFER_BYTES
+        } else {
+            requested_buffer_bytes.clamp(PERMIT_UNIT_BYTES, MAX_WRITE_BUFFER_BYTES)
+        };
+        let total_permits = clamped_budget.div_ceil(PERMIT_UNIT_BYTES).max(1);
+        let budget_bytes = total_permits * PERMIT_UNIT_BYTES;
+        let budget_sem = Arc::new(Semaphore::new(total_permits));
+        let inflight_bytes = Arc::new(AtomicUsize::new(0));
+        let peak_inflight_bytes = Arc::new(AtomicUsize::new(0));
+
+        let (tx, rx) = mpsc::channel::<WriterCmd>(256);
+
+        let worker_inflight = Arc::clone(&inflight_bytes);
+        let join = thread::Builder::new()
+            .name("ezdl-disk-writer".to_owned())
+            .spawn(move || {
+                let mut state = WriterThreadState::new(
+                    file,
+                    partial_path,
+                    known_total_bytes,
+                    fs_kind,
+                    supports_motw,
+                    budget_bytes,
+                    worker_inflight,
+                    artificial_write_delay,
+                );
+                state.run(rx);
+            })
+            .map_err(|e| StorageError::Io(format!("failed to spawn disk writer thread: {e}")))?;
+
+        Ok(Self {
+            tx,
+            budget_sem,
+            budget_bytes: total_permits * PERMIT_UNIT_BYTES,
+            inflight_bytes,
+            peak_inflight_bytes,
+            join: Some(join),
+        })
+    }
+
+    pub fn peak_inflight_bytes(&self) -> usize {
+        self.peak_inflight_bytes.load(Ordering::Acquire)
+    }
+
+    pub const fn budget_bytes(&self) -> usize {
+        self.budget_bytes
+    }
+
+    /// Acquires bounded backpressure permits (`64 KiB` units) before enqueuing
+    /// `data` to the single-owner disk writer thread.
+    pub async fn write_chunk(
+        &self,
+        segment_id: u32,
+        offset: u64,
+        data: Bytes,
+    ) -> Result<(), StorageError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+
+        // Split oversized chunks cleanly so a single chunk never deadlocks
+        // against a smaller test budget.
+        let mut cur_offset = offset;
+        let mut remaining = data;
+        while !remaining.is_empty() {
+            let max_slice = self.budget_bytes.min(MERKLE_BLOCK_SIZE);
+            let take = remaining.len().min(max_slice);
+            let piece = remaining.split_to(take);
+            let permits_needed =
+                u32::try_from(piece.len().div_ceil(PERMIT_UNIT_BYTES).max(1)).unwrap_or(u32::MAX);
+
+            let permit = Arc::clone(&self.budget_sem)
+                .acquire_many_owned(permits_needed)
+                .await
+                .map_err(|_| StorageError::Io("disk writer semaphore closed".to_owned()))?;
+
+            let byte_charge = piece.len();
+            let now_inflight =
+                self.inflight_bytes.fetch_add(byte_charge, Ordering::AcqRel) + byte_charge;
+            self.peak_inflight_bytes
+                .fetch_max(now_inflight, Ordering::AcqRel);
+
+            let send_res = self
+                .tx
+                .send(WriterCmd::Write {
+                    segment_id,
+                    offset: cur_offset,
+                    data: piece,
+                    permit,
+                    byte_charge,
+                })
+                .await;
+            if send_res.is_err() {
+                self.inflight_bytes.fetch_sub(byte_charge, Ordering::AcqRel);
+                return Err(StorageError::Io("disk writer thread terminated".to_owned()));
+            }
+            cur_offset = cur_offset.saturating_add(take as u64);
+        }
+
+        Ok(())
+    }
+
+    /// Flushes all buffered coalesced spans, calls `file.sync_data()`, and
+    /// returns ONLY newly completed `1 MiB` (plus final EOF) verified block CVs.
+    pub async fn flush_and_sync(&self) -> Result<Vec<VerifiedBlockCv>, StorageError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(WriterCmd::FlushAndSync { reply: reply_tx })
+            .await
+            .map_err(|_| StorageError::Io("disk writer channel closed".to_owned()))?;
+        reply_rx
+            .await
+            .map_err(|_| StorageError::Io("disk writer dropped FlushAndSync reply".to_owned()))?
+    }
+
+    /// Reads `block_index` from `.edpart` and verifies its `blake3::hazmat`
+    /// chaining value (or single-block root hash when total file `<= 1 MiB`).
+    pub async fn verify_block(
+        &self,
+        block_index: u64,
+        expected_cv: [u8; 32],
+    ) -> Result<bool, StorageError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(WriterCmd::VerifyBlock {
+                block_index,
+                expected_cv,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| StorageError::Io("disk writer channel closed".to_owned()))?;
+        reply_rx
+            .await
+            .map_err(|_| StorageError::Io("disk writer dropped VerifyBlock reply".to_owned()))?
+    }
+
+    /// Flushes remaining writes, syncs data, folds the exact standard BLAKE3
+    /// digest in RAM (`< 1 ms`), clears NTFS sparse attribute best-effort, and
+    /// closes the OS file handle cleanly so rename can proceed without lock conflicts.
+    pub async fn finish_and_close(mut self) -> Result<CompletedWriterSummary, StorageError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(WriterCmd::FinishAndClose { reply: reply_tx })
+            .await
+            .map_err(|_| StorageError::Io("disk writer channel closed".to_owned()))?;
+
+        let mut summary = reply_rx.await.map_err(|_| {
+            StorageError::Io("disk writer dropped FinishAndClose reply".to_owned())
+        })??;
+        summary.peak_inflight_bytes = self.peak_inflight_bytes();
+
+        if let Some(join) = self.join.take() {
+            let _ = tokio::task::spawn_blocking(move || join.join()).await;
+        }
+        Ok(summary)
+    }
+}
+
+struct SegmentCoalescer {
+    start_offset: u64,
+    next_offset: u64,
+    buf: Vec<u8>,
+    permits: Vec<(OwnedSemaphorePermit, usize)>,
+}
+
+impl SegmentCoalescer {
+    fn new(offset: u64) -> Self {
+        Self {
+            start_offset: offset,
+            next_offset: offset,
+            buf: Vec::with_capacity(COALESCE_FLUSH_THRESHOLD_BYTES),
+            permits: Vec::new(),
+        }
+    }
+}
+
+struct WriterThreadState {
+    file: Option<File>,
+    partial_path: PathBuf,
+    known_total_bytes: Option<u64>,
+    max_written_end: u64,
+    fs_kind: FileSystemKind,
+    supports_motw: bool,
+    global_flush_watermark: usize,
+    inflight_bytes: Arc<AtomicUsize>,
+    artificial_write_delay: Option<Duration>,
+    coalescers: BTreeMap<u32, SegmentCoalescer>,
+    block_coverage: BTreeMap<u64, Vec<(u32, u32)>>,
+    completed_cvs: BTreeMap<u64, [u8; 32]>,
+    unemitted_cvs: Vec<VerifiedBlockCv>,
+    fatal_err: Option<StorageError>,
+}
+
+impl WriterThreadState {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        file: File,
+        partial_path: PathBuf,
+        known_total_bytes: Option<u64>,
+        fs_kind: FileSystemKind,
+        supports_motw: bool,
+        budget_bytes: usize,
+        inflight_bytes: Arc<AtomicUsize>,
+        artificial_write_delay: Option<Duration>,
+    ) -> Self {
+        Self {
+            file: Some(file),
+            partial_path,
+            known_total_bytes,
+            max_written_end: 0,
+            fs_kind,
+            supports_motw,
+            global_flush_watermark: (budget_bytes / 2).max(PERMIT_UNIT_BYTES),
+            inflight_bytes,
+            artificial_write_delay,
+            coalescers: BTreeMap::new(),
+            block_coverage: BTreeMap::new(),
+            completed_cvs: BTreeMap::new(),
+            unemitted_cvs: Vec::new(),
+            fatal_err: None,
+        }
+    }
+
+    fn run(&mut self, mut rx: mpsc::Receiver<WriterCmd>) {
+        while let Some(cmd) = rx.blocking_recv() {
+            match cmd {
+                WriterCmd::Write {
+                    segment_id,
+                    offset,
+                    data,
+                    permit,
+                    byte_charge,
+                } => {
+                    if self.fatal_err.is_some() {
+                        self.inflight_bytes.fetch_sub(byte_charge, Ordering::AcqRel);
+                        drop(permit);
+                        continue;
+                    }
+                    if let Err(err) =
+                        self.handle_write(segment_id, offset, &data, permit, byte_charge)
+                    {
+                        self.fatal_err = Some(err);
+                    }
+                }
+                WriterCmd::FlushAndSync { reply } => {
+                    let res = self.handle_flush_and_sync();
+                    let _ = reply.send(res);
+                }
+                WriterCmd::VerifyBlock {
+                    block_index,
+                    expected_cv,
+                    reply,
+                } => {
+                    let res = self.handle_verify_block(block_index, expected_cv);
+                    let _ = reply.send(res);
+                }
+                WriterCmd::FinishAndClose { reply } => {
+                    let res = self.handle_finish_and_close();
+                    let _ = reply.send(res);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn handle_write(
+        &mut self,
+        segment_id: u32,
+        offset: u64,
+        data: &[u8],
+        permit: OwnedSemaphorePermit,
+        byte_charge: usize,
+    ) -> Result<(), StorageError> {
+        let needs_flush_before = self
+            .coalescers
+            .get(&segment_id)
+            .is_some_and(|c| !c.buf.is_empty() && c.next_offset != offset);
+
+        if needs_flush_before {
+            self.flush_segment(segment_id)?;
+        }
+
+        let entry = self
+            .coalescers
+            .entry(segment_id)
+            .or_insert_with(|| SegmentCoalescer::new(offset));
+        if entry.buf.is_empty() {
+            entry.start_offset = offset;
+            entry.next_offset = offset;
+        }
+        entry.buf.extend_from_slice(data);
+        entry.next_offset = entry.next_offset.saturating_add(data.len() as u64);
+        entry.permits.push((permit, byte_charge));
+
+        let should_flush = entry.buf.len() >= COALESCE_FLUSH_THRESHOLD_BYTES
+            || (entry.start_offset / MERKLE_BLOCK_SIZE_U64)
+                != (entry.next_offset.saturating_sub(1) / MERKLE_BLOCK_SIZE_U64);
+
+        if should_flush {
+            self.flush_segment(segment_id)?;
+        }
+
+        // Prevent multi-segment semaphore deadlock: whenever aggregate bytes
+        // parked across all segment coalescers reach half the per-download
+        // write-buffer budget, flush the largest coalescer immediately so
+        // permits always return to waiting workers.
+        while self.total_coalesced_bytes() >= self.global_flush_watermark {
+            let largest_id = self
+                .coalescers
+                .iter()
+                .max_by_key(|(_, c)| c.buf.len())
+                .map(|(&id, _)| id);
+            match largest_id {
+                Some(id) => self.flush_segment(id)?,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    fn total_coalesced_bytes(&self) -> usize {
+        self.coalescers.values().map(|c| c.buf.len()).sum()
+    }
+
+    fn flush_segment(&mut self, segment_id: u32) -> Result<(), StorageError> {
+        let Some(mut coalescer) = self.coalescers.remove(&segment_id) else {
+            return Ok(());
+        };
+        if coalescer.buf.is_empty() {
+            self.release_permits(&mut coalescer.permits);
+            return Ok(());
+        }
+
+        let res = (|| -> Result<(), StorageError> {
+            if let Some(delay) = self.artificial_write_delay {
+                thread::sleep(delay);
+            }
+            let file = self
+                .file
+                .as_ref()
+                .ok_or_else(|| StorageError::Io("writer file handle already closed".to_owned()))?;
+            write_all_at_offset(file, coalescer.start_offset, &coalescer.buf)
+                .map_err(|e| StorageError::Io(e.to_string()))?;
+
+            let write_end = coalescer
+                .start_offset
+                .saturating_add(coalescer.buf.len() as u64);
+            self.max_written_end = self.max_written_end.max(write_end);
+            self.record_coverage_and_hash_completed_blocks(
+                coalescer.start_offset,
+                coalescer.buf.len() as u64,
+            )?;
+            Ok(())
+        })();
+
+        // Always release backpressure permits even on write error so callers never deadlock.
+        self.release_permits(&mut coalescer.permits);
+        res
+    }
+
+    fn flush_all_segments(&mut self) -> Result<(), StorageError> {
+        let seg_ids: Vec<u32> = self.coalescers.keys().copied().collect();
+        for seg_id in seg_ids {
+            self.flush_segment(seg_id)?;
+        }
+        Ok(())
+    }
+
+    fn release_permits(&self, permits: &mut Vec<(OwnedSemaphorePermit, usize)>) {
+        for (permit, charged) in permits.drain(..) {
+            self.inflight_bytes.fetch_sub(charged, Ordering::AcqRel);
+            drop(permit);
+        }
+    }
+
+    fn expected_block_len(&self, block_index: u64, final_eof_known: bool) -> Option<usize> {
+        let total = if let Some(t) = self.known_total_bytes {
+            Some(t)
+        } else if final_eof_known {
+            Some(self.max_written_end)
+        } else {
+            None
+        };
+
+        if let Some(t) = total {
+            let block_start = block_index.checked_mul(MERKLE_BLOCK_SIZE_U64)?;
+            if block_start >= t {
+                return None;
+            }
+            let rem = t - block_start;
+            usize::try_from(rem.min(MERKLE_BLOCK_SIZE_U64)).ok()
+        } else {
+            // While total length is unknown, only complete full 1 MiB blocks qualify.
+            Some(MERKLE_BLOCK_SIZE)
+        }
+    }
+
+    fn record_coverage_and_hash_completed_blocks(
+        &mut self,
+        start: u64,
+        len: u64,
+    ) -> Result<(), StorageError> {
+        let mut cursor = start;
+        let end = start.saturating_add(len);
+
+        while cursor < end {
+            let block_idx = cursor / MERKLE_BLOCK_SIZE_U64;
+            let block_base = block_idx * MERKLE_BLOCK_SIZE_U64;
+            let rel_start = u32::try_from(cursor - block_base).unwrap_or(0);
+            let block_limit = (block_base + MERKLE_BLOCK_SIZE_U64).min(end);
+            let rel_end = u32::try_from(block_limit - block_base).unwrap_or(0);
+
+            let expected_len = self.expected_block_len(block_idx, false);
+            let is_complete = {
+                let intervals = self.block_coverage.entry(block_idx).or_default();
+                insert_merged_interval(intervals, (rel_start, rel_end));
+                expected_len.is_some_and(|exp| {
+                    let expected_u32 = u32::try_from(exp).unwrap_or(0);
+                    intervals.len() == 1 && intervals[0] == (0, expected_u32)
+                })
+            };
+
+            if is_complete
+                && let Some(exp) = expected_len
+                && !self.completed_cvs.contains_key(&block_idx)
+            {
+                self.hash_and_record_block(block_idx, exp)?;
+            }
+
+            cursor = block_limit;
+        }
+        Ok(())
+    }
+
+    fn hash_and_record_block(
+        &mut self,
+        block_index: u64,
+        block_len: usize,
+    ) -> Result<(), StorageError> {
+        let file = self
+            .file
+            .as_ref()
+            .ok_or_else(|| StorageError::Io("writer file handle closed".to_owned()))?;
+        let mut buf = vec![0u8; block_len];
+        let offset = block_index * MERKLE_BLOCK_SIZE_U64;
+        let n =
+            read_at_offset(file, offset, &mut buf).map_err(|e| StorageError::Io(e.to_string()))?;
+        if n != block_len {
+            return Err(StorageError::Io(format!(
+                "short read verifying block {block_index}: expected {block_len}, got {n}"
+            )));
+        }
+
+        let cv = hash_block_chaining_value(block_index, &buf)?;
+        self.completed_cvs.insert(block_index, cv);
+        self.unemitted_cvs.push(VerifiedBlockCv {
+            block_index,
+            chaining_value: cv,
+        });
+        Ok(())
+    }
+
+    fn handle_flush_and_sync(&mut self) -> Result<Vec<VerifiedBlockCv>, StorageError> {
+        if let Some(ref err) = self.fatal_err {
+            return Err(err.clone());
+        }
+        self.flush_all_segments()?;
+        if let Some(ref file) = self.file {
+            file.sync_data()
+                .map_err(|e| StorageError::Io(e.to_string()))?;
+        }
+        Ok(std::mem::take(&mut self.unemitted_cvs))
+    }
+
+    fn handle_verify_block(
+        &mut self,
+        block_index: u64,
+        expected_cv: [u8; 32],
+    ) -> Result<bool, StorageError> {
+        if let Some(ref err) = self.fatal_err {
+            return Err(err.clone());
+        }
+        self.flush_all_segments()?;
+
+        let expected_len = self
+            .expected_block_len(block_index, true)
+            .ok_or(StorageError::CorruptedBlock { block_index })?;
+        let file = self
+            .file
+            .as_ref()
+            .ok_or_else(|| StorageError::Io("writer file handle closed".to_owned()))?;
+        let mut buf = vec![0u8; expected_len];
+        let n = read_at_offset(file, block_index * MERKLE_BLOCK_SIZE_U64, &mut buf)
+            .map_err(|e| StorageError::Io(e.to_string()))?;
+        if n != expected_len {
+            return Ok(false);
+        }
+        let actual = hash_block_chaining_value(block_index, &buf)?;
+        Ok(actual == expected_cv)
+    }
+
+    fn handle_finish_and_close(&mut self) -> Result<CompletedWriterSummary, StorageError> {
+        if let Some(ref err) = self.fatal_err {
+            return Err(err.clone());
+        }
+        self.flush_all_segments()?;
+
+        let total_bytes = self.known_total_bytes.unwrap_or(self.max_written_end);
+
+        // Finalize any trailing unknown-length partial EOF block before folding.
+        if total_bytes > 0 {
+            let last_block_idx = (total_bytes - 1) / MERKLE_BLOCK_SIZE_U64;
+            if let Some(last_len) = self.expected_block_len(last_block_idx, true)
+                && !self.completed_cvs.contains_key(&last_block_idx)
+            {
+                self.hash_and_record_block(last_block_idx, last_len)?;
+            }
+        }
+
+        let file = self
+            .file
+            .as_ref()
+            .ok_or_else(|| StorageError::Io("writer file handle already closed".to_owned()))?;
+
+        let blake3_hash = if total_bytes <= MERKLE_BLOCK_SIZE_U64 {
+            let len_usize = usize::try_from(total_bytes)
+                .map_err(|_| StorageError::Io("small file len overflow".to_owned()))?;
+            let mut buf = vec![0u8; len_usize];
+            if len_usize > 0 {
+                let n = read_at_offset(file, 0, &mut buf)
+                    .map_err(|e| StorageError::Io(e.to_string()))?;
+                if n != len_usize {
+                    return Err(StorageError::Io(format!(
+                        "incomplete single-block file: expected {len_usize}, got {n}"
+                    )));
+                }
+            }
+            hash_single_block_file(&buf)?
+        } else {
+            let num_blocks = total_bytes.div_ceil(MERKLE_BLOCK_SIZE_U64);
+            let mut ordered_cvs = Vec::with_capacity(
+                usize::try_from(num_blocks)
+                    .map_err(|_| StorageError::Io("block count overflow".to_owned()))?,
+            );
+            for idx in 0..num_blocks {
+                let cv = self
+                    .completed_cvs
+                    .get(&idx)
+                    .copied()
+                    .ok_or(StorageError::CorruptedBlock { block_index: idx })?;
+                ordered_cvs.push(cv);
+            }
+            fold_chaining_values(total_bytes, &ordered_cvs)?
+        };
+
+        file.sync_data()
+            .map_err(|e| StorageError::Io(e.to_string()))?;
+        dm_platform::finalize_partial_attributes(file, self.fs_kind);
+
+        // Explicitly drop the OS file handle BEFORE finalize applies MOTW & atomic rename.
+        self.file.take();
+
+        Ok(CompletedWriterSummary {
+            partial_path: self.partial_path.clone(),
+            total_bytes,
+            blake3_hex: blake3_hash.to_hex().to_string(),
+            fs_kind: self.fs_kind,
+            supports_motw: self.supports_motw,
+            peak_inflight_bytes: 0,
+        })
+    }
+}
+
+fn insert_merged_interval(intervals: &mut Vec<(u32, u32)>, new_iv: (u32, u32)) {
+    if new_iv.0 >= new_iv.1 {
+        return;
+    }
+    intervals.push(new_iv);
+    intervals.sort_unstable_by_key(|&(s, _)| s);
+
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(intervals.len());
+    for (s, e) in intervals.drain(..) {
+        if let Some(last) = merged.last_mut()
+            && s <= last.1
+        {
+            last.1 = last.1.max(e);
+            continue;
+        }
+        merged.push((s, e));
+    }
+    *intervals = merged;
+}

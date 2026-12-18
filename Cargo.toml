@@ -30,14 +30,18 @@ dm-storage = { path = "crates/dm-storage" }
 dm-db = { path = "crates/dm-db" }
 dm-ipc = { path = "crates/dm-ipc" }
 
-# Serialization, Parsing & Pure Core Helpers (Milestones 1.1–1.2)
+# Serialization, Parsing, Hashing & Async Runtime (Milestones 1.1–1.3)
+blake3 = "1.8.9"
 bytes = "1.12.2"
+md-5 = "0.11.0"
 regex = "1.13.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-thiserror = "2.0.21"
-url = "2.5.9"
 sha2 = "0.11.3"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tracing = "0.1.45"
+url = "2.5.9"
 
 # Platform FFI (strictly isolated to dm-platform)
 libc = "0.2.191"

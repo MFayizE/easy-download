@@ -187,6 +187,94 @@ pub fn rename_noreplace(src: &Path, dst: &Path) -> Result<(), PlatformError> {
     }
 }
 
+/// Atomically renames `src` to `dst`, replacing `dst` if it exists (used ONLY
+/// when `overwrite_existing == true`).
+pub fn rename_replace(src: &Path, dst: &Path) -> Result<(), PlatformError> {
+    #[cfg(windows)]
+    {
+        windows::rename_replace(src, dst)
+    }
+    #[cfg(unix)]
+    {
+        std::fs::rename(src, dst)?;
+        Ok(())
+    }
+}
+
+/// Writes `buf` completely at byte `offset` in `file`.
+///
+/// On Windows, callers MUST confine each `File` handle strictly to a single
+/// owner thread because `FileExt::seek_write` mutates the OS file pointer.
+pub fn write_all_at_offset(file: &File, mut offset: u64, mut buf: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt as _;
+        file.write_all_at(buf, offset)?;
+        let _ = &mut offset;
+        let _ = &mut buf;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt as _;
+        while !buf.is_empty() {
+            let written = file.seek_write(buf, offset)?;
+            if written == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "seek_write returned 0 bytes",
+                ));
+            }
+            buf = &buf[written..];
+            offset = offset.saturating_add(written as u64);
+        }
+        Ok(())
+    }
+}
+
+/// Reads up to `buf.len()` bytes starting at byte `offset` in `file`, looping
+/// across short reads until `buf` is filled or EOF is reached.
+pub fn read_at_offset(file: &File, mut offset: u64, mut buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut total = 0usize;
+    while !buf.is_empty() {
+        #[cfg(unix)]
+        let n = {
+            use std::os::unix::fs::FileExt as _;
+            file.read_at(buf, offset)?
+        };
+        #[cfg(windows)]
+        let n = {
+            use std::os::windows::fs::FileExt as _;
+            file.seek_read(buf, offset)?
+        };
+        if n == 0 {
+            break;
+        }
+        total += n;
+        offset = offset.saturating_add(n as u64);
+        buf = &mut buf[n..];
+    }
+    Ok(total)
+}
+
+/// Calls `fsync()` on the parent directory of `path` on Unix so atomic rename
+/// directory entries are durable across sudden power loss.
+pub fn sync_parent_dir(path: &Path) -> Result<(), PlatformError> {
+    #[cfg(unix)]
+    {
+        if let Some(parent) = path.parent() {
+            let dir = File::open(parent)?;
+            dir.sync_all()?;
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

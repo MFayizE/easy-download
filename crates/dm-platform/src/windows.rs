@@ -21,7 +21,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetVolumeInformationW, GetVolumePathNameW, LOCKFILE_EXCLUSIVE_LOCK,
-    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MoveFileExW, UnlockFileEx,
+    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MOVEFILE_REPLACE_EXISTING, MoveFileExW, UnlockFileEx,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE};
@@ -475,6 +475,16 @@ pub fn write_zone_identifier_ads(path: &Path, meta: &OriginMetadata) -> Result<(
 /// (explicitly omitting `MOVEFILE_REPLACE_EXISTING`) with bounded exponential
 /// backoff (`25 ms..500 ms`, max `5 s`) for Windows Defender real-time scan locks.
 pub fn rename_noreplace(src: &Path, dst: &Path) -> Result<(), PlatformError> {
+    rename_with_flags(src, dst, 0)
+}
+
+/// Atomic rename allowing replacement (`MOVEFILE_REPLACE_EXISTING`), used ONLY
+/// when `overwrite_existing == true`.
+pub fn rename_replace(src: &Path, dst: &Path) -> Result<(), PlatformError> {
+    rename_with_flags(src, dst, MOVEFILE_REPLACE_EXISTING)
+}
+
+fn rename_with_flags(src: &Path, dst: &Path, flags: u32) -> Result<(), PlatformError> {
     const BACKOFF_MS: [u64; 5] = [25, 50, 100, 250, 500];
     const MAX_RETRY_DURATION: Duration = Duration::from_secs(5);
 
@@ -485,15 +495,16 @@ pub fn rename_noreplace(src: &Path, dst: &Path) -> Result<(), PlatformError> {
 
     loop {
         // SAFETY: Both `src_wide` and `dst_wide` are valid NUL-terminated
-        // UTF-16 paths; `dwFlags = 0` strictly forbids clobbering `dst`.
-        let ok = unsafe { MoveFileExW(src_wide.as_ptr(), dst_wide.as_ptr(), 0) };
+        // UTF-16 paths; `flags` is either `0` (strictly non-clobbering) or
+        // `MOVEFILE_REPLACE_EXISTING` when explicit overwrite was requested.
+        let ok = unsafe { MoveFileExW(src_wide.as_ptr(), dst_wide.as_ptr(), flags) };
         if ok != 0 {
             return Ok(());
         }
 
         // SAFETY: `GetLastError` reads thread-local Win32 error state.
         let code = unsafe { GetLastError() };
-        if code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS {
+        if flags == 0 && (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS) {
             return Err(PlatformError::AlreadyExists);
         }
 
@@ -508,7 +519,7 @@ pub fn rename_noreplace(src: &Path, dst: &Path) -> Result<(), PlatformError> {
 
         return Err(PlatformError::Win32 {
             code,
-            context: "MoveFileExW(noreplace)",
+            context: "MoveFileExW",
         });
     }
 }
