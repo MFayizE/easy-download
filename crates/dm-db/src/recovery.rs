@@ -137,23 +137,46 @@ pub fn audit_partial_file(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| DbError::Backend(e.to_string()))?;
 
-    for bad_idx in &bad_blocks {
+    // Surgically roll back ONLY segments whose verified range contains a corrupted block,
+    // preserving valid blocks in unaffected segments and pruning rolled-back block hashes.
+    let segments = load_segments(&tx, download_id)?;
+    let mut rolled_back_hashes = bad_blocks.clone();
+    for (seg_id, start, _end, verified_cursor) in segments {
+        if verified_cursor <= start {
+            continue;
+        }
+        let first_seg_block = start / BLOCK_SIZE;
+        let last_seg_block = (verified_cursor - 1) / BLOCK_SIZE;
+        if let Some(&min_bad_in_seg) = bad_blocks
+            .iter()
+            .filter(|&&b| b >= first_seg_block && b <= last_seg_block)
+            .min()
+        {
+            let new_cursor = min_bad_in_seg.saturating_mul(BLOCK_SIZE).max(start);
+            tx.execute(
+                "UPDATE segments
+                 SET verified_cursor = ?3, state = 'Pending', updated_at = ?4
+                 WHERE download_id = ?1 AND segment_id = ?2",
+                params![
+                    download_id,
+                    i64::from(seg_id),
+                    i64::try_from(new_cursor).unwrap_or(i64::MAX),
+                    now
+                ],
+            )
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+            for idx in min_bad_in_seg..=last_seg_block {
+                rolled_back_hashes.push(idx);
+            }
+        }
+    }
+
+    rolled_back_hashes.sort_unstable();
+    rolled_back_hashes.dedup();
+    for bad_idx in &rolled_back_hashes {
         tx.execute(
             "DELETE FROM download_block_hashes WHERE download_id = ?1 AND block_index = ?2",
             params![download_id, i64::try_from(*bad_idx).unwrap_or(i64::MAX)],
-        )
-        .map_err(|e| DbError::Backend(e.to_string()))?;
-    }
-
-    // Roll back any segment whose `verified_cursor` lies past a corrupted block.
-    if let Some(&min_bad_block) = bad_blocks.iter().min() {
-        let rollback_limit = min_bad_block.saturating_mul(BLOCK_SIZE);
-        let limit_i64 = i64::try_from(rollback_limit).unwrap_or(i64::MAX);
-        tx.execute(
-            "UPDATE segments
-             SET verified_cursor = start_offset, state = 'Pending', updated_at = ?2
-             WHERE download_id = ?1 AND verified_cursor > ?3",
-            params![download_id, now, limit_i64],
         )
         .map_err(|e| DbError::Backend(e.to_string()))?;
     }
@@ -336,6 +359,7 @@ fn reconcile_active_or_dirty_row(
     let mut invalid_blocks: Vec<u64> = Vec::new();
     let mut updated_segments: Vec<(u32, u64)> = Vec::new();
 
+    let mut clear_all_hashes = false;
     if let Some(ref temp_str) = cand.temp_path {
         let temp = Path::new(temp_str);
         let actual_len = hooks.file_len(temp);
@@ -346,16 +370,22 @@ fn reconcile_active_or_dirty_row(
                 match actual_len {
                     None => {
                         new_cursor = start;
+                        clear_all_hashes = true;
                     }
                     Some(file_len) => {
-                        // Verify the last checkpointed 1 MiB block for this segment (W3).
-                        let last_block_idx = (verified_cursor - 1) / BLOCK_SIZE;
-                        let block_start = last_block_idx.saturating_mul(BLOCK_SIZE);
-                        let valid = block_start < file_len
-                            && cv_map
-                                .get(&last_block_idx)
-                                .is_some_and(|cv| hooks.verify_block_cv(temp, last_block_idx, *cv));
-                        if !valid {
+                        // Walk backwards from `verified_cursor` until a valid 1 MiB
+                        // checkpointed block is verified (or segment reaches `start`),
+                        // preventing multi-block crash/truncation corruption (W3).
+                        while new_cursor > start {
+                            let last_block_idx = (new_cursor - 1) / BLOCK_SIZE;
+                            let block_start = last_block_idx.saturating_mul(BLOCK_SIZE);
+                            let valid = block_start < file_len
+                                && cv_map.get(&last_block_idx).is_some_and(|cv| {
+                                    hooks.verify_block_cv(temp, last_block_idx, *cv)
+                                });
+                            if valid {
+                                break;
+                            }
                             invalid_blocks.push(last_block_idx);
                             new_cursor = block_start.max(start);
                         }
@@ -365,6 +395,7 @@ fn reconcile_active_or_dirty_row(
             updated_segments.push((seg_id, new_cursor));
         }
     } else {
+        clear_all_hashes = true;
         for (seg_id, start, _end, _vc) in segments {
             updated_segments.push((seg_id, start));
         }
@@ -374,12 +405,24 @@ fn reconcile_active_or_dirty_row(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| DbError::Backend(e.to_string()))?;
 
-    for bad_idx in &invalid_blocks {
-        tx.execute(
-            "DELETE FROM download_block_hashes WHERE download_id = ?1 AND block_index = ?2",
-            params![cand.id, i64::try_from(*bad_idx).unwrap_or(i64::MAX)],
-        )
-        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if clear_all_hashes {
+        let pruned = tx
+            .execute(
+                "DELETE FROM download_block_hashes WHERE download_id = ?1",
+                params![cand.id],
+            )
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+        report.rolled_back_blocks += pruned;
+    } else {
+        invalid_blocks.sort_unstable();
+        invalid_blocks.dedup();
+        for bad_idx in &invalid_blocks {
+            tx.execute(
+                "DELETE FROM download_block_hashes WHERE download_id = ?1 AND block_index = ?2",
+                params![cand.id, i64::try_from(*bad_idx).unwrap_or(i64::MAX)],
+            )
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+        }
     }
 
     for (seg_id, new_cursor) in updated_segments {

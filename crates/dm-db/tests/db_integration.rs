@@ -522,6 +522,187 @@ async fn fts5_50k_rows_concurrent_search_meets_latency_and_zero_sqlite_busy() {
     store.shutdown().await.expect("shutdown");
 }
 
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn audit_fixes_multi_block_w3_surgical_w6_not_found_and_cursor_pagination() {
+    let dir = TempDir::new().expect("tempdir");
+    let hooks = Arc::new(FsRecoveryHooks);
+    let (store, _) =
+        SqliteStore::open(DbConfig::new(dir.path().join("audit-fixes.db"))).expect("open");
+
+    let block0 = vec![0xA1u8; usize::try_from(BLOCK_SIZE).expect("usize")];
+    let block1 = vec![0xB2u8; usize::try_from(BLOCK_SIZE).expect("usize")];
+    let block2 = vec![0xC3u8; usize::try_from(BLOCK_SIZE).expect("usize")];
+    let cv_for = |offset: u64, bytes: &[u8]| {
+        use blake3::hazmat::HasherExt as _;
+        let mut h = blake3::Hasher::new();
+        h.set_input_offset(offset);
+        h.update(bytes);
+        h.finalize_non_root()
+    };
+    let cv0 = cv_for(0, &block0);
+    let cv1 = cv_for(BLOCK_SIZE, &block1);
+    let cv2 = cv_for(2 * BLOCK_SIZE, &block2);
+
+    // 1. Multi-block W3: Both Block 1 and Block 2 are corrupt; startup must walk backwards to 1 MiB.
+    let w3_multi = store
+        .insert_download(sample_record(
+            Some("w3-multi"),
+            "https://example.com/w3-multi.bin",
+            "w3-multi.bin",
+            &dir.path().to_string_lossy(),
+        ))
+        .await
+        .expect("insert w3_multi");
+    let mut bad_3mib = Vec::new();
+    bad_3mib.extend_from_slice(&block0);
+    bad_3mib.extend_from_slice(&vec![0xFFu8; block1.len()]);
+    bad_3mib.extend_from_slice(&vec![0xEEu8; block2.len()]);
+    fs::write(dir.path().join("w3-multi.bin.edpart"), &bad_3mib).expect("write bad 3mib");
+    store
+        .commit_checkpoint(
+            &w3_multi,
+            3 * BLOCK_SIZE,
+            &[SegmentCheckpoint {
+                segment_id: 0,
+                start_offset: 0,
+                end_offset: 3 * BLOCK_SIZE,
+                verified_cursor: 3 * BLOCK_SIZE,
+                done: false,
+            }],
+            &[
+                VerifiedBlockCv {
+                    block_index: 0,
+                    chaining_value: cv0,
+                },
+                VerifiedBlockCv {
+                    block_index: 1,
+                    chaining_value: cv1,
+                },
+                VerifiedBlockCv {
+                    block_index: 2,
+                    chaining_value: cv2,
+                },
+            ],
+        )
+        .await
+        .expect("checkpoint w3_multi");
+
+    let report = store
+        .reconcile_startup(hooks.clone())
+        .await
+        .expect("reconcile");
+    assert_eq!(report.rolled_back_blocks, 2);
+    let detail = store.get_download(&w3_multi).await.expect("get w3_multi");
+    assert_eq!(detail.summary.downloaded_bytes, BLOCK_SIZE);
+    assert_eq!(detail.segments[0].verified_cursor, BLOCK_SIZE);
+
+    // 2. Surgical W6: Seg 0 [0..2 MiB) has bad Block 1; Seg 1 [2..3 MiB) is valid -> Seg 1 untouched.
+    let w6_multi = store
+        .insert_download(sample_record(
+            Some("w6-multi"),
+            "https://example.com/w6-multi.bin",
+            "w6-multi.bin",
+            &dir.path().to_string_lossy(),
+        ))
+        .await
+        .expect("insert w6_multi");
+    let mut mixed_3mib = Vec::new();
+    mixed_3mib.extend_from_slice(&block0);
+    mixed_3mib.extend_from_slice(&vec![0x99u8; block1.len()]);
+    mixed_3mib.extend_from_slice(&block2);
+    fs::write(dir.path().join("w6-multi.bin.edpart"), &mixed_3mib).expect("write mixed");
+    store
+        .commit_checkpoint(
+            &w6_multi,
+            3 * BLOCK_SIZE,
+            &[
+                SegmentCheckpoint {
+                    segment_id: 0,
+                    start_offset: 0,
+                    end_offset: 2 * BLOCK_SIZE,
+                    verified_cursor: 2 * BLOCK_SIZE,
+                    done: true,
+                },
+                SegmentCheckpoint {
+                    segment_id: 1,
+                    start_offset: 2 * BLOCK_SIZE,
+                    end_offset: 3 * BLOCK_SIZE,
+                    verified_cursor: 3 * BLOCK_SIZE,
+                    done: true,
+                },
+            ],
+            &[
+                VerifiedBlockCv {
+                    block_index: 0,
+                    chaining_value: cv0,
+                },
+                VerifiedBlockCv {
+                    block_index: 1,
+                    chaining_value: cv1,
+                },
+                VerifiedBlockCv {
+                    block_index: 2,
+                    chaining_value: cv2,
+                },
+            ],
+        )
+        .await
+        .expect("checkpoint w6_multi");
+
+    let audit = store
+        .audit_partial(&w6_multi, hooks)
+        .await
+        .expect("audit w6_multi");
+    assert_eq!(audit, PartialAuditResult::RolledBack { invalid_blocks: 1 });
+    let w6_detail = store.get_download(&w6_multi).await.expect("get w6_multi");
+    assert_eq!(w6_detail.segments[0].verified_cursor, BLOCK_SIZE);
+    assert_eq!(w6_detail.segments[1].verified_cursor, 3 * BLOCK_SIZE);
+
+    // 3. NotFound & empty computed_blake3 invariants.
+    assert!(matches!(
+        store.mark_finalizing(&w3_multi, "").await,
+        Err(dm_core::error::DbError::Corrupted(_))
+    ));
+    assert!(matches!(
+        store.mark_finalizing("does-not-exist", "abcd").await,
+        Err(dm_core::error::DbError::NotFound(_))
+    ));
+    assert!(matches!(
+        store
+            .update_state("does-not-exist", DownloadState::Paused, false, None, None)
+            .await,
+        Err(dm_core::error::DbError::NotFound(_))
+    ));
+
+    // 4. Keyset cursor pagination in list_downloads.
+    for i in 0..3 {
+        let _ = store
+            .insert_download(sample_record(
+                Some(&format!("page-{i}")),
+                &format!("https://example.com/p{i}.bin"),
+                &format!("p{i}.bin"),
+                &dir.path().to_string_lossy(),
+            ))
+            .await
+            .expect("insert page row");
+    }
+    let page1 = store
+        .list_downloads(None, None, 2, None)
+        .await
+        .expect("page1");
+    assert_eq!(page1.len(), 2);
+    let page2 = store
+        .list_downloads(None, None, 2, Some(&page1[1].id))
+        .await
+        .expect("page2");
+    assert_eq!(page2.len(), 2);
+    assert_ne!(page2[0].id, page1[0].id);
+    assert_ne!(page2[0].id, page1[1].id);
+
+    store.shutdown().await.expect("shutdown");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 

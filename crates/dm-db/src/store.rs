@@ -542,13 +542,19 @@ impl MetadataStore for SqliteStore {
     ) -> BoxFuture<'a, Result<Vec<DownloadSummary>, DbError>> {
         let reader = self.acquire_reader();
         let cat_owned = category.map(ToOwned::to_owned);
-        let _ = cursor;
+        let cursor_owned = cursor.map(ToOwned::to_owned);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let conn = reader
                     .lock()
                     .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
-                query_list_downloads(&conn, state, cat_owned.as_deref(), limit)
+                query_list_downloads(
+                    &conn,
+                    state,
+                    cat_owned.as_deref(),
+                    limit,
+                    cursor_owned.as_deref(),
+                )
             })
             .await
             .map_err(|e| DbError::Backend(format!("list_downloads panicked: {e}")))?
@@ -921,20 +927,24 @@ fn exec_update_state(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| DbError::Backend(e.to_string()))?;
     let code_str = error_code.map(error_code_to_str);
-    tx.execute(
-        "UPDATE downloads
-         SET state = ?2, dirty = ?3, error_code = ?4, error_message = ?5, updated_at = ?6
-         WHERE id = ?1",
-        params![
-            id,
-            download_state_to_str(state),
-            i64::from(dirty),
-            code_str,
-            error_message,
-            now_epoch_ms()
-        ],
-    )
-    .map_err(|e| DbError::Backend(e.to_string()))?;
+    let changed = tx
+        .execute(
+            "UPDATE downloads
+             SET state = ?2, dirty = ?3, error_code = ?4, error_message = ?5, updated_at = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                download_state_to_str(state),
+                i64::from(dirty),
+                code_str,
+                error_message,
+                now_epoch_ms()
+            ],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(id.to_owned()));
+    }
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))
 }
 
@@ -989,15 +999,19 @@ fn exec_commit_checkpoint(
         .map_err(|e| DbError::Backend(e.to_string()))?;
     }
 
-    tx.execute(
-        "UPDATE downloads SET downloaded_bytes = ?2, dirty = 1, updated_at = ?3 WHERE id = ?1",
-        params![
-            download_id,
-            i64::try_from(downloaded_bytes).unwrap_or(i64::MAX),
-            now
-        ],
-    )
-    .map_err(|e| DbError::Backend(e.to_string()))?;
+    let changed = tx
+        .execute(
+            "UPDATE downloads SET downloaded_bytes = ?2, dirty = 1, updated_at = ?3 WHERE id = ?1",
+            params![
+                download_id,
+                i64::try_from(downloaded_bytes).unwrap_or(i64::MAX),
+                now
+            ],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(download_id.to_owned()));
+    }
 
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))
 }
@@ -1009,27 +1023,36 @@ fn exec_mark_finalizing(
     computed_sha256: Option<&str>,
     final_path: Option<&str>,
 ) -> Result<(), DbError> {
+    if computed_blake3.is_empty() {
+        return Err(DbError::Corrupted(
+            "mark_finalizing requires non-empty computed_blake3 (W5 invariant)".to_owned(),
+        ));
+    }
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| DbError::Backend(e.to_string()))?;
-    tx.execute(
-        "UPDATE downloads
-         SET state = 'Finalizing',
-             computed_blake3 = ?2,
-             computed_sha256 = COALESCE(?3, computed_sha256),
-             final_path = COALESCE(?4, final_path),
-             dirty = 1,
-             updated_at = ?5
-         WHERE id = ?1",
-        params![
-            download_id,
-            computed_blake3,
-            computed_sha256,
-            final_path,
-            now_epoch_ms()
-        ],
-    )
-    .map_err(|e| DbError::Backend(e.to_string()))?;
+    let changed = tx
+        .execute(
+            "UPDATE downloads
+             SET state = 'Finalizing',
+                 computed_blake3 = ?2,
+                 computed_sha256 = COALESCE(?3, computed_sha256),
+                 final_path = COALESCE(?4, final_path),
+                 dirty = 1,
+                 updated_at = ?5
+             WHERE id = ?1",
+            params![
+                download_id,
+                computed_blake3,
+                computed_sha256,
+                final_path,
+                now_epoch_ms()
+            ],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(download_id.to_owned()));
+    }
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))
 }
 
@@ -1046,23 +1069,27 @@ fn exec_mark_completed(
     let now = now_epoch_ms();
     let total_i64 = i64::try_from(total_bytes).unwrap_or(i64::MAX);
 
-    tx.execute(
-        "UPDATE downloads
-         SET state = 'Completed',
-             final_path = ?2,
-             total_bytes = ?3,
-             downloaded_bytes = ?3,
-             computed_blake3 = ?4,
-             file_presence = 'Present',
-             dirty = 0,
-             error_code = NULL,
-             error_message = NULL,
-             completed_at = ?5,
-             updated_at = ?5
-         WHERE id = ?1",
-        params![download_id, final_path, total_i64, computed_blake3, now],
-    )
-    .map_err(|e| DbError::Backend(e.to_string()))?;
+    let changed = tx
+        .execute(
+            "UPDATE downloads
+             SET state = 'Completed',
+                 final_path = ?2,
+                 total_bytes = ?3,
+                 downloaded_bytes = ?3,
+                 computed_blake3 = ?4,
+                 file_presence = 'Present',
+                 dirty = 0,
+                 error_code = NULL,
+                 error_message = NULL,
+                 completed_at = ?5,
+                 updated_at = ?5
+             WHERE id = ?1",
+            params![download_id, final_path, total_i64, computed_blake3, now],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(download_id.to_owned()));
+    }
 
     tx.execute(
         "DELETE FROM segments WHERE download_id = ?1",
@@ -1088,11 +1115,15 @@ fn exec_update_presence(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| DbError::Backend(e.to_string()))?;
-    tx.execute(
-        "UPDATE downloads SET file_presence = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, file_presence_to_str(presence), now_epoch_ms()],
-    )
-    .map_err(|e| DbError::Backend(e.to_string()))?;
+    let changed = tx
+        .execute(
+            "UPDATE downloads SET file_presence = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, file_presence_to_str(presence), now_epoch_ms()],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(id.to_owned()));
+    }
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))
 }
 
@@ -1291,30 +1322,68 @@ fn query_list_downloads(
     state: Option<DownloadState>,
     category: Option<&str>,
     limit: u32,
+    cursor: Option<&str>,
 ) -> Result<Vec<DownloadSummary>, DbError> {
     let lim = i64::from(limit.clamp(1, 500));
     let state_str = state.map(download_state_to_str);
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
-                    downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
-                    error_code, created_at, updated_at, completed_at
-             FROM downloads
-             WHERE (?1 IS NULL OR state = ?1)
-               AND (?2 IS NULL OR category = ?2)
-             ORDER BY created_at DESC, rowid_pk DESC
-             LIMIT ?3",
-        )
-        .map_err(|e| DbError::Backend(e.to_string()))?;
-
-    let rows = stmt
-        .query_map(params![state_str, category, lim], map_download_summary)
-        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let cursor_key: Option<(i64, i64)> = match cursor {
+        Some(cursor_id) => conn
+            .query_row(
+                "SELECT created_at, rowid_pk FROM downloads WHERE id = ?1",
+                params![cursor_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| DbError::Backend(e.to_string()))?,
+        None => None,
+    };
 
     let mut out = Vec::new();
-    for r in rows {
-        out.push(r.map_err(|e| DbError::Backend(e.to_string()))?);
+    if let Some((cursor_created_at, cursor_rowid)) = cursor_key {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
+                        downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
+                        error_code, created_at, updated_at, completed_at
+                 FROM downloads
+                 WHERE (?1 IS NULL OR state = ?1)
+                   AND (?2 IS NULL OR category = ?2)
+                   AND (created_at < ?3 OR (created_at = ?3 AND rowid_pk < ?4))
+                 ORDER BY created_at DESC, rowid_pk DESC
+                 LIMIT ?5",
+            )
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(
+                params![state_str, category, cursor_created_at, cursor_rowid, lim],
+                map_download_summary,
+            )
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+        for r in rows {
+            out.push(r.map_err(|e| DbError::Backend(e.to_string()))?);
+        }
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
+                        downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
+                        error_code, created_at, updated_at, completed_at
+                 FROM downloads
+                 WHERE (?1 IS NULL OR state = ?1)
+                   AND (?2 IS NULL OR category = ?2)
+                 ORDER BY created_at DESC, rowid_pk DESC
+                 LIMIT ?3",
+            )
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(params![state_str, category, lim], map_download_summary)
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+        for r in rows {
+            out.push(r.map_err(|e| DbError::Backend(e.to_string()))?);
+        }
     }
     Ok(out)
 }
