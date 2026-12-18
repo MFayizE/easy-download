@@ -11,10 +11,10 @@
 
 ## 2. Milestone 1.2 — Pure Domain Core (`dm-core`): State Machine, Adaptive Scheduler & Sanitizer
 
-- [ ] 2.1 Define core traits in `dm-core::traits` (`DnsResolver`, `HttpTransport`, `ProtocolDriver`, `StorageBackend`, `IntegrityVerifier`, `MetadataStore`, `EventBus`, `SmartRouter`, `PostProcessor`, `PluginHost`).
-- [ ] 2.2 Implement `dm-core::sanitize` (`SafeDestPath` newtype): strip control chars, BiDi overrides (`U+202A..U+202E`, `U+2066..U+2069`, `U+200E`, `U+200F`), `:` ADS colons, trailing dots/spaces; prefix `_` to Windows reserved stems (`CON..LPT9`); clamp UTF-8 via `str::floor_char_boundary` (`<= 255` bytes incl. `.edpart` + collision suffix); implement per-variable-sanitized `SmartRouter` & template renderer.
-- [ ] 2.3 Implement pure download state machine (`Queued`..`Completed`/`Failed`/`Cancelled` + `AwaitingRefresh`), Adaptive Concurrency Controller (EWMA `+10%` delta, `2.0 s` epoch, AIMD `429`/`503`/`403` backoff + `Retry-After` clamping, `4 s` cooldown hysteresis), `1 MiB`-aligned dynamic in-half splitting, tail-chunk hedging, and `NormalSegmented` / `Sequential` / `HeadTailPreview` priority classes.
-- [ ] 2.4 Verify Milestone 1.2: `proptest` invariants for `SafeDestPath` (including 300-byte CJK/Devanagari/emoji stems), segment non-overlapping partition, and legal state transitions; assert `cargo tree -p dm-core` has zero network/SQLite/OS-FFI dependencies.
+- [x] 2.1 Define core traits in `dm-core::traits` (`DnsResolver`, `HttpTransport`, `ProtocolDriver`, `StorageBackend`, `IntegrityVerifier`, `MetadataStore`, `EventBus`, `SmartRouter`, `PostProcessor`, `PluginHost`).
+- [x] 2.2 Implement `dm-core::sanitize` (`SafeDestPath` newtype): strip control chars, BiDi overrides (`U+202A..U+202E`, `U+2066..U+2069`, `U+200E`, `U+200F`), `:` ADS colons, trailing dots/spaces; prefix `_` to Windows reserved stems (`CON..LPT9`); clamp UTF-8 via `str::floor_char_boundary` (`<= 255` bytes incl. `.edpart` + collision suffix); implement per-variable-sanitized `SmartRouter` & template renderer.
+- [x] 2.3 Implement pure download state machine (`Queued`..`Completed`/`Failed`/`Cancelled` + `AwaitingRefresh`), Adaptive Concurrency Controller (EWMA `+10%` delta, `2.0 s` epoch, AIMD `429`/`503`/`403` backoff + `Retry-After` clamping, `4 s` cooldown hysteresis), `1 MiB`-aligned dynamic in-half splitting, tail-chunk hedging, and `NormalSegmented` / `Sequential` / `HeadTailPreview` priority classes.
+- [x] 2.4 Verify Milestone 1.2: `proptest` invariants for `SafeDestPath` (including 300-byte CJK/Devanagari/emoji stems), segment non-overlapping partition, and legal state transitions; assert `cargo tree -p dm-core` has zero network/SQLite/OS-FFI dependencies.
 
 ## 3. Milestone 1.3 — Coalesced Storage Writer, `blake3::hazmat` Merkle & Finalization (`dm-storage`)
 
