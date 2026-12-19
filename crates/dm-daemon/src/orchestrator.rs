@@ -779,22 +779,8 @@ impl DownloadManager {
                     }
                 };
 
-                let completed_size = finalized.total_bytes.max(total_bytes);
-                if let Err(err) = self
-                    .store
-                    .mark_completed(
-                        id,
-                        &finalized.final_path,
-                        completed_size,
-                        &finalized.blake3_hex,
-                    )
-                    .await
-                {
-                    warn!(download_id = %id, error = %err, "failed committing Completed row");
-                    return;
-                }
-
-                // Persist G5 protocol & MOTW mechanism metadata (additive, zero schema migration).
+                // Persist G5 protocol & MOTW mechanism metadata BEFORE marking Completed so
+                // any observer reading Completed is guaranteed to see both fields (zero race).
                 let motw_label = if cfg!(windows) {
                     Some("Zone.Identifier")
                 } else if cfg!(target_os = "macos") {
@@ -823,6 +809,21 @@ impl DownloadManager {
                             format!("{proto:?}").to_ascii_lowercase(),
                         )
                         .await;
+                }
+
+                let completed_size = finalized.total_bytes.max(total_bytes);
+                if let Err(err) = self
+                    .store
+                    .mark_completed(
+                        id,
+                        &finalized.final_path,
+                        completed_size,
+                        &finalized.blake3_hex,
+                    )
+                    .await
+                {
+                    warn!(download_id = %id, error = %err, "failed committing Completed row");
+                    return;
                 }
 
                 // Scrub ephemeral auth headers from memory immediately on completion.
