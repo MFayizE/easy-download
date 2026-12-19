@@ -1,0 +1,62 @@
+# Standalone Cargo workspace: EXCLUDED from the root workspace (Gate 0.2 / design D3) so Tauri's
+# GUI/WebView crate tree never enters the root Cargo.lock or the root deny.toml.
+[workspace]
+resolver = "3"
+
+[package]
+name = "ezdl-desktop"
+version = "0.1.0"
+description = "EASY DOWNLOAD desktop client (Tauri v2 thin IPC client of ezdl-daemon)"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+authors = ["EASY DOWNLOAD Contributors"]
+repository = "https://github.com/MFayizE/easy-download"
+publish = false
+default-run = "ezdl-desktop"
+
+[lib]
+name = "ezdl_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", default-features = false, features = [] }
+
+[dependencies]
+# `default-features = false`: no `rustls-tls`/`http` (those are mobile-only reqwest paths anyway).
+tauri = { version = "2.13.1", default-features = false, features = ["wry", "tray-icon", "compression", "common-controls-v6"] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-opener = "2.7.3"
+# Zero-dependency minisign verification for the signed-manifest updater (ADR-005 addendum).
+minisign-verify = "0.3.2"
+# Local daemon IPC client only (hyper + tokio-tungstenite over UDS / Named Pipe; no TLS stack).
+dm-ipc = { path = "../../../crates/dm-ipc", version = "0.1.0", default-features = false, features = ["client"] }
+dm-protocol = { path = "../../../crates/dm-protocol", version = "0.1.0" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+doc_markdown = "allow"
+
+# Desktop shell release profile (the shell is a thin UI process; the daemon sidecar is built
+# separately with the root `dist` profile). `panic = "abort"` applies to the shell only.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

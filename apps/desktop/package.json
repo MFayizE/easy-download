@@ -1,0 +1,43 @@
+{
+  "name": "ezdl-desktop-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "EASY DOWNLOAD desktop UI (Svelte 5 + Vite). Thin client: all daemon access happens in the Rust backend.",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "node": ">=22.12",
+    "npm": ">=10.9"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "size": "node scripts/check-bundle-size.mjs",
+    "security:tauri": "node scripts/check-tauri-security.mjs",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tanstack/svelte-virtual": "3.14.4",
+    "@tauri-apps/api": "2.13.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@tauri-apps/cli": "2.13.1",
+    "@testing-library/svelte": "5.4.2",
+    "eslint": "10.17.0",
+    "eslint-plugin-svelte": "3.24.1",
+    "globals": "17.15.0",
+    "jsdom": "29.1.1",
+    "svelte": "5.61.1",
+    "svelte-check": "4.8.1",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}

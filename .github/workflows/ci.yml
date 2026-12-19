@@ -213,3 +213,142 @@ jobs:
       - name: Compile all Phase 1 cargo-fuzz targets
         working-directory: fuzz
         run: cargo fuzz build --target x86_64-unknown-linux-gnu
+
+  # ---------------------------------------------------------------------------
+  # Phase 2 — Milestone 2.1: desktop frontend + isolated desktop Rust graph
+  # ---------------------------------------------------------------------------
+  frontend-ci:
+    name: Desktop Frontend CI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install (lockfile-exact, no lifecycle scripts)
+        run: npm ci --ignore-scripts
+      - name: Type check (svelte-check / tsc)
+        run: npm run check
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Gzip budget (JS <= 120 KB, CSS <= 20 KB)
+        run: npm run size
+      - name: npm audit (high+)
+        run: npm audit --audit-level=high
+      - name: Tauri config security assertions
+        run: npm run security:tauri
+
+  desktop-rust:
+    name: Desktop Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop/src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux WebView build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/desktop/src-tauri
+      - name: Create placeholder sidecar and frontend dist (build-script inputs only)
+        run: |
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          ext=""
+          if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
+          mkdir -p binaries ../dist
+          : > "binaries/ezdl-daemon-${triple}${ext}"
+          echo '<!doctype html><title>ci</title>' > ../dist/index.html
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy (-D warnings)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Build (debug)
+        run: cargo build --locked
+
+  desktop-supply-chain:
+    name: Desktop Supply-Chain & Boundary Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: ./apps/desktop/src-tauri/Cargo.toml
+          command: check advisories licenses bans sources
+          rust-version: stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+      - name: Assert zero ring/reqwest/openssl/openssl-sys/native-tls on all 6 Tier-1 targets
+        working-directory: apps/desktop/src-tauri
+        run: |
+          set -euo pipefail
+          for target in \
+            x86_64-pc-windows-msvc \
+            aarch64-pc-windows-msvc \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin; do
+            for crate in ring reqwest openssl openssl-sys native-tls; do
+              out="$(cargo tree --locked --target "$target" -e normal,build -i "$crate" 2>&1 || true)"
+              if echo "$out" | grep -qE "^${crate} v[0-9]"; then
+                echo "::error::Forbidden crate '${crate}' found in desktop dependency tree for target ${target}:"
+                echo "$out"
+                exit 1
+              fi
+            done
+            echo "OK: ${target} has 0 matches for ring/reqwest/openssl/openssl-sys/native-tls"
+          done
+      - name: Assert desktop thin-client boundary (no dm-core/dm-db/dm-net/dm-storage)
+        working-directory: apps/desktop/src-tauri
+        run: |
+          set -euo pipefail
+          tree="$(cargo tree --locked -p ezdl-desktop)"
+          for forbidden in dm-core dm-db dm-net dm-storage tauri-plugin-http tauri-plugin-updater; do
+            if echo "$tree" | grep -qE "\b${forbidden} v[0-9]"; then
+              echo "::error::Forbidden dependency '${forbidden}' leaked into ezdl-desktop"
+              exit 1
+            fi
+          done
+          echo "OK: desktop thin-client boundary verified"
+      - name: Assert root workspace stays free of the desktop GUI stack
+        run: |
+          set -euo pipefail
+          for c in tauri wry gtk webkit2gtk; do
+            if grep -qE "^name = \"${c}\"$" Cargo.lock; then
+              echo "::error::Root Cargo.lock contains '${c}' (desktop must stay excluded)"
+              exit 1
+            fi
+          done
+          echo "OK: root Cargo.lock has no desktop GUI crates"

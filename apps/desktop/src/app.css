@@ -1,0 +1,22 @@
+/* Milestone 2.1 placeholder. Full semantic tokens land in M2.3 per docs/design/MASTER.md. */
+:root {
+  color-scheme: light dark;
+  --bg-app: #f6f7f9;
+  --text-primary: #14171c;
+  --font-sans: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Noto Sans", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-app: #14161a;
+    --text-primary: #e6e8eb;
+  }
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font: 13px/18px var(--font-sans);
+}

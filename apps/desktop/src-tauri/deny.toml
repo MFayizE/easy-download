@@ -1,0 +1,73 @@
+# cargo-deny policy for the EXCLUDED desktop workspace (apps/desktop/src-tauri).
+# Bans and graph targets are IDENTICAL to the root deny.toml (Gate 0.2): zero exceptions.
+
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+all-features = true
+
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+# Per-advisory ignores (with rationale + review expiry) are added ONLY after real CI cargo-deny
+# output surfaces them (Linux GTK3 / WebKitGTK unmaintained notices). Never blanket-ignore.
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+unused-allowed-license = "allow"
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "Zlib",
+    "BSL-1.0",
+]
+# LICENSE exceptions (NOT ban exceptions). These five crates are MPL-2.0 (weak, file-level
+# copyleft) and enter via Tauri's HTML/CSS handling (tauri-utils -> kuchikiki/cssparser/selectors;
+# option-ext via dirs). They are consumed unmodified from crates.io, so MPL obligations reduce to
+# keeping their source available (Cargo.lock pins exact crates.io versions). MPL-2.0 is not on the
+# project's prohibited list (GPL/AGPL/LGPL static linking, UnRAR, Slint; see docs/architecture/01).
+# Scoped per crate on purpose: any NEW MPL-2.0 crate fails CI until reviewed. Pending Architect
+# acknowledgement in the M2.1 review (docs/design/phase-2-supply-chain-audit.md, finding F3).
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "cssparser" },
+    { allow = ["MPL-2.0"], crate = "cssparser-macros" },
+    { allow = ["MPL-2.0"], crate = "dtoa-short" },
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+    { allow = ["MPL-2.0"], crate = "selectors" },
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+allow-wildcard-paths = true
+highlight = "all"
+
+deny = [
+    { crate = "ring", reason = "Deprecated in rustls 0.23.48 (no post-quantum support); use aws-lc-rs exclusively (ADR-002)." },
+    { crate = "reqwest", reason = "Requires --cfg reqwest_unstable for HTTP/3 and hides redirect/SSRF controls; use dm-net over hyper (ADR-001)." },
+    { crate = "openssl", reason = "Use pure-Rust rustls + aws-lc-rs + rustls-platform-verifier (ADR-002)." },
+    { crate = "openssl-sys", reason = "Use pure-Rust rustls + aws-lc-rs + rustls-platform-verifier (ADR-002)." },
+    { crate = "native-tls", reason = "Use rustls + rustls-platform-verifier (ADR-002)." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

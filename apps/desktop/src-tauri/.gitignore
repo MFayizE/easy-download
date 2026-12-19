@@ -1,0 +1,8 @@
+/target/
+/gen/
+# Sidecar binaries are built in CI/locally from the root workspace (never committed).
+/binaries/*
+!/binaries/.gitkeep
+# Placeholder source used to generate icons is kept; generated mobile icon trees are not.
+/icons/android/
+/icons/ios/
