@@ -39,10 +39,14 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 const SETTINGS_DB_KEY: &str = "global_settings_v1";
-/// Periodic checkpoint byte threshold (`8 MiB`).
-const CHECKPOINT_BYTES_THRESHOLD: u64 = 8 * 1024 * 1024;
+/// Periodic checkpoint byte threshold (`16 MiB`, within locked `<= 8–16 MiB` rollback SLO).
+const CHECKPOINT_BYTES_THRESHOLD: u64 = 16 * 1024 * 1024;
 /// Periodic checkpoint time threshold (`2 s`).
 const CHECKPOINT_TIME_INTERVAL: Duration = Duration::from_secs(2);
+/// Live telemetry sampling tick (`500 ms`).
+const TELEMETRY_TICK_INTERVAL: Duration = Duration::from_millis(500);
+/// Live adaptive epoch evaluation interval (`2.0 s`).
+const EPOCH_EVAL_INTERVAL: Duration = Duration::from_secs(2);
 /// Maximum retries on `429`/`503` rate-limit storms before failing cleanly.
 const MAX_RATE_LIMIT_RETRIES: u8 = 6;
 /// Bit flag mixed into writer coalescer IDs for speculative hedged workers so
@@ -833,122 +837,235 @@ impl DownloadManager {
         );
         let epoch_origin = Instant::now();
 
-        let initial_segments: Vec<SegmentCheckpoint> =
-            if !restart_from_zero && !detail.segments.is_empty() {
-                detail
-                    .segments
-                    .iter()
-                    .map(|s| SegmentCheckpoint {
-                        segment_id: s.segment_id,
-                        start_offset: s.start_offset,
-                        end_offset: s.end_offset,
-                        verified_cursor: s.verified_cursor,
-                        done: s.verified_cursor >= s.end_offset,
-                    })
-                    .collect()
-            } else {
-                let mut plan = SegmentPlan::new(total_bytes, detail.summary.priority_mode);
-                let target_workers = ctrl.target_conns();
-                while plan.assign_or_split(target_workers, 0).is_some() {}
-                plan.segments()
-                    .iter()
-                    .map(|s| SegmentCheckpoint {
-                        segment_id: s.id,
-                        start_offset: s.start,
-                        end_offset: s.end,
-                        verified_cursor: s.verified_cursor,
-                        done: s.is_done(),
-                    })
-                    .collect()
-            };
+        let initial_plan = if !restart_from_zero && !detail.segments.is_empty() {
+            let cps: Vec<SegmentCheckpoint> = detail
+                .segments
+                .iter()
+                .map(|s| SegmentCheckpoint {
+                    segment_id: s.segment_id,
+                    start_offset: s.start_offset,
+                    end_offset: s.end_offset,
+                    verified_cursor: s.verified_cursor,
+                    done: s.verified_cursor >= s.end_offset,
+                })
+                .collect();
+            SegmentPlan::from_checkpoints(total_bytes, detail.summary.priority_mode, &cps)
+        } else {
+            SegmentPlan::new(total_bytes, detail.summary.priority_mode)
+        };
 
-        let shared_segments = Arc::new(Mutex::new(initial_segments));
+        let shared_plan = Arc::new(Mutex::new(initial_plan));
         let bytes_since_checkpoint = Arc::new(AtomicU64::new(0));
         let last_checkpoint_at = Arc::new(Mutex::new(Instant::now()));
+        let streamed_total = Arc::new(AtomicU64::new(0));
         let mut rate_limit_retries: u8 = 0;
 
         loop {
-            let pending_segments: Vec<SegmentCheckpoint> = shared_segments
-                .lock()
-                .map(|g| {
-                    g.iter()
-                        .filter(|s| !s.done && s.verified_cursor < s.end_offset)
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            if pending_segments.is_empty() {
+            let now_ms = u64::try_from(epoch_origin.elapsed().as_millis()).unwrap_or(0);
+            let done_all = shared_plan.lock().is_ok_and(|p| p.is_complete());
+            if done_all {
                 return TransferOutcome::Completed { total_bytes };
             }
 
             let round_cancel = cancel.child_token();
-            let concurrency_sem = Arc::new(tokio::sync::Semaphore::new(usize::from(
-                ctrl.target_conns().max(1),
-            )));
-            let live_progress: LiveProgressMap = Arc::new(Mutex::new(HashMap::new()));
+            let seg_bounds: SegBoundsMap = Arc::new(Mutex::new(HashMap::new()));
             let seg_cancels: Arc<Mutex<HashMap<u32, CancellationToken>>> =
                 Arc::new(Mutex::new(HashMap::new()));
+            let live_progress: LiveProgressMap = Arc::new(Mutex::new(HashMap::new()));
             let hedged_segments: Arc<Mutex<std::collections::HashSet<u32>>> =
                 Arc::new(Mutex::new(std::collections::HashSet::new()));
             let peer_bps_bits = Arc::new(AtomicU64::new(0));
+            let preview_notify = Arc::new(tokio::sync::Notify::new());
+            let mut preview_emitted = false;
+            let mut join_set: tokio::task::JoinSet<Result<(u32, bool), WorkerError>> =
+                tokio::task::JoinSet::new();
 
-            let mut join_set = tokio::task::JoinSet::new();
-            for seg in &pending_segments {
-                let seg_cancel = round_cancel.child_token();
-                if let Ok(mut sc) = seg_cancels.lock() {
-                    sc.insert(seg.segment_id, seg_cancel.clone());
-                }
-                if let Ok(mut lp) = live_progress.lock() {
-                    lp.insert(
-                        seg.segment_id,
-                        (seg.verified_cursor, Instant::now(), 0.0, None),
+            let spawn_lease =
+                |join_set: &mut tokio::task::JoinSet<Result<(u32, bool), WorkerError>>,
+                 seg: dm_core::scheduler::SegmentLease,
+                 range_start: u64,
+                 is_hedge: bool| {
+                    let bounds = if is_hedge {
+                        seg_bounds
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&seg.id).cloned())
+                            .unwrap_or_else(|| Arc::new(Mutex::new((range_start, seg.end))))
+                    } else {
+                        let b = Arc::new(Mutex::new((range_start, seg.end)));
+                        if let Ok(mut m) = seg_bounds.lock() {
+                            m.insert(seg.id, Arc::clone(&b));
+                        }
+                        b
+                    };
+
+                    let seg_cancel = if is_hedge {
+                        seg_cancels
+                            .lock()
+                            .ok()
+                            .and_then(|sc| sc.get(&seg.id).cloned())
+                            .unwrap_or_else(|| round_cancel.child_token())
+                    } else {
+                        let c = round_cancel.child_token();
+                        if let Ok(mut sc) = seg_cancels.lock() {
+                            sc.insert(seg.id, c.clone());
+                        }
+                        c
+                    };
+
+                    if !is_hedge && let Ok(mut lp) = live_progress.lock() {
+                        lp.insert(seg.id, (range_start, Instant::now(), 0.0, None));
+                    }
+
+                    let coalescer_id = if is_hedge {
+                        seg.id | HEDGE_COALESCER_FLAG
+                    } else {
+                        seg.id
+                    };
+
+                    spawn_segment_worker(
+                        join_set,
+                        SegmentWorkerCtx {
+                            transport: Arc::clone(&self.transport),
+                            storage: Arc::clone(&self.storage),
+                            store: Arc::clone(&self.store),
+                            events_tx: self.events_tx.clone(),
+                            handle: handle.clone(),
+                            shared_plan: Arc::clone(&shared_plan),
+                            bounds,
+                            bytes_since_checkpoint: Arc::clone(&bytes_since_checkpoint),
+                            last_checkpoint_at: Arc::clone(&last_checkpoint_at),
+                            streamed_total: Arc::clone(&streamed_total),
+                            live_progress: Arc::clone(&live_progress),
+                            peer_bps_bits: Arc::clone(&peer_bps_bits),
+                            preview_notify: Arc::clone(&preview_notify),
+                            epoch_origin,
+                            dl_id: id.to_owned(),
+                            url: probe.final_url.clone(),
+                            referrer: detail.referrer_url.clone(),
+                            headers: eph.headers.clone(),
+                            proxy: eph.proxy.clone(),
+                            allow_private: eph.allow_private_network,
+                            http3_mode: settings.http3_mode,
+                            if_range: probe.etag.clone().or_else(|| probe.last_modified.clone()),
+                            total_bytes,
+                            protocol_seq: self.progress_seq.fetch_add(1, Ordering::Relaxed),
+                            seg_id: seg.id,
+                            seg_start: seg.start,
+                            range_start,
+                            coalescer_id,
+                            is_hedge,
+                            worker_cancel: seg_cancel.clone(),
+                            seg_cancel,
+                        },
                     );
-                }
-                spawn_segment_worker(
-                    &mut join_set,
-                    SegmentWorkerCtx {
-                        transport: Arc::clone(&self.transport),
-                        storage: Arc::clone(&self.storage),
-                        store: Arc::clone(&self.store),
-                        events_tx: self.events_tx.clone(),
-                        handle: handle.clone(),
-                        shared_segments: Arc::clone(&shared_segments),
-                        bytes_since_checkpoint: Arc::clone(&bytes_since_checkpoint),
-                        last_checkpoint_at: Arc::clone(&last_checkpoint_at),
-                        live_progress: Arc::clone(&live_progress),
-                        peer_bps_bits: Arc::clone(&peer_bps_bits),
-                        dl_id: id.to_owned(),
-                        url: probe.final_url.clone(),
-                        referrer: detail.referrer_url.clone(),
-                        headers: eph.headers.clone(),
-                        proxy: eph.proxy.clone(),
-                        allow_private: eph.allow_private_network,
-                        http3_mode: settings.http3_mode,
-                        if_range: probe.etag.clone().or_else(|| probe.last_modified.clone()),
-                        total_bytes,
-                        protocol_seq: self.progress_seq.fetch_add(1, Ordering::Relaxed),
-                        seg: seg.clone(),
-                        range_start: seg.verified_cursor,
-                        coalescer_id: seg.segment_id,
-                        is_hedge: false,
-                        worker_cancel: seg_cancel.clone(),
-                        seg_cancel,
-                        concurrency_sem: Some(Arc::clone(&concurrency_sem)),
-                    },
-                );
-            }
+                };
+
+            let fill_workers =
+                |join_set: &mut tokio::task::JoinSet<Result<(u32, bool), WorkerError>>,
+                 target_conns: u8,
+                 cur_ms: u64| {
+                    loop {
+                        let active_now = shared_plan.lock().map_or(0, |p| p.active_count());
+                        if active_now >= usize::from(target_conns.max(1)) {
+                            break;
+                        }
+                        // 1. Prefer highest-priority Pending segment (`PreviewCritical` head+tail first).
+                        let pending = shared_plan
+                            .lock()
+                            .ok()
+                            .and_then(|mut p| p.assign_next_pending(cur_ms));
+                        if let Some(seg) = pending {
+                            spawn_lease(join_set, seg.clone(), seg.cursor, false);
+                            continue;
+                        }
+                        // 2. Otherwise atomically split the best active donor segment at a 1 MiB boundary.
+                        let donor_id = shared_plan.lock().ok().and_then(|p| p.pick_split_donor());
+                        let Some(donor_id) = donor_id else {
+                            break;
+                        };
+                        let donor_bounds = seg_bounds
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&donor_id).cloned());
+                        let Some(donor_bounds) = donor_bounds else {
+                            break;
+                        };
+
+                        // Serialize donor live-cursor read + upper-bound shrink with donor chunk claims.
+                        let child_opt = {
+                            let Ok(mut db) = donor_bounds.lock() else {
+                                break;
+                            };
+                            let live_cursor = db.0;
+                            let Ok(mut plan) = shared_plan.lock() else {
+                                break;
+                            };
+                            if let Some((new_end, child)) =
+                                plan.split_segment_with_live_cursor(donor_id, live_cursor, cur_ms)
+                            {
+                                db.1 = new_end;
+                                Some((new_end, child))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((new_end, child)) = child_opt {
+                            debug!(
+                                download_id = %id,
+                                donor_id,
+                                donor_new_end = new_end,
+                                child_id = child.id,
+                                child_start = child.start,
+                                child_end = child.end,
+                                target_conns,
+                                "dynamically split segment at 1 MiB boundary"
+                            );
+                            spawn_lease(join_set, child.clone(), child.start, false);
+                        } else {
+                            break;
+                        }
+                    }
+                };
+
+            fill_workers(&mut join_set, ctrl.target_conns(), now_ms);
 
             let mut first_err: Option<WorkerError> = None;
-            let mut hedge_tick = tokio::time::interval(Duration::from_millis(250));
-            hedge_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut telemetry_tick = tokio::time::interval(TELEMETRY_TICK_INTERVAL);
+            telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            telemetry_tick.tick().await;
+            let mut epoch_tick = tokio::time::interval(EPOCH_EVAL_INTERVAL);
+            epoch_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            epoch_tick.tick().await;
+            let mut prev_streamed = streamed_total.load(Ordering::Relaxed);
+            let mut prev_telemetry_at = Instant::now();
 
             while !join_set.is_empty() {
                 tokio::select! {
                     joined = join_set.join_next() => {
                         let Some(joined) = joined else { break; };
                         match joined {
-                            Ok(Ok(())) => {}
+                            Ok(Ok((seg_id, _is_hedge))) => {
+                                let emit_preview = shared_plan
+                                    .lock()
+                                    .is_ok_and(|mut p| p.mark_segment_done(seg_id));
+                                if emit_preview && !preview_emitted {
+                                    preview_emitted = true;
+                                    self.flush_checkpoint_and_emit_preview(
+                                        id,
+                                        handle,
+                                        &shared_plan,
+                                        detail.summary.dest_dir.as_str(),
+                                        detail.summary.filename.as_str(),
+                                    )
+                                    .await;
+                                }
+                                if first_err.is_none() && !round_cancel.is_cancelled() {
+                                    let cur_ms = u64::try_from(epoch_origin.elapsed().as_millis())
+                                        .unwrap_or(0);
+                                    fill_workers(&mut join_set, ctrl.target_conns(), cur_ms);
+                                }
+                            }
                             Ok(Err(WorkerError::Net(NetError::Cancelled))) => {
                                 // Ignore cancellations triggered by a winning sibling hedge
                                 // unless the whole round/download was cancelled.
@@ -972,32 +1089,55 @@ impl DownloadManager {
                             }
                         }
                     }
-                    _ = hedge_tick.tick(), if first_err.is_none() && !round_cancel.is_cancelled() => {
-                        // Speculative slow-tail straggler hedging: when only 1 segment
-                        // remains with <= 4 MiB left and has stalled/slowed (< 20% peer
-                        // speed or idle >= 3 s), launch at most 1 hedged range request.
-                        let sole_candidate = shared_segments.lock().ok().and_then(|segs| {
-                            let mut unfinished = segs
-                                .iter()
-                                .filter(|s| !s.done && s.verified_cursor < s.end_offset);
+                    () = preview_notify.notified(), if !preview_emitted => {
+                        preview_emitted = true;
+                        self.flush_checkpoint_and_emit_preview(
+                            id,
+                            handle,
+                            &shared_plan,
+                            detail.summary.dest_dir.as_str(),
+                            detail.summary.filename.as_str(),
+                        )
+                        .await;
+                    }
+                    _ = telemetry_tick.tick(), if first_err.is_none() && !round_cancel.is_cancelled() => {
+                        let cur_streamed = streamed_total.load(Ordering::Relaxed);
+                        let delta = cur_streamed.saturating_sub(prev_streamed);
+                        let elapsed_ms = prev_telemetry_at.elapsed().as_secs_f64() * 1000.0;
+                        prev_streamed = cur_streamed;
+                        prev_telemetry_at = Instant::now();
+                        #[allow(clippy::cast_precision_loss)]
+                        let sample_bps = if elapsed_ms > 1.0 {
+                            (delta as f64) * 1000.0 / elapsed_ms
+                        } else {
+                            0.0
+                        };
+                        ctrl.record_telemetry(sample_bps, Some(probe.ttfb_ms));
+
+                        // Check speculative slow-tail straggler hedging (`<= 4 MiB`, `< 20%` EWMA or idle `>= 3 s`).
+                        let cur_ms = u64::try_from(epoch_origin.elapsed().as_millis()).unwrap_or(0);
+                        let hedge_candidate = shared_plan.lock().ok().and_then(|plan| {
+                            let mut unfinished = plan.segments().iter().filter(|s| !s.is_done());
                             let sole = unfinished.next()?.clone();
                             if unfinished.next().is_some() {
                                 return None;
                             }
                             Some(sole)
                         });
-                        if let Some(sole) = sole_candidate {
+                        if let Some(sole) = hedge_candidate {
                             let already_hedged = hedged_segments
                                 .lock()
-                                .is_ok_and(|h| h.contains(&sole.segment_id));
+                                .is_ok_and(|h| h.contains(&sole.id));
                             if !already_hedged
                                 && let Some((cur, last_prog, worker_bps, stall_since)) = live_progress
                                     .lock()
                                     .ok()
-                                    .and_then(|lp| lp.get(&sole.segment_id).copied())
+                                    .and_then(|lp| lp.get(&sole.id).copied())
                             {
-                                let rem = sole.end_offset.saturating_sub(cur);
-                                let peer_bps = f64::from_bits(peer_bps_bits.load(Ordering::Relaxed));
+                                let rem = sole.end.saturating_sub(cur);
+                                let peer_bps = ctrl
+                                    .ewma_bps()
+                                    .max(f64::from_bits(peer_bps_bits.load(Ordering::Relaxed)));
                                 let idle =
                                     last_prog.elapsed() >= Duration::from_millis(HEDGE_STALL_MS);
                                 let slow_now = peer_bps > 0.0
@@ -1006,7 +1146,7 @@ impl DownloadManager {
                                     let since = stall_since.unwrap_or_else(Instant::now);
                                     if stall_since.is_none()
                                         && let Ok(mut lp) = live_progress.lock()
-                                        && let Some(entry) = lp.get_mut(&sole.segment_id)
+                                        && let Some(entry) = lp.get_mut(&sole.id)
                                     {
                                         entry.3 = Some(since);
                                     }
@@ -1014,79 +1154,69 @@ impl DownloadManager {
                                 } else {
                                     if stall_since.is_some()
                                         && let Ok(mut lp) = live_progress.lock()
-                                        && let Some(entry) = lp.get_mut(&sole.segment_id)
+                                        && let Some(entry) = lp.get_mut(&sole.id)
                                     {
                                         entry.3 = None;
                                     }
                                     false
                                 };
-                                if rem > 0
-                                    && rem <= HEDGE_MAX_REM_BYTES
-                                    && (idle || slow_stalled)
-                                    && let Some(seg_cancel) = seg_cancels
-                                        .lock()
-                                        .ok()
-                                        .and_then(|sc| sc.get(&sole.segment_id).cloned())
-                                {
+                                if rem > 0 && rem <= HEDGE_MAX_REM_BYTES && (idle || slow_stalled) {
                                     if let Ok(mut h) = hedged_segments.lock() {
-                                        h.insert(sole.segment_id);
+                                        h.insert(sole.id);
                                     }
                                     info!(
                                         download_id = %id,
-                                        segment_id = sole.segment_id,
+                                        segment_id = sole.id,
                                         hedge_start = cur,
                                         remaining_bytes = rem,
+                                        now_ms = cur_ms,
                                         "triggering speculative tail-chunk hedge"
                                     );
-                                    spawn_segment_worker(
-                                        &mut join_set,
-                                        SegmentWorkerCtx {
-                                            transport: Arc::clone(&self.transport),
-                                            storage: Arc::clone(&self.storage),
-                                            store: Arc::clone(&self.store),
-                                            events_tx: self.events_tx.clone(),
-                                            handle: handle.clone(),
-                                            shared_segments: Arc::clone(&shared_segments),
-                                            bytes_since_checkpoint: Arc::clone(
-                                                &bytes_since_checkpoint,
-                                            ),
-                                            last_checkpoint_at: Arc::clone(&last_checkpoint_at),
-                                            live_progress: Arc::clone(&live_progress),
-                                            peer_bps_bits: Arc::clone(&peer_bps_bits),
-                                            dl_id: id.to_owned(),
-                                            url: probe.final_url.clone(),
-                                            referrer: detail.referrer_url.clone(),
-                                            headers: eph.headers.clone(),
-                                            proxy: eph.proxy.clone(),
-                                            allow_private: eph.allow_private_network,
-                                            http3_mode: settings.http3_mode,
-                                            if_range: probe
-                                                .etag
-                                                .clone()
-                                                .or_else(|| probe.last_modified.clone()),
-                                            total_bytes,
-                                            protocol_seq: self
-                                                .progress_seq
-                                                .fetch_add(1, Ordering::Relaxed),
-                                            seg: sole.clone(),
-                                            range_start: cur,
-                                            coalescer_id: sole.segment_id | HEDGE_COALESCER_FLAG,
-                                            is_hedge: true,
-                                            worker_cancel: seg_cancel.clone(),
-                                            seg_cancel,
-                                            concurrency_sem: None,
-                                        },
-                                    );
+                                    spawn_lease(&mut join_set, sole, cur, true);
                                 }
                             }
                         }
                     }
+                    _ = epoch_tick.tick(), if first_err.is_none() && !round_cancel.is_cancelled() => {
+                        let cur_ms = u64::try_from(epoch_origin.elapsed().as_millis()).unwrap_or(0);
+                        let max_rem = {
+                            if let Ok(m) = seg_bounds.lock() {
+                                let pairs: Vec<(u32, u64)> = m
+                                    .iter()
+                                    .filter_map(|(&sid, b)| b.lock().ok().map(|g| (sid, g.0)))
+                                    .collect();
+                                if let Ok(mut plan) = shared_plan.lock() {
+                                    for (sid, live_cur) in pairs {
+                                        plan.sync_live_cursor(sid, live_cur);
+                                    }
+                                    plan.max_splittable_remaining()
+                                } else {
+                                    0
+                                }
+                            } else {
+                                0
+                            }
+                        };
+                        let prev_target = ctrl.target_conns();
+                        let new_target = ctrl.evaluate_epoch(cur_ms, max_rem);
+                        if new_target != prev_target {
+                            info!(
+                                download_id = %id,
+                                prev_target,
+                                new_target,
+                                ewma_bps = ctrl.ewma_bps(),
+                                max_rem,
+                                "adaptive concurrency epoch adjusted target workers"
+                            );
+                        }
+                        fill_workers(&mut join_set, new_target, cur_ms);
+                    }
                 }
             }
 
-            let final_segments = shared_segments
+            let final_segments = shared_plan
                 .lock()
-                .map(|g| g.clone())
+                .map(|p| p.to_checkpoints())
                 .unwrap_or_default();
             let downloaded_bytes: u64 = final_segments
                 .iter()
@@ -1100,8 +1230,8 @@ impl DownloadManager {
                     retry_after_secs,
                 })) if rate_limit_retries < MAX_RATE_LIMIT_RETRIES && !cancel.is_cancelled() => {
                     rate_limit_retries = rate_limit_retries.saturating_add(1);
-                    let now_ms = u64::try_from(epoch_origin.elapsed().as_millis()).unwrap_or(0);
-                    let actions = ctrl.on_rate_limit(retry_after_secs, now_ms);
+                    let cur_ms = u64::try_from(epoch_origin.elapsed().as_millis()).unwrap_or(0);
+                    let actions = ctrl.on_rate_limit(retry_after_secs, cur_ms);
                     let mut wait_ms: u64 = 1_000;
                     for action in actions {
                         match action {
@@ -1121,9 +1251,12 @@ impl DownloadManager {
                                 );
                             }
                             SchedulerAction::BackoffUntil { resume_at_ms } => {
-                                wait_ms = resume_at_ms.saturating_sub(now_ms);
+                                wait_ms = resume_at_ms.saturating_sub(cur_ms);
                             }
                         }
+                    }
+                    if let Ok(mut plan) = shared_plan.lock() {
+                        plan.reset_active_to_pending();
                     }
                     if let Ok(cvs) = self.storage.flush_and_sync(handle).await {
                         let _ = self
@@ -1188,6 +1321,39 @@ impl DownloadManager {
                     };
                 }
             }
+        }
+    }
+
+    async fn flush_checkpoint_and_emit_preview(
+        &self,
+        id: &str,
+        handle: &dm_core::traits::PreparedFileHandle,
+        shared_plan: &Arc<Mutex<SegmentPlan>>,
+        dest_dir: &str,
+        filename: &str,
+    ) {
+        if let Ok(cvs) = self.storage.flush_and_sync(handle).await {
+            let snapshot = shared_plan
+                .lock()
+                .map(|p| p.to_checkpoints())
+                .unwrap_or_default();
+            let dl_bytes: u64 = snapshot
+                .iter()
+                .map(|s| s.verified_cursor.saturating_sub(s.start_offset))
+                .sum();
+            let _ = self
+                .store
+                .commit_checkpoint(id, dl_bytes, &snapshot, &cvs)
+                .await;
+            let temp_path = Path::new(dest_dir)
+                .join(format!("{filename}.edpart"))
+                .to_string_lossy()
+                .into_owned();
+            info!(download_id = %id, temp_path = %temp_path, "HeadTailPreview zones verified; emitting MediaPreviewReady");
+            self.emit(DownloadEvent::MediaPreviewReady {
+                id: id.to_owned(),
+                temp_path,
+            });
         }
     }
 
@@ -2132,6 +2298,7 @@ fn core_to_api_error(err: CoreError) -> ApiError {
 }
 
 type LiveProgressMap = Arc<Mutex<HashMap<u32, (u64, Instant, f64, Option<Instant>)>>>;
+type SegBoundsMap = Arc<Mutex<HashMap<u32, Arc<Mutex<(u64, u64)>>>>>;
 
 struct SegmentWorkerCtx {
     transport: Arc<SecureHttpTransport>,
@@ -2139,11 +2306,15 @@ struct SegmentWorkerCtx {
     store: Arc<SqliteStore>,
     events_tx: broadcast::Sender<DownloadEvent>,
     handle: dm_core::traits::PreparedFileHandle,
-    shared_segments: Arc<Mutex<Vec<SegmentCheckpoint>>>,
+    shared_plan: Arc<Mutex<SegmentPlan>>,
+    bounds: Arc<Mutex<(u64, u64)>>,
     bytes_since_checkpoint: Arc<AtomicU64>,
     last_checkpoint_at: Arc<Mutex<Instant>>,
+    streamed_total: Arc<AtomicU64>,
     live_progress: LiveProgressMap,
     peer_bps_bits: Arc<AtomicU64>,
+    preview_notify: Arc<tokio::sync::Notify>,
+    epoch_origin: Instant,
     dl_id: String,
     url: String,
     referrer: Option<String>,
@@ -2154,32 +2325,27 @@ struct SegmentWorkerCtx {
     if_range: Option<String>,
     total_bytes: u64,
     protocol_seq: u64,
-    seg: SegmentCheckpoint,
+    seg_id: u32,
+    seg_start: u64,
     range_start: u64,
     coalescer_id: u32,
     is_hedge: bool,
     worker_cancel: CancellationToken,
     seg_cancel: CancellationToken,
-    concurrency_sem: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 #[allow(clippy::too_many_lines)]
 fn spawn_segment_worker(
-    join_set: &mut tokio::task::JoinSet<Result<(), WorkerError>>,
+    join_set: &mut tokio::task::JoinSet<Result<(u32, bool), WorkerError>>,
     ctx: SegmentWorkerCtx,
 ) {
     join_set.spawn(async move {
-        let _permit = if let Some(ref sem) = ctx.concurrency_sem {
-            tokio::select! {
-                res = sem.acquire() => Some(res.map_err(|_| WorkerError::Net(NetError::Cancelled))?),
-                () = ctx.worker_cancel.cancelled() => return Err(WorkerError::Net(NetError::Cancelled)),
-            }
-        } else {
-            None
-        };
-
         let range_start = ctx.range_start;
-        let range_end_inclusive = ctx.seg.end_offset - 1;
+        let initial_end = ctx.bounds.lock().map_or(range_start, |g| g.1);
+        if range_start >= initial_end {
+            return Ok((ctx.seg_id, ctx.is_hedge));
+        }
+        let range_end_inclusive = initial_end - 1;
         let mut stream = ctx
             .transport
             .open_range_stream_with_cancel(
@@ -2207,7 +2373,11 @@ fn spawn_segment_worker(
         let worker_start = Instant::now();
         let mut worker_written: u64 = 0;
 
-        while cursor < ctx.seg.end_offset {
+        loop {
+            let cur_end = ctx.bounds.lock().map_or(initial_end, |g| g.1);
+            if cursor >= cur_end {
+                break;
+            }
             if ctx.worker_cancel.is_cancelled() {
                 return Err(WorkerError::Net(NetError::Cancelled));
             }
@@ -2219,21 +2389,48 @@ fn spawn_segment_worker(
                 break;
             };
             let mut chunk = chunk_res?;
-            let remaining = ctx.seg.end_offset - cursor;
-            if (chunk.len() as u64) > remaining {
-                chunk = chunk.slice(..usize::try_from(remaining).unwrap_or(chunk.len()));
-            }
-            let len = chunk.len() as u64;
-            if len == 0 {
+            if chunk.is_empty() {
                 continue;
             }
 
-            ctx.storage
-                .write_chunk(&ctx.handle, ctx.coalescer_id, cursor, chunk)
-                .await?;
+            // Atomically claim bytes against `(claimed_cursor, end_offset)` so
+            // coordinator dynamic splits NEVER drop or corrupt a byte!
+            let claim = {
+                let Ok(mut b) = ctx.bounds.lock() else {
+                    return Err(WorkerError::Net(NetError::Cancelled));
+                };
+                if cursor >= b.1 {
+                    None
+                } else {
+                    let max_take = b.1 - cursor;
+                    let take = max_take.min(chunk.len() as u64);
+                    let skip_prefix = if ctx.is_hedge && cursor < b.0 {
+                        (b.0 - cursor).min(take)
+                    } else {
+                        0
+                    };
+                    let write_at = cursor + skip_prefix;
+                    let next_cur = cursor + take;
+                    b.0 = b.0.max(next_cur);
+                    Some((skip_prefix, take, write_at, next_cur, b.1))
+                }
+            };
 
-            cursor = cursor.saturating_add(len);
-            worker_written = worker_written.saturating_add(len);
+            let Some((skip_prefix, take, write_at, next_cur, cur_end_after)) = claim else {
+                break;
+            };
+            let take_usize = usize::try_from(take).unwrap_or(chunk.len());
+            let skip_usize = usize::try_from(skip_prefix).unwrap_or(0);
+            if take_usize > skip_usize {
+                chunk = chunk.slice(skip_usize..take_usize);
+                let write_len = chunk.len() as u64;
+                ctx.storage
+                    .write_chunk(&ctx.handle, ctx.coalescer_id, write_at, chunk)
+                    .await?;
+                ctx.streamed_total.fetch_add(write_len, Ordering::Relaxed);
+                worker_written = worker_written.saturating_add(write_len);
+            }
+            cursor = next_cur;
 
             let elapsed_ms = worker_start.elapsed().as_millis().max(1);
             let bps = worker_written
@@ -2248,36 +2445,45 @@ fn spawn_segment_worker(
                     ctx.peer_bps_bits.store(bps_f.to_bits(), Ordering::Relaxed);
                 }
                 if let Ok(mut lp) = ctx.live_progress.lock() {
-                    let prev_stall = lp.get(&ctx.seg.segment_id).and_then(|e| e.3);
-                    lp.insert(
-                        ctx.seg.segment_id,
-                        (cursor, Instant::now(), bps_f, prev_stall),
-                    );
+                    let prev_stall = lp.get(&ctx.seg_id).and_then(|e| e.3);
+                    lp.insert(ctx.seg_id, (cursor, Instant::now(), bps_f, prev_stall));
                 }
             }
 
-            // Advance segment verified_cursor strictly at completed 1 MiB block boundaries
-            // or exact segment completion (maintaining the 1 MiB checkpoint invariant!).
-            let block_aligned_cursor = if cursor >= ctx.seg.end_offset {
-                ctx.seg.end_offset
-            } else {
-                let aligned = (cursor / BLOCK_SIZE).saturating_mul(BLOCK_SIZE);
-                aligned.max(ctx.seg.start_offset)
-            };
-
-            let snapshot = {
-                if let Ok(mut g) = ctx.shared_segments.lock() {
-                    if let Some(entry) = g.iter_mut().find(|s| s.segment_id == ctx.seg.segment_id) {
-                        entry.verified_cursor = entry.verified_cursor.max(block_aligned_cursor);
-                        entry.done = entry.verified_cursor >= entry.end_offset;
-                    }
-                    g.clone()
+            // Advance SegmentPlan `verified_cursor` strictly at completed 1 MiB boundaries
+            // or exact segment completion (matching `download_block_hashes` 1:1).
+            let now_ms = u64::try_from(ctx.epoch_origin.elapsed().as_millis()).unwrap_or(0);
+            let write_len_usize = usize::try_from(take.saturating_sub(skip_prefix)).unwrap_or(0);
+            let (snapshot, media_preview_ready) = if let Ok(mut plan) = ctx.shared_plan.lock() {
+                let mut ready = false;
+                if write_len_usize > 0
+                    && let Some(acc) =
+                        plan.accept_bytes(ctx.seg_id, write_at, write_len_usize, bps, now_ms)
+                {
+                    ready = acc.media_preview_ready;
                 } else {
-                    Vec::new()
+                    let aligned = if cursor >= cur_end_after {
+                        cur_end_after
+                    } else {
+                        (cursor / BLOCK_SIZE)
+                            .saturating_mul(BLOCK_SIZE)
+                            .max(ctx.seg_start)
+                    };
+                    plan.sync_live_cursor(ctx.seg_id, aligned);
                 }
+                (plan.to_checkpoints(), ready)
+            } else {
+                (Vec::new(), false)
             };
 
-            let acc = ctx.bytes_since_checkpoint.fetch_add(len, Ordering::AcqRel) + len;
+            if media_preview_ready {
+                ctx.preview_notify.notify_one();
+            }
+
+            let acc = ctx
+                .bytes_since_checkpoint
+                .fetch_add(take.saturating_sub(skip_prefix), Ordering::AcqRel)
+                + take.saturating_sub(skip_prefix);
             let time_due = ctx
                 .last_checkpoint_at
                 .lock()
@@ -2330,13 +2536,14 @@ fn spawn_segment_worker(
             }
         }
 
-        if cursor >= ctx.seg.end_offset {
+        let final_end = ctx.bounds.lock().map_or(initial_end, |g| g.1);
+        if cursor >= final_end {
             ctx.seg_cancel.cancel();
-            Ok(())
+            Ok((ctx.seg_id, ctx.is_hedge))
         } else {
             Err(WorkerError::Net(NetError::Transport(format!(
-                "segment {} truncated early at {cursor}/{}",
-                ctx.seg.segment_id, ctx.seg.end_offset
+                "segment {} truncated early at {cursor}/{final_end}",
+                ctx.seg_id
             ))))
         }
     });

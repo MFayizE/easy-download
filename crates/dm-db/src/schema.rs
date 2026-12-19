@@ -28,7 +28,7 @@ pub fn assert_safe_sqlite_version() -> Result<(), DbError> {
 }
 
 /// Applies the deterministic `PRAGMA` baseline to a read-write connection
-/// (`05_DATA_PERSISTENCE_AND_HISTORY.md` §1).
+/// (2 MiB cache; combined with 2 × 1 MiB read-pool connections stays `<= 4 MiB`).
 pub fn configure_writer_pragmas(conn: &Connection, synchronous_full: bool) -> Result<(), DbError> {
     let sync_mode = if synchronous_full { "FULL" } else { "NORMAL" };
     let sql = format!(
@@ -36,7 +36,7 @@ pub fn configure_writer_pragmas(conn: &Connection, synchronous_full: bool) -> Re
          PRAGMA synchronous = {sync_mode};
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
-         PRAGMA cache_size = -4000;
+         PRAGMA cache_size = -2000;
          PRAGMA mmap_size = 0;
          PRAGMA temp_store = MEMORY;
          PRAGMA wal_autocheckpoint = 1000;"
@@ -45,11 +45,12 @@ pub fn configure_writer_pragmas(conn: &Connection, synchronous_full: bool) -> Re
         .map_err(|e| DbError::Backend(format!("failed to apply writer PRAGMAs: {e}")))
 }
 
-/// Applies the deterministic `PRAGMA` baseline to a read-only pool connection.
+/// Applies the deterministic `PRAGMA` baseline to a read-only pool connection
+/// (1 MiB cache per reader so process-wide SQLite cache stays `<= 4 MiB`).
 pub fn configure_reader_pragmas(conn: &Connection) -> Result<(), DbError> {
     conn.execute_batch(
         "PRAGMA busy_timeout = 5000;
-         PRAGMA cache_size = -4000;
+         PRAGMA cache_size = -1000;
          PRAGMA mmap_size = 0;
          PRAGMA temp_store = MEMORY;
          PRAGMA query_only = ON;",

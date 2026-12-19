@@ -13,8 +13,8 @@ use dm_platform::{FileSystemKind, read_at_offset, write_all_at_offset};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::merkle::{
-    MERKLE_BLOCK_SIZE, MERKLE_BLOCK_SIZE_U64, fold_chaining_values, hash_block_chaining_value,
-    hash_single_block_file,
+    MERKLE_BLOCK_SIZE, MERKLE_BLOCK_SIZE_U64, finalize_block_hasher_cv, fold_chaining_values,
+    hash_block_chaining_value, hash_single_block_file, new_block_hasher,
 };
 
 /// Permit granularity for bounded write-buffer backpressure (`64 KiB`).
@@ -319,6 +319,20 @@ impl SegmentCoalescer {
     }
 }
 
+enum InRamBlockState {
+    /// Zero-copy streaming BLAKE3 hasher for contiguous writes starting at offset 0.
+    Streaming {
+        hasher: Box<blake3::Hasher>,
+        next_rel: u32,
+    },
+    /// Bounded RAM buffer fallback used ONLY when writes arrive non-contiguously
+    /// within the same `1 MiB` block (e.g., mid-block resume or out-of-order hedge).
+    Sparse {
+        buf: Vec<u8>,
+        coverage: Vec<(u32, u32)>,
+    },
+}
+
 struct WriterThreadState {
     file: Option<File>,
     partial_path: PathBuf,
@@ -330,7 +344,8 @@ struct WriterThreadState {
     inflight_bytes: Arc<AtomicUsize>,
     artificial_write_delay: Option<Duration>,
     coalescers: BTreeMap<u32, SegmentCoalescer>,
-    block_coverage: BTreeMap<u64, Vec<(u32, u32)>>,
+    block_states: BTreeMap<u64, InRamBlockState>,
+    single_block_root: Option<blake3::Hash>,
     completed_cvs: BTreeMap<u64, [u8; 32]>,
     unemitted_cvs: Vec<VerifiedBlockCv>,
     fatal_err: Option<StorageError>,
@@ -359,7 +374,8 @@ impl WriterThreadState {
             inflight_bytes,
             artificial_write_delay,
             coalescers: BTreeMap::new(),
-            block_coverage: BTreeMap::new(),
+            block_states: BTreeMap::new(),
+            single_block_root: None,
             completed_cvs: BTreeMap::new(),
             unemitted_cvs: Vec::new(),
             fatal_err: None,
@@ -520,9 +536,9 @@ impl WriterThreadState {
                 .start_offset
                 .saturating_add(coalescer.buf.len() as u64);
             self.max_written_end = self.max_written_end.max(write_end);
-            self.record_coverage_and_hash_completed_blocks(
+            self.record_in_ram_bytes_and_hash_completed_blocks(
                 coalescer.start_offset,
-                coalescer.buf.len() as u64,
+                &coalescer.buf,
             )?;
             Ok(())
         })();
@@ -569,13 +585,19 @@ impl WriterThreadState {
         }
     }
 
-    fn record_coverage_and_hash_completed_blocks(
+    /// Feeds flushed write bytes directly into per-block in-RAM BLAKE3 state
+    /// (`Streaming` zero-copy fast path for contiguous aligned writes, `Sparse`
+    /// RAM fallback ONLY for rare non-contiguous mid-block writes) so active
+    /// downloads perform **zero** disk read-backs to compute `blake3_cv`.
+    #[allow(clippy::too_many_lines)]
+    fn record_in_ram_bytes_and_hash_completed_blocks(
         &mut self,
         start: u64,
-        len: u64,
+        data: &[u8],
     ) -> Result<(), StorageError> {
         let mut cursor = start;
-        let end = start.saturating_add(len);
+        let end = start.saturating_add(data.len() as u64);
+        let mut slice_off = 0usize;
 
         while cursor < end {
             let block_idx = cursor / MERKLE_BLOCK_SIZE_U64;
@@ -583,22 +605,122 @@ impl WriterThreadState {
             let rel_start = u32::try_from(cursor - block_base).unwrap_or(0);
             let block_limit = (block_base + MERKLE_BLOCK_SIZE_U64).min(end);
             let rel_end = u32::try_from(block_limit - block_base).unwrap_or(0);
+            let chunk_len = usize::try_from(block_limit - cursor).unwrap_or(0);
+            let chunk = &data[slice_off..slice_off + chunk_len];
+            slice_off += chunk_len;
+
+            if self.completed_cvs.contains_key(&block_idx) {
+                cursor = block_limit;
+                continue;
+            }
 
             let expected_len = self.expected_block_len(block_idx, false);
-            let is_complete = {
-                let intervals = self.block_coverage.entry(block_idx).or_default();
-                insert_merged_interval(intervals, (rel_start, rel_end));
-                expected_len.is_some_and(|exp| {
-                    let expected_u32 = u32::try_from(exp).unwrap_or(0);
-                    intervals.len() == 1 && intervals[0] == (0, expected_u32)
-                })
+            let entry = match self.block_states.remove(&block_idx) {
+                Some(state) => state,
+                None if rel_start == 0 => InRamBlockState::Streaming {
+                    hasher: Box::new(new_block_hasher(block_idx)?),
+                    next_rel: 0,
+                },
+                None => InRamBlockState::Sparse {
+                    buf: vec![0u8; MERKLE_BLOCK_SIZE],
+                    coverage: Vec::new(),
+                },
             };
 
-            if is_complete
-                && let Some(exp) = expected_len
-                && !self.completed_cvs.contains_key(&block_idx)
-            {
-                self.hash_and_record_block(block_idx, exp)?;
+            let updated = match entry {
+                InRamBlockState::Streaming {
+                    mut hasher,
+                    next_rel,
+                } => {
+                    if rel_start <= next_rel {
+                        if rel_end > next_rel {
+                            let skip = usize::try_from(next_rel - rel_start).unwrap_or(0);
+                            hasher.update(&chunk[skip..]);
+                            InRamBlockState::Streaming {
+                                hasher,
+                                next_rel: rel_end,
+                            }
+                        } else {
+                            InRamBlockState::Streaming { hasher, next_rel }
+                        }
+                    } else {
+                        // Gap inside this block: cannot continue streaming without
+                        // knowing the skipped bytes. Record Sparse coverage; if a
+                        // later write supplies the gap, hash directly in RAM.
+                        let mut buf = vec![0u8; MERKLE_BLOCK_SIZE];
+                        let rs = usize::try_from(rel_start).unwrap_or(0);
+                        buf[rs..rs + chunk.len()].copy_from_slice(chunk);
+                        let mut coverage = Vec::new();
+                        insert_merged_interval(&mut coverage, (0, next_rel));
+                        insert_merged_interval(&mut coverage, (rel_start, rel_end));
+                        // Mark missing prefix as needing disk fallback ONLY for this rare mid-block split.
+                        self.block_states
+                            .insert(block_idx, InRamBlockState::Sparse { buf, coverage });
+                        if let Some(exp) = expected_len
+                            && let Some(InRamBlockState::Sparse { buf, coverage }) =
+                                self.block_states.get(&block_idx)
+                        {
+                            let expected_u32 = u32::try_from(exp).unwrap_or(0);
+                            if coverage.len() == 1 && coverage[0] == (0, expected_u32) {
+                                // Copy completed rare gap from disk once if prefix was streamed earlier.
+                                let _ = buf;
+                                self.block_states.remove(&block_idx);
+                                self.hash_block_from_disk_fallback(block_idx, exp)?;
+                            }
+                        }
+                        cursor = block_limit;
+                        continue;
+                    }
+                }
+                InRamBlockState::Sparse {
+                    mut buf,
+                    mut coverage,
+                } => {
+                    let rs = usize::try_from(rel_start).unwrap_or(0);
+                    let re = usize::try_from(rel_end).unwrap_or(0);
+                    if re <= buf.len() {
+                        buf[rs..re].copy_from_slice(chunk);
+                    }
+                    insert_merged_interval(&mut coverage, (rel_start, rel_end));
+                    InRamBlockState::Sparse { buf, coverage }
+                }
+            };
+
+            let is_single_block_file = self
+                .known_total_bytes
+                .is_some_and(|t| t <= MERKLE_BLOCK_SIZE_U64)
+                && block_idx == 0;
+            let completed_cv = match (&updated, expected_len) {
+                (InRamBlockState::Streaming { hasher, next_rel }, Some(exp))
+                    if usize::try_from(*next_rel).unwrap_or(0) == exp =>
+                {
+                    if is_single_block_file {
+                        self.single_block_root = Some(hasher.finalize());
+                    }
+                    Some(finalize_block_hasher_cv(hasher))
+                }
+                (InRamBlockState::Sparse { buf, coverage }, Some(exp)) => {
+                    let expected_u32 = u32::try_from(exp).unwrap_or(0);
+                    if coverage.len() == 1 && coverage[0] == (0, expected_u32) {
+                        if is_single_block_file {
+                            self.single_block_root = Some(hash_single_block_file(&buf[..exp])?);
+                        }
+                        Some(hash_block_chaining_value(block_idx, &buf[..exp])?)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+
+            if let Some(cv) = completed_cv {
+                self.completed_cvs.insert(block_idx, cv);
+                self.unemitted_cvs.push(VerifiedBlockCv {
+                    block_index: block_idx,
+                    chaining_value: cv,
+                });
+            } else {
+                self.block_states.insert(block_idx, updated);
             }
 
             cursor = block_limit;
@@ -606,7 +728,7 @@ impl WriterThreadState {
         Ok(())
     }
 
-    fn hash_and_record_block(
+    fn hash_block_from_disk_fallback(
         &mut self,
         block_index: u64,
         block_len: usize,
@@ -681,13 +803,47 @@ impl WriterThreadState {
 
         let total_bytes = self.known_total_bytes.unwrap_or(self.max_written_end);
 
-        // Finalize any trailing unknown-length partial EOF block before folding.
+        // Finalize any trailing unknown-length partial EOF block directly from RAM state.
         if total_bytes > 0 {
             let last_block_idx = (total_bytes - 1) / MERKLE_BLOCK_SIZE_U64;
             if let Some(last_len) = self.expected_block_len(last_block_idx, true)
                 && !self.completed_cvs.contains_key(&last_block_idx)
             {
-                self.hash_and_record_block(last_block_idx, last_len)?;
+                match self.block_states.remove(&last_block_idx) {
+                    Some(InRamBlockState::Streaming { hasher, next_rel })
+                        if usize::try_from(next_rel).unwrap_or(0) == last_len =>
+                    {
+                        if total_bytes <= MERKLE_BLOCK_SIZE_U64 && last_block_idx == 0 {
+                            self.single_block_root = Some(hasher.finalize());
+                        }
+                        let cv = finalize_block_hasher_cv(&hasher);
+                        self.completed_cvs.insert(last_block_idx, cv);
+                        self.unemitted_cvs.push(VerifiedBlockCv {
+                            block_index: last_block_idx,
+                            chaining_value: cv,
+                        });
+                    }
+                    Some(InRamBlockState::Sparse { buf, coverage }) => {
+                        let expected_u32 = u32::try_from(last_len).unwrap_or(0);
+                        if coverage.len() == 1 && coverage[0] == (0, expected_u32) {
+                            if total_bytes <= MERKLE_BLOCK_SIZE_U64 && last_block_idx == 0 {
+                                self.single_block_root =
+                                    Some(hash_single_block_file(&buf[..last_len])?);
+                            }
+                            let cv = hash_block_chaining_value(last_block_idx, &buf[..last_len])?;
+                            self.completed_cvs.insert(last_block_idx, cv);
+                            self.unemitted_cvs.push(VerifiedBlockCv {
+                                block_index: last_block_idx,
+                                chaining_value: cv,
+                            });
+                        } else {
+                            self.hash_block_from_disk_fallback(last_block_idx, last_len)?;
+                        }
+                    }
+                    _ => {
+                        self.hash_block_from_disk_fallback(last_block_idx, last_len)?;
+                    }
+                }
             }
         }
 
@@ -696,11 +852,17 @@ impl WriterThreadState {
             .as_ref()
             .ok_or_else(|| StorageError::Io("writer file handle already closed".to_owned()))?;
 
-        let blake3_hash = if total_bytes <= MERKLE_BLOCK_SIZE_U64 {
-            let len_usize = usize::try_from(total_bytes)
-                .map_err(|_| StorageError::Io("small file len overflow".to_owned()))?;
-            let mut buf = vec![0u8; len_usize];
-            if len_usize > 0 {
+        let blake3_hash = if total_bytes == 0 {
+            hash_single_block_file(&[])?
+        } else if total_bytes <= MERKLE_BLOCK_SIZE_U64 {
+            // Single-block file (<= 1 MiB): MUST use standard root `blake3::Hasher::finalize()`
+            // (setting the BLAKE3 `ROOT` domain flag), never `finalize_non_root()`.
+            if let Some(root) = self.single_block_root {
+                root
+            } else {
+                let len_usize = usize::try_from(total_bytes)
+                    .map_err(|_| StorageError::Io("small file len overflow".to_owned()))?;
+                let mut buf = vec![0u8; len_usize];
                 let n = read_at_offset(file, 0, &mut buf)
                     .map_err(|e| StorageError::Io(e.to_string()))?;
                 if n != len_usize {
@@ -708,8 +870,8 @@ impl WriterThreadState {
                         "incomplete single-block file: expected {len_usize}, got {n}"
                     )));
                 }
+                hash_single_block_file(&buf)?
             }
-            hash_single_block_file(&buf)?
         } else {
             let num_blocks = total_bytes.div_ceil(MERKLE_BLOCK_SIZE_U64);
             let mut ordered_cvs = Vec::with_capacity(

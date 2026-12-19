@@ -38,7 +38,7 @@ impl DbConfig {
         Self {
             db_path,
             synchronous_full: false,
-            read_pool_size: 3,
+            read_pool_size: 2,
         }
     }
 }
@@ -1799,17 +1799,33 @@ fn query_search_history(
         items.push(r.map_err(|e| DbError::Backend(e.to_string()))?);
     }
 
-    let total: i64 = conn
-        .query_row(
-            "SELECT COUNT(*)
-             FROM history_fts
-             JOIN downloads d ON d.rowid_pk = history_fts.rowid
-             WHERE history_fts MATCH ?1
-               AND (?2 IS NULL OR d.file_presence = ?2)",
+    let total: i64 = if presence_str.is_some() {
+        conn.query_row(
+            "SELECT COUNT(*) FROM (
+                SELECT 1
+                FROM history_fts
+                JOIN downloads d ON d.rowid_pk = history_fts.rowid
+                WHERE history_fts MATCH ?1
+                  AND d.file_presence = ?2
+                LIMIT 1001
+             )",
             params![fts_expr, presence_str],
             |row| row.get(0),
         )
-        .map_err(|e| DbError::Backend(e.to_string()))?;
+        .map_err(|e| DbError::Backend(e.to_string()))?
+    } else {
+        conn.query_row(
+            "SELECT COUNT(*) FROM (
+                SELECT 1
+                FROM history_fts
+                WHERE history_fts MATCH ?1
+                LIMIT 1001
+             )",
+            params![fts_expr],
+            |row| row.get(0),
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?
+    };
 
     Ok(SearchResponse {
         items,

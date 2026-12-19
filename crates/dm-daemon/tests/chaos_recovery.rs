@@ -846,3 +846,363 @@ async fn simulated_enospc_and_external_edpart_corruption_are_handled_safely() {
 fn _assert_storage_trait<T: StorageBackend>() {}
 #[allow(dead_code)]
 fn _assert_storage_err(_: StorageError) {}
+
+fn streamed_paced_pattern_body(
+    pattern: Bytes,
+    total_len: usize,
+    start_offset: usize,
+    chunk_bytes: usize,
+    per_stream_bps: u64,
+    active_counter: Arc<AtomicUsize>,
+    peak_counter: &AtomicUsize,
+) -> http_body_util::combinators::BoxBody<Bytes, Infallible> {
+    struct PeakActiveGuard(Arc<AtomicUsize>);
+    impl Drop for PeakActiveGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    let cur = active_counter.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut prev = peak_counter.load(Ordering::SeqCst);
+    while cur > prev {
+        match peak_counter.compare_exchange_weak(prev, cur, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => break,
+            Err(v) => prev = v,
+        }
+    }
+    let guard = PeakActiveGuard(active_counter);
+
+    let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, Infallible>>(8);
+    tokio::spawn(async move {
+        let _guard = guard;
+        let mut sent = 0usize;
+        let t0 = Instant::now();
+        while sent < total_len {
+            let take = chunk_bytes.min(total_len - sent);
+            let pat_off = (start_offset + sent) % pattern.len();
+            let slice = if pat_off + take <= pattern.len() {
+                pattern.slice(pat_off..pat_off + take)
+            } else {
+                let mut tmp = Vec::with_capacity(take);
+                let first = pattern.len() - pat_off;
+                tmp.extend_from_slice(&pattern[pat_off..]);
+                tmp.extend_from_slice(&pattern[..take - first]);
+                Bytes::from(tmp)
+            };
+            if tx.send(Ok(Frame::data(slice))).await.is_err() {
+                break;
+            }
+            sent += take;
+            if per_stream_bps > 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let expected = Duration::from_secs_f64((sent as f64) / (per_stream_bps as f64));
+                let elapsed = t0.elapsed();
+                if expected > elapsed {
+                    tokio::time::sleep(expected.saturating_sub(elapsed)).await;
+                }
+            }
+        }
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        let item = rx.recv().await?;
+        Some((item, rx))
+    });
+    StreamBody::new(stream).boxed()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn adaptive_dynamic_split_ramps_above_n2_on_per_stream_throttled_server() {
+    let tmp = TempDir::new().expect("tempdir");
+    let portable = tmp.path().join("portable_ramp");
+    let dest = tmp.path().join("downloads_ramp");
+    std::fs::create_dir_all(&dest).expect("dest ramp");
+
+    let total_len = 128 * 1024 * 1024; // 128 MiB -> ramps 2->3->4->5->6->7->8
+    let mut pat = vec![0u8; 4 * 1024 * 1024];
+    for (i, b) in pat.iter_mut().enumerate() {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            *b = ((i.wrapping_mul(131)) ^ (i >> 8)) as u8;
+        }
+    }
+    let pattern = Bytes::from(pat);
+    let active_gets = Arc::new(AtomicUsize::new(0));
+    let peak_gets = Arc::new(AtomicUsize::new(0));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ramp");
+    let addr = listener.local_addr().expect("addr ramp");
+    let active_srv = Arc::clone(&active_gets);
+    let peak_srv = Arc::clone(&peak_gets);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                break;
+            };
+            let _ = tcp.set_nodelay(true);
+            let pattern = pattern.clone();
+            let active_srv = Arc::clone(&active_srv);
+            let peak_srv = Arc::clone(&peak_srv);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let pattern = pattern.clone();
+                    let active_srv = Arc::clone(&active_srv);
+                    let peak_srv = Arc::clone(&peak_srv);
+                    async move {
+                        let builder = Response::builder()
+                            .header(http::header::ACCEPT_RANGES, "bytes")
+                            .header(http::header::CONTENT_TYPE, "application/octet-stream")
+                            .header(http::header::ETAG, "\"ramp-v1\"");
+                        if let Some((start, end)) = parse_range(req.headers(), total_len) {
+                            let len = end - start + 1;
+                            let body = if *req.method() == Method::HEAD {
+                                Full::new(Bytes::new()).boxed()
+                            } else {
+                                streamed_paced_pattern_body(
+                                    pattern,
+                                    len,
+                                    start,
+                                    128 * 1024,
+                                    2_000_000, // 2 MB/s per TCP stream
+                                    active_srv,
+                                    &peak_srv,
+                                )
+                            };
+                            return Ok::<_, Infallible>(
+                                builder
+                                    .status(StatusCode::PARTIAL_CONTENT)
+                                    .header(
+                                        http::header::CONTENT_RANGE,
+                                        format!("bytes {start}-{end}/{total_len}"),
+                                    )
+                                    .header(http::header::CONTENT_LENGTH, len.to_string())
+                                    .body(body)
+                                    .expect("206"),
+                            );
+                        }
+                        let body = if *req.method() == Method::HEAD {
+                            Full::new(Bytes::new()).boxed()
+                        } else {
+                            streamed_paced_pattern_body(
+                                pattern,
+                                total_len,
+                                0,
+                                128 * 1024,
+                                2_000_000,
+                                active_srv,
+                                &peak_srv,
+                            )
+                        };
+                        Ok::<_, Infallible>(
+                            builder
+                                .status(StatusCode::OK)
+                                .header(http::header::CONTENT_LENGTH, total_len.to_string())
+                                .body(body)
+                                .expect("200"),
+                        )
+                    }
+                });
+                let _ = AutoServerBuilder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(tcp), svc)
+                    .await;
+            });
+        }
+    });
+
+    let dirs = resolve_app_dirs(Some(&portable), None).expect("dirs ramp");
+    let runtime = DaemonRuntime::start(DaemonConfig::from_app_dirs(dirs.clone()))
+        .await
+        .expect("start ramp daemon");
+    let client = wait_for_daemon_client(&portable).await;
+
+    let enq = client
+        .enqueue(&EnqueueRequest {
+            url: format!("http://{addr}/ramp.bin"),
+            referrer_url: None,
+            source_title: None,
+            headers: BTreeMap::new(),
+            dest_dir: Some(dest.to_string_lossy().into_owned()),
+            filename: Some("ramp.bin".to_owned()),
+            priority_mode: PriorityMode::NormalSegmented,
+            expected_checksum: None,
+            proxy: None,
+            max_conns: Some(8),
+            max_bps: None,
+            allow_private_network: true,
+            start_paused: false,
+            tags: Vec::new(),
+            notes: None,
+        })
+        .await
+        .expect("enqueue ramp");
+
+    let done = wait_for_state(
+        &client,
+        &enq.id,
+        &[DownloadState::Completed],
+        Duration::from_secs(40),
+    )
+    .await;
+
+    let peak = peak_gets.load(Ordering::SeqCst);
+    assert!(
+        peak >= 6,
+        "adaptive controller + dynamic split must ramp well above N=2 (observed peak_concurrent={peak})"
+    );
+    let final_path = PathBuf::from(done.summary.final_path.expect("final ramp path"));
+    assert_eq!(
+        std::fs::metadata(&final_path).expect("meta ramp").len(),
+        total_len as u64
+    );
+
+    let _ = client.shutdown(ShutdownRequest::default()).await;
+    runtime.wait_and_shutdown().await.expect("shutdown ramp");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn head_tail_preview_emits_media_preview_ready_before_middle_finishes() {
+    let tmp = TempDir::new().expect("tempdir");
+    let portable = tmp.path().join("portable_preview");
+    let dest = tmp.path().join("downloads_preview");
+    std::fs::create_dir_all(&dest).expect("dest preview");
+
+    let total_len = 16 * 1024 * 1024; // 16 MiB: head [0,1M), mid [1M,15M), tail [15M,16M)
+    let payload = make_fixture(total_len, 0x0102_0304_0506_0708);
+    let expected_blake3 = blake3::hash(&payload).to_hex().to_string();
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind preview");
+    let addr = listener.local_addr().expect("addr preview");
+    let srv_payload = payload.clone();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                break;
+            };
+            let p = srv_payload.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let p = p.clone();
+                    async move {
+                        let builder = Response::builder()
+                            .header(http::header::ACCEPT_RANGES, "bytes")
+                            .header(http::header::CONTENT_TYPE, "video/mp4")
+                            .header(http::header::ETAG, "\"video-v1\"");
+                        if let Some((start, end)) = parse_range(req.headers(), p.len()) {
+                            let slice = p.slice(start..=end);
+                            let is_middle = start >= 1024 * 1024 && end < 15 * 1024 * 1024;
+                            let delay = if is_middle {
+                                Duration::from_millis(25)
+                            } else {
+                                Duration::ZERO
+                            };
+                            let body = if *req.method() == Method::HEAD {
+                                Full::new(Bytes::new()).boxed()
+                            } else {
+                                streamed_body(slice.clone(), 256 * 1024, delay, None)
+                            };
+                            return Ok::<_, Infallible>(
+                                builder
+                                    .status(StatusCode::PARTIAL_CONTENT)
+                                    .header(
+                                        http::header::CONTENT_RANGE,
+                                        format!("bytes {start}-{end}/{}", p.len()),
+                                    )
+                                    .header(http::header::CONTENT_LENGTH, slice.len().to_string())
+                                    .body(body)
+                                    .expect("206"),
+                            );
+                        }
+                        let body = if *req.method() == Method::HEAD {
+                            Full::new(Bytes::new()).boxed()
+                        } else {
+                            Full::new(p.clone()).boxed()
+                        };
+                        Ok::<_, Infallible>(
+                            builder
+                                .status(StatusCode::OK)
+                                .header(http::header::CONTENT_LENGTH, p.len().to_string())
+                                .body(body)
+                                .expect("200"),
+                        )
+                    }
+                });
+                let _ = AutoServerBuilder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(tcp), svc)
+                    .await;
+            });
+        }
+    });
+
+    let dirs = resolve_app_dirs(Some(&portable), None).expect("dirs preview");
+    let runtime = DaemonRuntime::start(DaemonConfig::from_app_dirs(dirs.clone()))
+        .await
+        .expect("start preview daemon");
+    let client = wait_for_daemon_client(&portable).await;
+    let mut events = client
+        .subscribe_events(Some(50))
+        .await
+        .expect("subscribe ws");
+
+    let enq = client
+        .enqueue(&EnqueueRequest {
+            url: format!("http://{addr}/clip.mp4"),
+            referrer_url: None,
+            source_title: None,
+            headers: BTreeMap::new(),
+            dest_dir: Some(dest.to_string_lossy().into_owned()),
+            filename: Some("clip.mp4".to_owned()),
+            priority_mode: PriorityMode::HeadTailPreview,
+            expected_checksum: None,
+            proxy: None,
+            max_conns: Some(2),
+            max_bps: None,
+            allow_private_network: true,
+            start_paused: false,
+            tags: Vec::new(),
+            notes: None,
+        })
+        .await
+        .expect("enqueue preview");
+
+    let mut saw_preview_before_done = false;
+    let mut completed_seen = false;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline && !completed_seen {
+        let Ok(Ok(Some(ev))) =
+            tokio::time::timeout(Duration::from_millis(500), events.next_event()).await
+        else {
+            continue;
+        };
+        match ev {
+            dm_protocol::v1::DownloadEvent::MediaPreviewReady { id, .. } if id == enq.id => {
+                if !completed_seen {
+                    saw_preview_before_done = true;
+                }
+            }
+            dm_protocol::v1::DownloadEvent::Completed { id, .. } if id == enq.id => {
+                completed_seen = true;
+            }
+            _ => {}
+        }
+    }
+
+    assert!(completed_seen, "HeadTailPreview download must complete");
+    assert!(
+        saw_preview_before_done,
+        "MediaPreviewReady must fire before middle segment finishes"
+    );
+
+    let done = client.get_download(&enq.id).await.expect("get detail");
+    let final_path = PathBuf::from(done.summary.final_path.expect("final preview path"));
+    let (got_blake3, _) = file_hashes(&final_path);
+    assert_eq!(got_blake3, expected_blake3);
+
+    let _ = client.shutdown(ShutdownRequest::default()).await;
+    runtime.wait_and_shutdown().await.expect("shutdown preview");
+}

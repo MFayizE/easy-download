@@ -385,6 +385,205 @@ impl SegmentPlan {
         plan
     }
 
+    /// Reconstructs a [`SegmentPlan`] from persisted SQLite checkpoints on resume,
+    /// preserving `HeadTailPreview` priority classification where zones match.
+    pub fn from_checkpoints(
+        total_bytes: u64,
+        priority_mode: PriorityMode,
+        checkpoints: &[crate::traits::SegmentCheckpoint],
+    ) -> Self {
+        let mut max_id: u32 = 0;
+        let mut segments = Vec::with_capacity(checkpoints.len());
+        let zone = total_bytes
+            .div_ceil(50)
+            .div_ceil(BLOCK_SIZE)
+            .saturating_mul(BLOCK_SIZE)
+            .min(HEAD_TAIL_MAX_ZONE_BYTES);
+        let tail_start = align_down(total_bytes.saturating_sub(zone), BLOCK_SIZE);
+
+        for cp in checkpoints {
+            max_id = max_id.max(cp.segment_id.saturating_add(1));
+            let priority = if priority_mode == PriorityMode::HeadTailPreview
+                && (cp.start_offset < zone || cp.end_offset > tail_start)
+            {
+                RangePriority::PreviewCritical
+            } else {
+                RangePriority::Standard
+            };
+            let is_done = cp.done || cp.verified_cursor >= cp.end_offset;
+            segments.push(SegmentLease {
+                id: cp.segment_id,
+                start: cp.start_offset,
+                end: cp.end_offset,
+                cursor: cp.verified_cursor,
+                verified_cursor: cp.verified_cursor,
+                state: if is_done {
+                    SegmentState::Done
+                } else {
+                    SegmentState::Pending
+                },
+                priority,
+                hedged_active: false,
+                last_progress_ms: 0,
+                stall_since_ms: None,
+                worker_ewma_bps: 0,
+            });
+        }
+
+        Self {
+            total_bytes,
+            priority_mode,
+            segments,
+            next_id: max_id,
+            preview_ready_emitted: false,
+        }
+    }
+
+    /// Synchronizes an active segment's live in-flight cursor into the plan
+    /// immediately before evaluating a dynamic split or tail hedge.
+    pub fn sync_live_cursor(&mut self, segment_id: u32, live_cursor: u64) {
+        if let Some(seg) = self.segments.iter_mut().find(|s| s.id == segment_id) {
+            seg.cursor = seg.cursor.max(live_cursor).min(seg.end);
+        }
+    }
+
+    /// Marks an active segment `Done` after its worker finishes cleanly.
+    pub fn mark_segment_done(&mut self, segment_id: u32) -> bool {
+        if let Some(seg) = self.segments.iter_mut().find(|s| s.id == segment_id) {
+            seg.cursor = seg.end;
+            seg.verified_cursor = seg.end;
+            seg.state = SegmentState::Done;
+            seg.hedged_active = false;
+        }
+        self.check_preview_ready()
+    }
+
+    /// Returns the `segment_id` of the best donor candidate for dynamic splitting
+    /// so the caller can lock its live cursor before invoking [`Self::split_segment_at`].
+    pub fn pick_split_donor(&self) -> Option<u32> {
+        let preview_pending = self.priority_mode == PriorityMode::HeadTailPreview
+            && self
+                .segments
+                .iter()
+                .any(|s| s.priority == RangePriority::PreviewCritical && !s.is_done());
+
+        match self.priority_mode {
+            PriorityMode::Sequential => self
+                .segments
+                .iter()
+                .filter(|s| {
+                    s.state == SegmentState::Active && s.remaining() >= MIN_PARALLEL_FILE_BYTES
+                })
+                .min_by_key(|s| s.start)
+                .map(|s| s.id),
+            PriorityMode::NormalSegmented | PriorityMode::HeadTailPreview => self
+                .segments
+                .iter()
+                .filter(|s| {
+                    s.state == SegmentState::Active
+                        && s.remaining() >= MIN_PARALLEL_FILE_BYTES
+                        && (!preview_pending || s.priority == RangePriority::PreviewCritical)
+                })
+                .max_by_key(|s| s.remaining())
+                .map(|s| s.id),
+        }
+    }
+
+    /// Splits a specific active donor segment at a `1 MiB`-aligned midpoint above
+    /// `live_cursor`, returning `(old_donor_new_end, new_child_lease)`.
+    pub fn split_segment_with_live_cursor(
+        &mut self,
+        donor_id: u32,
+        live_cursor: u64,
+        now_ms: u64,
+    ) -> Option<(u64, SegmentLease)> {
+        let idx = self.segments.iter().position(|s| s.id == donor_id)?;
+        let victim = &mut self.segments[idx];
+        victim.cursor = victim.cursor.max(live_cursor).min(victim.end);
+        let rem = victim.remaining();
+        if victim.state != SegmentState::Active || rem < MIN_PARALLEL_FILE_BYTES {
+            return None;
+        }
+        let raw_mid = victim.cursor.saturating_add(rem / 2);
+        let mut mid = align_up(raw_mid, BLOCK_SIZE);
+        if mid >= victim.end {
+            mid = align_down(raw_mid, BLOCK_SIZE);
+        }
+        if mid <= victim.cursor || mid >= victim.end {
+            return None;
+        }
+        let old_end = victim.end;
+        let priority = victim.priority;
+        victim.end = mid;
+
+        let new_id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        let new_seg = SegmentLease {
+            id: new_id,
+            start: mid,
+            end: old_end,
+            cursor: mid,
+            verified_cursor: mid,
+            state: SegmentState::Active,
+            priority,
+            hedged_active: false,
+            last_progress_ms: now_ms,
+            stall_since_ms: None,
+            worker_ewma_bps: 0,
+        };
+        self.segments.insert(idx + 1, new_seg.clone());
+        Some((mid, new_seg))
+    }
+
+    /// Returns a snapshot of all segments formatted as [`crate::traits::SegmentCheckpoint`].
+    pub fn to_checkpoints(&self) -> Vec<crate::traits::SegmentCheckpoint> {
+        self.segments
+            .iter()
+            .map(|s| crate::traits::SegmentCheckpoint {
+                segment_id: s.id,
+                start_offset: s.start,
+                end_offset: s.end,
+                verified_cursor: s.verified_cursor,
+                done: s.is_done(),
+            })
+            .collect()
+    }
+
+    /// Assigns the highest-priority `Pending` segment without splitting.
+    pub fn assign_next_pending(&mut self, now_ms: u64) -> Option<SegmentLease> {
+        let pending_idx = self
+            .segments
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.state == SegmentState::Pending)
+            .min_by_key(|(_, s)| (s.priority, s.start))
+            .map(|(idx, _)| idx)?;
+        let seg = &mut self.segments[pending_idx];
+        seg.state = SegmentState::Active;
+        seg.last_progress_ms = now_ms;
+        Some(seg.clone())
+    }
+
+    /// Resets any `Active` segment back to `Pending` starting from `verified_cursor`
+    /// while preserving `Done` segments (used during rate-limit retry rounds).
+    pub fn reset_active_to_pending(&mut self) {
+        self.pause_all();
+    }
+
+    /// Returns current controller-visible preview-ready flag without mutating.
+    pub const fn preview_ready_emitted(&self) -> bool {
+        self.preview_ready_emitted
+    }
+
+    /// Exposes `check_preview_ready` check for the daemon coordinator.
+    pub fn has_pending_preview_zones(&self) -> bool {
+        self.priority_mode == PriorityMode::HeadTailPreview
+            && self
+                .segments
+                .iter()
+                .any(|s| s.priority == RangePriority::PreviewCritical && !s.is_done())
+    }
+
     fn push_segment(&mut self, start: u64, end: u64, priority: RangePriority) -> u32 {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);

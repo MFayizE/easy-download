@@ -562,8 +562,15 @@ fn main() {
         )
         .await;
         run_transfer_bench(
-            "BENCH-02 (32 MiB, 2 MB/s per-stream cap, max_conns=8)",
+            "BENCH-02a (32 MiB, 2 MB/s per-stream cap, max_conns=8)",
             32 * MIB,
+            Some(2_000_000),
+            8,
+        )
+        .await;
+        run_transfer_bench(
+            "BENCH-02b (128 MiB, 2 MB/s per-stream cap, max_conns=8)",
+            128 * MIB,
             Some(2_000_000),
             8,
         )

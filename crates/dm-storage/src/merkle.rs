@@ -14,6 +14,24 @@ use dm_core::error::StorageError;
 pub const MERKLE_BLOCK_SIZE: usize = 1_048_576;
 pub const MERKLE_BLOCK_SIZE_U64: u64 = 1_048_576;
 
+/// Creates a streaming [`blake3::Hasher`] positioned at `block_index * 1 MiB`
+/// so aligned block chaining values are computed directly in RAM without any
+/// full-block disk read-back.
+pub fn new_block_hasher(block_index: u64) -> Result<blake3::Hasher, StorageError> {
+    let input_offset = block_index
+        .checked_mul(MERKLE_BLOCK_SIZE_U64)
+        .ok_or_else(|| StorageError::Io("merkle block offset overflow".to_owned()))?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.set_input_offset(input_offset);
+    Ok(hasher)
+}
+
+/// Finalizes a streaming block [`blake3::Hasher`] as a non-root 32-byte
+/// BLAKE3 subtree chaining value.
+pub fn finalize_block_hasher_cv(hasher: &blake3::Hasher) -> ChainingValue {
+    hasher.finalize_non_root()
+}
+
 /// Computes the 32-byte BLAKE3 subtree chaining value for an aligned `1 MiB`
 /// block (or the final non-empty partial tail block of a multi-block file).
 ///
