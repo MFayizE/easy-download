@@ -23,13 +23,13 @@ repository = "https://github.com/MFayizE/easy-download"
 
 [workspace.dependencies]
 # Internal workspace crates
-dm-protocol = { path = "crates/dm-protocol" }
-dm-platform = { path = "crates/dm-platform" }
-dm-core = { path = "crates/dm-core" }
-dm-net = { path = "crates/dm-net" }
-dm-storage = { path = "crates/dm-storage" }
-dm-db = { path = "crates/dm-db" }
-dm-ipc = { path = "crates/dm-ipc", default-features = false }
+dm-protocol = { path = "crates/dm-protocol", version = "0.1.0" }
+dm-platform = { path = "crates/dm-platform", version = "0.1.0" }
+dm-core = { path = "crates/dm-core", version = "0.1.0" }
+dm-net = { path = "crates/dm-net", version = "0.1.0" }
+dm-storage = { path = "crates/dm-storage", version = "0.1.0" }
+dm-db = { path = "crates/dm-db", version = "0.1.0" }
+dm-ipc = { path = "crates/dm-ipc", version = "0.1.0", default-features = false }
 
 # Serialization, Parsing, Hashing, Database & Async Runtime (Milestones 1.1–1.4)
 blake3 = "1.8.9"
