@@ -436,8 +436,38 @@ impl IpcClient {
             .await
     }
 
+    pub async fn update_rule(
+        &self,
+        id: &str,
+        rule: &RoutingRuleSpec,
+    ) -> Result<RoutingRuleSpec, IpcError> {
+        self.request_json(Method::PUT, &format!("/v1/rules/{id}"), Some(rule))
+            .await
+    }
+
     pub async fn delete_rule(&self, id: &str) -> Result<(), IpcError> {
         self.request_empty::<()>(Method::DELETE, &format!("/v1/rules/{id}"), None)
+            .await
+    }
+
+    pub async fn test_rule(
+        &self,
+        req: &dm_protocol::v1::RuleTestRequest,
+    ) -> Result<dm_protocol::v1::RuleTestResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/rules/test", Some(req))
+            .await
+    }
+
+    pub async fn get_schedule(&self) -> Result<dm_protocol::v1::ScheduleConfig, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/schedule", None)
+            .await
+    }
+
+    pub async fn update_schedule(
+        &self,
+        schedule: &dm_protocol::v1::ScheduleConfig,
+    ) -> Result<dm_protocol::v1::ScheduleConfig, IpcError> {
+        self.request_json(Method::PUT, "/v1/schedule", Some(schedule))
             .await
     }
 

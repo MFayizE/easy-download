@@ -17,6 +17,9 @@ import type {
   RefreshView,
   RelinkView,
   ResyncPayload,
+  RoutingRuleDto,
+  RuleTestView,
+  ScheduleConfigDto,
   SearchHistoryView,
   SettingsPatchDto,
   SettingsViewDto,
@@ -64,6 +67,21 @@ export const api = {
   pickFile: () => invoke<{ path: string | null }>("pick_file"),
   getSettings: () => invoke<SettingsViewDto>("get_settings"),
   updateSettings: (patch: SettingsPatchDto) => invoke<SettingsViewDto>("update_settings", { patch }),
+  listRules: () => invoke<RoutingRuleDto[]>("list_rules"),
+  createRule: (rule: RoutingRuleDto) => invoke<RoutingRuleDto>("create_rule", { rule }),
+  updateRule: (id: string, rule: RoutingRuleDto) =>
+    invoke<RoutingRuleDto>("update_rule", { args: { id, rule } }),
+  deleteRule: (id: string) => invoke<void>("delete_rule", { args: { id } }),
+  testRoutingRule: (args: {
+    url: string;
+    mime?: string;
+    filename?: string;
+    sizeBytes?: number;
+    candidateRule?: RoutingRuleDto;
+  }) => invoke<RuleTestView>("test_routing_rule", { args }),
+  getSchedule: () => invoke<ScheduleConfigDto>("get_schedule"),
+  updateSchedule: (schedule: ScheduleConfigDto) =>
+    invoke<ScheduleConfigDto>("update_schedule", { schedule }),
   setInspectedDownload: (id: string | null) =>
     invoke<void>("set_inspected_download", { args: { id } }),
   toggleDropBasket: () => invoke<boolean>("toggle_drop_basket"),

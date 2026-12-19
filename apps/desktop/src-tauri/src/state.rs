@@ -66,6 +66,8 @@ pub struct AppState {
     pub notifications: Mutex<NotificationCoalescer>,
     /// Last 5 enqueued URLs for the floating Drop Basket.
     pub basket_recent: Mutex<Vec<BasketItemView>>,
+    /// Bounded `id -> filename` lookup cache (cap 512) for silent-mode OS completion notifications.
+    pub filename_cache: Mutex<std::collections::HashMap<String, String>>,
     /// Currently inspected download ID for targeted segment telemetry.
     pub inspected_id: Arc<Mutex<Option<String>>>,
 }
@@ -89,6 +91,7 @@ impl AppState {
             bridge: Mutex::new(None),
             notifications: Mutex::new(NotificationCoalescer::new()),
             basket_recent: Mutex::new(Vec::new()),
+            filename_cache: Mutex::new(std::collections::HashMap::new()),
             inspected_id: Arc::new(Mutex::new(None)),
         }
     }
@@ -99,6 +102,29 @@ impl AppState {
             list.insert(0, item);
             list.truncate(5);
         }
+    }
+
+    pub fn remember_filename(&self, id: &str, filename: &str) {
+        if id.is_empty() || filename.is_empty() {
+            return;
+        }
+        if let Ok(mut map) = self.filename_cache.lock() {
+            if map.len() >= 512
+                && !map.contains_key(id)
+                && let Some(evict_key) = map.keys().next().cloned()
+            {
+                map.remove(&evict_key);
+            }
+            map.insert(id.to_owned(), filename.to_owned());
+        }
+    }
+
+    #[must_use]
+    pub fn lookup_filename(&self, id: &str) -> Option<String> {
+        self.filename_cache
+            .lock()
+            .ok()
+            .and_then(|map| map.get(id).cloned())
     }
 }
 

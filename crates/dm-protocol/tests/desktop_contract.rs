@@ -1,6 +1,6 @@
 use dm_protocol::v1::{
     DownloadDetail, DownloadEvent, DownloadStatsResponse, HealthResponse, ListDownloadsResponse,
-    SearchResponse,
+    RuleTestResponse, ScheduleConfig, SearchResponse,
 };
 use serde::Deserialize;
 
@@ -12,6 +12,9 @@ struct ContractBundle {
     detail: DownloadDetail,
     search: SearchResponse,
     events: Vec<DownloadEvent>,
+    #[serde(rename = "ruleTest")]
+    rule_test: RuleTestResponse,
+    schedule: ScheduleConfig,
 }
 
 #[test]
@@ -46,4 +49,8 @@ fn desktop_contract_fixtures_match_rust_dm_protocol() {
     let _ = serde_json::to_string(&bundle.detail).expect("re-serialize detail");
     let _ = serde_json::to_string(&bundle.search).expect("re-serialize search");
     let _ = serde_json::to_string(&bundle.events).expect("re-serialize events");
+    assert!(bundle.rule_test.matched);
+    let _ = serde_json::to_string(&bundle.rule_test).expect("re-serialize ruleTest");
+    assert!(bundle.schedule.enabled);
+    let _ = serde_json::to_string(&bundle.schedule).expect("re-serialize schedule");
 }

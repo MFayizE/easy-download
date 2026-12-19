@@ -1,0 +1,420 @@
+<script lang="ts">
+  import type {
+    Http3Mode,
+    PortableStatus,
+    RoutingRuleDto,
+    RuleTestView,
+    ScheduleConfigDto,
+    SettingsPatchDto,
+    SettingsViewDto,
+  } from "../types";
+  import RulesEditor from "./RulesEditor.svelte";
+  import ScheduleEditor from "./ScheduleEditor.svelte";
+
+  export type SettingsTab = "general" | "rules" | "schedule" | "about";
+
+  let {
+    open,
+    initialTab = "general",
+    settings,
+    silentMode,
+    portable,
+    rules,
+    schedule,
+    onClose,
+    onSaveSettings,
+    onToggleSilentMode,
+    onPickDirectory,
+    onCreateRule,
+    onUpdateRule,
+    onDeleteRule,
+    onTestRule,
+    onSaveSchedule,
+  }: {
+    open: boolean;
+    initialTab?: SettingsTab;
+    settings: SettingsViewDto;
+    silentMode: boolean;
+    portable: PortableStatus | null;
+    rules: readonly RoutingRuleDto[];
+    schedule: ScheduleConfigDto;
+    onClose: () => void;
+    onSaveSettings: (patch: SettingsPatchDto) => Promise<void>;
+    onToggleSilentMode: (silent: boolean) => void;
+    onPickDirectory: () => Promise<string | null>;
+    onCreateRule: (rule: RoutingRuleDto) => Promise<void>;
+    onUpdateRule: (id: string, rule: RoutingRuleDto) => Promise<void>;
+    onDeleteRule: (id: string) => Promise<void>;
+    onTestRule: (args: {
+      url: string;
+      mime?: string;
+      filename?: string;
+      sizeBytes?: number;
+      candidateRule?: RoutingRuleDto;
+    }) => Promise<RuleTestView>;
+    onSaveSchedule: (next: ScheduleConfigDto) => Promise<void>;
+  } = $props();
+
+  let activeTab = $state<SettingsTab>("general");
+  let destDir = $state("");
+  let maxConcurrent = $state(4);
+  let maxConns = $state(8);
+  let writeBufferMb = $state(16);
+  let globalMaxMb = $state("");
+  let http3Mode = $state<Http3Mode>("auto");
+  let overwriteExisting = $state(false);
+  let sqliteFull = $state(false);
+  let savedMsg = $state<string | null>(null);
+  let saving = $state(false);
+
+  $effect(() => {
+    if (open) {
+      activeTab = initialTab;
+      destDir = settings.defaultDestDir;
+      maxConcurrent = settings.maxConcurrentDownloads;
+      maxConns = settings.defaultMaxConnsPerDownload;
+      writeBufferMb = settings.writeBufferMb;
+      globalMaxMb =
+        settings.globalMaxBps !== null ? String(settings.globalMaxBps / 1_000_000) : "";
+      http3Mode = settings.http3Mode;
+      overwriteExisting = settings.overwriteExisting;
+      sqliteFull = settings.sqliteSynchronousFull;
+      savedMsg = null;
+    }
+  });
+
+  async function submitGeneral(e: SubmitEvent) {
+    e.preventDefault();
+    saving = true;
+    savedMsg = null;
+    try {
+      const capMb = globalMaxMb.trim() ? Number.parseFloat(globalMaxMb.trim()) : null;
+      const globalMaxBps =
+        capMb !== null && Number.isFinite(capMb) && capMb > 0
+          ? Math.round(capMb * 1_000_000)
+          : null;
+      await onSaveSettings({
+        defaultDestDir: destDir.trim(),
+        maxConcurrentDownloads: Math.max(1, Math.min(16, maxConcurrent)),
+        defaultMaxConnsPerDownload: Math.max(1, Math.min(16, maxConns)),
+        writeBufferMb: Math.max(4, Math.min(32, writeBufferMb)),
+        globalMaxBps,
+        http3Mode,
+        overwriteExisting,
+        sqliteSynchronousFull: sqliteFull,
+      });
+      savedMsg = "Settings saved.";
+    } finally {
+      saving = false;
+    }
+  }
+</script>
+
+{#if open}
+  <div class="scrim" role="presentation" onclick={onClose}>
+    <div
+      class="modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings, routing rules, and scheduler"
+      tabindex="-1"
+      onclick={(e) => e.stopPropagation()}
+      onkeydown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+    >
+      <div class="head">
+        <h2>Settings</h2>
+        <button type="button" class="close-btn" aria-label="Close settings" onclick={onClose}>×</button>
+      </div>
+
+      <div class="tabs" role="tablist" aria-label="Settings sections">
+        {#each [
+          { id: "general", label: "General & Network" },
+          { id: "rules", label: "Routing Rules" },
+          { id: "schedule", label: "Scheduler & Throttling" },
+          { id: "about", label: "Portable & About" },
+        ] as tab (tab.id)}
+          <button
+            type="button"
+            role="tab"
+            class="tab"
+            class:active={activeTab === tab.id}
+            aria-selected={activeTab === tab.id}
+            onclick={() => (activeTab = tab.id as SettingsTab)}
+          >
+            {tab.label}
+          </button>
+        {/each}
+      </div>
+
+      <div class="body" role="tabpanel">
+        {#if activeTab === "general"}
+          <form class="form" onsubmit={submitGeneral}>
+            <div class="field">
+              <span>Default download directory</span>
+              <div class="inline">
+                <input type="text" bind:value={destDir} required />
+                <button
+                  type="button"
+                  class="btn secondary"
+                  onclick={async () => {
+                    const p = await onPickDirectory();
+                    if (p) destDir = p;
+                  }}
+                >
+                  Browse…
+                </button>
+              </div>
+            </div>
+
+            <div class="grid2">
+              <label class="field">
+                <span>Max concurrent downloads (1–16)</span>
+                <input type="number" min="1" max="16" bind:value={maxConcurrent} />
+              </label>
+              <label class="field">
+                <span>Default connections per download (1–16)</span>
+                <input type="number" min="1" max="16" bind:value={maxConns} />
+              </label>
+              <label class="field">
+                <span>Write buffer (4–32 MiB)</span>
+                <input type="number" min="4" max="32" bind:value={writeBufferMb} />
+              </label>
+              <label class="field">
+                <span>Global speed limit (MB/s, blank = unlimited)</span>
+                <input type="number" min="0" step="0.5" bind:value={globalMaxMb} placeholder="Unlimited" />
+              </label>
+              <label class="field">
+                <span>HTTP/3 mode</span>
+                <select bind:value={http3Mode}>
+                  <option value="auto">Auto (H3 → H2 → H1.1 fallback)</option>
+                  <option value="prefer">Prefer HTTP/3</option>
+                  <option value="disabled">Disabled</option>
+                </select>
+              </label>
+            </div>
+
+            <label class="check">
+              <input type="checkbox" bind:checked={overwriteExisting} />
+              <span>Overwrite existing files instead of auto-renaming</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={sqliteFull} />
+              <span>SQLite synchronous = FULL (extra power-loss safety)</span>
+            </label>
+            <label class="check">
+              <input
+                type="checkbox"
+                checked={silentMode}
+                onchange={(e) => onToggleSilentMode((e.currentTarget as HTMLInputElement).checked)}
+              />
+              <span>Silent toast-only mode (synced with tray)</span>
+            </label>
+
+            <div class="actions">
+              {#if savedMsg}<span class="saved">{savedMsg}</span>{/if}
+              <button type="submit" class="btn primary" disabled={saving}>
+                {saving ? "Saving…" : "Save settings"}
+              </button>
+            </div>
+          </form>
+        {:else if activeTab === "rules"}
+          <RulesEditor
+            {rules}
+            onCreate={onCreateRule}
+            onUpdate={onUpdateRule}
+            onDelete={onDeleteRule}
+            onTest={onTestRule}
+            {onPickDirectory}
+          />
+        {:else if activeTab === "schedule"}
+          <ScheduleEditor {schedule} onSave={onSaveSchedule} />
+        {:else}
+          <dl class="kv">
+            <dt>Mode</dt>
+            <dd>{portable?.portable ? "Portable" : "Standard"}</dd>
+            {#if portable?.dataDir}
+              <dt>Data directory</dt>
+              <dd class="mono">{portable.dataDir}</dd>
+            {/if}
+            <dt>Platform</dt>
+            <dd>{portable?.platform ?? "unknown"}</dd>
+            <dt>License</dt>
+            <dd>MIT OR Apache-2.0</dd>
+          </dl>
+          {#if portable?.caveat}
+            <p class="caveat">{portable.caveat}</p>
+          {/if}
+          <p class="caveat">
+            Zero telemetry: EASY DOWNLOAD never phones home, never injects into browsers, and never
+            probes external servers when idle.
+          </p>
+        {/if}
+      </div>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: var(--bg-overlay);
+    z-index: 70;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .modal {
+    width: min(860px, 94vw);
+    max-height: 88vh;
+    background: var(--bg-surface);
+    border: var(--hairline) solid var(--line-strong);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-popover);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--sp-2) var(--sp-3);
+    border-bottom: var(--hairline) solid var(--line-hairline);
+  }
+  .head h2 {
+    margin: 0;
+    font-size: var(--fs-md);
+    font-weight: var(--fw-semibold);
+  }
+  .close-btn {
+    width: 24px;
+    height: 24px;
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 16px;
+    cursor: pointer;
+  }
+  .tabs {
+    display: flex;
+    gap: 2px;
+    padding: 0 var(--sp-3);
+    border-bottom: var(--hairline) solid var(--line-hairline);
+    background: var(--bg-app);
+  }
+  .tab {
+    padding: 6px var(--sp-2);
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+  }
+  .tab.active {
+    color: var(--text-primary);
+    border-bottom-color: var(--accent);
+    font-weight: var(--fw-semibold);
+  }
+  .body {
+    flex: 1;
+    overflow: auto;
+    padding: var(--sp-3);
+  }
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    font-size: var(--fs-xs);
+  }
+  .grid2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-2);
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    color: var(--text-secondary);
+  }
+  .field input,
+  .field select {
+    height: 28px;
+    padding: 0 6px;
+    border: var(--hairline) solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg-app);
+    color: var(--text-primary);
+    font-size: var(--fs-xs);
+  }
+  .inline {
+    display: flex;
+    gap: var(--sp-2);
+  }
+  .inline input {
+    flex: 1;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+  }
+  .saved {
+    color: var(--status-success);
+  }
+  .kv {
+    margin: 0;
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr);
+    gap: 6px var(--sp-2);
+    font-size: var(--fs-xs);
+  }
+  .kv dt {
+    color: var(--text-secondary);
+  }
+  .kv dd {
+    margin: 0;
+  }
+  .caveat {
+    margin: var(--sp-3) 0 0;
+    padding: var(--sp-2);
+    border-radius: var(--radius-sm);
+    background: var(--bg-app);
+    border: var(--hairline) solid var(--line-hairline);
+    font-size: var(--fs-xs);
+    color: var(--text-secondary);
+  }
+  .btn {
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--radius-sm);
+    border: var(--hairline) solid transparent;
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+  }
+  .btn.primary {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .btn.secondary {
+    background: var(--bg-subtle);
+    border-color: var(--line-strong);
+    color: var(--text-primary);
+  }
+  .mono {
+    font-family: var(--font-mono);
+  }
+</style>

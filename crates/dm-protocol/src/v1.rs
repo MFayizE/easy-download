@@ -349,6 +349,16 @@ pub struct SearchResponse {
     pub elapsed_ms: u64,
 }
 
+/// Active reason why effective global download bandwidth is capped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThrottleReason {
+    None,
+    Manual,
+    Schedule,
+    RttBufferbloat,
+}
+
 /// Response payload for `GET /v1/stats` (approved additive endpoint G1).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadStatsResponse {
@@ -362,6 +372,10 @@ pub struct DownloadStatsResponse {
     pub active: u64,
     #[serde(default)]
     pub queued: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_max_bps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle_reason: Option<ThrottleReason>,
 }
 
 /// Response payload for `GET /v1/health`.
@@ -450,6 +464,110 @@ pub struct RoutingRuleSpec {
     pub category: String,
     #[serde(default)]
     pub priority_mode: PriorityMode,
+}
+
+/// Dry-run request payload for `POST /v1/rules/test` (G3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleTestRequest {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    /// Optional unsaved rule previewed before persisted rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_rule: Option<RoutingRuleSpec>,
+}
+
+/// Dry-run result returned by `POST /v1/rules/test` (zero DB/disk mutation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleTestResponse {
+    pub matched: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_name: Option<String>,
+    pub resolved_dest_dir: String,
+    pub resolved_filename: String,
+    pub category: String,
+    pub priority_mode: PriorityMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_error: Option<String>,
+}
+
+/// Speed cap policy for one local-time slot inside the 7×24 schedule curve.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ScheduleSlot {
+    #[default]
+    Unlimited,
+    Paused,
+    CapBps {
+        bps: u64,
+    },
+}
+
+/// Zero-telemetry adaptive RTT / bufferbloat throttling configuration.
+///
+/// Derives congestion strictly from active download connection RTT EWMA vs baseline;
+/// sends zero background network probes when idle (`active_downloads == 0`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdaptiveThrottleConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_spike_threshold_ms")]
+    pub spike_threshold_ms: u32,
+    #[serde(default = "default_min_floor_bps")]
+    pub min_floor_bps: u64,
+    /// Opt-in OS fullscreen/meeting detector (off by default; Wayland/macOS caveats apply).
+    #[serde(default)]
+    pub detect_fullscreen: bool,
+}
+
+impl Default for AdaptiveThrottleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            spike_threshold_ms: default_spike_threshold_ms(),
+            min_floor_bps: default_min_floor_bps(),
+            detect_fullscreen: false,
+        }
+    }
+}
+
+/// 7×24 local-time bandwidth curve (`168` slots: `day * 24 + hour`, Mon=`0`..Sun=`6`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_schedule_slots")]
+    pub slots: Vec<ScheduleSlot>,
+    #[serde(default)]
+    pub adaptive: AdaptiveThrottleConfig,
+}
+
+impl Default for ScheduleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            slots: default_schedule_slots(),
+            adaptive: AdaptiveThrottleConfig::default(),
+        }
+    }
+}
+
+const fn default_spike_threshold_ms() -> u32 {
+    50
+}
+
+const fn default_min_floor_bps() -> u64 {
+    256 * 1024
+}
+
+fn default_schedule_slots() -> Vec<ScheduleSlot> {
+    vec![ScheduleSlot::Unlimited; 7 * 24]
 }
 
 /// Compact per-segment telemetry emitted inside [`ProgressBatch`].
@@ -681,6 +799,8 @@ mod tests {
             global_bps: 125_000_000,
             active: 2,
             queued: 4,
+            effective_max_bps: Some(10_000_000),
+            throttle_reason: Some(ThrottleReason::Schedule),
         };
         let raw = serde_json::to_string(&stats).expect("serialize stats");
         let parsed: DownloadStatsResponse = serde_json::from_str(&raw).expect("parse stats");

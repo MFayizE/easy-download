@@ -93,6 +93,8 @@ impl DaemonService for MockDaemon {
                 global_bps: 10_000_000,
                 active: 1,
                 queued: 0,
+                effective_max_bps: None,
+                throttle_reason: Some(dm_protocol::v1::ThrottleReason::None),
             })
         })
     }
@@ -277,8 +279,42 @@ impl DaemonService for MockDaemon {
     ) -> BoxFuture<'_, Result<RoutingRuleSpec, ApiError>> {
         Box::pin(async move { Ok(rule) })
     }
+    fn update_rule(
+        &self,
+        id: String,
+        mut rule: RoutingRuleSpec,
+    ) -> BoxFuture<'_, Result<RoutingRuleSpec, ApiError>> {
+        rule.id = Some(id);
+        Box::pin(async move { Ok(rule) })
+    }
     fn delete_rule(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Ok(()) })
+    }
+    fn test_rule(
+        &self,
+        _req: dm_protocol::v1::RuleTestRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::RuleTestResponse, ApiError>> {
+        Box::pin(async {
+            Ok(dm_protocol::v1::RuleTestResponse {
+                matched: true,
+                rule_id: Some("r1".to_owned()),
+                rule_name: Some("ISOs".to_owned()),
+                resolved_dest_dir: "D:/ISOs".to_owned(),
+                resolved_filename: "ubuntu.iso".to_owned(),
+                category: "ISOs".to_owned(),
+                priority_mode: PriorityMode::NormalSegmented,
+                validation_error: None,
+            })
+        })
+    }
+    fn get_schedule(&self) -> BoxFuture<'_, Result<dm_protocol::v1::ScheduleConfig, ApiError>> {
+        Box::pin(async { Ok(dm_protocol::v1::ScheduleConfig::default()) })
+    }
+    fn update_schedule(
+        &self,
+        schedule: dm_protocol::v1::ScheduleConfig,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::ScheduleConfig, ApiError>> {
+        Box::pin(async move { Ok(schedule) })
     }
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent> {
         self.tx.subscribe()

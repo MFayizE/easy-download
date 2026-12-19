@@ -175,8 +175,46 @@ impl DaemonService for MockDaemon {
         Box::pin(async move { Ok(rule) })
     }
 
+    fn update_rule(
+        &self,
+        id: String,
+        mut rule: RoutingRuleSpec,
+    ) -> BoxFuture<'_, Result<RoutingRuleSpec, ApiError>> {
+        rule.id = Some(id);
+        Box::pin(async move { Ok(rule) })
+    }
+
     fn delete_rule(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Ok(()) })
+    }
+
+    fn test_rule(
+        &self,
+        _req: dm_protocol::v1::RuleTestRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::RuleTestResponse, ApiError>> {
+        Box::pin(async {
+            Ok(dm_protocol::v1::RuleTestResponse {
+                matched: false,
+                rule_id: None,
+                rule_name: None,
+                resolved_dest_dir: "/tmp".to_owned(),
+                resolved_filename: "file.bin".to_owned(),
+                category: "General".to_owned(),
+                priority_mode: dm_protocol::v1::PriorityMode::NormalSegmented,
+                validation_error: None,
+            })
+        })
+    }
+
+    fn get_schedule(&self) -> BoxFuture<'_, Result<dm_protocol::v1::ScheduleConfig, ApiError>> {
+        Box::pin(async { Ok(dm_protocol::v1::ScheduleConfig::default()) })
+    }
+
+    fn update_schedule(
+        &self,
+        schedule: dm_protocol::v1::ScheduleConfig,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::ScheduleConfig, ApiError>> {
+        Box::pin(async move { Ok(schedule) })
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent> {

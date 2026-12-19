@@ -10,13 +10,14 @@ use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
     EnqueueRequest, EnqueueResponse, FilePresence, HealthResponse, ListDownloadsResponse,
     RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
-    SearchResponse, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
+    RuleTestRequest, RuleTestResponse, ScheduleConfig, SearchResponse, SettingsPatch, SettingsView,
+    ShutdownRequest, VerifyRequest, VerifyResponse,
 };
 use dm_protocol::{ErrorCode, ErrorEnvelope};
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -210,7 +211,18 @@ pub trait DaemonService: Send + Sync + 'static {
         &self,
         rule: RoutingRuleSpec,
     ) -> BoxFuture<'_, Result<RoutingRuleSpec, ApiError>>;
+    fn update_rule(
+        &self,
+        id: String,
+        rule: RoutingRuleSpec,
+    ) -> BoxFuture<'_, Result<RoutingRuleSpec, ApiError>>;
     fn delete_rule(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>>;
+    fn test_rule(&self, req: RuleTestRequest) -> BoxFuture<'_, Result<RuleTestResponse, ApiError>>;
+    fn get_schedule(&self) -> BoxFuture<'_, Result<ScheduleConfig, ApiError>>;
+    fn update_schedule(
+        &self,
+        schedule: ScheduleConfig,
+    ) -> BoxFuture<'_, Result<ScheduleConfig, ApiError>>;
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent>;
 }
 
@@ -253,7 +265,15 @@ pub fn build_router(service: Arc<dyn DaemonService>, token: BearerToken) -> Rout
             get(handle_get_settings).put(handle_update_settings),
         )
         .route("/v1/rules", get(handle_list_rules).post(handle_create_rule))
-        .route("/v1/rules/{id}", delete(handle_delete_rule))
+        .route("/v1/rules/test", post(handle_test_rule))
+        .route(
+            "/v1/rules/{id}",
+            axum::routing::put(handle_update_rule).delete(handle_delete_rule),
+        )
+        .route(
+            "/v1/schedule",
+            get(handle_get_schedule).put(handle_update_schedule),
+        )
         .route("/v1/events", get(handle_events_ws))
         .layer(DefaultBodyLimit::max(MAX_IPC_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
@@ -500,12 +520,40 @@ async fn handle_create_rule(
     ))
 }
 
+async fn handle_update_rule(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(rule): Json<RoutingRuleSpec>,
+) -> Result<Json<RoutingRuleSpec>, ApiError> {
+    Ok(Json(state.service.update_rule(id, rule).await?))
+}
+
 async fn handle_delete_rule(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
     state.service.delete_rule(id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_test_rule(
+    State(state): State<AppState>,
+    Json(req): Json<RuleTestRequest>,
+) -> Result<Json<RuleTestResponse>, ApiError> {
+    Ok(Json(state.service.test_rule(req).await?))
+}
+
+async fn handle_get_schedule(
+    State(state): State<AppState>,
+) -> Result<Json<ScheduleConfig>, ApiError> {
+    Ok(Json(state.service.get_schedule().await?))
+}
+
+async fn handle_update_schedule(
+    State(state): State<AppState>,
+    Json(schedule): Json<ScheduleConfig>,
+) -> Result<Json<ScheduleConfig>, ApiError> {
+    Ok(Json(state.service.update_schedule(schedule).await?))
 }
 
 #[derive(Debug, Deserialize)]

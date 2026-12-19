@@ -10,6 +10,8 @@ use crate::traits::{RouteDecision, RouteInput, SmartRouter};
 
 /// Maximum compiled regex NFA/DFA size bound (`1 MiB`) to prevent resource abuse.
 const MAX_REGEX_SIZE_BYTES: usize = 1_048_576;
+/// Maximum allowed raw URL regex pattern length (`512` bytes).
+pub const MAX_REGEX_PATTERN_BYTES: usize = 512;
 
 #[derive(Debug, Clone)]
 struct CompiledRule {
@@ -43,6 +45,14 @@ impl RuleRouter {
             }
             let url_regex = match &spec.match_url_regex {
                 Some(pattern) if !pattern.is_empty() => {
+                    if pattern.len() > MAX_REGEX_PATTERN_BYTES {
+                        return Err(CoreError::InvalidRule {
+                            name: spec.name.clone(),
+                            reason: format!(
+                                "URL regex exceeds maximum length of {MAX_REGEX_PATTERN_BYTES} bytes"
+                            ),
+                        });
+                    }
                     let compiled = RegexBuilder::new(pattern)
                         .size_limit(MAX_REGEX_SIZE_BYTES)
                         .build()

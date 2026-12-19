@@ -25,10 +25,11 @@ use dm_net::{SecureHttpTransport, validate_request_url};
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, DownloadDetail, DownloadEvent, DownloadProgressItem,
     DownloadState, DownloadStatsResponse, EnqueueRequest, EnqueueResponse, FilePresence,
-    HealthResponse, Http3Mode, ListDownloadsResponse, ProtocolKind, ProxySpec, RefreshRequest,
-    RefreshResponse, RefreshVerificationMethod, RelinkRequest, RelinkResponse, ResumeRequest,
-    RoutingRuleSpec, SearchResponse, SegmentProgress, SettingsPatch, SettingsView, ShutdownRequest,
-    VerifyRequest, VerifyResponse,
+    HealthResponse, Http3Mode, ListDownloadsResponse, PriorityMode, ProtocolKind, ProxySpec,
+    RefreshRequest, RefreshResponse, RefreshVerificationMethod, RelinkRequest, RelinkResponse,
+    ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse, ScheduleConfig,
+    SearchResponse, SegmentProgress, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest,
+    VerifyResponse,
 };
 use dm_protocol::{ErrorCode, Redacted};
 use dm_storage::integrity::LocalIntegrityVerifier;
@@ -39,7 +40,10 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use crate::governor::{BandwidthGovernor, SystemSlotClock};
+
 const SETTINGS_DB_KEY: &str = "global_settings_v1";
+const SCHEDULE_DB_KEY: &str = "schedule_config_v1";
 /// Periodic checkpoint byte threshold (`16 MiB`, within locked `<= 8–16 MiB` rollback SLO).
 const CHECKPOINT_BYTES_THRESHOLD: u64 = 16 * 1024 * 1024;
 /// Periodic checkpoint time threshold (`2 s`).
@@ -109,6 +113,7 @@ pub struct DownloadManager {
     verifier: LocalIntegrityVerifier,
     events_tx: broadcast::Sender<DownloadEvent>,
     settings: RwLock<SettingsView>,
+    governor: Mutex<BandwidthGovernor>,
     ephemeral: Mutex<HashMap<String, EphemeralJobConfig>>,
     running: Mutex<HashMap<String, RunningTaskEntry>>,
     pending_queue: Mutex<VecDeque<(String, bool)>>,
@@ -146,6 +151,10 @@ impl DownloadManager {
             }
             _ => default_settings,
         };
+        let loaded_schedule = match store.get_setting(SCHEDULE_DB_KEY).await {
+            Ok(Some(json)) => serde_json::from_str::<ScheduleConfig>(&json).unwrap_or_default(),
+            _ => ScheduleConfig::default(),
+        };
 
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
@@ -155,6 +164,7 @@ impl DownloadManager {
             verifier: LocalIntegrityVerifier,
             events_tx,
             settings: RwLock::new(loaded_settings),
+            governor: Mutex::new(BandwidthGovernor::new(loaded_schedule)),
             ephemeral: Mutex::new(HashMap::new()),
             running: Mutex::new(HashMap::new()),
             pending_queue: Mutex::new(VecDeque::new()),
@@ -529,10 +539,7 @@ impl DownloadManager {
             content_type: probe.content_type.as_deref(),
             total_bytes: probe.total_bytes,
             date_iso: &today,
-            explicit_dest_dir: eph
-                .explicit_dest_dir
-                .as_deref()
-                .or(Some(Path::new(&detail.summary.dest_dir))),
+            explicit_dest_dir: eph.explicit_dest_dir.as_deref(),
             requested_priority: Some(detail.summary.priority_mode),
         }) {
             Ok(decision) => decision,
@@ -1678,12 +1685,20 @@ impl DaemonService for DaemonServiceAdapter {
                 map.values()
                     .fold(0u64, |acc, (bps, _)| acc.saturating_add(*bps))
             });
+            let manual_bps = mgr.current_settings().global_max_bps;
+            let eff = mgr
+                .governor
+                .lock()
+                .ok()
+                .map(|g| g.effective_limit(manual_bps, &SystemSlotClock::default()));
             Ok(DownloadStatsResponse {
                 counts_by_state,
                 counts_by_category,
                 global_bps,
                 active,
                 queued,
+                effective_max_bps: eff.and_then(|e| e.max_bps),
+                throttle_reason: eff.map(|e| e.reason),
             })
         })
     }
@@ -2378,12 +2393,34 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<RoutingRuleSpec, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            validate_rule_spec(&rule, &mgr.current_settings().default_dest_dir)?;
             let id = mgr
                 .store
                 .insert_rule(rule.clone())
                 .await
                 .map_err(db_to_api_error)?;
             rule.id = Some(id);
+            Ok(rule)
+        })
+    }
+
+    fn update_rule(
+        &self,
+        id: String,
+        mut rule: RoutingRuleSpec,
+    ) -> BoxFuture<'_, Result<RoutingRuleSpec, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            validate_rule_spec(&rule, &mgr.current_settings().default_dest_dir)?;
+            rule.id = Some(id.clone());
+            let updated = mgr
+                .store
+                .update_rule(&id, rule.clone())
+                .await
+                .map_err(db_to_api_error)?;
+            if !updated {
+                return Err(ApiError::not_found(format!("rule `{id}` not found")));
+            }
             Ok(rule)
         })
     }
@@ -2399,9 +2436,159 @@ impl DaemonService for DaemonServiceAdapter {
         })
     }
 
+    fn test_rule(&self, req: RuleTestRequest) -> BoxFuture<'_, Result<RuleTestResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            let settings = mgr.current_settings();
+            let default_dir = PathBuf::from(&settings.default_dest_dir);
+            let mut rules = mgr.store.list_rules().await.map_err(db_to_api_error)?;
+            if let Some(candidate) = req.candidate_rule {
+                let mut preview_candidate = candidate;
+                preview_candidate.id = preview_candidate
+                    .id
+                    .or_else(|| Some("__candidate__".to_owned()));
+                preview_candidate.enabled = true;
+                rules.insert(0, preview_candidate);
+            }
+            let raw_name = req
+                .filename
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| filename_from_url(&req.url).as_deref().map(|_| ""))
+                .unwrap_or("download.bin");
+            let url_fallback = filename_from_url(&req.url);
+            let effective_name = if raw_name.is_empty() {
+                url_fallback.as_deref().unwrap_or("download.bin")
+            } else {
+                raw_name
+            };
+
+            let router = match RuleRouter::new(default_dir.clone(), "General", rules.clone()) {
+                Ok(r) => r,
+                Err(err) => {
+                    return Ok(RuleTestResponse {
+                        matched: false,
+                        rule_id: None,
+                        rule_name: None,
+                        resolved_dest_dir: settings.default_dest_dir,
+                        resolved_filename: effective_name.to_owned(),
+                        category: "General".to_owned(),
+                        priority_mode: PriorityMode::NormalSegmented,
+                        validation_error: Some(err.to_string()),
+                    });
+                }
+            };
+
+            let today = current_date_iso();
+            match router.route(&RouteInput {
+                url: &req.url,
+                raw_filename: effective_name,
+                content_type: req.mime.as_deref(),
+                total_bytes: req.size_bytes,
+                date_iso: &today,
+                explicit_dest_dir: None,
+                requested_priority: None,
+            }) {
+                Ok(decision) => {
+                    let rule_name = decision.matched_rule_id.as_deref().and_then(|rid| {
+                        rules
+                            .iter()
+                            .find(|r| r.id.as_deref() == Some(rid))
+                            .map(|r| r.name.clone())
+                    });
+                    Ok(RuleTestResponse {
+                        matched: decision.matched_rule_id.is_some(),
+                        rule_id: decision.matched_rule_id,
+                        rule_name,
+                        resolved_dest_dir: decision.dest.dest_dir().to_string_lossy().into_owned(),
+                        resolved_filename: decision
+                            .dest
+                            .relative_path()
+                            .to_string_lossy()
+                            .into_owned(),
+                        category: decision.category,
+                        priority_mode: decision.priority_mode,
+                        validation_error: None,
+                    })
+                }
+                Err(err) => Ok(RuleTestResponse {
+                    matched: false,
+                    rule_id: None,
+                    rule_name: None,
+                    resolved_dest_dir: settings.default_dest_dir,
+                    resolved_filename: effective_name.to_owned(),
+                    category: "General".to_owned(),
+                    priority_mode: PriorityMode::NormalSegmented,
+                    validation_error: Some(err.to_string()),
+                }),
+            }
+        })
+    }
+
+    fn get_schedule(&self) -> BoxFuture<'_, Result<ScheduleConfig, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            let cfg = mgr
+                .governor
+                .lock()
+                .map_err(|_| ApiError::internal("governor lock poisoned"))?
+                .schedule()
+                .clone();
+            Ok(cfg)
+        })
+    }
+
+    fn update_schedule(
+        &self,
+        schedule: ScheduleConfig,
+    ) -> BoxFuture<'_, Result<ScheduleConfig, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            let saved = {
+                let mut g = mgr
+                    .governor
+                    .lock()
+                    .map_err(|_| ApiError::internal("governor lock poisoned"))?;
+                g.set_schedule(schedule);
+                g.schedule().clone()
+            };
+            let json =
+                serde_json::to_string(&saved).map_err(|e| ApiError::internal(e.to_string()))?;
+            mgr.store
+                .set_setting(SCHEDULE_DB_KEY, json)
+                .await
+                .map_err(db_to_api_error)?;
+            Ok(saved)
+        })
+    }
+
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent> {
         self.0.events_tx.subscribe()
     }
+}
+
+fn validate_rule_spec(rule: &RoutingRuleSpec, default_dest_dir: &str) -> Result<(), ApiError> {
+    if rule.name.trim().is_empty() {
+        return Err(ApiError::bad_request(
+            ErrorCode::Conflict,
+            "rule name must not be empty",
+        ));
+    }
+    if let (Some(min_b), Some(max_b)) = (rule.min_size_bytes, rule.max_size_bytes)
+        && min_b > max_b
+    {
+        return Err(ApiError::bad_request(
+            ErrorCode::Conflict,
+            "min_size_bytes must not exceed max_size_bytes",
+        ));
+    }
+    RuleRouter::new(
+        PathBuf::from(default_dest_dir),
+        "General",
+        vec![rule.clone()],
+    )
+    .map_err(|e| ApiError::bad_request(e.to_error_code(), e.to_string()))?;
+    Ok(())
 }
 
 fn compute_local_block0_hash(

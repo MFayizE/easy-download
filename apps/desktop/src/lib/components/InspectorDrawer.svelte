@@ -1,6 +1,7 @@
 <script lang="ts">
   import { formatBytes, formatProtocol, formatSpeed, formatStateLabel } from "../format";
   import type {
+    ChecksumAlgo,
     DownloadDetailView,
     DownloadRow,
     InspectedSegmentsPayload,
@@ -50,7 +51,11 @@
     onCancel: (row: DownloadRow) => void;
     onOpenFile: (id: string) => void;
     onRevealInFolder: (id: string) => void;
-    onVerify: (id: string) => Promise<VerifyView | null>;
+    onVerify: (
+      id: string,
+      algo?: ChecksumAlgo,
+      expectedHex?: string,
+    ) => Promise<VerifyView | null>;
     onOpenRefresh: (row: DownloadRow) => void;
     onOpenRelink: (row: DownloadRow) => void;
     onDelete: (ids: string[], deleteFile: boolean) => void;
@@ -59,7 +64,10 @@
 
   let activeTab = $state<InspectorTab>("overview");
   let selectedSegId = $state<number | null>(null);
+  let verifyAlgo = $state<ChecksumAlgo>("blake3");
+  let verifyExpectedHex = $state("");
   let verifyResult = $state<VerifyView | null>(null);
+  let verifyOpen = $state(false);
   let verifying = $state(false);
   let dragging = $state<{ startY: number; startH: number } | null>(null);
 
@@ -88,7 +96,8 @@
   let canReveal = $derived(canOpen);
   let canVerify = $derived(canOpen);
   let canRelink = $derived(
-    effectiveRow?.state === "Completed" && effectiveRow.filePresence === "Missing",
+    effectiveRow?.state === "Completed" &&
+      (effectiveRow.filePresence === "Missing" || effectiveRow.filePresence === "Relocated"),
   );
   let canRefresh = $derived(effectiveRow?.state === "AwaitingRefresh");
   let canPause = $derived(
@@ -149,7 +158,8 @@
     if (!effectiveRow) return;
     verifying = true;
     try {
-      verifyResult = await onVerify(effectiveRow.id);
+      const hex = verifyExpectedHex.trim() || undefined;
+      verifyResult = await onVerify(effectiveRow.id, verifyAlgo, hex);
     } finally {
       verifying = false;
     }
@@ -209,7 +219,12 @@
           </button>
         {/if}
         {#if canVerify}
-          <button type="button" class="btn secondary small" disabled={verifying} onclick={runVerify}>
+          <button
+            type="button"
+            class="btn secondary small"
+            aria-expanded={verifyOpen}
+            onclick={() => (verifyOpen = !verifyOpen)}
+          >
             <Icon name="check" size={12} />
             <span>{verifying ? "Verifying…" : "Verify"}</span>
           </button>
@@ -309,6 +324,33 @@
     </div>
 
     <div class="drawer-body" role="tabpanel">
+      {#if verifyOpen && canVerify}
+        <form
+          class="verify-form"
+          onsubmit={(e) => {
+            e.preventDefault();
+            void runVerify();
+          }}
+        >
+          <select aria-label="Checksum algorithm" bind:value={verifyAlgo}>
+            <option value="blake3">BLAKE3</option>
+            <option value="sha256">SHA-256</option>
+            <option value="sha512">SHA-512</option>
+            <option value="md5">MD5</option>
+          </select>
+          <input
+            type="text"
+            aria-label="Expected checksum hex (optional)"
+            bind:value={verifyExpectedHex}
+            placeholder="Expected hex (optional)"
+            class="mono"
+          />
+          <button type="submit" class="btn primary small" disabled={verifying}>
+            {verifying ? "Checking…" : "Run check"}
+          </button>
+        </form>
+      {/if}
+
       {#if verifyResult}
         <div class="verify-banner" class:ok={verifyResult.matched} class:bad={!verifyResult.matched} role="status">
           <span>
@@ -393,8 +435,10 @@
         <SegmentMap
           segments={segmentsToRender}
           totalBytes={effectiveRow.totalBytes}
+          headTailPreview={effectiveRow.priorityMode === "HeadTailPreview"}
           selectedSegmentId={selectedSegId}
           onSelectSegment={(id) => (selectedSegId = id)}
+          onCopyRange={(range) => onCopy(range, "segment range")}
         />
       {:else if activeTab === "log"}
         {#if logs.length === 0}
@@ -520,6 +564,27 @@
     overflow: auto;
     padding: var(--sp-2) var(--sp-3);
     font-size: var(--fs-xs);
+  }
+  .verify-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: var(--sp-2);
+    flex-wrap: wrap;
+  }
+  .verify-form select,
+  .verify-form input {
+    height: 24px;
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    border: var(--hairline) solid var(--line-strong);
+    background: var(--bg-app);
+    color: var(--text-primary);
+    font-size: var(--fs-xs);
+  }
+  .verify-form input {
+    flex: 1;
+    min-width: 160px;
   }
   .verify-banner {
     display: flex;

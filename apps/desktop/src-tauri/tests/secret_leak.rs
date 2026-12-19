@@ -10,11 +10,14 @@ use std::time::Duration;
 
 use dm_ipc::IpcEndpoint;
 use ezdl_desktop_lib::commands::{
-    AddUrlArgs, CancelArgs, CommandError, DeleteArgs, IdArgs, ListDownloadsArgs, RefreshArgs,
-    RelinkArgs, SearchHistoryArgs, SettingsPatchDto, VerifyArgs, add_url_impl, cancel_impl,
-    delete_impl, get_detail_impl, get_settings_impl, health_impl, list_downloads_impl,
-    pause_all_impl, pause_impl, portable_status, refresh_impl, relink_impl, resume_all_impl,
-    search_history_impl, stats_impl, update_settings_impl, verify_impl,
+    AdaptiveThrottleDto, AddUrlArgs, CancelArgs, CommandError, DeleteArgs, IdArgs,
+    ListDownloadsArgs, RefreshArgs, RelinkArgs, RoutingRuleDto, RuleTestArgs, ScheduleConfigDto,
+    SearchHistoryArgs, SettingsPatchDto, UpdateRuleArgs, VerifyArgs, add_url_impl, cancel_impl,
+    create_rule_impl, delete_impl, get_detail_impl, get_schedule_impl, get_settings_impl,
+    health_impl, list_downloads_impl, list_rules_impl, pause_all_impl, pause_impl, portable_status,
+    refresh_impl, relink_impl, resume_all_impl, search_history_impl, stats_impl,
+    test_routing_rule_impl, update_rule_impl, update_schedule_impl, update_settings_impl,
+    verify_impl,
 };
 use ezdl_desktop_lib::daemon::{ConnectionState, Supervisor, public_reason};
 use ezdl_desktop_lib::state::PortableInfo;
@@ -201,6 +204,110 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
                     SettingsPatchDto {
                         global_max_bps: Some(Some(5_000_000)),
                         ..SettingsPatchDto::default()
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "list_rules",
+            serde_json::to_string(&list_rules_impl(&sup).await.unwrap()).unwrap(),
+        ),
+        (
+            "create_rule",
+            serde_json::to_string(
+                &create_rule_impl(
+                    &sup,
+                    RoutingRuleDto {
+                        id: None,
+                        priority: 10,
+                        enabled: true,
+                        name: "ISOs".into(),
+                        match_domain_glob: None,
+                        match_mime_glob: None,
+                        match_ext_glob: Some("iso".into()),
+                        match_url_regex: None,
+                        min_size_bytes: None,
+                        max_size_bytes: None,
+                        target_dir: "D:/ISOs".into(),
+                        filename_template: "{name}.{ext}".into(),
+                        category: "ISOs".into(),
+                        priority_mode: dm_protocol::v1::PriorityMode::NormalSegmented,
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "update_rule",
+            serde_json::to_string(
+                &update_rule_impl(
+                    &sup,
+                    UpdateRuleArgs {
+                        id: "r1".into(),
+                        rule: RoutingRuleDto {
+                            id: Some("r1".into()),
+                            priority: 5,
+                            enabled: true,
+                            name: "ISOs".into(),
+                            match_domain_glob: None,
+                            match_mime_glob: None,
+                            match_ext_glob: Some("iso".into()),
+                            match_url_regex: None,
+                            min_size_bytes: None,
+                            max_size_bytes: None,
+                            target_dir: "D:/ISOs".into(),
+                            filename_template: "{name}.{ext}".into(),
+                            category: "ISOs".into(),
+                            priority_mode: dm_protocol::v1::PriorityMode::NormalSegmented,
+                        },
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "test_routing_rule",
+            serde_json::to_string(
+                &test_routing_rule_impl(
+                    &sup,
+                    RuleTestArgs {
+                        url: "https://example.com/ubuntu.iso".into(),
+                        mime: None,
+                        filename: Some("ubuntu.iso".into()),
+                        size_bytes: Some(1000),
+                        candidate_rule: None,
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "get_schedule",
+            serde_json::to_string(&get_schedule_impl(&sup).await.unwrap()).unwrap(),
+        ),
+        (
+            "update_schedule",
+            serde_json::to_string(
+                &update_schedule_impl(
+                    &sup,
+                    ScheduleConfigDto {
+                        enabled: false,
+                        slots: vec![dm_protocol::v1::ScheduleSlot::Unlimited; 168],
+                        adaptive: AdaptiveThrottleDto {
+                            enabled: false,
+                            spike_threshold_ms: 50,
+                            min_floor_bps: 256 * 1024,
+                            detect_fullscreen: false,
+                        },
                     },
                 )
                 .await

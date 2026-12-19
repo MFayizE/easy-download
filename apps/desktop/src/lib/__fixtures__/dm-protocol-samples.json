@@ -21,7 +21,9 @@
     },
     "global_bps": 128450560,
     "active": 2,
-    "queued": 0
+    "queued": 0,
+    "effective_max_bps": 50000000,
+    "throttle_reason": "schedule"
   },
   "list": {
     "items": [
@@ -148,5 +150,28 @@
       "category": "Programs",
       "dest_dir": "D:/Downloads/ISOs"
     }
-  ]
+  ],
+  "ruleTest": {
+    "matched": true,
+    "rule_id": "rule-iso-1",
+    "rule_name": "Linux ISOs",
+    "resolved_dest_dir": "D:/Downloads/ISOs",
+    "resolved_filename": "ubuntu-24.04.iso",
+    "category": "ISOs",
+    "priority_mode": "NormalSegmented"
+  },
+  "schedule": {
+    "enabled": true,
+    "slots": [
+      { "mode": "unlimited" },
+      { "mode": "cap_bps", "bps": 5000000 },
+      { "mode": "paused" }
+    ],
+    "adaptive": {
+      "enabled": true,
+      "spike_threshold_ms": 50,
+      "min_floor_bps": 262144,
+      "detect_fullscreen": false
+    }
+  }
 }

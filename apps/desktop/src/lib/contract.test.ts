@@ -29,5 +29,8 @@ describe("dm-protocol <-> desktop contract fixture", () => {
 
     expect(fixture.detail.protocol).toBe("h2");
     expect(fixture.detail.motw_mechanism).toBe("Zone.Identifier");
+    expect(fixture.stats.throttle_reason).toBe("schedule");
+    expect(fixture.ruleTest.matched).toBe(true);
+    expect(fixture.schedule.enabled).toBe(true);
   });
 });

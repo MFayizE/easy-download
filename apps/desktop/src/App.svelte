@@ -24,6 +24,9 @@
     type InspectedSegmentsPayload,
     type PortableStatus,
     type QueueFilter,
+    type RoutingRuleDto,
+    type ScheduleConfigDto,
+    type SettingsViewDto,
     type SortPref,
     type StatsView,
     type ThemePref,
@@ -35,6 +38,7 @@
   import InspectorDrawer from "./lib/components/InspectorDrawer.svelte";
   import RefreshDialog from "./lib/components/RefreshDialog.svelte";
   import RelinkDialog from "./lib/components/RelinkDialog.svelte";
+  import SettingsModal, { type SettingsTab } from "./lib/components/SettingsModal.svelte";
 
   const QUEUE_FILTERS: { id: QueueFilter; label: string; icon: IconName }[] = [
     { id: "All", label: "All", icon: "layers" },
@@ -95,6 +99,29 @@
   let addOpen = $state(false);
   let addInitialUrl = $state("");
   let paletteOpen = $state(false);
+  let settingsOpen = $state(false);
+  let settingsTab = $state<SettingsTab>("general");
+  let daemonSettings = $state<SettingsViewDto>({
+    defaultDestDir: "",
+    maxConcurrentDownloads: 4,
+    defaultMaxConnsPerDownload: 8,
+    writeBufferMb: 16,
+    globalMaxBps: null,
+    http3Mode: "auto",
+    overwriteExisting: false,
+    sqliteSynchronousFull: false,
+  });
+  let routingRules = $state<RoutingRuleDto[]>([]);
+  let scheduleConfig = $state<ScheduleConfigDto>({
+    enabled: false,
+    slots: Array.from({ length: 168 }, () => ({ mode: "unlimited" })),
+    adaptive: {
+      enabled: false,
+      spikeThresholdMs: 50,
+      minFloorBps: 256 * 1024,
+      detectFullscreen: false,
+    },
+  });
   let refreshTarget = $state<DownloadRow | null>(null);
   let relinkTarget = $state<DownloadRow | null>(null);
   let deleteConfirm = $state<{ ids: string[]; count: number } | null>(null);
@@ -593,6 +620,36 @@
     persistPrefs({ recentCommands: next });
   }
 
+  async function openSettings(tab: SettingsTab = "general") {
+    settingsTab = tab;
+    settingsOpen = true;
+    try {
+      const [s, r, sc] = await Promise.all([
+        api.getSettings(),
+        api.listRules(),
+        api.getSchedule(),
+      ]);
+      daemonSettings = s;
+      routingRules = r;
+      scheduleConfig = sc;
+    } catch {
+      // Keep current cached state if daemon is temporarily unreachable.
+    }
+  }
+
+  function throttleBadgeLabel(reason: StatsView["throttleReason"]): string | null {
+    switch (reason) {
+      case "manual":
+        return "Manual";
+      case "schedule":
+        return "Schedule";
+      case "rtt_bufferbloat":
+        return "RTT";
+      default:
+        return null;
+    }
+  }
+
   async function toggleBasket() {
     try {
       dropBasketEnabled = await api.toggleDropBasket();
@@ -685,10 +742,23 @@
     { id: "toggle-density", label: `Toggle density (${density})`, group: "View", run: toggleDensity },
     { id: "toggle-sidebar", label: "Toggle sidebar", group: "View", shortcut: "Ctrl+B", run: toggleSidebar },
     {
-      id: "settings-rules",
-      label: "Settings & Routing Rules (M2.5)",
+      id: "open-settings",
+      label: "Open Settings",
       group: "Config",
-      run: () => showNotice("Full Settings & Rules panel lands in Milestone 2.5."),
+      shortcut: "Ctrl+,",
+      run: () => void openSettings("general"),
+    },
+    {
+      id: "open-rules",
+      label: "Open Routing Rules",
+      group: "Config",
+      run: () => void openSettings("rules"),
+    },
+    {
+      id: "open-scheduler",
+      label: "Open Scheduler & Throttling",
+      group: "Config",
+      run: () => void openSettings("schedule"),
     },
   ]);
 
@@ -751,7 +821,10 @@
     if (e.key === "Escape" && toasts.length > 0) {
       dismissAllToasts();
     }
-    if (mod && e.key.toLowerCase() === "k") {
+    if (mod && e.key === ",") {
+      e.preventDefault();
+      void openSettings("general");
+    } else if (mod && e.key.toLowerCase() === "k") {
       e.preventDefault();
       paletteOpen = !paletteOpen;
     } else if (mod && e.key.toLowerCase() === "i") {
@@ -1047,6 +1120,15 @@
         <button
           type="button"
           class="icon-btn"
+          aria-label="Settings (Ctrl+,)"
+          title="Settings (Ctrl+,)"
+          onclick={() => void openSettings("general")}
+        >
+          <Icon name="settings" size={15} />
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
           aria-label={`Theme: ${theme}. Click to cycle.`}
           title={`Theme: ${theme}`}
           onclick={cycleTheme}
@@ -1121,9 +1203,13 @@
         onCancel={(row) => void cancelOne(row)}
         onOpenFile={(id) => void api.openFile(id).catch(() => showNotice("Could not open file."))}
         onRevealInFolder={(id) => void api.revealInFolder(id).catch(() => showNotice("Could not reveal file."))}
-        onVerify={async (id) => {
+        onVerify={async (id, algo, expectedHex) => {
           try {
-            return await api.verifyDownload({ id });
+            return await api.verifyDownload({
+              id,
+              ...(algo ? { algo } : {}),
+              ...(expectedHex ? { expectedHex } : {}),
+            });
           } catch {
             showNotice("Checksum verification failed.");
             return null;
@@ -1155,6 +1241,11 @@
 
     <footer class="status-bar">
       <span class="num">↓ {formatSpeed(stats.globalBps)}</span>
+      {#if throttleBadgeLabel(stats.throttleReason) && stats.effectiveMaxBps !== null && stats.effectiveMaxBps !== undefined}
+        <span class="throttle-pill" title="Active bandwidth limit reason">
+          Cap {formatSpeed(stats.effectiveMaxBps)} ({throttleBadgeLabel(stats.throttleReason)})
+        </span>
+      {/if}
       <span aria-hidden="true">·</span>
       <span class="num">{stats.active} active</span>
       <span aria-hidden="true">·</span>
@@ -1219,6 +1310,43 @@
   }}
   onSearchHistory={async (query) => api.searchHistory({ query, limit: 25, offset: 0 })}
   onSelectRow={handleInspect}
+/>
+
+<SettingsModal
+  open={settingsOpen}
+  initialTab={settingsTab}
+  settings={daemonSettings}
+  {silentMode}
+  {portable}
+  rules={routingRules}
+  schedule={scheduleConfig}
+  onClose={() => (settingsOpen = false)}
+  onSaveSettings={async (patch) => {
+    daemonSettings = await api.updateSettings(patch);
+    await loadStats();
+  }}
+  onToggleSilentMode={(val) => {
+    silentMode = val;
+    persistPrefs({ silentMode: val });
+  }}
+  onPickDirectory={async () => (await api.pickDirectory()).path}
+  onCreateRule={async (rule) => {
+    await api.createRule(rule);
+    routingRules = await api.listRules();
+  }}
+  onUpdateRule={async (id, rule) => {
+    await api.updateRule(id, rule);
+    routingRules = await api.listRules();
+  }}
+  onDeleteRule={async (id) => {
+    await api.deleteRule(id);
+    routingRules = await api.listRules();
+  }}
+  onTestRule={async (args) => api.testRoutingRule(args)}
+  onSaveSchedule={async (next) => {
+    scheduleConfig = await api.updateSchedule(next);
+    await loadStats();
+  }}
 />
 
 {#if deleteConfirm}
@@ -1569,6 +1697,14 @@
     gap: var(--sp-2);
     font-size: var(--fs-xs);
     color: var(--text-secondary);
+  }
+  .throttle-pill {
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    border: var(--hairline) solid var(--line-strong);
+    color: var(--status-info);
+    font-variant-numeric: tabular-nums;
   }
   .scrim {
     position: fixed;

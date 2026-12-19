@@ -82,12 +82,62 @@ export interface HealthView {
   activeDownloads: number;
 }
 
+export type ThrottleReason = "none" | "manual" | "schedule" | "rtt_bufferbloat";
+
 export interface StatsView {
   countsByState: Record<string, number>;
   countsByCategory: Record<string, number>;
   globalBps: number;
   active: number;
   queued: number;
+  effectiveMaxBps?: number | null;
+  throttleReason?: ThrottleReason | null;
+}
+
+export interface RoutingRuleDto {
+  id: string | null;
+  priority: number;
+  enabled: boolean;
+  name: string;
+  matchDomainGlob: string | null;
+  matchMimeGlob: string | null;
+  matchExtGlob: string | null;
+  matchUrlRegex: string | null;
+  minSizeBytes: number | null;
+  maxSizeBytes: number | null;
+  targetDir: string;
+  filenameTemplate: string;
+  category: string;
+  priorityMode: "NormalSegmented" | "Sequential" | "HeadTailPreview";
+}
+
+export interface RuleTestView {
+  matched: boolean;
+  ruleId: string | null;
+  ruleName: string | null;
+  resolvedDestDir: string;
+  resolvedFilename: string;
+  category: string;
+  priorityMode: "NormalSegmented" | "Sequential" | "HeadTailPreview";
+  validationError: string | null;
+}
+
+export type ScheduleSlot =
+  | { mode: "unlimited" }
+  | { mode: "paused" }
+  | { mode: "cap_bps"; bps: number };
+
+export interface AdaptiveThrottleDto {
+  enabled: boolean;
+  spikeThresholdMs: number;
+  minFloorBps: number;
+  detectFullscreen: boolean;
+}
+
+export interface ScheduleConfigDto {
+  enabled: boolean;
+  slots: ScheduleSlot[];
+  adaptive: AdaptiveThrottleDto;
 }
 
 export interface DownloadRow {
@@ -99,6 +149,7 @@ export interface DownloadRow {
   totalBytes: number | null;
   downloadedBytes: number;
   category: string;
+  priorityMode?: "NormalSegmented" | "Sequential" | "HeadTailPreview";
   filePresence: FilePresence;
   errorCode: string | null;
   createdAt: number;

@@ -14,12 +14,14 @@
     headTailPreview = false,
     selectedSegmentId = null,
     onSelectSegment,
+    onCopyRange,
   }: {
     segments: readonly (SegmentProgressView | SegmentViewDto)[];
     totalBytes: number | null;
     headTailPreview?: boolean;
     selectedSegmentId?: number | null;
     onSelectSegment?: (id: number) => void;
+    onCopyRange?: (range: string) => void;
   } = $props();
 
   let layout = $derived(buildSegmentLayout(segments, totalBytes));
@@ -152,21 +154,20 @@
         hoveredId = prev.id;
         onSelectSegment?.(prev.id);
       }
-    } else if (e.key === "Enter" && hoveredId !== null) {
-      e.preventDefault();
-      onSelectSegment?.(hoveredId);
+    } else if (e.key === "Enter") {
+      const targetId = hoveredId ?? selectedSegmentId;
+      const hit = layout.find((s) => s.id === targetId);
+      if (hit) {
+        e.preventDefault();
+        onSelectSegment?.(hit.id);
+        onCopyRange?.(`[${hit.start}, ${hit.end})`);
+      }
     }
   }
 </script>
 
 <div class="seg-map-wrap">
-  <div
-    class="seg-visual"
-    role="listbox"
-    aria-label={`Segment map (${layout.length} segments${hasHedgeLane ? ", includes hedged lane" : ""})`}
-    tabindex="0"
-    onkeydown={handleKeydown}
-  >
+  <div class="seg-visual" aria-hidden="true">
     {#if layout.length === 0}
       <div class="seg-empty">No segment ranges allocated yet.</div>
     {:else if useCanvas}
@@ -272,9 +273,20 @@
           {#each layout as seg (seg.id + "-row-" + seg.lane)}
             <tr
               class:selected={seg.id === selectedSegmentId || seg.id === hoveredId}
+              tabindex="0"
+              aria-selected={seg.id === selectedSegmentId}
               onclick={() => onSelectSegment?.(seg.id)}
               onmouseenter={() => (hoveredId = seg.id)}
               onmouseleave={() => (hoveredId = null)}
+              onkeydown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  onSelectSegment?.(seg.id);
+                  onCopyRange?.(`[${seg.start}, ${seg.end})`);
+                } else {
+                  handleKeydown(e);
+                }
+              }}
             >
               <td class="num">{seg.id}</td>
               <td class="mono">{formatBytes(seg.start)}–{formatBytes(seg.end)}</td>

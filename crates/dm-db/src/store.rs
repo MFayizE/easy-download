@@ -140,6 +140,11 @@ enum WriteCmd {
         rule: Box<RoutingRuleSpec>,
         reply: oneshot::Sender<Result<String, DbError>>,
     },
+    UpdateRule {
+        id: String,
+        rule: Box<RoutingRuleSpec>,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
     DeleteRule {
         id: String,
         reply: oneshot::Sender<Result<bool, DbError>>,
@@ -454,6 +459,21 @@ impl SqliteStore {
         let (tx, rx) = oneshot::channel();
         self.writer_tx
             .send(WriteCmd::InsertRule {
+                rule: Box::new(rule),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Updates an existing smart routing rule by ID (fields + priority).
+    pub async fn update_rule(&self, id: &str, rule: RoutingRuleSpec) -> Result<bool, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::UpdateRule {
+                id: id.to_owned(),
                 rule: Box::new(rule),
                 reply: tx,
             })
@@ -1076,6 +1096,9 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
         WriteCmd::InsertRule { rule, reply } => {
             let _ = reply.send(exec_insert_rule(conn, &rule));
         }
+        WriteCmd::UpdateRule { id, rule, reply } => {
+            let _ = reply.send(exec_update_rule(conn, &id, &rule));
+        }
         WriteCmd::DeleteRule { id, reply } => {
             let _ = reply.send(exec_delete_rule(conn, &id));
         }
@@ -1494,6 +1517,44 @@ fn exec_insert_rule(conn: &mut Connection, rule: &RoutingRuleSpec) -> Result<Str
     .map_err(|e| DbError::Backend(e.to_string()))?;
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))?;
     Ok(id)
+}
+
+fn exec_update_rule(
+    conn: &mut Connection,
+    id: &str,
+    rule: &RoutingRuleSpec,
+) -> Result<bool, DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let changed = tx
+        .execute(
+            "UPDATE routing_rules
+             SET priority = ?2, enabled = ?3, name = ?4, match_domain_glob = ?5,
+                 match_mime_glob = ?6, match_ext_glob = ?7, match_url_regex = ?8,
+                 min_size_bytes = ?9, max_size_bytes = ?10, target_dir = ?11,
+                 filename_template = ?12, category = ?13, priority_mode = ?14
+             WHERE id = ?1",
+            params![
+                id,
+                rule.priority,
+                i64::from(rule.enabled),
+                rule.name,
+                rule.match_domain_glob,
+                rule.match_mime_glob,
+                rule.match_ext_glob,
+                rule.match_url_regex,
+                rule.min_size_bytes.and_then(|v| i64::try_from(v).ok()),
+                rule.max_size_bytes.and_then(|v| i64::try_from(v).ok()),
+                rule.target_dir,
+                rule.filename_template,
+                rule.category,
+                priority_mode_to_str(rule.priority_mode),
+            ],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))?;
+    Ok(changed > 0)
 }
 
 fn exec_delete_rule(conn: &mut Connection, id: &str) -> Result<bool, DbError> {

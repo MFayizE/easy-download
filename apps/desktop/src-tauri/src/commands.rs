@@ -12,10 +12,12 @@ use std::collections::BTreeMap;
 
 use dm_ipc::IpcError;
 use dm_protocol::v1::{
-    CancelRequest, ChecksumAlgo, DownloadDetail, DownloadState, DownloadStatsResponse,
-    DownloadSummary, EnqueueRequest, FilePresence, HealthResponse, Http3Mode, RefreshRequest,
-    RefreshVerificationMethod, RelinkRequest, ResumeRequest, SearchResponse, SegmentState,
-    SettingsPatch, SettingsView, VerifyRequest,
+    AdaptiveThrottleConfig, CancelRequest, ChecksumAlgo, DownloadDetail, DownloadState,
+    DownloadStatsResponse, DownloadSummary, EnqueueRequest, FilePresence, HealthResponse,
+    Http3Mode, PriorityMode, RefreshRequest, RefreshVerificationMethod, RelinkRequest,
+    ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse, ScheduleConfig,
+    ScheduleSlot, SearchResponse, SegmentState, SettingsPatch, SettingsView, ThrottleReason,
+    VerifyRequest,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, State};
@@ -155,6 +157,8 @@ pub struct StatsView {
     pub global_bps: u64,
     pub active: u64,
     pub queued: u64,
+    pub effective_max_bps: Option<u64>,
+    pub throttle_reason: Option<ThrottleReason>,
 }
 
 impl From<DownloadStatsResponse> for StatsView {
@@ -165,6 +169,8 @@ impl From<DownloadStatsResponse> for StatsView {
             global_bps: s.global_bps,
             active: s.active,
             queued: s.queued,
+            effective_max_bps: s.effective_max_bps,
+            throttle_reason: s.throttle_reason,
         }
     }
 }
@@ -385,6 +391,161 @@ pub struct BasketRecentView {
     pub is_wayland: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RoutingRuleDto {
+    pub id: Option<String>,
+    pub priority: i32,
+    pub enabled: bool,
+    pub name: String,
+    pub match_domain_glob: Option<String>,
+    pub match_mime_glob: Option<String>,
+    pub match_ext_glob: Option<String>,
+    pub match_url_regex: Option<String>,
+    pub min_size_bytes: Option<u64>,
+    pub max_size_bytes: Option<u64>,
+    pub target_dir: String,
+    pub filename_template: String,
+    pub category: String,
+    pub priority_mode: PriorityMode,
+}
+
+impl From<RoutingRuleSpec> for RoutingRuleDto {
+    fn from(r: RoutingRuleSpec) -> Self {
+        Self {
+            id: r.id,
+            priority: r.priority,
+            enabled: r.enabled,
+            name: r.name,
+            match_domain_glob: r.match_domain_glob,
+            match_mime_glob: r.match_mime_glob,
+            match_ext_glob: r.match_ext_glob,
+            match_url_regex: r.match_url_regex,
+            min_size_bytes: r.min_size_bytes,
+            max_size_bytes: r.max_size_bytes,
+            target_dir: r.target_dir,
+            filename_template: r.filename_template,
+            category: r.category,
+            priority_mode: r.priority_mode,
+        }
+    }
+}
+
+impl RoutingRuleDto {
+    fn into_spec(self) -> Result<RoutingRuleSpec, CommandError> {
+        let name = validate_small_string("name", self.name.trim())?;
+        let target_dir = validate_display_path(&self.target_dir)?;
+        let filename_template = validate_small_string("filenameTemplate", &self.filename_template)?;
+        let category = validate_small_string("category", self.category.trim())?;
+        if let Some(ref re) = self.match_url_regex
+            && re.len() > 512
+        {
+            return Err(CommandError::Validation {
+                message: "matchUrlRegex exceeds 512 bytes".to_owned(),
+            });
+        }
+        Ok(RoutingRuleSpec {
+            id: self.id,
+            priority: self.priority,
+            enabled: self.enabled,
+            name,
+            match_domain_glob: self.match_domain_glob.filter(|s| !s.trim().is_empty()),
+            match_mime_glob: self.match_mime_glob.filter(|s| !s.trim().is_empty()),
+            match_ext_glob: self.match_ext_glob.filter(|s| !s.trim().is_empty()),
+            match_url_regex: self.match_url_regex.filter(|s| !s.trim().is_empty()),
+            min_size_bytes: self.min_size_bytes,
+            max_size_bytes: self.max_size_bytes,
+            target_dir,
+            filename_template,
+            category,
+            priority_mode: self.priority_mode,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UpdateRuleArgs {
+    pub id: String,
+    pub rule: RoutingRuleDto,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DeleteRuleArgs {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RuleTestArgs {
+    pub url: String,
+    pub mime: Option<String>,
+    pub filename: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub candidate_rule: Option<RoutingRuleDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleTestView {
+    pub matched: bool,
+    pub rule_id: Option<String>,
+    pub rule_name: Option<String>,
+    pub resolved_dest_dir: String,
+    pub resolved_filename: String,
+    pub category: String,
+    pub priority_mode: PriorityMode,
+    pub validation_error: Option<String>,
+}
+
+impl From<RuleTestResponse> for RuleTestView {
+    fn from(r: RuleTestResponse) -> Self {
+        Self {
+            matched: r.matched,
+            rule_id: r.rule_id,
+            rule_name: r.rule_name,
+            resolved_dest_dir: r.resolved_dest_dir,
+            resolved_filename: r.resolved_filename,
+            category: r.category,
+            priority_mode: r.priority_mode,
+            validation_error: r.validation_error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AdaptiveThrottleDto {
+    pub enabled: bool,
+    pub spike_threshold_ms: u32,
+    pub min_floor_bps: u64,
+    pub detect_fullscreen: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ScheduleConfigDto {
+    pub enabled: bool,
+    pub slots: Vec<ScheduleSlot>,
+    pub adaptive: AdaptiveThrottleDto,
+}
+
+impl From<ScheduleConfig> for ScheduleConfigDto {
+    fn from(s: ScheduleConfig) -> Self {
+        Self {
+            enabled: s.enabled,
+            slots: s.slots,
+            adaptive: AdaptiveThrottleDto {
+                enabled: s.adaptive.enabled,
+                spike_threshold_ms: s.adaptive.spike_threshold_ms,
+                min_floor_bps: s.adaptive.min_floor_bps,
+                detect_fullscreen: s.adaptive.detect_fullscreen,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SetInspectedArgs {
@@ -402,6 +563,7 @@ pub struct DownloadRow {
     pub total_bytes: Option<u64>,
     pub downloaded_bytes: u64,
     pub category: String,
+    pub priority_mode: dm_protocol::v1::PriorityMode,
     pub file_presence: FilePresence,
     pub error_code: Option<String>,
     pub created_at: i64,
@@ -420,6 +582,7 @@ impl From<DownloadSummary> for DownloadRow {
             total_bytes: s.total_bytes,
             downloaded_bytes: s.downloaded_bytes,
             category: s.category,
+            priority_mode: s.priority_mode,
             file_presence: s.file_presence,
             error_code: s.error_code.map(|c| format!("{c:?}")),
             created_at: s.created_at,
@@ -701,6 +864,94 @@ pub async fn update_settings_impl(
         .map(SettingsViewDto::from)
 }
 
+pub async fn list_rules_impl(sup: &Supervisor) -> Result<Vec<RoutingRuleDto>, CommandError> {
+    with_client(sup, |c| async move { c.list_rules().await })
+        .await
+        .map(|list| list.into_iter().map(RoutingRuleDto::from).collect())
+}
+
+pub async fn create_rule_impl(
+    sup: &Supervisor,
+    rule: RoutingRuleDto,
+) -> Result<RoutingRuleDto, CommandError> {
+    let spec = rule.into_spec()?;
+    with_client(sup, |c| async move { c.create_rule(&spec).await })
+        .await
+        .map(RoutingRuleDto::from)
+}
+
+pub async fn update_rule_impl(
+    sup: &Supervisor,
+    args: UpdateRuleArgs,
+) -> Result<RoutingRuleDto, CommandError> {
+    let id = validate_small_string("id", &args.id)?;
+    let spec = args.rule.into_spec()?;
+    with_client(sup, |c| async move { c.update_rule(&id, &spec).await })
+        .await
+        .map(RoutingRuleDto::from)
+}
+
+pub async fn delete_rule_impl(sup: &Supervisor, args: DeleteRuleArgs) -> Result<(), CommandError> {
+    let id = validate_small_string("id", &args.id)?;
+    with_client(sup, |c| async move { c.delete_rule(&id).await }).await
+}
+
+pub async fn test_routing_rule_impl(
+    sup: &Supervisor,
+    args: RuleTestArgs,
+) -> Result<RuleTestView, CommandError> {
+    let url = validate_url(&args.url)?;
+    let candidate_rule = args
+        .candidate_rule
+        .map(RoutingRuleDto::into_spec)
+        .transpose()?;
+    let req = RuleTestRequest {
+        url,
+        mime: args.mime.filter(|s| !s.trim().is_empty()),
+        filename: args.filename.filter(|s| !s.trim().is_empty()),
+        size_bytes: args.size_bytes,
+        candidate_rule,
+    };
+    with_client(sup, |c| async move { c.test_rule(&req).await })
+        .await
+        .map(RuleTestView::from)
+}
+
+pub async fn get_schedule_impl(sup: &Supervisor) -> Result<ScheduleConfigDto, CommandError> {
+    with_client(sup, |c| async move { c.get_schedule().await })
+        .await
+        .map(ScheduleConfigDto::from)
+}
+
+pub async fn update_schedule_impl(
+    sup: &Supervisor,
+    dto: ScheduleConfigDto,
+) -> Result<ScheduleConfigDto, CommandError> {
+    if dto.slots.len() != 168 {
+        return Err(CommandError::Validation {
+            message: "schedule slots must contain exactly 168 entries (7 × 24)".to_owned(),
+        });
+    }
+    if !(20..=500).contains(&dto.adaptive.spike_threshold_ms) {
+        return Err(CommandError::Validation {
+            message: "spikeThresholdMs must be between 20 and 500".to_owned(),
+        });
+    }
+    let req = ScheduleConfig {
+        enabled: dto.enabled,
+        slots: dto.slots,
+        adaptive: AdaptiveThrottleConfig {
+            enabled: dto.adaptive.enabled,
+            spike_threshold_ms: dto.adaptive.spike_threshold_ms,
+            min_floor_bps: dto.adaptive.min_floor_bps.max(64 * 1024),
+            detect_fullscreen: dto.adaptive.detect_fullscreen,
+        },
+    };
+    with_client(sup, |c| async move { c.update_schedule(&req).await })
+        .await
+        .map(ScheduleConfigDto::from)
+}
+
 fn basket_label_from_url(raw_url: &str) -> String {
     if let Ok(parsed) = url::Url::parse(raw_url) {
         if let Some(seg) = parsed
@@ -856,6 +1107,7 @@ pub async fn add_url(
 ) -> Result<AddUrlResult, CommandError> {
     let label = basket_label_from_url(&args.url);
     let result = add_url_impl(&state.supervisor, args).await?;
+    state.remember_filename(&result.id, &label);
     state.record_basket_item(BasketItemView {
         id: result.id.clone(),
         label,
@@ -989,6 +1241,56 @@ pub async fn update_settings(
     patch: SettingsPatchDto,
 ) -> Result<SettingsViewDto, CommandError> {
     update_settings_impl(&state.supervisor, patch).await
+}
+
+#[tauri::command]
+pub async fn list_rules(state: State<'_, AppState>) -> Result<Vec<RoutingRuleDto>, CommandError> {
+    list_rules_impl(&state.supervisor).await
+}
+
+#[tauri::command]
+pub async fn create_rule(
+    state: State<'_, AppState>,
+    rule: RoutingRuleDto,
+) -> Result<RoutingRuleDto, CommandError> {
+    create_rule_impl(&state.supervisor, rule).await
+}
+
+#[tauri::command]
+pub async fn update_rule(
+    state: State<'_, AppState>,
+    args: UpdateRuleArgs,
+) -> Result<RoutingRuleDto, CommandError> {
+    update_rule_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn delete_rule(
+    state: State<'_, AppState>,
+    args: DeleteRuleArgs,
+) -> Result<(), CommandError> {
+    delete_rule_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn test_routing_rule(
+    state: State<'_, AppState>,
+    args: RuleTestArgs,
+) -> Result<RuleTestView, CommandError> {
+    test_routing_rule_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn get_schedule(state: State<'_, AppState>) -> Result<ScheduleConfigDto, CommandError> {
+    get_schedule_impl(&state.supervisor).await
+}
+
+#[tauri::command]
+pub async fn update_schedule(
+    state: State<'_, AppState>,
+    schedule: ScheduleConfigDto,
+) -> Result<ScheduleConfigDto, CommandError> {
+    update_schedule_impl(&state.supervisor, schedule).await
 }
 
 #[tauri::command]

@@ -24,7 +24,8 @@
     | "command"
     | "shield"
     | "external"
-    | "pin";
+    | "pin"
+    | "settings";
 
   let { name, size = 16 }: { name: IconName; size?: number } = $props();
 </script>
@@ -105,6 +106,9 @@
     <path d="M6.5 3.5H3.5v9h9v-3M9 3.5h3.5V7M7.5 8.5l5-5" />
   {:else if name === "pin"}
     <path d="M9.5 2.5l4 4-2.5 1-2.5 2.5.5 2.5L6.5 10 3 13.5 6 10 3.5 7.5 6 8l2.5-2.5 1-3z" />
+  {:else if name === "settings"}
+    <circle cx="8" cy="8" r="2.2" />
+    <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" />
   {/if}
 </svg>
 

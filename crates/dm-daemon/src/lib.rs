@@ -3,6 +3,7 @@
 //! Headless download engine daemon (`ezdl-daemon`) composition root for
 //! `EASY DOWNLOAD`.
 
+pub mod governor;
 pub mod orchestrator;
 pub mod recovery;
 
@@ -19,6 +20,10 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+pub use governor::{
+    ActiveRttSample, BandwidthGovernor, EffectiveLimit, LocalSlotTime, ScheduleClock,
+    SystemSlotClock,
+};
 pub use orchestrator::{DaemonServiceAdapter, DownloadManager};
 pub use recovery::StorageRecoveryHooks;
 

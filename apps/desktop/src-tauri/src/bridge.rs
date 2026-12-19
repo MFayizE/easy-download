@@ -441,6 +441,25 @@ struct TauriBridgeSink<R: Runtime> {
     supervisor: Arc<Supervisor>,
 }
 
+/// Resolves a human-readable filename for silent-mode completion notifications without ever
+/// falling back to a bare UUID prefix when a real name is available in cache/basket/daemon.
+#[must_use]
+pub fn resolve_notification_filename(
+    cached: Option<String>,
+    basket_label: Option<String>,
+    fallback_id: &str,
+) -> String {
+    cached
+        .filter(|s| !s.is_empty())
+        .or_else(|| basket_label.filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| {
+            format!(
+                "download {}",
+                fallback_id.chars().take(8).collect::<String>()
+            )
+        })
+}
+
 impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
     fn emit_progress(&self, payload: &ProgressPayload) {
         let _ = self.app.emit("progress", payload);
@@ -450,6 +469,7 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
         let _ = self.app.emit("segments", payload);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn emit_discrete(&self, event: &DiscreteEventView) {
         let _ = self.app.emit("download-event", event);
         if let Some(state) = self.app.try_state::<AppState>() {
@@ -467,44 +487,109 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
                 }
                 _ => None,
             };
+            let mut basket_label: Option<String> = None;
             if let Some((target_id, new_state)) = state_update
                 && let Ok(mut list) = state.basket_recent.lock()
                 && let Some(item) = list.iter_mut().find(|x| x.id == target_id)
             {
                 item.state = new_state;
+                basket_label = Some(item.label.clone());
+            }
+
+            if let DiscreteEventView::SmartRefreshRequired {
+                download_id,
+                filename,
+                ..
+            } = event
+            {
+                state.remember_filename(download_id, filename);
             }
 
             // Silent mode: OS-native coalesced notification ONLY (never raise/focus any window).
             if state.ui.silent_mode() {
-                let kind = match event {
-                    DiscreteEventView::Completed { id, .. } => Some(NotifyKind::Completed {
-                        filename: id.chars().take(8).collect::<String>(),
-                    }),
-                    DiscreteEventView::DownloadFailed { message, .. } => Some(NotifyKind::Failed {
-                        filename: message.chars().take(120).collect(),
-                    }),
+                match event {
+                    DiscreteEventView::Completed { id, .. } => {
+                        let cached = state.lookup_filename(id);
+                        if cached.is_none()
+                            && basket_label.is_none()
+                            && let Some(client) = self.supervisor.client()
+                        {
+                            // Miss: fetch the real filename from the daemon asynchronously.
+                            let app = self.app.clone();
+                            let dl_id = id.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let fetched = client
+                                    .get_download(&dl_id)
+                                    .await
+                                    .ok()
+                                    .map(|d| d.summary.filename);
+                                if let Some(st) = app.try_state::<AppState>() {
+                                    if let Some(ref name) = fetched {
+                                        st.remember_filename(&dl_id, name);
+                                    }
+                                    let resolved =
+                                        resolve_notification_filename(fetched, None, &dl_id);
+                                    let msg = st.notifications.lock().ok().and_then(|mut c| {
+                                        c.record(
+                                            NotifyKind::Completed { filename: resolved },
+                                            std::time::Instant::now(),
+                                        )
+                                    });
+                                    if let Some(m) = msg {
+                                        send_os_notification(&app, &m);
+                                    }
+                                }
+                            });
+                            return;
+                        }
+                        let filename = resolve_notification_filename(cached, basket_label, id);
+                        let msg = state.notifications.lock().ok().and_then(|mut c| {
+                            c.record(
+                                NotifyKind::Completed { filename },
+                                std::time::Instant::now(),
+                            )
+                        });
+                        if let Some(m) = msg {
+                            send_os_notification(&self.app, &m);
+                        }
+                    }
+                    DiscreteEventView::DownloadFailed { id, message, .. } => {
+                        let filename = state
+                            .lookup_filename(id)
+                            .or(basket_label)
+                            .unwrap_or_else(|| message.chars().take(120).collect());
+                        let msg = state.notifications.lock().ok().and_then(|mut c| {
+                            c.record(NotifyKind::Failed { filename }, std::time::Instant::now())
+                        });
+                        if let Some(m) = msg {
+                            send_os_notification(&self.app, &m);
+                        }
+                    }
                     DiscreteEventView::SmartRefreshRequired { filename, .. } => {
-                        Some(NotifyKind::RefreshRequired {
-                            filename: filename.clone(),
-                        })
+                        let msg = state.notifications.lock().ok().and_then(|mut c| {
+                            c.record(
+                                NotifyKind::RefreshRequired {
+                                    filename: filename.clone(),
+                                },
+                                std::time::Instant::now(),
+                            )
+                        });
+                        if let Some(m) = msg {
+                            send_os_notification(&self.app, &m);
+                        }
                     }
-                    _ => None,
-                };
-                if let Some(k) = kind {
-                    let msg = state
-                        .notifications
-                        .lock()
-                        .ok()
-                        .and_then(|mut c| c.record(k, std::time::Instant::now()));
-                    if let Some(m) = msg {
-                        send_os_notification(&self.app, &m);
-                    }
+                    _ => {}
                 }
             }
         }
     }
 
     fn emit_resync(&self, payload: &ResyncPayload) {
+        if let Some(state) = self.app.try_state::<AppState>() {
+            for row in &payload.items {
+                state.remember_filename(&row.id, &row.filename);
+            }
+        }
         let _ = self.app.emit("resync", payload);
     }
 
@@ -1027,6 +1112,30 @@ mod tests {
         assert!(
             json_len <= MAX_PROGRESS_PAYLOAD_BYTES,
             "segment payload {json_len} > 64 KiB"
+        );
+    }
+
+    #[test]
+    fn notification_filename_prefers_cached_then_basket_then_labelled_fallback() {
+        assert_eq!(
+            resolve_notification_filename(
+                Some("ubuntu-24.04.iso".into()),
+                Some("fallback.iso".into()),
+                "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b"
+            ),
+            "ubuntu-24.04.iso"
+        );
+        assert_eq!(
+            resolve_notification_filename(
+                None,
+                Some("archive.tar.zst".into()),
+                "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b"
+            ),
+            "archive.tar.zst"
+        );
+        assert_eq!(
+            resolve_notification_filename(None, None, "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b"),
+            "download 0190a3f2"
         );
     }
 }

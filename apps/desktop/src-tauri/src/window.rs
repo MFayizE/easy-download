@@ -275,6 +275,7 @@ pub fn create_drop_basket_window<R: Runtime>(
     .always_on_top(true)
     .skip_taskbar(true)
     .resizable(false)
+    .disable_drag_drop_handler()
     .visible(false)
     .on_navigation(is_allowed_navigation)
     .on_new_window(|_url, _features| NewWindowResponse::Deny);

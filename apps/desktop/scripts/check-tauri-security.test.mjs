@@ -102,6 +102,8 @@ describe("capability negative fixtures", () => {
     failsWith((i) => { basketCap(i).permissions.push("allow-delete-download"); }, "not on the allow-list");
     failsWith((i) => { basketCap(i).permissions.push("allow-open-file"); }, "not on the allow-list");
     failsWith((i) => { basketCap(i).permissions.push("allow-relink-download"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("allow-create-rule"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("allow-update-schedule"); }, "not on the allow-list");
     failsWith((i) => { basketCap(i).permissions.push("opener:allow-open-path"); }, "banned permission");
     failsWith((i) => { i.capabilities["extra.json"] = { windows: ["main"], permissions: [] }; }, "unexpected capability file");
   });

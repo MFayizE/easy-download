@@ -35,6 +35,19 @@ pub use paths::{
     AppDirs, AppMode, PORTABLE_ENV_VAR, PORTABLE_MARKER_FILE, resolve_app_dirs,
     resolve_app_dirs_with_env, unix_socket_path, windows_pipe_name,
 };
+
+/// Opt-in best-effort OS fullscreen / meeting detector (disabled by default).
+///
+/// Platform caveats:
+/// - **Linux Wayland:** compositors do not expose active fullscreen window state to clients;
+///   this always returns `false` unless X11/portal support is explicitly opted in.
+/// - **macOS:** querying other apps' fullscreen state requires explicit user permission
+///   (Accessibility / Screen Recording); this stub returns `false` without prompting.
+/// - **Windows:** intentionally returns `false` by default (zero active-window probing).
+#[must_use]
+pub const fn is_fullscreen_or_meeting_active() -> bool {
+    false
+}
 #[cfg(unix)]
 pub use unix_common::current_euid;
 

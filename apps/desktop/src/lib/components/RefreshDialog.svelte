@@ -44,10 +44,14 @@
       success = await onRefresh(row.id, newUrl.trim(), ref);
     } catch (err) {
       const ce = err as CommandError;
-      if (ce?.status === 409 || ce?.code === "RemoteFileChanged") {
+      if (
+        ce?.status === 409 ||
+        ce?.code === "RefreshIdentityMismatch" ||
+        ce?.code === "RemoteFileChanged"
+      ) {
         isConflict = true;
-        errorMsg =
-          "The remote file changed (ETag or Block-0 hash mismatch). Existing partial data was kept safely in Awaiting Refresh.";
+        const detailReason = ce?.message?.trim() ? ` Reason: ${ce.message}` : "";
+        errorMsg = `The remote file changed (ETag or Block-0 hash mismatch).${detailReason} Existing partial data was kept safely in Awaiting Refresh.`;
       } else {
         errorMsg = ce?.message ?? "Smart Refresh failed.";
       }
