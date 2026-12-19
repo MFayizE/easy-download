@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -110,10 +110,11 @@ pub struct DownloadManager {
     settings: RwLock<SettingsView>,
     ephemeral: Mutex<HashMap<String, EphemeralJobConfig>>,
     running: Mutex<HashMap<String, RunningTaskEntry>>,
+    pending_queue: Mutex<VecDeque<(String, bool)>>,
     shutdown_token: CancellationToken,
     started_at: Instant,
     portable: bool,
-    progress_seq: AtomicU64,
+    progress_seq: Arc<AtomicU64>,
 }
 
 impl DownloadManager {
@@ -153,10 +154,11 @@ impl DownloadManager {
             settings: RwLock::new(loaded_settings),
             ephemeral: Mutex::new(HashMap::new()),
             running: Mutex::new(HashMap::new()),
+            pending_queue: Mutex::new(VecDeque::new()),
             shutdown_token,
             started_at: Instant::now(),
             portable,
-            progress_seq: AtomicU64::new(1),
+            progress_seq: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -233,9 +235,73 @@ impl DownloadManager {
         }
     }
 
+    fn remove_from_queue(&self, id: &str) {
+        if let Ok(mut q) = self.pending_queue.lock() {
+            q.retain(|(queued_id, _)| queued_id != id);
+        }
+    }
+
+    fn drain_queue(self: &Arc<Self>) {
+        if self.shutdown_token.is_cancelled() {
+            return;
+        }
+        let max_conc = usize::from(
+            self.current_settings()
+                .max_concurrent_downloads
+                .clamp(1, 16),
+        );
+        loop {
+            let next_job = {
+                let Ok(running) = self.running.lock() else {
+                    break;
+                };
+                if running.len() >= max_conc {
+                    break;
+                }
+                let Ok(mut q) = self.pending_queue.lock() else {
+                    break;
+                };
+                q.pop_front()
+            };
+            let Some((next_id, restart)) = next_job else {
+                break;
+            };
+            self.start_runner_now(next_id, restart);
+        }
+    }
+
     fn spawn_download_runner(self: &Arc<Self>, id: String, restart_from_zero: bool) {
+        let max_conc = usize::from(
+            self.current_settings()
+                .max_concurrent_downloads
+                .clamp(1, 16),
+        );
+        let should_queue = {
+            if let Ok(running) = self.running.lock() {
+                if running.contains_key(&id) {
+                    return;
+                }
+                running.len() >= max_conc
+            } else {
+                true
+            }
+        };
+
+        if should_queue {
+            if let Ok(mut q) = self.pending_queue.lock()
+                && !q.iter().any(|(existing, _)| existing == &id)
+            {
+                q.push_back((id, restart_from_zero));
+            }
+            return;
+        }
+
+        self.start_runner_now(id, restart_from_zero);
+    }
+
+    fn start_runner_now(self: &Arc<Self>, id: String, restart_from_zero: bool) {
         let cancel = self.shutdown_token.child_token();
-        let pause_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pause_requested = Arc::new(AtomicBool::new(false));
         let mgr = Arc::clone(self);
         let id_clone = id.clone();
         let cancel_clone = cancel.clone();
@@ -248,6 +314,7 @@ impl DownloadManager {
             if let Ok(mut map) = mgr.running.lock() {
                 map.remove(&id_clone);
             }
+            mgr.drain_queue();
         });
 
         if let Ok(mut map) = self.running.lock() {
@@ -857,6 +924,7 @@ impl DownloadManager {
         let shared_plan = Arc::new(Mutex::new(initial_plan));
         let bytes_since_checkpoint = Arc::new(AtomicU64::new(0));
         let last_checkpoint_at = Arc::new(Mutex::new(Instant::now()));
+        let checkpoint_in_flight = Arc::new(AtomicBool::new(false));
         let streamed_total = Arc::new(AtomicU64::new(0));
         let mut rate_limit_retries: u8 = 0;
 
@@ -935,6 +1003,7 @@ impl DownloadManager {
                             bounds,
                             bytes_since_checkpoint: Arc::clone(&bytes_since_checkpoint),
                             last_checkpoint_at: Arc::clone(&last_checkpoint_at),
+                            checkpoint_in_flight: Arc::clone(&checkpoint_in_flight),
                             streamed_total: Arc::clone(&streamed_total),
                             live_progress: Arc::clone(&live_progress),
                             peer_bps_bits: Arc::clone(&peer_bps_bits),
@@ -949,7 +1018,7 @@ impl DownloadManager {
                             http3_mode: settings.http3_mode,
                             if_range: probe.etag.clone().or_else(|| probe.last_modified.clone()),
                             total_bytes,
-                            protocol_seq: self.progress_seq.fetch_add(1, Ordering::Relaxed),
+                            progress_seq: Arc::clone(&self.progress_seq),
                             seg_id: seg.id,
                             seg_start: seg.start,
                             range_start,
@@ -1679,6 +1748,7 @@ impl DaemonService for DaemonServiceAdapter {
     fn pause(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            mgr.remove_from_queue(&id);
             let running = mgr.running.lock().ok().and_then(|mut m| m.remove(&id));
             if let Some(entry) = running {
                 entry.pause_requested.store(true, Ordering::SeqCst);
@@ -1702,6 +1772,9 @@ impl DaemonService for DaemonServiceAdapter {
     fn pause_all(&self) -> BoxFuture<'_, Result<u32, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            if let Ok(mut q) = mgr.pending_queue.lock() {
+                q.clear();
+            }
             let entries: Vec<(String, RunningTaskEntry)> = mgr
                 .running
                 .lock()
@@ -1762,6 +1835,7 @@ impl DaemonService for DaemonServiceAdapter {
     fn cancel(&self, id: String, req: CancelRequest) -> BoxFuture<'_, Result<(), ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            mgr.remove_from_queue(&id);
             let running = mgr.running.lock().ok().and_then(|mut m| m.remove(&id));
             if let Some(entry) = running {
                 entry.cancel.cancel();
@@ -1792,6 +1866,7 @@ impl DaemonService for DaemonServiceAdapter {
     fn delete_download(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            mgr.remove_from_queue(&id);
             let running = mgr.running.lock().ok().and_then(|mut m| m.remove(&id));
             if let Some(entry) = running {
                 entry.cancel.cancel();
@@ -2121,6 +2196,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .set_setting(SETTINGS_DB_KEY, json)
                 .await
                 .map_err(db_to_api_error)?;
+            mgr.drain_queue();
             debug!("updated daemon global settings");
             Ok(updated)
         })
@@ -2267,7 +2343,9 @@ fn storage_to_api_error(err: StorageError) -> ApiError {
         StorageError::Fat32SizeLimit { .. } | StorageError::InsufficientDiskSpace { .. } => {
             StatusCode::BAD_REQUEST
         }
-        StorageError::AlreadyExists | StorageError::CorruptedBlock { .. } => StatusCode::CONFLICT,
+        StorageError::AlreadyExists
+        | StorageError::CorruptedBlock { .. }
+        | StorageError::ChecksumMismatch { .. } => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     ApiError::new(
@@ -2310,6 +2388,7 @@ struct SegmentWorkerCtx {
     bounds: Arc<Mutex<(u64, u64)>>,
     bytes_since_checkpoint: Arc<AtomicU64>,
     last_checkpoint_at: Arc<Mutex<Instant>>,
+    checkpoint_in_flight: Arc<AtomicBool>,
     streamed_total: Arc<AtomicU64>,
     live_progress: LiveProgressMap,
     peer_bps_bits: Arc<AtomicU64>,
@@ -2324,7 +2403,7 @@ struct SegmentWorkerCtx {
     http3_mode: Http3Mode,
     if_range: Option<String>,
     total_bytes: u64,
-    protocol_seq: u64,
+    progress_seq: Arc<AtomicU64>,
     seg_id: u32,
     seg_start: u64,
     range_start: u64,
@@ -2404,7 +2483,7 @@ fn spawn_segment_worker(
                 } else {
                     let max_take = b.1 - cursor;
                     let take = max_take.min(chunk.len() as u64);
-                    let skip_prefix = if ctx.is_hedge && cursor < b.0 {
+                    let skip_prefix = if cursor < b.0 {
                         (b.0 - cursor).min(take)
                     } else {
                         0
@@ -2489,7 +2568,19 @@ fn spawn_segment_worker(
                 .lock()
                 .is_ok_and(|t| t.elapsed() >= CHECKPOINT_TIME_INTERVAL);
 
-            if acc >= CHECKPOINT_BYTES_THRESHOLD || time_due {
+            if (acc >= CHECKPOINT_BYTES_THRESHOLD || time_due)
+                && ctx
+                    .checkpoint_in_flight
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                struct CheckpointGuard(Arc<AtomicBool>);
+                impl Drop for CheckpointGuard {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let _cp_guard = CheckpointGuard(Arc::clone(&ctx.checkpoint_in_flight));
                 ctx.bytes_since_checkpoint.store(0, Ordering::Release);
                 if let Ok(mut t) = ctx.last_checkpoint_at.lock() {
                     *t = Instant::now();
@@ -2503,20 +2594,29 @@ fn spawn_segment_worker(
                         .store
                         .commit_checkpoint(&ctx.dl_id, dl_bytes, &snapshot, &cvs)
                         .await;
+                    let agg_elapsed_ms = u64::try_from(ctx.epoch_origin.elapsed().as_millis())
+                        .unwrap_or(1)
+                        .max(1);
+                    let aggregate_bps = ctx
+                        .streamed_total
+                        .load(Ordering::Relaxed)
+                        .saturating_mul(1000)
+                        / agg_elapsed_ms;
+                    let seq = ctx.progress_seq.fetch_add(1, Ordering::Relaxed);
                     let _ = ctx.events_tx.send(DownloadEvent::ProgressBatch(
                         dm_protocol::v1::ProgressBatch {
-                            seq: ctx.protocol_seq,
+                            seq,
                             ts_ms: now_epoch_ms(),
-                            global_bps: bps,
+                            global_bps: aggregate_bps,
                             items: vec![DownloadProgressItem {
                                 id: ctx.dl_id.clone(),
                                 downloaded_bytes: dl_bytes,
                                 total_bytes: Some(ctx.total_bytes),
-                                speed_bps: bps,
+                                speed_bps: aggregate_bps,
                                 eta_secs: ctx
                                     .total_bytes
                                     .saturating_sub(dl_bytes)
-                                    .checked_div(bps),
+                                    .checked_div(aggregate_bps),
                                 active_workers: u8::try_from(snapshot.len()).unwrap_or(1),
                                 protocol,
                                 segments: snapshot

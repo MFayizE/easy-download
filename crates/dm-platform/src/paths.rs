@@ -132,23 +132,22 @@ fn resolve_standard_os_dirs() -> Result<AppDirs, PlatformError> {
         })?;
         let data_home = std::env::var_os("XDG_DATA_HOME")
             .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local").join("share"))
+            .map_or_else(|| home.join(".local").join("share"), PathBuf::from)
             .join("easy-download");
         let config_home = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config"))
+            .map_or_else(|| home.join(".config"), PathBuf::from)
             .join("easy-download");
         let cache_home = std::env::var_os("XDG_CACHE_HOME")
             .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".cache"))
+            .map_or_else(|| home.join(".cache"), PathBuf::from)
             .join("easy-download");
         let run_dir = std::env::var_os("XDG_RUNTIME_DIR")
             .filter(|v| !v.is_empty())
-            .map(|p| PathBuf::from(p).join("easy-download"))
-            .unwrap_or_else(|| data_home.join("run"));
+            .map_or_else(
+                || data_home.join("run"),
+                |p| PathBuf::from(p).join("easy-download"),
+            );
 
         Ok(AppDirs {
             mode: AppMode::Standard,

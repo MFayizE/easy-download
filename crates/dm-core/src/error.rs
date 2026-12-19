@@ -150,6 +150,9 @@ pub enum StorageError {
     #[error("local file corrupted at block {block_index}")]
     CorruptedBlock { block_index: u64 },
 
+    #[error("checksum mismatch: expected {expected}, computed {computed}")]
+    ChecksumMismatch { expected: String, computed: String },
+
     #[error("failed to apply mandatory OS Mark-of-the-Web: {0}")]
     MotwFailed(String),
 
@@ -163,7 +166,9 @@ impl StorageError {
             Self::Fat32SizeLimit { .. } => ErrorCode::Fat32SizeLimit,
             Self::InsufficientDiskSpace { .. } => ErrorCode::InsufficientDiskSpace,
             Self::AlreadyExists => ErrorCode::Conflict,
-            Self::CorruptedBlock { .. } => ErrorCode::LocalFileCorrupted,
+            Self::CorruptedBlock { .. } | Self::ChecksumMismatch { .. } => {
+                ErrorCode::LocalFileCorrupted
+            }
             Self::MotwFailed(_) | Self::Io(_) => ErrorCode::InternalError,
         }
     }

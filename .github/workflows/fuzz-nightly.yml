@@ -31,6 +31,8 @@ jobs:
             dict: dictionaries/fts5_and_json.dict
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # nightly
         with:
           toolchain: nightly
@@ -43,7 +45,7 @@ jobs:
           key: fuzz-nightly-${{ matrix.target }}
       - name: Run timed fuzz session (120s)
         working-directory: fuzz
-        run: cargo fuzz run "${{ matrix.target }}" -- -max_total_time=120 -dict="${{ matrix.dict }}"
+        run: cargo fuzz run --target x86_64-unknown-linux-gnu "${{ matrix.target }}" -- -max_total_time=120 -dict="${{ matrix.dict }}"
       - name: Upload crash artifacts on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

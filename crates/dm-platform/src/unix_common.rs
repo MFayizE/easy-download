@@ -52,3 +52,9 @@ pub fn path_to_cstring(path: &Path) -> Result<CString, PlatformError> {
     CString::new(path.as_os_str().as_bytes())
         .map_err(|_| PlatformError::InvalidInput("Unix path contains embedded NUL".to_owned()))
 }
+
+/// Returns the effective user ID of the current Unix process.
+pub fn current_euid() -> u32 {
+    // SAFETY: `geteuid()` takes no arguments and cannot fail.
+    unsafe { libc::geteuid() }
+}

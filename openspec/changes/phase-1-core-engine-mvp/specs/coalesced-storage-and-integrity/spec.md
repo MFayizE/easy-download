@@ -20,7 +20,7 @@ Before allocating `.edpart`, `dm-platform` SHALL probe the target volume: using 
 - **THEN** `StorageBackend::prepare` MUST fail immediately with `FAT32_SIZE_LIMIT` without writing partial data
 
 ### Requirement: Zero Re-Read BLAKE3 Merkle Root Folding (`blake3::hazmat`)
-Using `blake3 = "1.8.9"` (`blake3::hazmat` is compiled unconditionally), files `<= 1 MiB` (0–1 blocks) SHALL finalize directly via `blake3::Hasher::finalize()`. Files `> 1 MiB` ($M \ge 2$ blocks) SHALL store per-block `HasherExt::set_input_offset` + `finalize_non_root` chaining values and fold them in RAM via BLAKE3's power-of-two binary stack reducer (`merge_subtrees_non_root`, then `merge_subtrees_root` on the final pair) in `< 1 ms`. Linear reads run ONLY for explicit `SHA-256`/`SHA-512`/`MD5`.
+Using `blake3 = "1.8.9"` (`blake3::hazmat` is compiled unconditionally), files `<= 1 MiB` SHALL finalize directly via `blake3::Hasher::finalize()`. Multi-block files (`> 1 MiB`) SHALL persist per-block chaining values and fold them in RAM via BLAKE3's power-of-two binary stack reducer in `< 1 ms`. Linear disk reads SHALL run ONLY for explicit `SHA-256`/`SHA-512`/`MD5` requests.
 
 #### Scenario: Out-of-order hazmat Merkle fold matches standard blake3::hash across edge sizes
 - **WHEN** `proptest` generates files of sizes `0`, `1`, `1024`, `1 MiB - 1`, `1 MiB`, `1 MiB + 1`, `2 MiB`, and random multi-MiB + tail written in arbitrary out-of-order block sequences

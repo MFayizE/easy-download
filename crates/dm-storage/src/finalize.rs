@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use dm_core::error::StorageError;
+use dm_core::error::{CoreError, StorageError};
 use dm_core::sanitize::SafeDestPath;
 use dm_core::traits::{FinalizedFile, OriginInfo};
 use dm_platform::{OriginMetadata, PlatformError};
@@ -72,7 +72,12 @@ pub fn execute_finalize(
 ) -> Result<FinalizedFile, StorageError> {
     if let Some(expected) = expected_checksum {
         verify_file_checksum_sync(&summary.partial_path, expected, Some(&summary.blake3_hex))
-            .map_err(|e| StorageError::Io(e.to_string()))?;
+            .map_err(|e| match e {
+                CoreError::ChecksumMismatch { expected, computed } => {
+                    StorageError::ChecksumMismatch { expected, computed }
+                }
+                other => StorageError::Io(other.to_string()),
+            })?;
     }
 
     let motw_meta = OriginMetadata {

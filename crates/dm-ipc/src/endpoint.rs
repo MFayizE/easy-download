@@ -25,7 +25,10 @@ impl IpcEndpoint {
         }
         #[cfg(unix)]
         {
-            Ok(Self::UnixSocket(dm_platform::unix_socket_path(dirs)))
+            Ok(Self::UnixSocket(dm_platform::unix_socket_path(
+                &dirs.run_dir,
+                dm_platform::current_euid(),
+            )))
         }
     }
 

@@ -770,7 +770,17 @@ mod tests {
                 false,
             )
             .await;
-        assert!(bad_res.is_err());
+        assert!(
+            matches!(bad_res, Err(StorageError::ChecksumMismatch { .. })),
+            "expected structured StorageError::ChecksumMismatch, got {bad_res:?}"
+        );
+        if let Err(err) = bad_res {
+            assert_eq!(
+                err.to_error_code(),
+                dm_protocol::ErrorCode::LocalFileCorrupted
+            );
+            assert!(!err.is_retryable());
+        }
         assert!(
             partial_bad.exists(),
             ".edpart must remain preserved on checksum mismatch"
@@ -807,5 +817,101 @@ mod tests {
             .await
             .expect("finalize ok");
         assert_eq!(fs::read(&ok_res.final_path).expect("read ok"), payload);
+    }
+
+    #[tokio::test]
+    async fn streaming_gap_disk_fallback_matches_blake3_for_1mib_and_2mib_files() {
+        let dir = TempDir::new().expect("tempdir");
+        let storage = CoalescedPositionedStorage::with_test_hooks(
+            Arc::new(OsVolumeProber),
+            Arc::new(OsFinalizeHooks),
+            0,
+            None,
+        );
+        let kib_256 = 256 * 1024usize;
+        let mib = 1024 * 1024usize;
+
+        for (name, total_len) in [("gap-1mib.bin", mib), ("gap-2mib.bin", 2 * mib)] {
+            let source: Vec<u8> = (0..total_len)
+                .map(|i| u8::try_from((i.wrapping_mul(137) ^ (i >> 9) ^ 0x5A) & 0xFF).unwrap_or(0))
+                .collect();
+            let expected_hash = blake3::hash(&source).to_hex().to_string();
+            let expected_b0_cv =
+                crate::merkle::hash_block_chaining_value(0, &source[..mib]).expect("expected b0");
+
+            let dest = resolve_safe_dest(dir.path(), name).expect("dest");
+            let handle = storage
+                .prepare(FileAllocationSpec {
+                    download_id: format!("dl-{name}"),
+                    dest,
+                    total_bytes: Some(total_len as u64),
+                    write_buffer_bytes: 2 * mib,
+                    overwrite_existing: false,
+                })
+                .await
+                .expect("prepare");
+
+            // Force Streaming -> mid-block gap -> DiskFallback -> fill on Block 0!
+            // 1. [0..256 KiB) -> enters Streaming
+            storage
+                .write_chunk(&handle, 0, 0, Bytes::copy_from_slice(&source[..kib_256]))
+                .await
+                .expect("write 0..256K");
+            let _ = storage.flush_and_sync(&handle).await.expect("flush 1");
+
+            // 2. [512 KiB..1 MiB) -> mid-block gap, switches to DiskFallback
+            storage
+                .write_chunk(
+                    &handle,
+                    1,
+                    (2 * kib_256) as u64,
+                    Bytes::copy_from_slice(&source[2 * kib_256..mib]),
+                )
+                .await
+                .expect("write 512K..1M");
+            let _ = storage.flush_and_sync(&handle).await.expect("flush 2");
+
+            // 3. [256 KiB..512 KiB) -> fills gap, triggers exact DiskFallback hash
+            storage
+                .write_chunk(
+                    &handle,
+                    2,
+                    kib_256 as u64,
+                    Bytes::copy_from_slice(&source[kib_256..2 * kib_256]),
+                )
+                .await
+                .expect("write 256K..512K");
+            let cvs = storage.flush_and_sync(&handle).await.expect("flush 3");
+            let b0 = cvs
+                .iter()
+                .find(|c| c.block_index == 0)
+                .expect("block 0 cv emitted");
+            assert_eq!(
+                b0.chaining_value, expected_b0_cv,
+                "{name}: Block 0 CV must match exact non-zero source bytes"
+            );
+
+            // For the 2 MiB file, write Block 1 normally.
+            if total_len > mib {
+                storage
+                    .write_chunk(
+                        &handle,
+                        3,
+                        mib as u64,
+                        Bytes::copy_from_slice(&source[mib..total_len]),
+                    )
+                    .await
+                    .expect("write block 1");
+            }
+
+            let finalized = storage
+                .finalize(handle, &test_origin(), false)
+                .await
+                .expect("finalize");
+            assert_eq!(
+                finalized.blake3_hex, expected_hash,
+                "{name}: finalized BLAKE3 must match reference bit-for-bit"
+            );
+        }
     }
 }

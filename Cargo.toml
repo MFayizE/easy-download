@@ -29,7 +29,7 @@ dm-core = { path = "crates/dm-core" }
 dm-net = { path = "crates/dm-net" }
 dm-storage = { path = "crates/dm-storage" }
 dm-db = { path = "crates/dm-db" }
-dm-ipc = { path = "crates/dm-ipc" }
+dm-ipc = { path = "crates/dm-ipc", default-features = false }
 
 # Serialization, Parsing, Hashing, Database & Async Runtime (Milestones 1.1–1.4)
 blake3 = "1.8.9"

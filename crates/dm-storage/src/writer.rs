@@ -325,12 +325,16 @@ enum InRamBlockState {
         hasher: Box<blake3::Hasher>,
         next_rel: u32,
     },
-    /// Bounded RAM buffer fallback used ONLY when writes arrive non-contiguously
-    /// within the same `1 MiB` block (e.g., mid-block resume or out-of-order hedge).
+    /// Bounded RAM buffer fallback used ONLY when writes start non-zero within a
+    /// `1 MiB` block (never zero-filled over previously streamed bytes).
     Sparse {
         buf: Vec<u8>,
         coverage: Vec<(u32, u32)>,
     },
+    /// Zero-allocation disk-fallback coverage tracker used when a `Streaming`
+    /// block encounters a mid-block gap (`rel_start > next_rel`). Once
+    /// `coverage == [(0, exp)]`, hashes the complete block directly from disk.
+    DiskFallback { coverage: Vec<(u32, u32)> },
 }
 
 struct WriterThreadState {
@@ -627,6 +631,11 @@ impl WriterThreadState {
                 },
             };
 
+            let is_single_block_file = self
+                .known_total_bytes
+                .is_some_and(|t| t <= MERKLE_BLOCK_SIZE_U64)
+                && block_idx == 0;
+
             let updated = match entry {
                 InRamBlockState::Streaming {
                     mut hasher,
@@ -644,32 +653,13 @@ impl WriterThreadState {
                             InRamBlockState::Streaming { hasher, next_rel }
                         }
                     } else {
-                        // Gap inside this block: cannot continue streaming without
-                        // knowing the skipped bytes. Record Sparse coverage; if a
-                        // later write supplies the gap, hash directly in RAM.
-                        let mut buf = vec![0u8; MERKLE_BLOCK_SIZE];
-                        let rs = usize::try_from(rel_start).unwrap_or(0);
-                        buf[rs..rs + chunk.len()].copy_from_slice(chunk);
+                        // Mid-block gap after streamed prefix: switch cleanly to
+                        // zero-allocation `DiskFallback` coverage tracking (NEVER
+                        // allocate a zero-filled `buf` claiming `(0, next_rel)`!).
                         let mut coverage = Vec::new();
                         insert_merged_interval(&mut coverage, (0, next_rel));
                         insert_merged_interval(&mut coverage, (rel_start, rel_end));
-                        // Mark missing prefix as needing disk fallback ONLY for this rare mid-block split.
-                        self.block_states
-                            .insert(block_idx, InRamBlockState::Sparse { buf, coverage });
-                        if let Some(exp) = expected_len
-                            && let Some(InRamBlockState::Sparse { buf, coverage }) =
-                                self.block_states.get(&block_idx)
-                        {
-                            let expected_u32 = u32::try_from(exp).unwrap_or(0);
-                            if coverage.len() == 1 && coverage[0] == (0, expected_u32) {
-                                // Copy completed rare gap from disk once if prefix was streamed earlier.
-                                let _ = buf;
-                                self.block_states.remove(&block_idx);
-                                self.hash_block_from_disk_fallback(block_idx, exp)?;
-                            }
-                        }
-                        cursor = block_limit;
-                        continue;
+                        InRamBlockState::DiskFallback { coverage }
                     }
                 }
                 InRamBlockState::Sparse {
@@ -684,12 +674,12 @@ impl WriterThreadState {
                     insert_merged_interval(&mut coverage, (rel_start, rel_end));
                     InRamBlockState::Sparse { buf, coverage }
                 }
+                InRamBlockState::DiskFallback { mut coverage } => {
+                    insert_merged_interval(&mut coverage, (rel_start, rel_end));
+                    InRamBlockState::DiskFallback { coverage }
+                }
             };
 
-            let is_single_block_file = self
-                .known_total_bytes
-                .is_some_and(|t| t <= MERKLE_BLOCK_SIZE_U64)
-                && block_idx == 0;
             let completed_cv = match (&updated, expected_len) {
                 (InRamBlockState::Streaming { hasher, next_rel }, Some(exp))
                     if usize::try_from(*next_rel).unwrap_or(0) == exp =>
@@ -709,6 +699,15 @@ impl WriterThreadState {
                     } else {
                         None
                     }
+                }
+                (InRamBlockState::DiskFallback { coverage }, Some(exp)) => {
+                    let expected_u32 = u32::try_from(exp).unwrap_or(0);
+                    if coverage.len() == 1 && coverage[0] == (0, expected_u32) {
+                        self.hash_block_from_disk_fallback(block_idx, exp, is_single_block_file)?;
+                        cursor = block_limit;
+                        continue;
+                    }
+                    None
                 }
                 _ => None,
             };
@@ -732,6 +731,7 @@ impl WriterThreadState {
         &mut self,
         block_index: u64,
         block_len: usize,
+        is_single_block_file: bool,
     ) -> Result<(), StorageError> {
         let file = self
             .file
@@ -747,6 +747,9 @@ impl WriterThreadState {
             )));
         }
 
+        if is_single_block_file {
+            self.single_block_root = Some(hash_single_block_file(&buf)?);
+        }
         let cv = hash_block_chaining_value(block_index, &buf)?;
         self.completed_cvs.insert(block_index, cv);
         self.unemitted_cvs.push(VerifiedBlockCv {
@@ -795,6 +798,7 @@ impl WriterThreadState {
         Ok(actual == expected_cv)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn handle_finish_and_close(&mut self) -> Result<CompletedWriterSummary, StorageError> {
         if let Some(ref err) = self.fatal_err {
             return Err(err.clone());
@@ -837,11 +841,19 @@ impl WriterThreadState {
                                 chaining_value: cv,
                             });
                         } else {
-                            self.hash_block_from_disk_fallback(last_block_idx, last_len)?;
+                            self.hash_block_from_disk_fallback(
+                                last_block_idx,
+                                last_len,
+                                total_bytes <= MERKLE_BLOCK_SIZE_U64 && last_block_idx == 0,
+                            )?;
                         }
                     }
                     _ => {
-                        self.hash_block_from_disk_fallback(last_block_idx, last_len)?;
+                        self.hash_block_from_disk_fallback(
+                            last_block_idx,
+                            last_len,
+                            total_bytes <= MERKLE_BLOCK_SIZE_U64 && last_block_idx == 0,
+                        )?;
                     }
                 }
             }

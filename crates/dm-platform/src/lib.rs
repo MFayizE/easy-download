@@ -32,6 +32,8 @@ pub use motw::{
 };
 pub use net::{NetworkInterface, bind_socket_to_interface};
 pub use paths::{AppDirs, AppMode, resolve_app_dirs, unix_socket_path, windows_pipe_name};
+#[cfg(unix)]
+pub use unix_common::current_euid;
 
 /// Detected filesystem family for allocation and limit decisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

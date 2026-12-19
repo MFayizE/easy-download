@@ -1206,3 +1206,95 @@ async fn head_tail_preview_emits_media_preview_ready_before_middle_finishes() {
     let _ = client.shutdown(ShutdownRequest::default()).await;
     runtime.wait_and_shutdown().await.expect("shutdown preview");
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn max_concurrent_downloads_keeps_excess_downloads_queued() {
+    let tmp = TempDir::new().expect("tempdir");
+    let portable = tmp.path().join("portable_queue");
+    let dest = tmp.path().join("downloads_queue");
+    std::fs::create_dir_all(&dest).expect("dest queue");
+
+    let payload = make_fixture(2 * 1024 * 1024, 0xABCD_EF01);
+    let addr = spawn_chaos_server(ChaosServerCfg {
+        payload,
+        etag: Some("\"q-v1\"".to_owned()),
+        chunk_size: 128 * 1024,
+        chunk_delay: Duration::from_millis(60),
+        max_concurrent_gets: 0,
+        active_gets: Arc::new(AtomicUsize::new(0)),
+        rate_limit_hits: Arc::new(AtomicUsize::new(0)),
+        hedge_segment_start: None,
+        hedge_segment_gets: Arc::new(AtomicUsize::new(0)),
+    })
+    .await;
+
+    let dirs = resolve_app_dirs(Some(&portable), None).expect("dirs queue");
+    let runtime = DaemonRuntime::start(DaemonConfig::from_app_dirs(dirs.clone()))
+        .await
+        .expect("start queue daemon");
+    let client = wait_for_daemon_client(&portable).await;
+
+    // Restrict daemon concurrency to 1 active download.
+    client
+        .update_settings(&dm_protocol::v1::SettingsPatch {
+            default_dest_dir: None,
+            max_concurrent_downloads: Some(1),
+            default_max_conns_per_download: Some(1),
+            write_buffer_mb: None,
+            global_max_bps: None,
+            http3_mode: None,
+            overwrite_existing: None,
+            sqlite_synchronous_full: None,
+        })
+        .await
+        .expect("set max_concurrent_downloads=1");
+
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        let enq = client
+            .enqueue(&EnqueueRequest {
+                url: format!("http://{addr}/q-{i}.bin"),
+                referrer_url: None,
+                source_title: None,
+                headers: BTreeMap::new(),
+                dest_dir: Some(dest.to_string_lossy().into_owned()),
+                filename: Some(format!("q-{i}.bin")),
+                priority_mode: PriorityMode::NormalSegmented,
+                expected_checksum: None,
+                proxy: None,
+                max_conns: Some(1),
+                max_bps: None,
+                allow_private_network: true,
+                start_paused: false,
+                tags: Vec::new(),
+                notes: None,
+            })
+            .await
+            .expect("enqueue queue item");
+        ids.push(enq.id);
+    }
+
+    // Immediately after enqueueing 3 downloads with max_concurrent_downloads = 1,
+    // the 3rd download MUST still be Queued.
+    let third = client.get_download(&ids[2]).await.expect("get third");
+    assert_eq!(
+        third.summary.state,
+        DownloadState::Queued,
+        "excess download must remain Queued while concurrency slot is occupied"
+    );
+
+    // All 3 must eventually drain and complete cleanly once slots free up.
+    for id in &ids {
+        wait_for_state(
+            &client,
+            id,
+            &[DownloadState::Completed],
+            Duration::from_secs(20),
+        )
+        .await;
+    }
+
+    let _ = client.shutdown(ShutdownRequest::default()).await;
+    runtime.wait_and_shutdown().await.expect("shutdown queue");
+}
