@@ -222,7 +222,7 @@ $$\text{Write } \texttt{.edpart} \xrightarrow{\text{1}} \texttt{sync\_data(.edpa
 
 ### 5.1 Directory Layout (Standard OS vs True Portable Mode)
 
-Portable mode activates if **either** a `.portable` marker file exists alongside the executable **or** `--portable <dir>` is passed.
+Portable mode activates if **any** of these hold (priority order): `--portable <dir>` is passed; the `EZDL_PORTABLE` environment variable is set (`1`/`true`/`yes`/`on` = rooted at the executable's directory, any other non-empty value except `0`/`false`/`no`/`off` = the portable root directory); or a `.portable` marker file exists alongside the executable. Resolution lives in `dm_platform::resolve_app_dirs`, shared by `ezdl`, `ezdl-daemon` and the desktop shell so they can never disagree.
 
 | Artifact | Standard OS Mode | True Portable Mode (`./data/` next to exe or `<dir>`) |
 | :--- | :--- | :--- |

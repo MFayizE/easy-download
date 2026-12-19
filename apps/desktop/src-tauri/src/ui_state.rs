@@ -1,0 +1,525 @@
+//! Schema-versioned `ui-state.json` persistence and monitor-validated window geometry.
+//!
+//! The file lives in `app_local_data_dir()` (portable-aware: `./data/` under
+//! `AppDirectoriesOverride::Root`). Writes are atomic (temp file + `sync_all` + rename). Geometry is
+//! stored as a *logical* size plus a *physical* position and the scale factor it was captured at,
+//! so it can be re-validated against whatever monitors are attached at the next launch.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+/// Current on-disk schema version. A file with any other version is ignored (defaults used).
+pub const SCHEMA_VERSION: u32 = 1;
+/// File name inside the app local data directory.
+pub const FILE_NAME: &str = "ui-state.json";
+
+/// Default window size in logical pixels (matches `docs/design/MASTER.md` section 4).
+pub const DEFAULT_SIZE: (f64, f64) = (1100.0, 680.0);
+/// Minimum window size in logical pixels.
+pub const MIN_SIZE: (f64, f64) = (720.0, 480.0);
+/// Minimum visible width/height (physical px) of a restored window on some attached monitor.
+pub const MIN_VISIBLE_PX: i64 = 64;
+
+/// Persisted window bounds: logical size, physical top-left, and capture-time scale factor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: f64,
+    pub height: f64,
+    pub maximized: bool,
+    pub scale_factor: f64,
+}
+
+impl WindowGeometry {
+    fn is_sane(&self) -> bool {
+        self.width.is_finite()
+            && self.height.is_finite()
+            && self.scale_factor.is_finite()
+            && self.width >= 1.0
+            && self.height >= 1.0
+            && self.scale_factor > 0.0
+            && self.scale_factor <= 16.0
+    }
+}
+
+/// Everything the desktop shell remembers between launches.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiState {
+    pub schema_version: u32,
+    pub window: Option<WindowGeometry>,
+    pub silent_mode: bool,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            window: None,
+            silent_mode: false,
+        }
+    }
+}
+
+/// Loads `path`, returning defaults for a missing, unreadable, corrupt, or other-version file.
+#[must_use]
+pub fn load(path: &Path) -> UiState {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return UiState::default();
+    };
+    match serde_json::from_str::<UiState>(&raw) {
+        Ok(state) if state.schema_version == SCHEMA_VERSION => state,
+        _ => UiState::default(),
+    }
+}
+
+/// Atomically writes `state` to `path` (temp file in the same directory, `sync_all`, rename).
+pub fn save_atomic(path: &Path, state: &UiState) -> io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let tmp = path.with_extension("json.tmp");
+    let json = serde_json::to_vec_pretty(state).map_err(io::Error::other)?;
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(&json)?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
+/// Work area of one attached monitor in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MonitorRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale_factor: f64,
+}
+
+impl MonitorRect {
+    fn right(&self) -> i64 {
+        i64::from(self.x) + i64::from(self.width)
+    }
+    fn bottom(&self) -> i64 {
+        i64::from(self.y) + i64::from(self.height)
+    }
+    fn logical_size(&self) -> (f64, f64) {
+        let s = if self.scale_factor > 0.0 {
+            self.scale_factor
+        } else {
+            1.0
+        };
+        (f64::from(self.width) / s, f64::from(self.height) / s)
+    }
+}
+
+/// Where and how large to create the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    /// Physical top-left; `None` = let the OS center it.
+    pub position: Option<(i32, i32)>,
+    /// Logical size.
+    pub width: f64,
+    pub height: f64,
+    pub maximized: bool,
+}
+
+fn clamp_logical(size: (f64, f64), area: Option<&MonitorRect>) -> (f64, f64) {
+    let (max_w, max_h) = area.map_or((f64::MAX, f64::MAX), MonitorRect::logical_size);
+    (
+        size.0.clamp(MIN_SIZE.0, max_w.max(MIN_SIZE.0)),
+        size.1.clamp(MIN_SIZE.1, max_h.max(MIN_SIZE.1)),
+    )
+}
+
+fn centered_default(monitors: &[MonitorRect]) -> Placement {
+    let (width, height) = clamp_logical(DEFAULT_SIZE, monitors.first());
+    Placement {
+        position: None,
+        width,
+        height,
+        maximized: false,
+    }
+}
+
+fn overlap(a_start: i64, a_end: i64, b_start: i64, b_end: i64) -> i64 {
+    (a_end.min(b_end) - a_start.max(b_start)).max(0)
+}
+
+/// Validates saved geometry against the currently attached monitors (`monitors[0]` should be the
+/// primary). Falls back to a centered default when nothing was saved, the saved rectangle does not
+/// show at least [`MIN_VISIBLE_PX`] x [`MIN_VISIBLE_PX`] on any monitor (monitor removed,
+/// resolution changed, corrupt values), and always clamps the size to the target work area.
+#[must_use]
+pub fn validate_geometry(saved: Option<&WindowGeometry>, monitors: &[MonitorRect]) -> Placement {
+    let Some(geometry) = saved.filter(|g| g.is_sane()) else {
+        return centered_default(monitors);
+    };
+    if monitors.is_empty() {
+        return centered_default(monitors);
+    }
+
+    // Saved rectangle in physical pixels at capture-time scale.
+    #[allow(clippy::cast_possible_truncation)]
+    let (saved_w, saved_h) = (
+        (geometry.width * geometry.scale_factor).round() as i64,
+        (geometry.height * geometry.scale_factor).round() as i64,
+    );
+    let (left, top) = (i64::from(geometry.x), i64::from(geometry.y));
+    let (right, bottom) = (left + saved_w, top + saved_h);
+
+    let best = monitors
+        .iter()
+        .map(|m| {
+            let w = overlap(left, right, i64::from(m.x), m.right());
+            let h = overlap(top, bottom, i64::from(m.y), m.bottom());
+            (w, h, m)
+        })
+        .filter(|(w, h, _)| *w >= MIN_VISIBLE_PX && *h >= MIN_VISIBLE_PX)
+        .max_by_key(|(w, h, _)| w * h);
+
+    let Some((_, _, monitor)) = best else {
+        return centered_default(monitors);
+    };
+
+    let (width, height) = clamp_logical((geometry.width, geometry.height), Some(monitor));
+
+    // Re-derive the physical size on the *target* monitor's scale and keep the whole window inside
+    // its work area (mixed-DPI safe).
+    #[allow(clippy::cast_possible_truncation)]
+    let (phys_w, phys_h) = (
+        (width * monitor.scale_factor).round() as i64,
+        (height * monitor.scale_factor).round() as i64,
+    );
+    let max_x = (monitor.right() - phys_w).max(i64::from(monitor.x));
+    let max_y = (monitor.bottom() - phys_h).max(i64::from(monitor.y));
+    let x = i64::from(geometry.x).clamp(i64::from(monitor.x), max_x);
+    let y = i64::from(geometry.y).clamp(i64::from(monitor.y), max_y);
+
+    Placement {
+        position: Some((
+            i32::try_from(x).unwrap_or(monitor.x),
+            i32::try_from(y).unwrap_or(monitor.y),
+        )),
+        width,
+        height,
+        maximized: geometry.maximized,
+    }
+}
+
+/// Remembers the last *normal* (not minimized / maximized / fullscreen) bounds, because a
+/// maximized window cannot report its restore rectangle.
+#[derive(Debug, Default, Clone)]
+pub struct GeometryTracker {
+    normal: Option<WindowGeometry>,
+    maximized: bool,
+}
+
+impl GeometryTracker {
+    #[must_use]
+    pub fn seeded(saved: Option<&WindowGeometry>) -> Self {
+        Self {
+            maximized: saved.is_some_and(|g| g.maximized),
+            normal: saved.cloned(),
+        }
+    }
+
+    /// Records normal-state bounds (logical size, physical position).
+    pub fn record_normal(&mut self, x: i32, y: i32, width: f64, height: f64, scale_factor: f64) {
+        let candidate = WindowGeometry {
+            x,
+            y,
+            width,
+            height,
+            maximized: false,
+            scale_factor,
+        };
+        if candidate.is_sane() {
+            self.normal = Some(candidate);
+        }
+        self.maximized = false;
+    }
+
+    pub fn set_maximized(&mut self, maximized: bool) {
+        self.maximized = maximized;
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> Option<WindowGeometry> {
+        self.normal.clone().map(|mut g| {
+            g.maximized = self.maximized;
+            g
+        })
+    }
+}
+
+struct Inner {
+    state: UiState,
+    tracker: GeometryTracker,
+}
+
+/// Process-wide store: in-memory state plus its backing file.
+pub struct UiStore {
+    path: PathBuf,
+    inner: Mutex<Inner>,
+}
+
+impl UiStore {
+    /// Loads (or defaults) the state stored at `path`.
+    #[must_use]
+    pub fn load(path: PathBuf) -> Self {
+        let state = load(&path);
+        let tracker = GeometryTracker::seeded(state.window.as_ref());
+        Self {
+            path,
+            inner: Mutex::new(Inner { state, tracker }),
+        }
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Saved geometry as last persisted/loaded (used to place a newly built window).
+    #[must_use]
+    pub fn saved_geometry(&self) -> Option<WindowGeometry> {
+        self.inner.lock().ok().and_then(|g| g.state.window.clone())
+    }
+
+    #[must_use]
+    pub fn silent_mode(&self) -> bool {
+        self.inner.lock().is_ok_and(|g| g.state.silent_mode)
+    }
+
+    pub fn set_silent_mode(&self, value: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state.silent_mode = value;
+        }
+    }
+
+    /// Applies `f` to the geometry tracker.
+    pub fn with_tracker<R>(&self, f: impl FnOnce(&mut GeometryTracker) -> R) -> Option<R> {
+        self.inner.lock().ok().map(|mut g| f(&mut g.tracker))
+    }
+
+    /// Writes the current state (with the tracker's latest geometry) synchronously.
+    pub fn persist(&self) -> io::Result<()> {
+        let snapshot = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| io::Error::other("ui state lock poisoned"))?;
+            if let Some(geometry) = guard.tracker.snapshot() {
+                guard.state.window = Some(geometry);
+            }
+            guard.state.clone()
+        };
+        save_atomic(&self.path, &snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn monitor(x: i32, y: i32, w: u32, h: u32, scale: f64) -> MonitorRect {
+        MonitorRect {
+            x,
+            y,
+            width: w,
+            height: h,
+            scale_factor: scale,
+        }
+    }
+
+    fn geo(x: i32, y: i32, w: f64, h: f64, scale: f64) -> WindowGeometry {
+        WindowGeometry {
+            x,
+            y,
+            width: w,
+            height: h,
+            maximized: false,
+            scale_factor: scale,
+        }
+    }
+
+    #[test]
+    fn round_trips_atomically_without_leftover_temp_file() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("nested").join(FILE_NAME);
+        let state = UiState {
+            window: Some(geo(10, 20, 1000.0, 700.0, 1.25)),
+            silent_mode: true,
+            ..UiState::default()
+        };
+        save_atomic(&path, &state).expect("save");
+        assert_eq!(load(&path), state);
+        assert!(!path.with_extension("json.tmp").exists());
+        // Overwrite works (rename over an existing file).
+        save_atomic(&path, &UiState::default()).expect("overwrite");
+        assert_eq!(load(&path), UiState::default());
+    }
+
+    #[test]
+    fn corrupt_missing_or_other_version_files_yield_defaults() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join(FILE_NAME);
+        assert_eq!(load(&path), UiState::default());
+        fs::write(&path, b"{ not json").expect("write");
+        assert_eq!(load(&path), UiState::default());
+        fs::write(&path, br#"{"schema_version": 99, "silent_mode": true}"#).expect("write");
+        assert_eq!(load(&path), UiState::default());
+        // Unknown extra fields from a newer minor are tolerated at the same version.
+        fs::write(
+            &path,
+            br#"{"schema_version": 1, "silent_mode": true, "future": 1}"#,
+        )
+        .expect("write");
+        assert!(load(&path).silent_mode);
+    }
+
+    #[test]
+    fn no_saved_geometry_centers_default_clamped_to_primary() {
+        let p = validate_geometry(None, &[monitor(0, 0, 1366, 768, 1.0)]);
+        assert_eq!(p.position, None);
+        assert!((p.width - 1100.0).abs() < f64::EPSILON);
+        // Small primary work area clamps the default size.
+        let p = validate_geometry(None, &[monitor(0, 0, 800, 600, 1.0)]);
+        assert!((p.width - 800.0).abs() < f64::EPSILON && (p.height - 600.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn saved_geometry_on_attached_monitor_is_kept() {
+        let m = [monitor(0, 0, 1920, 1080, 1.0)];
+        let p = validate_geometry(Some(&geo(100, 80, 1100.0, 680.0, 1.0)), &m);
+        assert_eq!(p.position, Some((100, 80)));
+        assert!((p.width - 1100.0).abs() < f64::EPSILON);
+        assert!(!p.maximized);
+        let mut g = geo(100, 80, 1100.0, 680.0, 1.0);
+        g.maximized = true;
+        assert!(validate_geometry(Some(&g), &m).maximized);
+    }
+
+    #[test]
+    fn fully_off_screen_or_removed_monitor_falls_back_to_centered_primary() {
+        let m = [monitor(0, 0, 1920, 1080, 1.0)];
+        // Was on a second monitor to the right that is no longer attached.
+        let p = validate_geometry(Some(&geo(2400, 100, 1100.0, 680.0, 1.0)), &m);
+        assert_eq!(p.position, None);
+        // Wildly off-screen coordinates (e.g. Windows minimized sentinel -32000).
+        let p = validate_geometry(Some(&geo(-32000, -32000, 1100.0, 680.0, 1.0)), &m);
+        assert_eq!(p.position, None);
+        // Less than 64 px visible on both axes.
+        let p = validate_geometry(Some(&geo(1900, 1070, 1100.0, 680.0, 1.0)), &m);
+        assert_eq!(p.position, None);
+        // No monitors reported at all.
+        assert_eq!(
+            validate_geometry(Some(&geo(0, 0, 1100.0, 680.0, 1.0)), &[]).position,
+            None
+        );
+    }
+
+    #[test]
+    fn partially_visible_window_is_pulled_fully_inside_the_work_area() {
+        let m = [monitor(0, 0, 1920, 1080, 1.0)];
+        let p = validate_geometry(Some(&geo(1500, 700, 1100.0, 680.0, 1.0)), &m);
+        assert_eq!(p.position, Some((820, 400)));
+    }
+
+    #[test]
+    fn oversized_window_is_clamped_to_the_monitor_and_minimum() {
+        let m = [monitor(0, 0, 1280, 720, 1.0)];
+        let p = validate_geometry(Some(&geo(0, 0, 4000.0, 3000.0, 1.0)), &m);
+        assert!((p.width - 1280.0).abs() < f64::EPSILON && (p.height - 720.0).abs() < f64::EPSILON);
+        assert_eq!(p.position, Some((0, 0)));
+        // Tiny saved size is raised to the minimum.
+        let p = validate_geometry(Some(&geo(10, 10, 100.0, 100.0, 1.0)), &m);
+        assert!((p.width - 720.0).abs() < f64::EPSILON && (p.height - 480.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn mixed_dpi_uses_the_target_monitors_scale_factor() {
+        // Saved on a 200% monitor at x=1920 (logical 1100x680 -> 2200x1360 physical).
+        let hidpi_then = geo(1920, 0, 1100.0, 680.0, 2.0);
+        // Same layout still attached: position kept, logical size kept.
+        let both = [
+            monitor(0, 0, 1920, 1080, 1.0),
+            monitor(1920, 0, 3840, 2160, 2.0),
+        ];
+        let p = validate_geometry(Some(&hidpi_then), &both);
+        assert_eq!(p.position, Some((1920, 0)));
+        assert!((p.width - 1100.0).abs() < f64::EPSILON);
+
+        // Monitor replaced by a 150% 2560x1440 panel at the same origin: the 1100x680 logical
+        // window is 1650x1020 physical there and must still fit inside it.
+        let replaced = [
+            monitor(0, 0, 1920, 1080, 1.0),
+            monitor(1920, 0, 2560, 1440, 1.5),
+        ];
+        let p = validate_geometry(Some(&hidpi_then), &replaced);
+        assert_eq!(p.position, Some((1920, 0)));
+        assert!((p.width - 1100.0).abs() < f64::EPSILON);
+
+        // Replaced by a small 100% panel: size clamps to its logical work area.
+        let small = [
+            monitor(0, 0, 1920, 1080, 1.0),
+            monitor(1920, 0, 1024, 600, 1.0),
+        ];
+        let p = validate_geometry(Some(&hidpi_then), &small);
+        assert!((p.width - 1024.0).abs() < f64::EPSILON && (p.height - 600.0).abs() < f64::EPSILON);
+        assert_eq!(p.position, Some((1920, 0)));
+    }
+
+    #[test]
+    fn insane_saved_values_are_ignored() {
+        let m = [monitor(0, 0, 1920, 1080, 1.0)];
+        for bad in [
+            geo(0, 0, f64::NAN, 680.0, 1.0),
+            geo(0, 0, 1100.0, 680.0, 0.0),
+            geo(0, 0, -5.0, 680.0, 1.0),
+            geo(0, 0, 1100.0, 680.0, f64::INFINITY),
+        ] {
+            assert_eq!(validate_geometry(Some(&bad), &m).position, None);
+        }
+    }
+
+    #[test]
+    fn tracker_keeps_last_normal_bounds_while_maximized() {
+        let mut t = GeometryTracker::default();
+        assert_eq!(t.snapshot(), None);
+        t.record_normal(50, 60, 1000.0, 700.0, 1.0);
+        t.set_maximized(true);
+        let g = t.snapshot().expect("snapshot");
+        assert!(g.maximized);
+        assert_eq!((g.x, g.y), (50, 60));
+        t.record_normal(70, 80, 900.0, 600.0, 1.0);
+        assert!(!t.snapshot().expect("snapshot").maximized);
+    }
+
+    #[test]
+    fn store_persists_tracker_geometry_and_silent_mode() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join(FILE_NAME);
+        let store = UiStore::load(path.clone());
+        store.with_tracker(|t| t.record_normal(5, 6, 1000.0, 650.0, 1.5));
+        store.set_silent_mode(true);
+        store.persist().expect("persist");
+
+        let reloaded = UiStore::load(path);
+        assert!(reloaded.silent_mode());
+        let g = reloaded.saved_geometry().expect("geometry");
+        assert_eq!((g.x, g.y), (5, 6));
+        assert!((g.scale_factor - 1.5).abs() < f64::EPSILON);
+    }
+}

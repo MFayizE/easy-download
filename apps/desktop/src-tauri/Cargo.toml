@@ -34,8 +34,20 @@ minisign-verify = "0.3.2"
 # Local daemon IPC client only (hyper + tokio-tungstenite over UDS / Named Pipe; no TLS stack).
 dm-ipc = { path = "../../../crates/dm-ipc", version = "0.1.0", default-features = false, features = ["client"] }
 dm-protocol = { path = "../../../crates/dm-protocol", version = "0.1.0" }
+# Shared portable-mode / runtime-dir resolution (already a dependency of dm-ipc: zero new crates).
+dm-platform = { path = "../../../crates/dm-platform", version = "0.1.0" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+# Already in the tree via tauri/dm-ipc; features limited to what the supervisor needs.
+tokio = { version = "1.54.2", default-features = false, features = ["time", "sync"] }
+url = "2.5.9"
+
+[dev-dependencies]
+# Test-only: real dm-ipc server used as a mock daemon (never part of the shipped binary graph).
+dm-ipc = { path = "../../../crates/dm-ipc", version = "0.1.0", default-features = false, features = ["client", "server"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "time", "sync"] }
+tokio-util = "0.7.20"
 
 [lints.rust]
 unsafe_code = "deny"

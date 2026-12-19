@@ -178,7 +178,7 @@ Canonical binary names (locked in Stage 0B review to avoid POSIX `/bin/ed` colli
 - **Phase 3 Native Messaging Host:** `ezdl-native-host`
 
 ### Global Flags
-- `--portable <DIR>` — Force portable mode rooted at `<DIR>` (auto-detected if `.portable` exists next to executable)
+- `--portable <DIR>` — Force portable mode rooted at `<DIR>` (auto-detected if `.portable` exists next to executable, or via the `EZDL_PORTABLE` environment variable — see doc 05 §portable mode)
 - `--json` — Emit deterministic machine-readable JSON output (for scripting/CI/automation)
 - `--quiet` / `-q` — Suppress progress bars; output IDs/errors only
 - `--no-autostart` — Fail instead of auto-spawning `ezdl-daemon` if stopped

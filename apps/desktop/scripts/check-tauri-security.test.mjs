@@ -1,0 +1,146 @@
+// Negative-fixture tests: every weakening of the Tauri security posture must fail loudly.
+import { describe, expect, it } from "vitest";
+import { checkAll, loadInputs, parseBuildCommands, parseHandlerCommands } from "./check-tauri-security.mjs";
+
+const base = () => structuredClone(loadInputs("."));
+const failsWith = (mutate, needle) => {
+  const inputs = base();
+  mutate(inputs);
+  const errors = checkAll(inputs);
+  expect(errors.length, `expected failure containing "${needle}"`).toBeGreaterThan(0);
+  expect(errors.join("\n")).toContain(needle);
+};
+const setCsp = (inputs, fn) => {
+  inputs.conf.app.security.csp = fn(inputs.conf.app.security.csp);
+};
+const cap = (inputs) => Object.values(inputs.capabilities)[0];
+
+describe("positive baseline", () => {
+  it("passes on the real repository files", () => {
+    expect(checkAll(base())).toEqual([]);
+  });
+  it("parses build.rs commands and handler commands identically", () => {
+    const i = base();
+    expect([...parseHandlerCommands(i.sources["src/lib.rs"])].sort()).toEqual(
+      [...parseBuildCommands(i.buildRs)].sort(),
+    );
+  });
+});
+
+describe("CSP negative fixtures", () => {
+  it("rejects data: in script-src", () =>
+    failsWith((i) => setCsp(i, (c) => c.replace("script-src 'self'", "script-src 'self' data:")), "CVE-2026-95626"));
+  it("rejects blob: in script-src", () =>
+    failsWith((i) => setCsp(i, (c) => c.replace("script-src 'self'", "script-src 'self' blob:")), "blob:"));
+  it("rejects blob: in default-src", () =>
+    failsWith((i) => setCsp(i, (c) => c.replace("default-src 'none'", "default-src 'none' blob:")), "default-src"));
+  it("rejects 'unsafe-eval'", () =>
+    failsWith((i) => setCsp(i, (c) => c.replace("script-src 'self'", "script-src 'self' 'unsafe-eval'")), "unsafe-eval"));
+  it("rejects 'unsafe-inline' in style-src-elem", () =>
+    failsWith((i) => setCsp(i, (c) => c.replace("style-src-elem 'self'", "style-src-elem 'self' 'unsafe-inline'")), "style-src-elem"));
+  it("rejects 'unsafe-inline' in style-src and script-src", () => {
+    failsWith((i) => setCsp(i, (c) => c.replace("style-src 'self'", "style-src 'self' 'unsafe-inline'")), "'unsafe-inline' only allowed in style-src-attr");
+    failsWith((i) => setCsp(i, (c) => c.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")), "'unsafe-inline' only allowed in style-src-attr");
+  });
+  it("rejects a missing style-src-attr 'unsafe-inline'", () =>
+    failsWith((i) => setCsp(i, (c) => c.replace("style-src-attr 'unsafe-inline'", "style-src-attr 'self'")), "style-src-attr"));
+  it("rejects remote origins and wildcards", () => {
+    failsWith((i) => setCsp(i, (c) => c.replace("connect-src ipc:", "connect-src ipc: https://evil.example")), "remote origin");
+    failsWith((i) => setCsp(i, (c) => c.replace("img-src 'self'", "img-src *")), "remote origin");
+    failsWith((i) => setCsp(i, (c) => c.replace("connect-src ipc:", "connect-src ws://x.test ipc:")), "remote origin");
+  });
+  it("rejects a non-'none' default-src and a missing CSP", () => {
+    failsWith((i) => setCsp(i, (c) => c.replace("default-src 'none'", "default-src 'self'")), "default-src must be 'none'");
+    failsWith((i) => { delete i.conf.app.security.csp; }, "csp must be a string");
+  });
+});
+
+describe("tauri.conf.json negative fixtures", () => {
+  it("rejects withGlobalTauri, dangerous flags, prototype freeze off, bad window/devUrl/sidecar", () => {
+    failsWith((i) => { i.conf.app.withGlobalTauri = true; }, "withGlobalTauri");
+    failsWith((i) => { i.conf.app.security.dangerousRemoteDomainIpcAccess = [{ domain: "x.test" }]; }, "dangerousRemoteDomainIpcAccess");
+    failsWith((i) => { i.conf.app.security.dangerousDisableAssetCspModification = true; }, "dangerousDisableAssetCspModification");
+    failsWith((i) => { i.conf.app.security.freezePrototype = false; }, "freezePrototype");
+    failsWith((i) => { i.conf.app.windows[0].create = true; }, "create must be false");
+    failsWith((i) => { i.conf.app.windows.push({ label: "evil" }); }, "only the \"main\" window");
+    failsWith((i) => { i.conf.build.devUrl = "http://0.0.0.0:1420"; }, "devUrl");
+    failsWith((i) => { i.conf.bundle.externalBin = ["binaries/other"]; }, "externalBin");
+  });
+});
+
+describe("capability negative fixtures", () => {
+  for (const banned of [
+    "http:default",
+    "fs:default",
+    "fs:allow-write-file",
+    "shell:allow-execute",
+    "dialog:default",
+    "dialog:allow-open",
+    "opener:default",
+    "opener:allow-open-url",
+    "notification:default",
+    "updater:default",
+    "updater:allow-check",
+    "process:allow-exit",
+  ]) {
+    it(`rejects ${banned}`, () =>
+      failsWith((i) => { cap(i).permissions.push(banned); }, `banned permission ${banned}`));
+  }
+  it("rejects permissions that are not on the allow-list (even if not banned by prefix)", () =>
+    failsWith((i) => { cap(i).permissions.push("core:window:allow-close"); }, "not on the allow-list"));
+  it("rejects scoped permission objects", () =>
+    failsWith((i) => { cap(i).permissions.push({ identifier: "allow-get-health", allow: [{ path: "**" }] }); }, "scoped permission objects"));
+  it("rejects remote capabilities, extra windows, and missing command grants", () => {
+    failsWith((i) => { cap(i).remote = { urls: ["https://example.com"] }; }, "remote capability");
+    failsWith((i) => { cap(i).windows = ["*"]; }, "windows must be exactly");
+    failsWith((i) => { cap(i).permissions = cap(i).permissions.filter((p) => p !== "allow-get-health"); }, "allow-get-health");
+  });
+  it("rejects a handler/build.rs command mismatch", () =>
+    failsWith((i) => { i.sources["src/lib.rs"] = i.sources["src/lib.rs"].replace("commands::quit_app,", ""); }, "differ from build.rs"));
+});
+
+describe("npm / manifest / lockfile / source negative fixtures", () => {
+  it("rejects @tauri-apps/plugin-* in any dependency section", () => {
+    for (const [sect, name] of [
+      ["dependencies", "@tauri-apps/plugin-opener"],
+      ["dependencies", "@tauri-apps/plugin-dialog"],
+      ["devDependencies", "@tauri-apps/plugin-notification"],
+      ["dependencies", "@tauri-apps/plugin-updater"],
+      ["dependencies", "@tauri-apps/plugin-http"],
+    ]) {
+      failsWith((i) => { i.pkg[sect][name] = "2.0.0"; }, name);
+    }
+  });
+  it("rejects forbidden crates in Cargo.toml (plugins, boundary, banned)", () => {
+    for (const crate of ["tauri-plugin-http", "tauri-plugin-updater", "tauri-plugin-fs", "tauri-plugin-shell", "dm-core", "dm-db", "dm-net", "dm-storage", "reqwest", "ring", "openssl", "native-tls"]) {
+      failsWith((i) => { i.cargoToml += `\n[dependencies.${crate}]\nversion = "1"\n`; }, `forbidden crate ${crate}`);
+      failsWith((i) => { i.cargoToml = i.cargoToml.replace("[dev-dependencies]", `[dev-dependencies]\n${crate} = "1"`); }, `forbidden crate ${crate}`);
+    }
+  });
+  it("rejects tauri with default features or a TLS/http feature", () => {
+    failsWith((i) => { i.cargoToml = i.cargoToml.replace(/default-features = false, features = \["wry"/, 'features = ["wry"'); }, "default-features = false");
+    failsWith((i) => { i.cargoToml = i.cargoToml.replace('features = ["wry"', 'features = ["rustls-tls", "wry"'); }, "network/TLS feature");
+  });
+  it("rejects dropped lint guards", () => {
+    failsWith((i) => { i.cargoToml = i.cargoToml.replace('unsafe_code = "deny"', 'unsafe_code = "warn"'); }, "unsafe_code");
+    failsWith((i) => { i.cargoToml = i.cargoToml.replace('unwrap_used = "deny"', 'unwrap_used = "warn"'); }, "unwrap_used");
+  });
+  it("rejects forbidden crates in Cargo.lock but tolerates the mobile-only reqwest entry", () => {
+    for (const crate of ["tauri-plugin-http", "tauri-plugin-updater", "ring", "openssl", "native-tls", "dm-core"]) {
+      failsWith((i) => { i.cargoLock += `\n[[package]]\nname = "${crate}"\nversion = "1.0.0"\n`; }, `Cargo.lock contains forbidden crate ${crate}`);
+    }
+    const i = base();
+    i.cargoLock += '\n[[package]]\nname = "reqwest"\nversion = "0.13.5"\n';
+    expect(checkAll(i)).toEqual([]);
+  });
+  it("rejects forbidden plugin registration, unsafe, hide(), data_directory and missing guards", () => {
+    failsWith((i) => { i.sources["src/lib.rs"] += "\nfn x() { tauri::Builder::default().plugin(tauri_plugin_http::init()); }"; }, "forbidden plugin");
+    failsWith((i) => { i.sources["src/lib.rs"] += "\nfn x() { tauri::Builder::default().plugin(tauri_plugin_fs::init()); }"; }, "forbidden plugin");
+    failsWith((i) => { i.sources["src/commands.rs"] += "\nfn y() { unsafe { core::hint::unreachable_unchecked() } }"; }, "unsafe code");
+    failsWith((i) => { i.sources["src/window.rs"] += "\nfn z(w: &W) { w.hide(); }"; }, "hide() is forbidden");
+    failsWith((i) => { i.sources["src/window.rs"] += "\nfn z(b: B) { b.data_directory(p); }"; }, "data_directory");
+    failsWith((i) => { i.sources["src/window.rs"] = i.sources["src/window.rs"].replace(".on_navigation(", ".on_page_load("); }, "on_navigation guard missing");
+    failsWith((i) => { i.sources["src/window.rs"] = i.sources["src/window.rs"].replace(".on_new_window(", ".on_other("); }, "on_new_window deny missing");
+    failsWith((i) => { i.sources["src/lib.rs"] = i.sources["src/lib.rs"].replace("prevent_exit()", "noop()"); }, "prevent_exit");
+  });
+});

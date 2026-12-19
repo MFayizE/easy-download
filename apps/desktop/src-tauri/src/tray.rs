@@ -1,0 +1,111 @@
+//! System tray: Show, Pause all, Resume all, Silent mode (check item), Quit.
+//!
+//! The tray host is what keeps the process alive while the main window is destroyed
+//! (`window.destroy()`); see `lib.rs` for the `ExitRequested` guard. If the platform cannot create
+//! a tray (e.g. Linux without StatusNotifier/AppIndicator) [`init`] returns an error and the shell
+//! falls back to normal minimize / quit-on-close behavior.
+
+use std::sync::atomic::Ordering;
+
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, Runtime};
+
+use crate::state::AppState;
+use crate::window::show_main_window;
+
+pub const ID_SHOW: &str = "show";
+pub const ID_PAUSE_ALL: &str = "pause_all";
+pub const ID_RESUME_ALL: &str = "resume_all";
+pub const ID_SILENT: &str = "silent_mode";
+pub const ID_QUIT: &str = "quit";
+pub const ID_QUIT_STOP: &str = "quit_stop_daemon";
+
+/// Builds the tray icon and menu. Marks `tray_available` on success.
+pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<TrayIcon<R>> {
+    let silent_initial = app
+        .try_state::<AppState>()
+        .is_some_and(|s| s.ui.silent_mode());
+
+    let show = MenuItem::with_id(app, ID_SHOW, "Show EASY DOWNLOAD", true, None::<&str>)?;
+    let pause = MenuItem::with_id(app, ID_PAUSE_ALL, "Pause all", true, None::<&str>)?;
+    let resume = MenuItem::with_id(app, ID_RESUME_ALL, "Resume all", true, None::<&str>)?;
+    let silent = CheckMenuItem::with_id(
+        app,
+        ID_SILENT,
+        "Silent mode",
+        true,
+        silent_initial,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(app, ID_QUIT, "Quit", true, None::<&str>)?;
+    let quit_stop = MenuItem::with_id(
+        app,
+        ID_QUIT_STOP,
+        "Quit and stop daemon",
+        true,
+        None::<&str>,
+    )?;
+    let sep_a = PredefinedMenuItem::separator(app)?;
+    let sep_b = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show, &sep_a, &pause, &resume, &silent, &sep_b, &quit, &quit_stop,
+        ],
+    )?;
+
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .tooltip("EASY DOWNLOAD")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| handle_menu_event(app, event.id().as_ref()))
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } = event
+            {
+                let _ = show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    let tray = builder.build(app)?;
+
+    if let Some(state) = app.try_state::<AppState>() {
+        state.tray_available.store(true, Ordering::SeqCst);
+    }
+    Ok(tray)
+}
+
+fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    match id {
+        ID_SHOW => {
+            let _ = show_main_window(app);
+        }
+        ID_PAUSE_ALL | ID_RESUME_ALL => {
+            let handle = app.clone();
+            let pause = id == ID_PAUSE_ALL;
+            tauri::async_runtime::spawn(async move {
+                crate::commands::bulk_from_tray(&handle, pause).await;
+            });
+        }
+        ID_SILENT => {
+            if let Some(state) = app.try_state::<AppState>() {
+                // The check item flips itself on click; mirror the toggled value.
+                state.ui.set_silent_mode(!state.ui.silent_mode());
+                let _ = state.ui.persist();
+            }
+        }
+        ID_QUIT => crate::lifecycle::quit(app, false),
+        ID_QUIT_STOP => crate::lifecycle::quit(app, true),
+        _ => {}
+    }
+}

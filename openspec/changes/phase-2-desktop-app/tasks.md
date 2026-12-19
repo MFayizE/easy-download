@@ -34,12 +34,12 @@
 
 ## 2. Milestone 2.2 — Secure Thin Shell: IPC Bridge, Daemon Lifecycle, Tray Destroy/Restore
 
-- [ ] 2.1 Implement `daemon` supervisor in Rust: discover (lockfile + `/v1/health`), adopt or spawn sidecar, backoff connect, connection-state events, quit semantics (keep daemon if active downloads).
-- [ ] 2.2 Implement fixed typed Tauri command set over `dm-ipc` client (`serde(deny_unknown_fields)`, length/id validation, `Redacted<T>` token) — initial: `health`, `list_downloads`, `add_url`, `pause`, `resume`, `pause_all`, `resume_all`.
-- [ ] 2.3 Implement capabilities + CSP + `on_navigation`/new-window deny + `single-instance` (validated-URL forwarding) per design §D5; no `http|fs|shell|dialog|opener|notification|updater` permissions to the WebView and no `@tauri-apps/plugin-*` npm packages; dialogs only through Rust commands.
-- [ ] 2.4 Implement tray (Show / Pause all / Resume all / Silent / Quit), `window.destroy()` on minimize/close-to-tray, `WebviewWindowBuilder` restore, `ui-state.json` geometry persistence with monitor validation, portable mode via `AppDirectoriesOverride` (macOS caveat surfaced in Settings → About).
-- [ ] 2.5 Add the **security assertion script** (parse `tauri.conf.json` + `capabilities/*.json` + `Cargo.lock`) and wire it into `frontend-ci`.
-- [ ] 2.6 **Verify M2.2:**
+- [x] 2.1 Implement `daemon` supervisor in Rust: discover (lockfile + `/v1/health`), adopt or spawn sidecar, backoff connect, connection-state events, quit semantics (keep daemon if active downloads).
+- [x] 2.2 Implement fixed typed Tauri command set over `dm-ipc` client (`serde(deny_unknown_fields)`, length/id validation, `Redacted<T>` token) — initial: `health`, `list_downloads`, `add_url`, `pause`, `resume`, `pause_all`, `resume_all`.
+- [x] 2.3 Implement capabilities + CSP + `on_navigation`/new-window deny + `single-instance` (validated-URL forwarding) per design §D5; no `http|fs|shell|dialog|opener|notification|updater` permissions to the WebView and no `@tauri-apps/plugin-*` npm packages; dialogs only through Rust commands.
+- [x] 2.4 Implement tray (Show / Pause all / Resume all / Silent / Quit), `window.destroy()` on minimize/close-to-tray, `WebviewWindowBuilder` restore, `ui-state.json` geometry persistence with monitor validation, portable mode via `AppDirectoriesOverride` (macOS caveat surfaced in Settings → About).
+- [x] 2.5 Add the **security assertion script** (parse `tauri.conf.json` + `capabilities/*.json` + `Cargo.lock`) and wire it into `frontend-ci`.
+- [x] 2.6 **Verify M2.2:**
   - Rust tests: validation rejects unknown fields / oversize URL / bad id; token never serialized (`Debug`/`Serialize` leak test scans all command outputs); adoption vs spawn with a mock daemon.
   - Security script fails on injected `data:`/`blob:`/`unsafe-eval`, `tauri-plugin-http`, `fs:*`, `updater:*` fixtures and passes on the real config.
   - Navigation tests: attempts to open `https://example.com` / `file:///` / `javascript:` are denied (Tauri test harness).
@@ -47,6 +47,13 @@
   - **SLO measurement (Win/macOS/Linux):** tray-idle combined RSS (shell + WebView helpers + `ezdl-daemon`) with the window destroyed, 30 s settle, 60 s sampling → **`< 40 MB`** (record p50/max verbatim; if exceeded, report root cause before proceeding). Restore latency recorded (target 150–300 ms, ADR-005).
   - Portable-mode filesystem write trace shows writes only under `./data/` (Win/Linux); macOS WebKit cache caveat documented.
   - `cargo deny check` + zero-match banned-crate assertions re-run (desktop).
+
+> **M2.2 results (2026-12-19; evidence in `audit_m22_review.txt`, CI run recorded in the milestone commit):**
+> - Tests: 45 Rust tests (34 unit + 9 supervisor/mock-daemon + 2 secret-leak) and 36 frontend tests (incl. 33 negative-fixture security tests); clippy `-D warnings`, fmt, `npm run check/lint/build/size/security:tauri` all green.
+> - Portable detection unified in `dm_platform::resolve_app_dirs_with_env` (priority `--portable <dir>` > `EZDL_PORTABLE` > `.portable` > OS dirs); the shell's earlier `portable` (no dot) marker bug is fixed and regression-tested.
+> - **Tray-idle SLO NOT MET (measured):** combined WorkingSet p50 `45.47 MB` / max `45.53 MB` (decimal) vs `< 40 MB` = shell `27.4 MB` (private `5.0 MB`) + daemon `10.1 MB` + `conhost.exe` `8.0 MB`. Root cause of the avoidable part: Phase 1 `spawn_detached_background` uses `CREATE_NO_WINDOW`, which makes Windows create a `conhost.exe` for the console-subsystem daemon; `DETACHED_PROCESS` (empirically verified: daemon alive, token written) removes it (`37.4 MB` without conhost). Awaiting Architect ruling (see report): metric definition, `DETACHED_PROCESS` change, optional working-set trim.
+> - Zero WebView2 processes remain after `window.destroy()` (`msedgewebview2.exe` cmdline-matched: 0). Restore (in-process build+show): `349–364 ms` (initial launch `448 ms`) vs `150–300 ms` target: **target not met**.
+> - Portable run wrote only under `<root>/data/` (`ui-state.json`, `db/`, `run/daemon.token`, `EBWebView/`); `0` files created/modified in the standard-mode directories.
 
 ## 3. Milestone 2.3 — Virtualized Queue/History Table, Event Bridge & `pause_all` Fix
 

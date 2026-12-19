@@ -42,8 +42,9 @@ allow = [
 # option-ext via dirs). They are consumed unmodified from crates.io, so MPL obligations reduce to
 # keeping their source available (Cargo.lock pins exact crates.io versions). MPL-2.0 is not on the
 # project's prohibited list (GPL/AGPL/LGPL static linking, UnRAR, Slint; see docs/architecture/01).
-# Scoped per crate on purpose: any NEW MPL-2.0 crate fails CI until reviewed. Pending Architect
-# acknowledgement in the M2.1 review (docs/design/phase-2-supply-chain-audit.md, finding F3).
+# Scoped per crate on purpose: any NEW MPL-2.0 crate fails CI until reviewed.
+# APPROVED by the Principal Architect (M2.1 sign-off, finding F3 in
+# docs/design/phase-2-supply-chain-audit.md). Do not widen to a global MPL-2.0 allow.
 exceptions = [
     { allow = ["MPL-2.0"], crate = "cssparser" },
     { allow = ["MPL-2.0"], crate = "cssparser-macros" },
@@ -53,8 +54,8 @@ exceptions = [
 ]
 
 [bans]
-multiple-versions = "allow"
-wildcards = "allow"
+multiple-versions = "warn"
+wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "all"
 

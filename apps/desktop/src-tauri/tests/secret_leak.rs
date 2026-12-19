@@ -1,0 +1,219 @@
+//! Secret-leak guard: nothing a command can return to the WebView (serialized) or any `Debug`
+//! formatting of shell state may contain the bearer token, `Authorization`, pipe names, or socket
+//! paths.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use dm_ipc::IpcEndpoint;
+use ezdl_desktop_lib::commands::{
+    AddUrlArgs, CommandError, IdArgs, ListDownloadsArgs, add_url_impl, health_impl,
+    list_downloads_impl, pause_all_impl, pause_impl, portable_status, resume_all_impl,
+};
+use ezdl_desktop_lib::daemon::{ConnectionState, Supervisor, public_reason};
+use ezdl_desktop_lib::state::PortableInfo;
+
+use common::{SAMPLE_ID, start_mock};
+
+fn assert_clean(haystack: &str, needles: &[String], what: &str) {
+    for needle in needles {
+        assert!(
+            !needle.is_empty() && !haystack.contains(needle.as_str()),
+            "{what} leaked `{needle}`: {haystack}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output() {
+    let mock = start_mock(true, 1).await;
+    let token_hex = mock.token.expose_secret().to_owned();
+    let endpoint = IpcEndpoint::from_app_dirs(&mock.dirs).unwrap();
+    let endpoint_debug = format!("{endpoint:?}");
+    let run_dir = mock.dirs.run_dir.to_string_lossy().into_owned();
+    let root = mock.dir.path().to_string_lossy().into_owned();
+
+    let mut needles = vec![
+        token_hex.clone(),
+        endpoint_debug.clone(),
+        run_dir,
+        root,
+        "daemon.token".to_owned(),
+        "daemon.sock".to_owned(),
+        "Authorization".to_owned(),
+        "authorization".to_owned(),
+        "Bearer".to_owned(),
+    ];
+    #[cfg(windows)]
+    needles.push(r"\\.\pipe".to_owned());
+    // The raw pipe/socket name itself.
+    match &endpoint {
+        #[cfg(windows)]
+        IpcEndpoint::NamedPipe(name) => needles.push(name.clone()),
+        #[cfg(unix)]
+        IpcEndpoint::UnixSocket(p) => needles.push(p.to_string_lossy().into_owned()),
+    }
+
+    let sup = Arc::new(Supervisor::new(
+        mock.dirs.clone(),
+        Arc::new(NeverSpawn),
+        Duration::from_secs(2),
+        Box::new(|_| {}),
+    ));
+    let state = sup.connect().await;
+    assert!(matches!(state, ConnectionState::Connected { .. }));
+
+    // Serialized outputs of every command that can return data to the WebView.
+    let mut outputs: Vec<(&str, String)> = vec![
+        ("connection state", serde_json::to_string(&state).unwrap()),
+        (
+            "health",
+            serde_json::to_string(&health_impl(&sup).await.unwrap()).unwrap(),
+        ),
+        (
+            "list",
+            serde_json::to_string(
+                &list_downloads_impl(&sup, ListDownloadsArgs::default())
+                    .await
+                    .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "add_url",
+            serde_json::to_string(
+                &add_url_impl(
+                    &sup,
+                    AddUrlArgs {
+                        url: "https://example.com/a".into(),
+                        dest_dir: None,
+                        start_paused: None,
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "pause_all",
+            serde_json::to_string(&pause_all_impl(&sup).await.unwrap()).unwrap(),
+        ),
+        (
+            "resume_all",
+            serde_json::to_string(&resume_all_impl(&sup).await.unwrap()).unwrap(),
+        ),
+        (
+            "portable status",
+            serde_json::to_string(&portable_status(
+                &PortableInfo {
+                    portable: true,
+                    data_dir: Some("D:/x/data".into()),
+                },
+                &state,
+                true,
+            ))
+            .unwrap(),
+        ),
+    ];
+    // Error paths too (daemon 404, validation).
+    let not_found = pause_impl(
+        &sup,
+        IdArgs {
+            id: SAMPLE_ID.into(),
+        },
+    )
+    .await;
+    assert!(not_found.is_ok());
+    let validation = pause_impl(&sup, IdArgs { id: "bad".into() })
+        .await
+        .unwrap_err();
+    outputs.push((
+        "validation error",
+        serde_json::to_string(&validation).unwrap(),
+    ));
+
+    // Debug formatting of everything that holds credentials or endpoints.
+    outputs.push(("Supervisor debug", format!("{sup:?}")));
+    outputs.push(("Supervisor debug (pretty)", format!("{sup:#?}")));
+    outputs.push(("ConnectionState debug", format!("{state:?}")));
+    outputs.push(("IpcClient debug", format!("{:?}", sup.client().unwrap())));
+    outputs.push(("CommandError debug", format!("{validation:?}")));
+
+    for (what, text) in &outputs {
+        // The IpcClient Debug intentionally shows `[REDACTED]` for the token but does print its
+        // endpoint (a Rust-side-only type that is never serialized to the WebView); only the
+        // token is asserted for it. Everything the WebView can receive is checked against all
+        // needles.
+        if *what == "IpcClient debug" {
+            assert_clean(text, std::slice::from_ref(&token_hex), what);
+            assert!(text.contains("[REDACTED]"), "{text}");
+        } else {
+            assert_clean(text, &needles, what);
+        }
+    }
+
+    // Disconnected reasons built from the most revealing IPC errors stay generic.
+    let reason = public_reason(&dm_ipc::IpcError::DaemonUnavailable(format!(
+        "cannot read daemon token `{endpoint_debug}`"
+    )));
+    assert_clean(&reason, &needles, "public_reason");
+
+    // Daemon-side error text surfaces only via CommandError::Api (message from the daemon, which
+    // never contains secrets by construction); verify the error enum serializes without secrets.
+    let err = CommandError::Api {
+        status: 404,
+        code: "NotFound".into(),
+        message: "missing".into(),
+        retryable: false,
+    };
+    assert_clean(&serde_json::to_string(&err).unwrap(), &needles, "api error");
+    mock.stop();
+}
+
+struct NeverSpawn;
+impl ezdl_desktop_lib::daemon::DaemonSpawner for NeverSpawn {
+    fn spawn(
+        &self,
+        _dirs: &dm_platform::AppDirs,
+    ) -> Result<(), ezdl_desktop_lib::daemon::SpawnError> {
+        panic!("must adopt the running mock daemon, not spawn");
+    }
+}
+
+#[test]
+fn portable_status_flags_mode_mismatch_and_macos_caveat() {
+    let portable = PortableInfo {
+        portable: true,
+        data_dir: Some("E:/usb/data".into()),
+    };
+    let standard = PortableInfo {
+        portable: false,
+        data_dir: None,
+    };
+    let connected = |p: bool| ConnectionState::Connected {
+        daemon_version: "1".into(),
+        portable: p,
+    };
+
+    let s = portable_status(&portable, &connected(true), true);
+    assert!(s.portable && !s.mode_mismatch && s.webview_cache_caveat);
+    assert!(s.caveat.as_deref().unwrap().contains("WKWebView"));
+
+    let s = portable_status(&portable, &connected(true), false);
+    assert!(!s.webview_cache_caveat && s.caveat.is_none());
+
+    let s = portable_status(&portable, &connected(false), false);
+    assert!(s.mode_mismatch && s.daemon_portable == Some(false));
+
+    let s = portable_status(&standard, &ConnectionState::Starting, true);
+    assert!(
+        !s.portable && !s.mode_mismatch && s.daemon_portable.is_none() && !s.webview_cache_caveat
+    );
+
+    let json = serde_json::to_value(&s).unwrap();
+    assert!(json.get("webviewCacheCaveat").is_some() && json.get("modeMismatch").is_some());
+}

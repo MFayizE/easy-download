@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -51,28 +52,69 @@ impl AppDirs {
     }
 }
 
+/// Environment variable that activates portable mode (read by `ezdl`, `ezdl-daemon`, and the
+/// desktop shell through [`resolve_app_dirs`], so all three always agree).
+///
+/// Value semantics: empty / `0` / `false` / `no` / `off` (ASCII case-insensitive) = ignored;
+/// `1` / `true` / `yes` / `on` = portable rooted at the executable's directory; any other value
+/// is taken as the portable root directory (same meaning as `--portable <dir>`).
+pub const PORTABLE_ENV_VAR: &str = "EZDL_PORTABLE";
+
 /// Resolves standard OS directories vs true portable directories (`<root>/data/...`).
 ///
 /// Activation priority:
 /// 1. Explicit `--portable <dir>` override.
-/// 2. Presence of `.portable` marker file in the executable's parent directory.
-/// 3. Standard OS per-user application directories.
+/// 2. `EZDL_PORTABLE` environment variable (see [`PORTABLE_ENV_VAR`]).
+/// 3. Presence of `.portable` marker file in the executable's parent directory.
+/// 4. Standard OS per-user application directories.
 pub fn resolve_app_dirs(
     explicit_portable: Option<&Path>,
     exe_path: Option<&Path>,
+) -> Result<AppDirs, PlatformError> {
+    resolve_app_dirs_with_env(
+        explicit_portable,
+        exe_path,
+        std::env::var_os(PORTABLE_ENV_VAR).as_deref(),
+    )
+}
+
+/// Pure (environment-injected) form of [`resolve_app_dirs`] for deterministic testing.
+pub fn resolve_app_dirs_with_env(
+    explicit_portable: Option<&Path>,
+    exe_path: Option<&Path>,
+    env_portable: Option<&OsStr>,
 ) -> Result<AppDirs, PlatformError> {
     if let Some(portable_root) = explicit_portable {
         return Ok(build_portable_dirs(portable_root.to_path_buf()));
     }
 
-    if let Some(exe) = exe_path
-        && let Some(exe_dir) = exe.parent()
+    let exe_dir = exe_path.and_then(Path::parent);
+
+    if let Some(root) = env_portable.and_then(|v| portable_root_from_env(v, exe_dir)) {
+        return Ok(build_portable_dirs(root));
+    }
+
+    if let Some(exe_dir) = exe_dir
         && exe_dir.join(PORTABLE_MARKER_FILE).is_file()
     {
         return Ok(build_portable_dirs(exe_dir.to_path_buf()));
     }
 
     resolve_standard_os_dirs()
+}
+
+fn portable_root_from_env(value: &OsStr, exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let text = value.to_string_lossy();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    match lowered.as_str() {
+        "0" | "false" | "no" | "off" => None,
+        "1" | "true" | "yes" | "on" => exe_dir.map(Path::to_path_buf),
+        _ => Some(PathBuf::from(trimmed)),
+    }
 }
 
 fn build_portable_dirs(portable_root: PathBuf) -> AppDirs {
@@ -223,6 +265,60 @@ mod tests {
         assert_eq!(resolved.config_dir, dir.path().join("data").join("config"));
         assert_eq!(resolved.logs_dir, dir.path().join("data").join("logs"));
         assert_eq!(resolved.run_dir, dir.path().join("data").join("run"));
+    }
+
+    #[test]
+    fn env_var_semantics_match_documented_contract() {
+        let dir = TempDir::new().expect("tempdir");
+        let fake_exe = dir.path().join("ezdl.exe");
+        let exe = Some(fake_exe.as_path());
+
+        // Explicit directory value.
+        let target = dir.path().join("usb");
+        let r = resolve_app_dirs_with_env(None, exe, Some(target.as_os_str())).expect("env dir");
+        assert_eq!(r.mode, AppMode::Portable(target));
+
+        // Truthy flag -> executable directory.
+        for v in ["1", "true", "YES", "On"] {
+            let r = resolve_app_dirs_with_env(None, exe, Some(OsStr::new(v))).expect("truthy");
+            assert_eq!(
+                r.mode,
+                AppMode::Portable(dir.path().to_path_buf()),
+                "value {v}"
+            );
+        }
+
+        // Falsy / empty values are ignored (fall through to standard mode here).
+        for v in ["", "  ", "0", "false", "No", "OFF"] {
+            let r = resolve_app_dirs_with_env(None, exe, Some(OsStr::new(v))).expect("falsy");
+            assert!(
+                !r.is_portable(),
+                "value {v:?} must not activate portable mode"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_flag_beats_env_and_env_beats_marker() {
+        let dir = TempDir::new().expect("tempdir");
+        let marker_dir = dir.path().join("exe");
+        fs::create_dir_all(&marker_dir).expect("mkdir");
+        fs::write(marker_dir.join(PORTABLE_MARKER_FILE), b"").expect("marker");
+        let exe = marker_dir.join("ezdl.exe");
+
+        let env_root = dir.path().join("env-root");
+        let flag_root = dir.path().join("flag-root");
+
+        let r = resolve_app_dirs_with_env(Some(&flag_root), Some(&exe), Some(env_root.as_os_str()))
+            .expect("flag wins");
+        assert_eq!(r.mode, AppMode::Portable(flag_root));
+
+        let r = resolve_app_dirs_with_env(None, Some(&exe), Some(env_root.as_os_str()))
+            .expect("env wins over marker");
+        assert_eq!(r.mode, AppMode::Portable(env_root));
+
+        let r = resolve_app_dirs_with_env(None, Some(&exe), None).expect("marker");
+        assert_eq!(r.mode, AppMode::Portable(marker_dir));
     }
 
     #[test]

@@ -309,6 +309,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
         with:
           toolchain: stable
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-audit
+      - name: cargo audit (desktop lockfile; real vulnerabilities fail immediately)
+        # Only the 3 Architect-approved Linux-only transitive `unmaintained` notices are ignored.
+        # review by 2027-03-19 (see docs/design/phase-2-supply-chain-audit.md, finding F4)
+        run: |
+          cargo audit --file apps/desktop/src-tauri/Cargo.lock --deny warnings \
+            --ignore RUSTSEC-2026-0370 \
+            --ignore RUSTSEC-2026-0371 \
+            --ignore RUSTSEC-2026-0372
       - name: Assert zero ring/reqwest/openssl/openssl-sys/native-tls on all 6 Tier-1 targets
         working-directory: apps/desktop/src-tauri
         run: |

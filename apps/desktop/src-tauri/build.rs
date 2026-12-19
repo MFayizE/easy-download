@@ -1,3 +1,28 @@
+/// Every app command the WebView may call. Tauri v2 turns each into an `allow-<name>` permission
+/// that `capabilities/default.json` must grant explicitly (nothing is callable by default).
+/// Keep in sync with `generate_handler!` in `src/lib.rs`; `scripts/check-tauri-security.mjs`
+/// verifies the capability file grants exactly these (and no plugin permissions).
+const APP_COMMANDS: &[&str] = &[
+    "get_health",
+    "get_connection_state",
+    "retry_daemon",
+    "list_downloads",
+    "add_url",
+    "pause_download",
+    "resume_download",
+    "pause_all",
+    "resume_all",
+    "pick_directory",
+    "get_portable_status",
+    "take_pending_urls",
+    "quit_app",
+    "quit_and_stop_daemon",
+];
+
 fn main() {
-    tauri_build::build();
+    let attributes = tauri_build::Attributes::new()
+        .app_manifest(tauri_build::AppManifest::new().commands(APP_COMMANDS));
+    if let Err(err) = tauri_build::try_build(attributes) {
+        panic!("tauri-build failed: {err:#}");
+    }
 }

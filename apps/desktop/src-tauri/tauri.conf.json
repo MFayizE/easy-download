@@ -19,7 +19,8 @@
         "height": 680,
         "minWidth": 720,
         "minHeight": 480,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "create": false
       }
     ],
     "security": {
@@ -41,6 +42,8 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/ezdl-daemon"]
+    "externalBin": [
+      "binaries/ezdl-daemon"
+    ]
   }
 }

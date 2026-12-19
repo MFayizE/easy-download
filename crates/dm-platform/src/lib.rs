@@ -31,7 +31,10 @@ pub use motw::{
     OriginMetadata, apply_motw, format_macos_quarantine, format_windows_zone_identifier,
 };
 pub use net::{NetworkInterface, bind_socket_to_interface};
-pub use paths::{AppDirs, AppMode, resolve_app_dirs, unix_socket_path, windows_pipe_name};
+pub use paths::{
+    AppDirs, AppMode, PORTABLE_ENV_VAR, PORTABLE_MARKER_FILE, resolve_app_dirs,
+    resolve_app_dirs_with_env, unix_socket_path, windows_pipe_name,
+};
 #[cfg(unix)]
 pub use unix_common::current_euid;
 
