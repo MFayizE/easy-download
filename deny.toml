@@ -40,6 +40,7 @@ exceptions = []
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 highlight = "all"
 
 # Strictly banned crates per locked ADRs 001 & 002

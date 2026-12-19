@@ -1,5 +1,5 @@
-#[cfg(windows)]
 use std::path::Path;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
