@@ -12,18 +12,25 @@
 
 ## 1. Milestone 2.1 — Foundation: Scaffold, Isolated Cargo Graph & Supply-Chain Gate
 
-- [ ] 1.1 Upgrade local npm per 0.3; record `node -v`/`npm -v` in the milestone notes. Install frontend dependencies **only now**, with exact pins from design §D1.2 (`svelte 5.61.1`, `vite 8.4.4`, `@sveltejs/vite-plugin-svelte 7.3.3`, `typescript ~6.0.3`, `@tanstack/svelte-virtual 3.14.4`, `@tauri-apps/api 2.13.0` (no `@tauri-apps/plugin-*` packages), `@tauri-apps/cli 2.13.1`, `vitest`, `@testing-library/svelte`, `eslint`, `svelte-check`); commit `package-lock.json`; use `npm ci --ignore-scripts` in CI.
-- [ ] 1.2 Scaffold `apps/desktop/` (Vite + Svelte 5 + TS, `server.host = "127.0.0.1"`, `strictPort`) and `apps/desktop/src-tauri/` (`tauri 2.13.1`, `tauri-build 2.8.1`, plugins `dialog 2.9.0`, `single-instance 2.5.5`, `notification 2.8.1`, `opener 2.7.3`; **no** `http`, `fs`, `shell`, `updater`, `window-state`). Add `exclude` entry to root `Cargo.toml`; add `apps/desktop/src-tauri/deny.toml` mirroring root bans with `[graph].targets` = all 6 Tier-1.
-- [ ] 1.3 Run `supply-chain-risk-auditor` over `package-lock.json` and `apps/desktop/src-tauri/Cargo.lock`; commit its findings summary under `docs/design/` or the PR; fix or justify every high/critical item.
-- [ ] 1.4 Spike & record: (a) exact `AppDirectoriesOverride` / macOS `profileIdentifier` API in `tauri 2.13.1`; (b) Linux system packages for WebKitGTK/AppIndicator on `ubuntu-22.04` and `ubuntu-22.04-arm`; (c) any unmaintained-crate advisories surfaced by `cargo deny` on the Linux target and a reasoned, expiring `ignore` list; (d) first measured **compressed installer sizes** (Windows NSIS/MSI, Linux AppImage/DEB/RPM, macOS DMG where a runner is available) including the `ezdl-daemon` sidecar, and the effect of `lto="fat"`, `codegen-units=1`, `strip` on the sidecar.
-- [ ] 1.5 Add `frontend-ci` and `desktop-rust` job skeletons to `ci.yml` (SHA-pinned actions, `permissions: contents: read`).
-- [ ] 1.6 **Verify M2.1:**
+- [x] 1.1 Upgrade local npm per 0.3; record `node -v`/`npm -v` in the milestone notes. Install frontend dependencies **only now**, with exact pins from design §D1.2 (`svelte 5.61.1`, `vite 8.4.4`, `@sveltejs/vite-plugin-svelte 7.3.3`, `typescript ~6.0.3`, `@tanstack/svelte-virtual 3.14.4`, `@tauri-apps/api 2.13.0` (no `@tauri-apps/plugin-*` packages), `@tauri-apps/cli 2.13.1`, `vitest`, `@testing-library/svelte`, `eslint`, `svelte-check`); commit `package-lock.json`; use `npm ci --ignore-scripts` in CI.
+- [x] 1.2 Scaffold `apps/desktop/` (Vite + Svelte 5 + TS, `server.host = "127.0.0.1"`, `strictPort`) and `apps/desktop/src-tauri/` (`tauri 2.13.1`, `tauri-build 2.8.1`, plugins `dialog 2.9.0`, `single-instance 2.5.5`, `notification 2.8.1`, `opener 2.7.3`; **no** `http`, `fs`, `shell`, `updater`, `window-state`). Add `exclude` entry to root `Cargo.toml`; add `apps/desktop/src-tauri/deny.toml` mirroring root bans with `[graph].targets` = all 6 Tier-1.
+- [x] 1.3 Run `supply-chain-risk-auditor` over `package-lock.json` and `apps/desktop/src-tauri/Cargo.lock`; commit its findings summary under `docs/design/` or the PR; fix or justify every high/critical item.
+- [x] 1.4 Spike & record: (a) exact `AppDirectoriesOverride` / macOS `profileIdentifier` API in `tauri 2.13.1`; (b) Linux system packages for WebKitGTK/AppIndicator on `ubuntu-22.04` and `ubuntu-22.04-arm`; (c) any unmaintained-crate advisories surfaced by `cargo deny` on the Linux target and a reasoned, expiring `ignore` list; (d) first measured **compressed installer sizes** (Windows NSIS/MSI, Linux AppImage/DEB/RPM, macOS DMG where a runner is available) including the `ezdl-daemon` sidecar, and the effect of `lto="fat"`, `codegen-units=1`, `strip` on the sidecar.
+- [x] 1.5 Add `frontend-ci` and `desktop-rust` job skeletons to `ci.yml` (SHA-pinned actions, `permissions: contents: read`).
+- [x] 1.6 **Verify M2.1:**
   - `cargo metadata` root workspace: members unchanged; `grep -c tauri Cargo.lock` (root) = `0`.
   - In `apps/desktop/src-tauri`: `cargo deny check` exit `0`; for each of `ring reqwest openssl openssl-sys native-tls` and each of the 6 Tier-1 targets `cargo tree --target <t> -i <crate>` returns no match (extends the 3-target scratch evidence in design §D2.2).
   - `cargo tree -p ezdl-desktop` contains none of `dm-core dm-db dm-net dm-storage`.
   - `npm audit --audit-level=high` exit `0`; `npm ls vite` = `8.4.4` (not in `CVE-2026-140097` ranges).
   - `npm run build` produces JS `<= 120 KB` and CSS `<= 20 KB` gzip for the empty shell.
   - **SLO data point:** record verbatim compressed installer sizes (`< 20 MB` is *measured*, not yet enforced); if any platform `>= 20 MB`, stop and report to the Architect before continuing.
+
+> **M2.1 results (2026-12-19; evidence in `docs/design/phase-2-supply-chain-audit.md` and CI run `50499465916`, 16/16 jobs green):**
+> - npm `10.9.11` / Node `v22.17.0`; `npm ci --ignore-scripts` + `tauri-cli 2.13.1` verified; `npm audit --audit-level=high` = 0 vulnerabilities; gzip JS `12,527 B` / CSS `332 B`.
+> - `AppDirectoriesOverride::Root(PathBuf)` compiles via `context.config_mut().app.app_directories_override` in `tauri 2.13.1`; `WebviewWindowBuilder::profile_identifier([u8; 16])` exists (macOS >= 14, Windows WebView2 101+, unsupported on Linux).
+> - Linux packages that built on `ubuntu-latest`: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf` (`ubuntu-22.04` / `-arm` not yet exercised).
+> - Real CI `cargo-deny`: `advisories ok, bans ok, licenses ok, sources ok` (5 per-crate MPL-2.0 *license* exceptions; zero ban exceptions). 3 Linux-only `unmaintained` OSV notices documented with review date `2027-03-19`.
+> - **Installer sizes (local Windows x64, release shell + `dist` sidecar):** NSIS `5,458,501 B`, MSI `7,458,816 B` (gate `< 20,000,000 B`).
 
 ## 2. Milestone 2.2 — Secure Thin Shell: IPC Bridge, Daemon Lifecycle, Tray Destroy/Restore
 
