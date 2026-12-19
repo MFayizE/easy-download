@@ -137,7 +137,7 @@ flowchart LR
 | **OQ-03** | **Git Repo (Stage 0D)** | Dedicated git repository inside `E:\Projects\Works\Open Source\EASY DOWNLOAD\`. | **DECIDED (Stage 0D Authorized):** Run `git init` + clean `.gitignore` inside `EASY DOWNLOAD\`. | **Resolved** |
 | **OQ-04** | **Dependencies (Phase 1)** | `fast-socks5 1.0.0` transitive duplicates (`socket2 0.5.10`, `thiserror 1.0.69`). | **APPROVED:** Allowlist those 2 duplicates in Phase 1 `deny.toml`. | **Resolved** |
 | **OQ-05** | **Desktop UX (Phase 2)** | Frontend framework inside Tauri v2 (`Svelte 5` vs `SolidJS` vs `React 19` + TanStack Virtual). | Defer final pick to Phase 2 JIT proposal (`Svelte 5` or `SolidJS` favored for tiny bundle & low WebView RAM). | **Phase 2 JIT Gate** |
-| **OQ-06** | **Distribution (Phase 2)** | Code signing certificate strategy for Windows Authenticode & macOS Developer ID (open-source org vs personal). | Ship unsigned dev/beta builds with SLSA provenance + `SHA256SUMS` first; add Azure Trusted Signing / SignPath.io (free for OSS) & Apple Developer ID before `v1.0.0`. | **Phase 2 Release** |
+| **OQ-06** | **Distribution (Phase 2)** | Code signing certificate strategy for Windows Authenticode & macOS Developer ID (open-source org vs personal). | Ship unsigned dev/beta builds with SLSA provenance + `SHA256SUMS` first; add Azure Trusted Signing / SignPath.io (free for OSS) & Apple Developer ID before `v1.0.0`. | **Resolved (Phase 2 Gate 0.5):** unsigned pre-release builds with `SHA256SUMS` + `actions/attest` SLSA provenance until certificates exist (pre-v1.0); maintainer `MFayizE` owns the release minisign key (dev/test pubkey during Phase 2 dev). |
 
 ---
 

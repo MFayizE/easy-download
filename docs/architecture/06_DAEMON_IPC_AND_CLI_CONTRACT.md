@@ -69,6 +69,8 @@ All payloads are UTF-8 JSON (`Content-Type: application/json`), typed in `dm-pro
 | `GET /v1/downloads/{id}` | Full download + segment map | *(none)* | `{ DownloadDetail, "segments": [SegmentView] }` |
 | `POST /v1/downloads/{id}/pause` | Pause cleanly | *(none)* | `200 OK` `{ "id", "state": "Paused" }` |
 | `POST /v1/downloads/{id}/resume` | Resume paused/failed (or restart cleanly) | `{ "restart_from_zero"?: false }` *(set `true` to recover from `RemoteFileChanged` or `LocalFileCorrupted`)* | `200 OK` `{ "id", "state": "Probing" }` |
+| `POST /v1/downloads/pause-all` | Pause every queued **and** running download (durable; emits `StateChanged` per item) | *(none)* | `200 OK` `{ "affected": N }` *(Phase 2 M2.3 corrects Phase 1 behavior so queued items persist `Paused`)* |
+| `POST /v1/downloads/resume-all` | Re-admit paused downloads in original queue order | `{ "restart_from_zero"?: false }` | `200 OK` `{ "affected": N }` |
 | `POST /v1/downloads/{id}/cancel` | Cancel & delete `.edpart` | `{ "delete_partial"?: true }` | `200 OK` `{ "id", "state": "Cancelled" }` |
 | `DELETE /v1/downloads/{id}` | Remove history entry | `?delete_file=false` | `204 No Content` |
 | `POST /v1/downloads/{id}/refresh` | **1-Click Smart Refresh** | `{ "new_url", "referrer_url"?, "headers"?: {..} }` | `200 OK` `{ "id", "verified_by": "etag" \| "block0_blake3", "state": "Probing" }` or `409 Conflict` |

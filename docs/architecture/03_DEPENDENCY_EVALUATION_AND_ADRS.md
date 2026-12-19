@@ -191,6 +191,20 @@
 - **Risks:** Linux WebKitGTK Wayland quirks (mitigated via Phase 2 Wayland CI/smoke matrix).
 - **Verification:** OS RSS measurements (tray vs active), portable-mode filesystem write trace, CSP/navigation security tests.
 
+### ADR-005 Addendum (Phase 2): Signed-Manifest Updater — `tauri-plugin-updater` Rejected
+- **Status:** `ACCEPTED` (Phase 2 JIT Gate, Principal Architect review; Gate 0.1 / design D2 Option 1 **LOCKED**)
+- **Problem:** `tauri-plugin-updater 2.14.1` has an unconditional `reqwest ^0.13` dependency and its default `rustls-tls` feature enables `rustls` with `ring` (verified via crates.io metadata and `cargo tree` on Windows x64, macOS ARM64, Linux x64: defaults -> `ring v0.17.14` + `reqwest v0.13.5`; `default-features = false` -> `reqwest` remains with no TLS provider). This violates ADR-001 (no `reqwest`) and ADR-002 (no `ring`/`openssl`/`native-tls`). Independently, the plugin authenticates only binary bytes, not the manifest (`CVE-2026-95625`), and accepts a frontend `allowDowngrades` flag (`CVE-2026-95624`); neither advisory lists a patched version.
+- **Decision:** Do **not** ship `tauri-plugin-updater`. The desktop Rust backend implements update verification itself:
+  1. Manifest and installer are fetched **through `ezdl-daemon`** (`POST /v1/downloads` with `expected_checksum`), i.e. over the audited `dm-net` stack (`hyper` + `rustls` + `aws-lc-rs` + platform verifier, SSRF/redirect hardening). The desktop binary contains no HTTP/TLS client.
+  2. `update-manifest.json` carries a detached minisign (Ed25519) signature over the **manifest bytes**, verified with `minisign-verify 0.3.2` (zero dependencies) against a compiled-in public key.
+  3. Strict monotonic policy: `version > running_version` **and** `version >= persisted highest_seen_version`; `issued_at` non-regressing; channel match.
+  4. The installer's SHA-256/BLAKE3 must equal the signed manifest entry and its own minisign signature must verify before any user-consented OS-installer handoff.
+  5. No updater IPC or downgrade parameter is exposed to the WebView.
+- **Key custody (OQ-06):** the maintainer (`MFayizE`) owns the release minisign key (GitHub protected Environment). Phase 2 development uses a clearly labelled dev/test public key that release builds refuse. Builds are unsigned pre-releases (with `SHA256SUMS` + SLSA provenance) until Authenticode / Developer ID certificates exist (pre-v1.0).
+- **Trade-offs:** ~500 LOC of Rust + tests; no in-place macOS `.app` replacement in Phase 2 (handoff to installer/DMG; in-place replacement deferred).
+- **Verification:** desktop `cargo deny check` and `cargo tree --target <tier1> -i ring|reqwest|openssl|native-tls` zero matches on all 6 Tier-1 targets; negative tests for downgrade, unsigned/tampered manifest, and forged-version-with-old-installer.
+- **Related lock (Gate 0.2):** `apps/desktop/src-tauri` is **excluded** from the root Cargo workspace with its own `Cargo.lock` and `deny.toml` (identical bans over all 6 Tier-1 targets); `tauri-plugin-http` is never shipped; `tauri-plugin-opener`/`-dialog`/`-notification` are invoked from Rust commands only (no `@tauri-apps/plugin-*` npm packages, no `opener:*`/`dialog:*` WebView capabilities).
+
 ### ADR-006: Strict Process-Boundary Isolation for Copyleft & Proprietary Sidecars
 - **Status:** `ACCEPTED` (Stage 0A Locked)
 - **Problem:** Support optional streaming media muxing (`yt-dlp`, `FFmpeg`) and proprietary archive extraction (`UnRAR`) without violating `MIT OR Apache-2.0`.

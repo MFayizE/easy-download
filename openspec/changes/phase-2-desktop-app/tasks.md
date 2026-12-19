@@ -1,0 +1,93 @@
+# Tasks: Phase 2 — Cross-Platform Tauri v2 Desktop Client
+
+> Execute milestones strictly in order. **Nothing below is started** — this gate stops for Principal Architect review. Every milestone MUST end with its listed verification commands passing, plus, for any Rust change: `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` (root workspace) and the same inside `apps/desktop/src-tauri`; for any frontend change: `npm run check && npm run lint && npm test`. After every milestone: Phase 1 CI jobs stay green and `cargo tree -i ring` / `-i reqwest` stay at zero matches in the root workspace.
+
+## 0. Gate 0 — Architect Decisions (LOCKED by Principal Architect review; plus tightenings T1–T3 in design.md)
+
+- [x] 0.1 Lock **D2** updater strategy: Option 1 (Rust-side signed-manifest verification, no `tauri-plugin-updater`; recommended) **or** Option 2 (isolated plugin with `reqwest` exception, config D). Record in `docs/architecture/03_DEPENDENCY_EVALUATION_AND_ADRS.md` as an ADR addendum.
+- [x] 0.2 Lock **D3** workspace exclusion (`exclude = ["fuzz", "apps/desktop/src-tauri"]`, own `Cargo.lock`, own `deny.toml`).
+- [x] 0.3 Approve **D1-R1** toolchain: Node `>=22.12`, npm `>=10.9` (contributors run `npm i -g npm@10.9.11`; local `npm 8.19.2` is upgraded by the operator, not by this tooling), no `pnpm`. Approve TypeScript pin `~6.0.3` (typescript-eslint peer `<6.1.0`).
+- [x] 0.4 Approve candidate additive `/v1` endpoints **G1–G5** (design §D7) or request alternatives.
+- [x] 0.5 Confirm signing posture: Authenticode / Developer ID availability (else pre-release unsigned builds) and who holds the minisign update key.
+
+## 1. Milestone 2.1 — Foundation: Scaffold, Isolated Cargo Graph & Supply-Chain Gate
+
+- [ ] 1.1 Upgrade local npm per 0.3; record `node -v`/`npm -v` in the milestone notes. Install frontend dependencies **only now**, with exact pins from design §D1.2 (`svelte 5.61.1`, `vite 8.4.4`, `@sveltejs/vite-plugin-svelte 7.3.3`, `typescript ~6.0.3`, `@tanstack/svelte-virtual 3.14.4`, `@tauri-apps/api 2.13.0` (no `@tauri-apps/plugin-*` packages), `@tauri-apps/cli 2.13.1`, `vitest`, `@testing-library/svelte`, `eslint`, `svelte-check`); commit `package-lock.json`; use `npm ci --ignore-scripts` in CI.
+- [ ] 1.2 Scaffold `apps/desktop/` (Vite + Svelte 5 + TS, `server.host = "127.0.0.1"`, `strictPort`) and `apps/desktop/src-tauri/` (`tauri 2.13.1`, `tauri-build 2.8.1`, plugins `dialog 2.9.0`, `single-instance 2.5.5`, `notification 2.8.1`, `opener 2.7.3`; **no** `http`, `fs`, `shell`, `updater`, `window-state`). Add `exclude` entry to root `Cargo.toml`; add `apps/desktop/src-tauri/deny.toml` mirroring root bans with `[graph].targets` = all 6 Tier-1.
+- [ ] 1.3 Run `supply-chain-risk-auditor` over `package-lock.json` and `apps/desktop/src-tauri/Cargo.lock`; commit its findings summary under `docs/design/` or the PR; fix or justify every high/critical item.
+- [ ] 1.4 Spike & record: (a) exact `AppDirectoriesOverride` / macOS `profileIdentifier` API in `tauri 2.13.1`; (b) Linux system packages for WebKitGTK/AppIndicator on `ubuntu-22.04` and `ubuntu-22.04-arm`; (c) any unmaintained-crate advisories surfaced by `cargo deny` on the Linux target and a reasoned, expiring `ignore` list; (d) first measured **compressed installer sizes** (Windows NSIS/MSI, Linux AppImage/DEB/RPM, macOS DMG where a runner is available) including the `ezdl-daemon` sidecar, and the effect of `lto="fat"`, `codegen-units=1`, `strip` on the sidecar.
+- [ ] 1.5 Add `frontend-ci` and `desktop-rust` job skeletons to `ci.yml` (SHA-pinned actions, `permissions: contents: read`).
+- [ ] 1.6 **Verify M2.1:**
+  - `cargo metadata` root workspace: members unchanged; `grep -c tauri Cargo.lock` (root) = `0`.
+  - In `apps/desktop/src-tauri`: `cargo deny check` exit `0`; for each of `ring reqwest openssl openssl-sys native-tls` and each of the 6 Tier-1 targets `cargo tree --target <t> -i <crate>` returns no match (extends the 3-target scratch evidence in design §D2.2).
+  - `cargo tree -p ezdl-desktop` contains none of `dm-core dm-db dm-net dm-storage`.
+  - `npm audit --audit-level=high` exit `0`; `npm ls vite` = `8.4.4` (not in `CVE-2026-140097` ranges).
+  - `npm run build` produces JS `<= 120 KB` and CSS `<= 20 KB` gzip for the empty shell.
+  - **SLO data point:** record verbatim compressed installer sizes (`< 20 MB` is *measured*, not yet enforced); if any platform `>= 20 MB`, stop and report to the Architect before continuing.
+
+## 2. Milestone 2.2 — Secure Thin Shell: IPC Bridge, Daemon Lifecycle, Tray Destroy/Restore
+
+- [ ] 2.1 Implement `daemon` supervisor in Rust: discover (lockfile + `/v1/health`), adopt or spawn sidecar, backoff connect, connection-state events, quit semantics (keep daemon if active downloads).
+- [ ] 2.2 Implement fixed typed Tauri command set over `dm-ipc` client (`serde(deny_unknown_fields)`, length/id validation, `Redacted<T>` token) — initial: `health`, `list_downloads`, `add_url`, `pause`, `resume`, `pause_all`, `resume_all`.
+- [ ] 2.3 Implement capabilities + CSP + `on_navigation`/new-window deny + `single-instance` (validated-URL forwarding) per design §D5; no `http|fs|shell|dialog|opener|notification|updater` permissions to the WebView and no `@tauri-apps/plugin-*` npm packages; dialogs only through Rust commands.
+- [ ] 2.4 Implement tray (Show / Pause all / Resume all / Silent / Quit), `window.destroy()` on minimize/close-to-tray, `WebviewWindowBuilder` restore, `ui-state.json` geometry persistence with monitor validation, portable mode via `AppDirectoriesOverride` (macOS caveat surfaced in Settings → About).
+- [ ] 2.5 Add the **security assertion script** (parse `tauri.conf.json` + `capabilities/*.json` + `Cargo.lock`) and wire it into `frontend-ci`.
+- [ ] 2.6 **Verify M2.2:**
+  - Rust tests: validation rejects unknown fields / oversize URL / bad id; token never serialized (`Debug`/`Serialize` leak test scans all command outputs); adoption vs spawn with a mock daemon.
+  - Security script fails on injected `data:`/`blob:`/`unsafe-eval`, `tauri-plugin-http`, `fs:*`, `updater:*` fixtures and passes on the real config.
+  - Navigation tests: attempts to open `https://example.com` / `file:///` / `javascript:` are denied (Tauri test harness).
+  - Geometry unit tests: off-screen, mixed-DPI, maximized, monitor-removed cases.
+  - **SLO measurement (Win/macOS/Linux):** tray-idle combined RSS (shell + WebView helpers + `ezdl-daemon`) with the window destroyed, 30 s settle, 60 s sampling → **`< 40 MB`** (record p50/max verbatim; if exceeded, report root cause before proceeding). Restore latency recorded (target 150–300 ms, ADR-005).
+  - Portable-mode filesystem write trace shows writes only under `./data/` (Win/Linux); macOS WebKit cache caveat documented.
+  - `cargo deny check` + zero-match banned-crate assertions re-run (desktop).
+
+## 3. Milestone 2.3 — Virtualized Queue/History Table, Event Bridge & `pause_all` Fix
+
+- [ ] 3.1 **Daemon:** fix `pause_all()` (`crates/dm-daemon/src/orchestrator.rs`) per design §D6 — persist `Paused`, emit `StateChanged`, count queued+running, order-preserving `resume-all`; add regression tests (queued+running; restart persistence; events). Update doc 06 route table for `pause-all`/`resume-all` (G7). Implement approved `GET /v1/stats` (G1) with tests.
+- [ ] 3.2 **Bridge:** Rust WS owner, per-id coalescing (≤ 10 Hz to UI), immediate discrete events, `Lagged`/reconnect resync (one windowed `GET`), reconnect backoff 250 ms→5 s, reduced subscription while window destroyed.
+- [ ] 3.3 **UI:** design tokens (light/dark/forced-colors) per `docs/design/MASTER.md` §2–4; app shell, collapsible sidebar with live counts and Daemon/Portable pills; virtualized grid (`@tanstack/svelte-virtual`, `overscan 12`, fixed row height, sticky sortable header, resizable/reorderable columns), windowed data cache, selection model, keyboard map, context menu, ARIA grid semantics (`aria-rowcount`/`aria-rowindex`), history/FTS5 view using the same table.
+- [ ] 3.4 Seed tooling: a dev-only Rust bin (not shipped) that fills a *test* daemon DB with `50,000` rows and drives `4` loopback downloads.
+- [ ] 3.5 **Verify M2.3:**
+  - Daemon: `cargo test -p dm-daemon -p dm-ipc` incl. new `pause_all` tests; `cargo clippy --workspace --all-targets -- -D warnings`; root `cargo deny check`; root `cargo tree -i ring` = `0`.
+  - Frontend: `vitest` unit tests for coalescing, resync, windowed cache, selection ranges, sort; component tests with mocked IPC (including keyboard-only flow and focus-not-obscured assertion).
+  - Contract test: mocked-IPC fixtures validated against the real `dm-protocol` JSON schema/serde output (generated from Rust types) so UI and daemon cannot drift.
+  - **SLO measurement:** `60 fps` — scripted scroll across 50,000 rows in the packaged app → p95 frame `<= 16.7 ms`, `<= 1 %` frames `> 33 ms`; live DOM rows `<= 40`; progress flush `< 4 ms` per `ProgressBatch` of 50 items; FTS5 history search `elapsed_ms` p95 `< 50 ms` and UI p95 `< 100 ms` at `50,000+` rows.
+  - **SLO measurement:** active combined RSS (50 k rows + 4 active downloads, window visible) **`< 180 MB`** on each OS; record verbatim.
+  - a11y: automated contrast check of all token pairs (`>= 4.5:1` text, `>= 3:1` graphics) in light and dark; `axe`-style checks on the grid.
+
+## 4. Milestone 2.4 — Inspector, Segment Map, Command Palette, Refresh/Relink, Silent Mode & Drop Basket
+
+- [ ] 4.1 Inspector drawer (bottom/right dock, resizable, remembered) with Overview/Segments/Log/Rules tabs; **segment-map visualizer** (DOM/SVG ≤ 64 segments, canvas above; verified-cursor marker, hatch pattern for in-flight, tail-hedge lane, `HeadTailPreview` zones; text-table alternative); protocol and MOTW badges (approved G5 fields); `Verify` (BLAKE3 / SHA-256) action.
+- [ ] 4.2 Smart Refresh and Relink flows (`/refresh` incl. `409` handling, `/relink`, restart-from-zero explicit), conditional action visibility by state/presence.
+- [ ] 4.3 `Ctrl/Cmd+K` command palette (modes, Quick Add, FTS5 `/` mode, pause/resume all, speed presets via `PUT /v1/settings`, settings/rules entry points); focus management; no blur.
+- [ ] 4.4 Silent toast-only mode (notification coalescing ≤ 1 per 2 s, no focus steal, in-app toast stack only when visible) and the on-demand Drop Basket window (`alwaysOnTop`, URL/text only, validated in Rust, destroyed when disabled; Wayland caveat message).
+- [ ] 4.5 **Verify M2.4:**
+  - Component/unit tests: segment-map geometry (ranges, cursor at 1 MiB boundaries, hedge lanes), action-visibility matrix, palette modes and hostile queries passed through unchanged, refresh `409` path, drop-basket non-URL rejection.
+  - Integration (real daemon + mock origin): induce `403` mid-download → `AwaitingRefresh` → UI refresh → resumes and completes with matching BLAKE3; relink a moved file; `Verify` returns daemon `computed_hex`.
+  - Silent-mode test (Windows + Linux automation; macOS manual checklist recorded): completion with another app focused does not change focus and emits ≤ 1 notification / 2 s.
+  - **SLO re-measurement:** tray-idle RSS with Drop Basket enabled-then-disabled returns to `< 40 MB`; active RSS with Inspector open + segment map on a `64`-segment download stays `< 180 MB`; segment-map redraw ≤ 10 Hz without dropping scroll below `60 fps`.
+  - Accessibility audit pass on drawer/palette/dialogs (focus trap, `Esc`, labels, screen-reader table alternative).
+
+## 5. Milestone 2.5 — Routing Rule Editor, Time-of-Day Curves & Adaptive RTT/Bufferbloat Throttling
+
+- [ ] 5.1 **Daemon (additive, approved G3/G4):** `PUT /v1/rules/{id}`, `POST /v1/rules/preview` (dry-run through `SmartRouter`), `GET/PUT /v1/schedule` (7×24 curve + queue windows, local-tz/DST-aware, persisted in `settings`), `GET /v1/throttle` and throttle fields on `ProgressBatch`; implement the global-ceiling governor (RTT inflation vs baseline, AIMD ceiling, hysteresis, `T_epoch = 2 s`) in `dm-core` as pure logic with simulated clock; no OS window/process inspection.
+- [ ] 5.2 **UI:** visual rule editor (ordered list, reorder by drag and `Alt+↑/↓`, form bound to `RoutingRuleSpec`, dry-run panel, daemon-side validation errors, Rust-side directory picker); speed-curve grid editor (pointer + keyboard painting, profiles, legend with patterns), queue windows & post-completion action (shutdown/sleep behind explicit confirmation), adaptive-throttle panel (RTT readouts + 60 s sparkline ≤ 2 Hz).
+- [ ] 5.3 **Verify M2.5:**
+  - Daemon tests: rule CRUD + preview equivalence with real enqueue routing (property test: preview result == actual routing for generated rules/URLs); invalid regex/`target_dir`/size-range rejected; schedule evaluator tests incl. DST spring-forward/fall-back, overlap rejection; governor simulation tests (inflate → reduce, recover → restore, no oscillation faster than one epoch) using `proptest`.
+  - Integration: enforce curve with no UI running — aggregate throughput within `5 %` of configured limit after `5 s` (loopback with a throttle shim).
+  - Dependency assertion: no active-window / accessibility / screen-capture API in the dependency or capability graph.
+  - UI tests: rule reorder persists across daemon restart; schedule grid keyboard painting; throttle panel renders daemon data only.
+  - Root workspace gates again: `cargo clippy`, `cargo deny check`, `cargo tree -i ring`/`-i reqwest` zero; Phase 1 SLO smoke (`BENCH` subset) shows no regression `> 5 %` from the governor being **disabled by default** path.
+
+## 6. Milestone 2.6 — Signed Updates, Release Pipeline, Installers & Empirical SLO Sign-off
+
+- [ ] 6.1 **Updater (per Gate 0.1):** if Option 1 — implement `update` module: fetch manifest + installer via the daemon (`POST /v1/downloads` with `expected_checksum`, isolated `dest_dir`), verify minisign signature (`minisign-verify 0.3.2`, compiled-in public key), strict monotonic checks (`> current`, `>= highest_seen`, `issued_at` non-regressing, channel match), artifact SHA-256/BLAKE3 + signature, then user-consented platform handoff; manual check + opt-in daily auto-check; **no** updater IPC exposed to the WebView. Manifest generator + signing step in `release.yml`.
+- [ ] 6.2 `.github/workflows/release.yml`: tag trigger only, `permissions: {}` default, SHA-pinned actions (resolve SHAs for `actions/attest v4.2.2`, `actions/setup-node v7.2.0`, `actions/upload-artifact v7.0.2`, `actions/download-artifact v8.0.2`, chosen Tauri build action or direct CLI), matrix for MSI/NSIS, DMG (arm64 + x64), AppImage/DEB/RPM (+ ARM64 best-effort), sidecar build, banned-crate re-verification, size gate (`< 20,000,000` bytes), `SHA256SUMS`, `actions/attest` provenance, protected-environment signing/notarization, pre-release labelling when unsigned.
+- [ ] 6.3 Finalize `frontend-ci` (type-check, lint, tests, bundle size, `npm audit --audit-level=high`, Tauri security assertions) and `desktop-rust` matrix; add `release.yml` policy linter (permissions, SHA-pinning) as a CI job.
+- [ ] 6.4 Run the full SLO suite on Windows, macOS, Linux and write `docs/benchmarks/phase-2-desktop.md` with verbatim output, hardware, and explicit "not measured" notes; update `README.md` status and the roadmap doc.
+- [ ] 6.5 **Verify M2.6 / Phase 2 exit:**
+  - Updater tests: downgrade manifest rejected; unsigned/tampered manifest rejected; forged-version-with-old-installer rejected; equal-version rejected; valid newer accepted and handed off; `CVE-2026-95624`/`95625` negative tests pass; no `updater:*` permission present.
+  - Dry-run release on a pre-release tag (or `workflow_dispatch` on a fork/branch if the Architect prefers): all six installer kinds built; `sha256sum -c SHA256SUMS` OK; `gh attestation verify` OK; **every installer `< 20 MB`** (exact bytes logged).
+  - All SLOs measured and within budget: tray-idle `< 40 MB`, active `< 180 MB`, `60 fps` @ 50,000 rows, installer `< 20 MB`; FTS5 `< 50 ms` p95. Any miss → fix or explicit Architect-approved deviation recorded.
+  - Zero high/critical advisories: `npm audit --audit-level=high`, `cargo audit` (root + desktop), `cargo deny check` (root + desktop); zero `ring`/`reqwest`/`openssl`/`native-tls` on all 6 Tier-1 targets (root and desktop); `tauri >= 2.13.1`; `vite` not in `CVE-2026-140097` ranges.
+  - `openspec validate phase-2-desktop-app` exit `0` with `0` warnings; `openspec-verify-change` passes; archive with summary of measured SLOs and deferred follow-ups (macOS `.app` in-place updater, global hotkey, Flatpak, fullscreen-app detectors).
