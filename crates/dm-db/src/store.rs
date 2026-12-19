@@ -558,6 +558,87 @@ impl SqliteStore {
         .map_err(|e| DbError::Backend(format!("get_temp_path_and_block_cvs panicked: {e}")))?
     }
 
+    /// Returns fast SQLite `GROUP BY` aggregate counts by state and category (`GET /v1/stats`).
+    pub async fn get_stats(
+        &self,
+    ) -> Result<
+        (
+            std::collections::BTreeMap<String, u64>,
+            std::collections::BTreeMap<String, u64>,
+        ),
+        DbError,
+    > {
+        let reader = self.acquire_reader();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            let mut by_state = std::collections::BTreeMap::new();
+            {
+                let mut stmt = conn
+                    .prepare("SELECT state, COUNT(*) FROM downloads GROUP BY state")
+                    .map_err(|e| DbError::Backend(e.to_string()))?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    })
+                    .map_err(|e| DbError::Backend(e.to_string()))?;
+                for r in rows {
+                    let (k, v) = r.map_err(|e| DbError::Backend(e.to_string()))?;
+                    by_state.insert(k, u64::try_from(v).unwrap_or(0));
+                }
+            }
+            let mut by_category = std::collections::BTreeMap::new();
+            {
+                let mut stmt = conn
+                    .prepare("SELECT category, COUNT(*) FROM downloads GROUP BY category")
+                    .map_err(|e| DbError::Backend(e.to_string()))?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    })
+                    .map_err(|e| DbError::Backend(e.to_string()))?;
+                for r in rows {
+                    let (k, v) = r.map_err(|e| DbError::Backend(e.to_string()))?;
+                    by_category.insert(k, u64::try_from(v).unwrap_or(0));
+                }
+            }
+            Ok((by_state, by_category))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("get_stats panicked: {e}")))?
+    }
+
+    /// Returns IDs of all `Paused` downloads in original enqueue order
+    /// (`created_at ASC, rowid_pk ASC`) so `resume_all()` preserves queue order across restarts.
+    pub async fn list_paused_ids_in_order(&self, limit: u32) -> Result<Vec<String>, DbError> {
+        let reader = self.acquire_reader();
+        let lim = i64::from(limit.clamp(1, 500));
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id FROM downloads
+                     WHERE state = 'Paused'
+                     ORDER BY created_at ASC, rowid_pk ASC
+                     LIMIT ?1",
+                )
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![lim], |row| row.get::<_, String>(0))
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r.map_err(|e| DbError::Backend(e.to_string()))?);
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("list_paused_ids_in_order panicked: {e}")))?
+    }
+
     /// Reads a JSON-encoded setting value from the `settings` table.
     pub async fn get_setting(&self, key: &str) -> Result<Option<String>, DbError> {
         let reader = self.acquire_reader();

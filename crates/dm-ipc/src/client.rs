@@ -6,10 +6,10 @@ use bytes::Bytes;
 use dm_platform::AppDirs;
 use dm_protocol::ErrorEnvelope;
 use dm_protocol::v1::{
-    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, EnqueueRequest, EnqueueResponse,
-    FilePresence, HealthResponse, ListDownloadsResponse, RefreshRequest, RefreshResponse,
-    RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec, SearchResponse, SettingsPatch,
-    SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
+    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
+    EnqueueRequest, EnqueueResponse, FilePresence, HealthResponse, ListDownloadsResponse,
+    RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
+    SearchResponse, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
 };
 use futures_util::StreamExt as _;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
@@ -252,6 +252,11 @@ impl IpcClient {
 
     pub async fn health(&self) -> Result<HealthResponse, IpcError> {
         self.request_json::<(), _>(Method::GET, "/v1/health", None)
+            .await
+    }
+
+    pub async fn stats(&self) -> Result<DownloadStatsResponse, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/stats", None)
             .await
     }
 

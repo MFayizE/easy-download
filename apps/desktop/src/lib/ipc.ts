@@ -1,0 +1,66 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AddUrlResult,
+  ConnectionState,
+  DiscreteEventView,
+  DownloadListView,
+  DownloadState,
+  FilePresence,
+  HealthView,
+  PortableStatus,
+  ProgressPayload,
+  ResyncPayload,
+  SearchHistoryView,
+  StatsView,
+  UiPreferencesPatch,
+  UiPreferencesView,
+} from "./types";
+
+export const api = {
+  getHealth: () => invoke<HealthView>("get_health"),
+  getStats: () => invoke<StatsView>("get_stats"),
+  getConnectionState: () => invoke<ConnectionState>("get_connection_state"),
+  retryDaemon: () => invoke<ConnectionState>("retry_daemon"),
+  listDownloads: (args?: {
+    state?: DownloadState;
+    category?: string;
+    limit?: number;
+    cursor?: string;
+  }) => invoke<DownloadListView>("list_downloads", { args: args ?? null }),
+  searchHistory: (args: {
+    query: string;
+    presence?: FilePresence;
+    limit?: number;
+    offset?: number;
+  }) => invoke<SearchHistoryView>("search_history", { args }),
+  addUrl: (args: { url: string; destDir?: string; startPaused?: boolean }) =>
+    invoke<AddUrlResult>("add_url", { args }),
+  pauseDownload: (id: string) => invoke<void>("pause_download", { args: { id } }),
+  resumeDownload: (id: string, restartFromZero = false) =>
+    invoke<void>("resume_download", { args: { id, restartFromZero } }),
+  cancelDownload: (id: string, deletePartial = true) =>
+    invoke<void>("cancel_download", { args: { id, deletePartial } }),
+  deleteDownload: (id: string) => invoke<void>("delete_download", { args: { id } }),
+  pauseAll: () => invoke<{ affected: number }>("pause_all"),
+  resumeAll: () => invoke<{ affected: number }>("resume_all"),
+  pickDirectory: () => invoke<{ path: string | null }>("pick_directory"),
+  getPortableStatus: () => invoke<PortableStatus>("get_portable_status"),
+  getUiPreferences: () => invoke<UiPreferencesView>("get_ui_preferences"),
+  updateUiPreferences: (patch: UiPreferencesPatch) =>
+    invoke<UiPreferencesView>("update_ui_preferences", { patch }),
+  takePendingUrls: () => invoke<string[]>("take_pending_urls"),
+
+  onProgress: (cb: (payload: ProgressPayload) => void): Promise<UnlistenFn> =>
+    listen<ProgressPayload>("progress", (e) => cb(e.payload)),
+  onDownloadEvent: (cb: (event: DiscreteEventView) => void): Promise<UnlistenFn> =>
+    listen<DiscreteEventView>("download-event", (e) => cb(e.payload)),
+  onResync: (cb: (payload: ResyncPayload) => void): Promise<UnlistenFn> =>
+    listen<ResyncPayload>("resync", (e) => cb(e.payload)),
+  onConnectionState: (cb: (state: ConnectionState) => void): Promise<UnlistenFn> =>
+    listen<ConnectionState>("daemon-connection", (e) => cb(e.payload)),
+  onSilentModeChanged: (cb: (silent: boolean) => void): Promise<UnlistenFn> =>
+    listen<boolean>("silent-mode-changed", (e) => cb(e.payload)),
+  onExternalUrls: (cb: (urls: string[]) => void): Promise<UnlistenFn> =>
+    listen<string[]>("external-urls", (e) => cb(e.payload)),
+};

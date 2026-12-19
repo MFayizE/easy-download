@@ -187,7 +187,7 @@
   1. Destroy WebView window (`window.destroy()`) on tray minimize; recreate via `WebviewWindowBuilder` on restore.
   2. Portable mode via `AppDirectoriesOverride` on `Context::config_mut()`; leave `WebviewWindowBuilder::data_directory` unset (so it inherits `app_local_data_dir`) or resolve from `app.path().app_local_data_dir()`. **Platform Caveat:** macOS WKWebView does not support arbitrary `data_directory` paths—portable mode on macOS isolates `dm-daemon` DB/config/logs in `./data/` and uses `profileIdentifier` for WKWebView isolation while documenting macOS OS WebKit cache behavior.
   3. Security hardening: exclude `tauri-plugin-http`; exclude frontend `tauri-plugin-fs` write scope (validate dialog paths in `dm-daemon` per `CVE-2026-95627`); pin `tauri-plugin-updater >= 2.12.0` (`CVE-2026-95624`/`95625`); strict CSP forbidding `data:`/`blob:` in `script-src` (`CVE-2026-95626`); block all external navigations via `on_navigation` (`CVE-2026-42184`).
-- **Trade-offs:** 150–300 ms cold window restore from tray; active window uses OS WebView RAM (`< 180 MB`).
+- **Trade-offs:** Empirical cold window restore from tray is `~350–400 ms` on Windows WebView2 (measured `349–364 ms` in M2.2; target `< 500 ms`, replacing the earlier unmeasured `150–300 ms` estimate); active window uses OS WebView memory (`< 180 MB` de-duplicated: Windows `WorkingSetPrivate`, Linux PSS, macOS `phys_footprint`, with raw `sum(WorkingSet64)` always reported alongside); tray-idle enforces strict `sum(WorkingSet64)` `< 40 MB` (decimal MB).
 - **Risks:** Linux WebKitGTK Wayland quirks (mitigated via Phase 2 Wayland CI/smoke matrix).
 - **Verification:** OS RSS measurements (tray vs active), portable-mode filesystem write trace, CSP/navigation security tests.
 

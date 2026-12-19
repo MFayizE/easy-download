@@ -1,0 +1,30 @@
+import { describe, expect, it } from "vitest";
+import fixture from "./__fixtures__/dm-protocol-samples.json";
+
+describe("dm-protocol <-> desktop contract fixture", () => {
+  it("matches Rust-verified dm-protocol v1 shapes for health, stats, list, search, and events", () => {
+    expect(fixture.health.api_version).toBe(1);
+    expect(typeof fixture.health.portable).toBe("boolean");
+
+    expect(typeof fixture.stats.global_bps).toBe("number");
+    expect(typeof fixture.stats.active).toBe("number");
+    expect(typeof fixture.stats.queued).toBe("number");
+    expect(fixture.stats.counts_by_state.Completed).toBe(49996);
+
+    const item = fixture.list.items[0];
+    expect(item).toBeDefined();
+    if (!item) return;
+    expect(typeof item.id).toBe("string");
+    expect(typeof item.original_url).toBe("string");
+    expect(typeof item.downloaded_bytes).toBe("number");
+    expect(typeof item.created_at).toBe("number");
+
+    expect(typeof fixture.search.total_estimate).toBe("number");
+    expect(typeof fixture.search.elapsed_ms).toBe("number");
+
+    const types = fixture.events.map((e) => e.type);
+    expect(types).toContain("ProgressBatch");
+    expect(types).toContain("StateChanged");
+    expect(types).toContain("RuleApplied");
+  });
+});

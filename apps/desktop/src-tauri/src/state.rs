@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use dm_platform::{AppDirs, AppMode};
 
+use crate::bridge::EventBridge;
 use crate::daemon::Supervisor;
 use crate::ui_state::UiStore;
 
@@ -45,8 +46,12 @@ pub struct AppState {
     /// tray host stays resident.
     pub explicit_quit: AtomicBool,
     pub tray_available: AtomicBool,
+    /// Re-entrancy guard for `destroy_to_tray()` (reset inside `create_main_window()`).
+    pub destroying: AtomicBool,
     /// Validated URLs received from argv (first launch or a second instance), awaiting the UI.
     pub pending_urls: Mutex<Vec<String>>,
+    /// Single Rust-owned `/v1/events` WebSocket bridge handle.
+    pub bridge: Mutex<Option<EventBridge>>,
 }
 
 impl AppState {
@@ -63,7 +68,9 @@ impl AppState {
             ui,
             explicit_quit: AtomicBool::new(false),
             tray_available: AtomicBool::new(false),
+            destroying: AtomicBool::new(false),
             pending_urls: Mutex::new(initial_urls),
+            bridge: Mutex::new(None),
         }
     }
 }

@@ -1,0 +1,44 @@
+use dm_protocol::v1::{
+    DownloadEvent, DownloadStatsResponse, HealthResponse, ListDownloadsResponse, SearchResponse,
+};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct ContractBundle {
+    health: HealthResponse,
+    stats: DownloadStatsResponse,
+    list: ListDownloadsResponse,
+    search: SearchResponse,
+    events: Vec<DownloadEvent>,
+}
+
+#[test]
+fn desktop_contract_fixtures_match_rust_dm_protocol() {
+    let raw = include_str!("../../../apps/desktop/src/lib/__fixtures__/dm-protocol-samples.json");
+    let bundle: ContractBundle =
+        serde_json::from_str(raw).expect("desktop fixture must deserialize as dm-protocol v1");
+    assert_eq!(bundle.health.api_version, 1);
+    assert!(bundle.stats.counts_by_state.contains_key("Completed"));
+    assert_ne!(bundle.list.items.len(), 0);
+    assert_eq!(bundle.search.items.len(), 1);
+    assert!(
+        bundle
+            .events
+            .iter()
+            .any(|e| matches!(e, DownloadEvent::RuleApplied { .. })),
+        "contract fixtures must cover RuleApplied (G2)"
+    );
+    assert!(
+        bundle
+            .events
+            .iter()
+            .any(|e| matches!(e, DownloadEvent::ProgressBatch(_))),
+        "contract fixtures must cover ProgressBatch"
+    );
+    // Re-serialize round-trip guarantees zero dropped/misnamed fields.
+    let _ = serde_json::to_string(&bundle.health).expect("re-serialize health");
+    let _ = serde_json::to_string(&bundle.stats).expect("re-serialize stats");
+    let _ = serde_json::to_string(&bundle.list).expect("re-serialize list");
+    let _ = serde_json::to_string(&bundle.search).expect("re-serialize search");
+    let _ = serde_json::to_string(&bundle.events).expect("re-serialize events");
+}

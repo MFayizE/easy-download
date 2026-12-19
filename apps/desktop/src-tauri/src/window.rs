@@ -117,6 +117,9 @@ fn track_geometry<R: Runtime>(window: &WebviewWindow<R>) {
 /// off-screen flash). Used for first launch **and** tray restore.
 pub fn create_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
     let started = Instant::now();
+    if let Some(state) = app.try_state::<AppState>() {
+        state.destroying.store(false, Ordering::SeqCst);
+    }
     let config = app
         .config()
         .app
@@ -155,6 +158,13 @@ pub fn create_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Webvi
 
     let handle = app.clone();
     window.on_window_event(move |event| on_window_event(&handle, event));
+
+    if let Some(state) = app.try_state::<AppState>()
+        && let Ok(guard) = state.bridge.lock()
+        && let Some(bridge) = guard.as_ref()
+    {
+        bridge.set_window_visible(true);
+    }
 
     if std::env::var_os("EZDL_TRACE_TIMINGS").is_some() {
         eprintln!(
@@ -206,12 +216,22 @@ fn tray_available<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// Persists UI state synchronously, then **destroys** (not hides) the main window so the WebView
 /// process is freed. The tray host stays resident because `ExitRequested` is prevented.
 pub fn destroy_to_tray<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(state) = app.try_state::<AppState>()
+        && state.destroying.swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
     let Some(window) = app.get_webview_window(MAIN_LABEL) else {
         return;
     };
     track_geometry(&window);
     if let Some(state) = app.try_state::<AppState>() {
         let _ = state.ui.persist();
+        if let Ok(guard) = state.bridge.lock()
+            && let Some(bridge) = guard.as_ref()
+        {
+            bridge.set_window_visible(false);
+        }
     }
     // Run on the main thread's event loop (this may be called from inside a window event).
     let _ = app.run_on_main_thread(move || {

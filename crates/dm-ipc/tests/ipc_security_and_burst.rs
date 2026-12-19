@@ -10,10 +10,11 @@ use dm_ipc::{
 };
 use dm_platform::resolve_app_dirs;
 use dm_protocol::v1::{
-    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, EnqueueRequest, EnqueueResponse,
-    FilePresence, HealthResponse, ListDownloadsResponse, ProgressBatch, RefreshRequest,
-    RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec, SearchResponse,
-    SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
+    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
+    EnqueueRequest, EnqueueResponse, FilePresence, HealthResponse, ListDownloadsResponse,
+    ProgressBatch, RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest,
+    RoutingRuleSpec, SearchResponse, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest,
+    VerifyResponse,
 };
 use http::{Method, StatusCode};
 use tempfile::TempDir;
@@ -45,6 +46,10 @@ impl DaemonService for MockDaemon {
                 active_downloads: 0,
             })
         })
+    }
+
+    fn stats(&self) -> BoxFuture<'_, Result<DownloadStatsResponse, ApiError>> {
+        Box::pin(async { Ok(DownloadStatsResponse::default()) })
     }
 
     fn request_shutdown(&self, _req: ShutdownRequest) -> BoxFuture<'_, Result<(), ApiError>> {

@@ -1,0 +1,108 @@
+{
+  "health": {
+    "api_version": 1,
+    "daemon_version": "0.1.0",
+    "pid": 1234,
+    "portable": true,
+    "uptime_ms": 4200,
+    "active_downloads": 2
+  },
+  "stats": {
+    "counts_by_state": {
+      "Completed": 49996,
+      "Running": 2,
+      "Paused": 1,
+      "Failed": 1
+    },
+    "counts_by_category": {
+      "Programs": 10000,
+      "Video": 15000,
+      "Other": 25000
+    },
+    "global_bps": 128450560,
+    "active": 2,
+    "queued": 0
+  },
+  "list": {
+    "items": [
+      {
+        "id": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b",
+        "state": "Running",
+        "original_url": "https://releases.ubuntu.com/ubuntu-24.04.iso",
+        "filename": "ubuntu-24.04.iso",
+        "dest_dir": "D:/Downloads",
+        "final_path": null,
+        "total_bytes": 4939212390,
+        "downloaded_bytes": 2025077080,
+        "category": "Programs",
+        "priority_mode": "NormalSegmented",
+        "file_presence": "NotFinalized",
+        "computed_blake3": null,
+        "error_code": null,
+        "created_at": 1797619200000,
+        "updated_at": 1797619205000,
+        "completed_at": null
+      }
+    ],
+    "next_cursor": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b"
+  },
+  "search": {
+    "items": [
+      {
+        "id": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6c",
+        "state": "Completed",
+        "original_url": "https://releases.ubuntu.com/ubuntu-24.04.iso",
+        "filename": "ubuntu-24.04.iso",
+        "dest_dir": "D:/Downloads",
+        "final_path": "D:/Downloads/ubuntu-24.04.iso",
+        "total_bytes": 4939212390,
+        "downloaded_bytes": 4939212390,
+        "category": "Programs",
+        "priority_mode": "NormalSegmented",
+        "file_presence": "Present",
+        "computed_blake3": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "error_code": null,
+        "created_at": 1797619100000,
+        "updated_at": 1797619150000,
+        "completed_at": 1797619150000
+      }
+    ],
+    "total_estimate": 1,
+    "elapsed_ms": 18
+  },
+  "events": [
+    {
+      "type": "ProgressBatch",
+      "seq": 42,
+      "ts_ms": 1797619205100,
+      "global_bps": 128450560,
+      "items": [
+        {
+          "id": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b",
+          "downloaded_bytes": 2025077080,
+          "total_bytes": 4939212390,
+          "speed_bps": 128450560,
+          "eta_secs": 22,
+          "active_workers": 6,
+          "protocol": "h2",
+          "segments": []
+        }
+      ]
+    },
+    {
+      "type": "StateChanged",
+      "id": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b",
+      "from": "Queued",
+      "to": "Running",
+      "ts_ms": 1797619200200
+    },
+    {
+      "type": "RuleApplied",
+      "id": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b",
+      "rule_id": "rule-iso-1",
+      "rule_name": "Linux ISOs",
+      "category": "Programs",
+      "dest_dir": "D:/Downloads/ISOs"
+    }
+  ]
+}

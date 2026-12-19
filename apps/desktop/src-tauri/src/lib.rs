@@ -9,6 +9,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod bridge;
 pub mod commands;
 pub mod daemon;
 pub mod lifecycle;
@@ -109,16 +110,22 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_health,
+            commands::get_stats,
             commands::get_connection_state,
             commands::retry_daemon,
             commands::list_downloads,
+            commands::search_history,
             commands::add_url,
             commands::pause_download,
             commands::resume_download,
+            commands::cancel_download,
+            commands::delete_download,
             commands::pause_all,
             commands::resume_all,
             commands::pick_directory,
             commands::get_portable_status,
+            commands::get_ui_preferences,
+            commands::update_ui_preferences,
             commands::take_pending_urls,
             commands::quit_app,
             commands::quit_and_stop_daemon,
@@ -149,8 +156,18 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
 
             window::create_main_window(app.handle())?;
 
+            let sup_for_connect = Arc::clone(&supervisor);
+            let sup_for_bridge = Arc::clone(&supervisor);
+            let bridge_app = app.handle().clone();
+            let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                supervisor.connect().await;
+                sup_for_connect.connect().await;
+                let bridge = bridge::EventBridge::start(bridge_app, sup_for_bridge);
+                if let Some(state) = app_handle.try_state::<AppState>()
+                    && let Ok(mut guard) = state.bridge.lock()
+                {
+                    *guard = Some(bridge);
+                }
             });
             Ok(())
         })

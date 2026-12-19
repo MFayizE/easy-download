@@ -1,0 +1,816 @@
+//! Single-owner Rust WebSocket event bridge (`/v1/events` -> WebView events).
+//!
+//! * Owns **one** `/v1/events` WebSocket connection per desktop process (via `dm-ipc`).
+//! * Coalesces `ProgressBatch` frames per download ID (latest wins) and flushes at most `10 Hz`
+//!   (`100 ms`) as `"progress"`, splitting batches so each emitted JSON payload stays `<= 64 KiB`.
+//! * Forwards discrete events (`StateChanged`, `Completed`, `DownloadFailed`,
+//!   `SmartRefreshRequired`, `MediaPreviewReady`, `RuleApplied`) immediately as `"download-event"`.
+//! * On `Lagged { missed }` or WebSocket reconnect: discards pending coalesced progress, performs
+//!   **one** windowed resync (`GET /v1/downloads` + `GET /v1/stats`), and emits `"resync"`.
+//! * Reconnects with exponential backoff `250 ms -> 5 s`; marks the supervisor `Disconnected`
+//!   immediately on drop (well within the `2 s` requirement).
+//! * Drops subscription interval to `1000 ms` when the main window is destroyed to tray and
+//!   restores `100 ms` + full resync when the window is recreated.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use dm_ipc::{EventStream, IpcClient, IpcError};
+use dm_protocol::v1::{
+    DownloadEvent, DownloadProgressItem, DownloadState, DownloadStatsResponse, ProgressBatch,
+};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Runtime};
+use tokio::sync::{Notify, watch};
+
+use crate::commands::{DownloadRow, StatsView};
+use crate::daemon::{Supervisor, public_reason};
+
+/// Active-window WebSocket progress subscription interval (`100 ms` = `10 Hz`).
+pub const ACTIVE_INTERVAL_MS: u64 = 100;
+/// Tray-destroyed WebSocket progress subscription interval (`1000 ms` = `1 Hz`).
+pub const TRAY_INTERVAL_MS: u64 = 1_000;
+/// Hard cap on each emitted `"progress"` JSON payload (`64 KiB`).
+pub const MAX_PROGRESS_PAYLOAD_BYTES: usize = 64 * 1024;
+/// Initial WS reconnect backoff (`250 ms`).
+pub const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
+/// Maximum WS reconnect backoff (`5 s`).
+pub const MAX_BACKOFF: Duration = Duration::from_secs(5);
+/// Windowed resync page size.
+pub const RESYNC_PAGE_LIMIT: u32 = 500;
+
+/// Camel-case progress batch emitted to the WebView as `"progress"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressPayload {
+    pub seq: u64,
+    pub ts_ms: i64,
+    pub global_bps: u64,
+    pub items: Vec<ProgressItemView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressItemView {
+    pub id: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub speed_bps: u64,
+    pub eta_secs: Option<u64>,
+    pub active_workers: u8,
+    pub protocol: String,
+}
+
+impl From<DownloadProgressItem> for ProgressItemView {
+    fn from(item: DownloadProgressItem) -> Self {
+        Self {
+            id: item.id,
+            downloaded_bytes: item.downloaded_bytes,
+            total_bytes: item.total_bytes,
+            speed_bps: item.speed_bps,
+            eta_secs: item.eta_secs,
+            active_workers: item.active_workers,
+            protocol: format!("{:?}", item.protocol).to_ascii_lowercase(),
+        }
+    }
+}
+
+/// Immediate discrete daemon event emitted to the WebView as `"download-event"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum DiscreteEventView {
+    StateChanged {
+        id: String,
+        from: DownloadState,
+        to: DownloadState,
+        ts_ms: i64,
+    },
+    SmartRefreshRequired {
+        download_id: String,
+        original_url: String,
+        filename: String,
+    },
+    MediaPreviewReady {
+        id: String,
+    },
+    Completed {
+        id: String,
+        total_bytes: u64,
+        blake3_hex: String,
+    },
+    DownloadFailed {
+        id: String,
+        code: String,
+        message: String,
+        retryable: bool,
+    },
+    RuleApplied {
+        id: String,
+        rule_id: Option<String>,
+        rule_name: Option<String>,
+        category: String,
+    },
+}
+
+/// Single windowed resync payload emitted to the WebView as `"resync"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResyncPayload {
+    pub items: Vec<DownloadRow>,
+    pub next_cursor: Option<String>,
+    pub stats: StatsView,
+}
+
+/// Coalesces incoming `ProgressBatch` frames per download ID (latest wins).
+#[derive(Debug, Default)]
+pub struct ProgressCoalescer {
+    seq: u64,
+    ts_ms: i64,
+    global_bps: u64,
+    by_id: BTreeMap<String, ProgressItemView>,
+}
+
+impl ProgressCoalescer {
+    pub fn push(&mut self, batch: ProgressBatch) {
+        self.seq = batch.seq;
+        self.ts_ms = batch.ts_ms;
+        self.global_bps = batch.global_bps;
+        for item in batch.items {
+            self.by_id
+                .insert(item.id.clone(), ProgressItemView::from(item));
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.by_id.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+
+    /// Drains coalesced items and splits them into payloads guaranteed `<= max_bytes` JSON each
+    /// (unless a single item alone exceeds `max_bytes`, in which case it is emitted alone).
+    pub fn drain_chunked(&mut self, max_bytes: usize) -> Vec<ProgressPayload> {
+        if self.by_id.is_empty() {
+            return Vec::new();
+        }
+        let all_items: Vec<ProgressItemView> =
+            std::mem::take(&mut self.by_id).into_values().collect();
+        let mut chunks = Vec::new();
+        let mut current: Vec<ProgressItemView> = Vec::new();
+
+        for item in all_items {
+            current.push(item);
+            let candidate = ProgressPayload {
+                seq: self.seq,
+                ts_ms: self.ts_ms,
+                global_bps: self.global_bps,
+                items: current.clone(),
+            };
+            let size = serde_json::to_vec(&candidate).map_or(0, |b| b.len());
+            if size > max_bytes && current.len() > 1 {
+                let overflow = current.pop();
+                chunks.push(ProgressPayload {
+                    seq: self.seq,
+                    ts_ms: self.ts_ms,
+                    global_bps: self.global_bps,
+                    items: std::mem::take(&mut current),
+                });
+                if let Some(last) = overflow {
+                    current.push(last);
+                }
+            }
+        }
+        if !current.is_empty() {
+            chunks.push(ProgressPayload {
+                seq: self.seq,
+                ts_ms: self.ts_ms,
+                global_bps: self.global_bps,
+                items: current,
+            });
+        }
+        chunks
+    }
+}
+
+/// Converts a daemon `DownloadEvent` into a sanitized WebView discrete event (no local paths).
+#[must_use]
+pub fn to_discrete_view(evt: DownloadEvent) -> Option<DiscreteEventView> {
+    match evt {
+        DownloadEvent::StateChanged {
+            id,
+            from,
+            to,
+            ts_ms,
+        } => Some(DiscreteEventView::StateChanged {
+            id,
+            from,
+            to,
+            ts_ms,
+        }),
+        DownloadEvent::SmartRefreshRequired {
+            download_id,
+            original_url,
+            filename,
+            ..
+        } => Some(DiscreteEventView::SmartRefreshRequired {
+            download_id,
+            original_url,
+            filename,
+        }),
+        DownloadEvent::MediaPreviewReady { id, .. } => {
+            Some(DiscreteEventView::MediaPreviewReady { id })
+        }
+        DownloadEvent::Completed {
+            id,
+            total_bytes,
+            blake3_hex,
+            ..
+        } => Some(DiscreteEventView::Completed {
+            id,
+            total_bytes,
+            blake3_hex,
+        }),
+        DownloadEvent::DownloadFailed {
+            id,
+            code,
+            message,
+            retryable,
+        } => Some(DiscreteEventView::DownloadFailed {
+            id,
+            code: format!("{code:?}"),
+            message: message.chars().take(512).collect(),
+            retryable,
+        }),
+        DownloadEvent::RuleApplied {
+            id,
+            rule_id,
+            rule_name,
+            category,
+            ..
+        } => Some(DiscreteEventView::RuleApplied {
+            id,
+            rule_id,
+            rule_name,
+            category,
+        }),
+        DownloadEvent::ProgressBatch(_) | DownloadEvent::Lagged { .. } => None,
+    }
+}
+
+/// Computes bounded exponential backoff (`250 ms -> 500 -> 1000 -> 2000 -> 4000 -> 5000 ms`).
+#[must_use]
+pub fn next_backoff(current: Duration) -> Duration {
+    current.saturating_mul(2).min(MAX_BACKOFF)
+}
+
+/// Abstract output sink for unit-testing the bridge without a Tauri window.
+pub trait BridgeSink: Send + Sync + 'static {
+    fn emit_progress(&self, payload: &ProgressPayload);
+    fn emit_discrete(&self, event: &DiscreteEventView);
+    fn emit_resync(&self, payload: &ResyncPayload);
+    fn on_disconnected(&self, reason: String);
+}
+
+/// Abstract event/resync source for unit-testing the bridge loop deterministically.
+pub trait BridgeSource: Send + Sync + 'static {
+    type Stream: EventReader + Send;
+    fn subscribe(
+        &self,
+        interval_ms: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<Self::Stream, IpcError>> + Send + '_>>;
+    fn fetch_resync(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<ResyncPayload, IpcError>> + Send + '_>>;
+}
+
+pub trait EventReader {
+    fn next_evt(
+        &mut self,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<DownloadEvent>, IpcError>> + Send + '_>>;
+}
+
+impl EventReader for EventStream {
+    fn next_evt(
+        &mut self,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<DownloadEvent>, IpcError>> + Send + '_>> {
+        Box::pin(self.next_event())
+    }
+}
+
+struct IpcBridgeSource {
+    supervisor: Arc<Supervisor>,
+}
+
+impl BridgeSource for IpcBridgeSource {
+    type Stream = EventStream;
+
+    fn subscribe(
+        &self,
+        interval_ms: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<Self::Stream, IpcError>> + Send + '_>> {
+        Box::pin(async move {
+            let client: IpcClient = if let Some(c) = self.supervisor.client() {
+                c
+            } else {
+                let state = self.supervisor.connect().await;
+                if !matches!(state, crate::daemon::ConnectionState::Connected { .. }) {
+                    return Err(IpcError::DaemonUnavailable(
+                        "daemon not connected".to_owned(),
+                    ));
+                }
+                self.supervisor
+                    .client()
+                    .ok_or_else(|| IpcError::DaemonUnavailable("daemon not connected".to_owned()))?
+            };
+            client.subscribe_events(Some(interval_ms)).await
+        })
+    }
+
+    fn fetch_resync(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<ResyncPayload, IpcError>> + Send + '_>> {
+        Box::pin(async move {
+            let client = self
+                .supervisor
+                .client()
+                .ok_or_else(|| IpcError::DaemonUnavailable("daemon not connected".to_owned()))?;
+            let page = client
+                .list_downloads(None, None, Some(RESYNC_PAGE_LIMIT), None)
+                .await?;
+            let stats: DownloadStatsResponse = client.stats().await?;
+            Ok(ResyncPayload {
+                items: page.items.into_iter().map(DownloadRow::from).collect(),
+                next_cursor: page.next_cursor,
+                stats: StatsView::from(stats),
+            })
+        })
+    }
+}
+
+struct TauriBridgeSink<R: Runtime> {
+    app: AppHandle<R>,
+    supervisor: Arc<Supervisor>,
+}
+
+impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
+    fn emit_progress(&self, payload: &ProgressPayload) {
+        let _ = self.app.emit("progress", payload);
+    }
+
+    fn emit_discrete(&self, event: &DiscreteEventView) {
+        let _ = self.app.emit("download-event", event);
+    }
+
+    fn emit_resync(&self, payload: &ResyncPayload) {
+        let _ = self.app.emit("resync", payload);
+    }
+
+    fn on_disconnected(&self, reason: String) {
+        self.supervisor.mark_disconnected(reason);
+    }
+}
+
+/// Handle controlling the single background WebSocket bridge task.
+pub struct EventBridge {
+    interval_tx: watch::Sender<u64>,
+    resync_notify: Arc<Notify>,
+}
+
+impl EventBridge {
+    /// Spawns the production bridge backed by [`Supervisor`] and Tauri `app.emit(...)`.
+    pub fn start<R: Runtime>(app: AppHandle<R>, supervisor: Arc<Supervisor>) -> Self {
+        let (interval_tx, interval_rx) = watch::channel(ACTIVE_INTERVAL_MS);
+        let resync_notify = Arc::new(Notify::new());
+        let source = Arc::new(IpcBridgeSource {
+            supervisor: Arc::clone(&supervisor),
+        });
+        let sink = Arc::new(TauriBridgeSink { app, supervisor });
+        let notify_bg = Arc::clone(&resync_notify);
+        tauri::async_runtime::spawn(async move {
+            run_bridge_loop(
+                source,
+                sink,
+                interval_rx,
+                notify_bg,
+                Duration::from_millis(ACTIVE_INTERVAL_MS),
+            )
+            .await;
+        });
+        Self {
+            interval_tx,
+            resync_notify,
+        }
+    }
+
+    /// Adjusts subscription rate when the main window is destroyed to tray (`1000 ms`) or restored
+    /// (`100 ms` + immediate single resync).
+    pub fn set_window_visible(&self, visible: bool) {
+        let target = if visible {
+            ACTIVE_INTERVAL_MS
+        } else {
+            TRAY_INTERVAL_MS
+        };
+        let _ = self.interval_tx.send(target);
+        if visible {
+            self.resync_notify.notify_one();
+        }
+    }
+
+    /// Requests an immediate single resync (e.g., after manual Retry).
+    pub fn request_resync(&self) {
+        self.resync_notify.notify_one();
+    }
+}
+
+/// Core reconnect/coalescing/resync loop (testable without a Tauri runtime).
+pub async fn run_bridge_loop<S, K>(
+    source: Arc<S>,
+    sink: Arc<K>,
+    mut interval_rx: watch::Receiver<u64>,
+    resync_notify: Arc<Notify>,
+    flush_every: Duration,
+) where
+    S: BridgeSource,
+    K: BridgeSink,
+{
+    let mut backoff = INITIAL_BACKOFF;
+    let mut coalescer = ProgressCoalescer::default();
+
+    loop {
+        let interval_ms = *interval_rx.borrow_and_update();
+        let mut stream = match source.subscribe(interval_ms).await {
+            Ok(s) => {
+                backoff = INITIAL_BACKOFF;
+                // On every (re)connect, discard stale progress and perform one windowed resync.
+                coalescer.clear();
+                if let Ok(payload) = source.fetch_resync().await {
+                    sink.emit_resync(&payload);
+                }
+                s
+            }
+            Err(err) => {
+                sink.on_disconnected(public_reason(&err));
+                tokio::select! {
+                    () = tokio::time::sleep(backoff) => {}
+                    () = resync_notify.notified() => {
+                        backoff = INITIAL_BACKOFF;
+                    }
+                    changed = interval_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                }
+                backoff = next_backoff(backoff);
+                continue;
+            }
+        };
+
+        let mut flush_tick = tokio::time::interval(flush_every);
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        flush_tick.tick().await;
+
+        let mut disconnected_reason: Option<String> = None;
+        loop {
+            tokio::select! {
+                changed = interval_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    // Re-open WS with updated `interval_ms` (100 ms <-> 1000 ms).
+                    break;
+                }
+                () = resync_notify.notified() => {
+                    coalescer.clear();
+                    if let Ok(payload) = source.fetch_resync().await {
+                        sink.emit_resync(&payload);
+                    }
+                }
+                _ = flush_tick.tick() => {
+                    for chunk in coalescer.drain_chunked(MAX_PROGRESS_PAYLOAD_BYTES) {
+                        sink.emit_progress(&chunk);
+                    }
+                }
+                res = stream.next_evt() => {
+                    match res {
+                        Ok(Some(DownloadEvent::ProgressBatch(batch))) => {
+                            coalescer.push(batch);
+                        }
+                        Ok(Some(DownloadEvent::Lagged { .. })) => {
+                            coalescer.clear();
+                            if let Ok(payload) = source.fetch_resync().await {
+                                sink.emit_resync(&payload);
+                            }
+                        }
+                        Ok(Some(other)) => {
+                            if let Some(view) = to_discrete_view(other) {
+                                sink.emit_discrete(&view);
+                            }
+                        }
+                        Ok(None) => {
+                            disconnected_reason = Some("The download daemon closed the event stream.".to_owned());
+                            break;
+                        }
+                        Err(err) => {
+                            disconnected_reason = Some(public_reason(&err));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(reason) = disconnected_reason {
+            coalescer.clear();
+            sink.on_disconnected(reason);
+            tokio::select! {
+                () = tokio::time::sleep(backoff) => {}
+                () = resync_notify.notified() => {
+                    backoff = INITIAL_BACKOFF;
+                }
+                changed = interval_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+            }
+            backoff = next_backoff(backoff);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use dm_protocol::v1::{DownloadProgressItem, ProtocolKind};
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    fn prog_batch(seq: u64, id: &str, bytes: u64, bps: u64) -> DownloadEvent {
+        DownloadEvent::ProgressBatch(ProgressBatch {
+            seq,
+            ts_ms: 1000 + seq.cast_signed(),
+            global_bps: bps,
+            items: vec![DownloadProgressItem {
+                id: id.to_owned(),
+                downloaded_bytes: bytes,
+                total_bytes: Some(10_000),
+                speed_bps: bps,
+                eta_secs: Some(1),
+                active_workers: 4,
+                protocol: ProtocolKind::H2,
+                segments: Vec::new(),
+            }],
+        })
+    }
+
+    #[test]
+    fn coalescer_keeps_latest_per_id_and_splits_oversized_payloads() {
+        let mut c = ProgressCoalescer::default();
+        c.push(ProgressBatch {
+            seq: 1,
+            ts_ms: 100,
+            global_bps: 10,
+            items: vec![DownloadProgressItem {
+                id: "a".into(),
+                downloaded_bytes: 100,
+                total_bytes: Some(1000),
+                speed_bps: 10,
+                eta_secs: Some(90),
+                active_workers: 1,
+                protocol: ProtocolKind::H1,
+                segments: Vec::new(),
+            }],
+        });
+        c.push(ProgressBatch {
+            seq: 2,
+            ts_ms: 120,
+            global_bps: 50,
+            items: vec![
+                DownloadProgressItem {
+                    id: "a".into(),
+                    downloaded_bytes: 500,
+                    total_bytes: Some(1000),
+                    speed_bps: 50,
+                    eta_secs: Some(10),
+                    active_workers: 2,
+                    protocol: ProtocolKind::H2,
+                    segments: Vec::new(),
+                },
+                DownloadProgressItem {
+                    id: "b".into(),
+                    downloaded_bytes: 20,
+                    total_bytes: Some(100),
+                    speed_bps: 20,
+                    eta_secs: Some(4),
+                    active_workers: 1,
+                    protocol: ProtocolKind::H3,
+                    segments: Vec::new(),
+                },
+            ],
+        });
+        let chunks = c.drain_chunked(MAX_PROGRESS_PAYLOAD_BYTES);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].seq, 2);
+        assert_eq!(chunks[0].items.len(), 2);
+        assert_eq!(chunks[0].items[0].id, "a");
+        assert_eq!(chunks[0].items[0].downloaded_bytes, 500);
+        assert_eq!(chunks[0].items[1].protocol, "h3");
+
+        // Now force splitting with > 64 KiB of items.
+        for i in 0..800u64 {
+            c.push(ProgressBatch {
+                seq: 10 + i,
+                ts_ms: 200,
+                global_bps: 100,
+                items: vec![DownloadProgressItem {
+                    id: format!("0190a3f2-7b1c-7d2e-9a4b-{i:012x}"),
+                    downloaded_bytes: i * 1024,
+                    total_bytes: Some(1_000_000),
+                    speed_bps: 500,
+                    eta_secs: Some(12),
+                    active_workers: 4,
+                    protocol: ProtocolKind::H2,
+                    segments: Vec::new(),
+                }],
+            });
+        }
+        let split = c.drain_chunked(MAX_PROGRESS_PAYLOAD_BYTES);
+        assert!(split.len() >= 2, "must split oversized batch > 64 KiB");
+        let total_items: usize = split.iter().map(|s| s.items.len()).sum();
+        assert_eq!(total_items, 800);
+        for chunk in &split {
+            let len = serde_json::to_vec(chunk).unwrap().len();
+            assert!(len <= MAX_PROGRESS_PAYLOAD_BYTES, "chunk {len} > 64 KiB");
+        }
+    }
+
+    #[test]
+    fn backoff_progresses_250ms_to_5s_cap() {
+        let b1 = next_backoff(INITIAL_BACKOFF);
+        let b2 = next_backoff(b1);
+        let b3 = next_backoff(b2);
+        let b4 = next_backoff(b3);
+        let b5 = next_backoff(b4);
+        assert_eq!(b1, Duration::from_millis(500));
+        assert_eq!(b2, Duration::from_millis(1000));
+        assert_eq!(b3, Duration::from_millis(2000));
+        assert_eq!(b4, Duration::from_millis(4000));
+        assert_eq!(b5, Duration::from_secs(5));
+        assert_eq!(next_backoff(b5), Duration::from_secs(5));
+    }
+
+    type FakeEventRx = mpsc::Receiver<Result<Option<DownloadEvent>, IpcError>>;
+
+    struct FakeStream(FakeEventRx);
+    impl EventReader for FakeStream {
+        fn next_evt(
+            &mut self,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<DownloadEvent>, IpcError>> + Send + '_>>
+        {
+            Box::pin(async move { self.0.recv().await.unwrap_or(Ok(None)) })
+        }
+    }
+
+    struct FakeSource {
+        streams: Mutex<Vec<FakeEventRx>>,
+        resync_calls: AtomicUsize,
+        intervals: Mutex<Vec<u64>>,
+    }
+    impl BridgeSource for FakeSource {
+        type Stream = FakeStream;
+        fn subscribe(
+            &self,
+            interval_ms: u64,
+        ) -> Pin<Box<dyn Future<Output = Result<Self::Stream, IpcError>> + Send + '_>> {
+            self.intervals.lock().unwrap().push(interval_ms);
+            let rx = self.streams.lock().unwrap().pop();
+            Box::pin(async move {
+                match rx {
+                    Some(r) => Ok(FakeStream(r)),
+                    None => Err(IpcError::DaemonUnavailable("done".into())),
+                }
+            })
+        }
+        fn fetch_resync(
+            &self,
+        ) -> Pin<Box<dyn Future<Output = Result<ResyncPayload, IpcError>> + Send + '_>> {
+            self.resync_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Ok(ResyncPayload {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    stats: StatsView::default(),
+                })
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeSink {
+        progress: Mutex<Vec<ProgressPayload>>,
+        discrete: Mutex<Vec<DiscreteEventView>>,
+        resyncs: AtomicUsize,
+        disconnects: AtomicUsize,
+    }
+    impl BridgeSink for FakeSink {
+        fn emit_progress(&self, payload: &ProgressPayload) {
+            self.progress.lock().unwrap().push(payload.clone());
+        }
+        fn emit_discrete(&self, event: &DiscreteEventView) {
+            self.discrete.lock().unwrap().push(event.clone());
+        }
+        fn emit_resync(&self, _payload: &ResyncPayload) {
+            self.resyncs.fetch_add(1, Ordering::SeqCst);
+        }
+        fn on_disconnected(&self, _reason: String) {
+            self.disconnects.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn bridge_coalesces_handles_lagged_with_single_resync_and_reports_disconnect() {
+        let (tx1, rx1) = mpsc::channel(16);
+        let source = Arc::new(FakeSource {
+            streams: Mutex::new(vec![rx1]),
+            resync_calls: AtomicUsize::new(0),
+            intervals: Mutex::new(Vec::new()),
+        });
+        let sink = Arc::new(FakeSink::default());
+        let (_itx, irx) = watch::channel(ACTIVE_INTERVAL_MS);
+        let notify = Arc::new(Notify::new());
+
+        let task = tokio::spawn(run_bridge_loop(
+            Arc::clone(&source),
+            Arc::clone(&sink),
+            irx,
+            Arc::clone(&notify),
+            Duration::from_millis(80),
+        ));
+
+        // 1. Send burst of progress frames + 1 discrete event -> coalesced & immediate.
+        tx1.send(Ok(Some(prog_batch(1, "dl-1", 100, 50))))
+            .await
+            .unwrap();
+        tx1.send(Ok(Some(prog_batch(2, "dl-1", 300, 90))))
+            .await
+            .unwrap();
+        tx1.send(Ok(Some(DownloadEvent::RuleApplied {
+            id: "dl-1".into(),
+            rule_id: Some("r1".into()),
+            rule_name: Some("ISOs".into()),
+            category: "ISOs".into(),
+            dest_dir: "/secret/path".into(),
+        })))
+        .await
+        .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(sink.discrete.lock().unwrap().len(), 1);
+        let prog = sink.progress.lock().unwrap().clone();
+        assert_eq!(prog.len(), 1);
+        assert_eq!(prog[0].items[0].downloaded_bytes, 300);
+
+        // 2. Send stale progress followed immediately by Lagged -> stale discarded + 1 resync.
+        tx1.send(Ok(Some(prog_batch(3, "dl-1", 400, 95))))
+            .await
+            .unwrap();
+        tx1.send(Ok(Some(DownloadEvent::Lagged { missed: 12 })))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        // 1 initial resync on connect + 1 on Lagged = 2.
+        assert_eq!(sink.resyncs.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            sink.progress.lock().unwrap().len(),
+            1,
+            "stale batch discarded on Lagged"
+        );
+
+        // 3. Close stream -> Disconnected emitted immediately (< 2 s).
+        let drop_at = std::time::Instant::now();
+        drop(tx1);
+        for _ in 0..40 {
+            if sink.disconnects.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(sink.disconnects.load(Ordering::SeqCst) >= 1);
+        assert!(drop_at.elapsed() < Duration::from_secs(2));
+
+        task.abort();
+    }
+}

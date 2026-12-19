@@ -8,10 +8,11 @@ use std::time::Duration;
 use dm_ipc::{ApiError, BearerToken, BoxFuture, DaemonService, IpcClient, IpcEndpoint, serve_ipc};
 use dm_platform::{AppDirs, resolve_app_dirs_with_env};
 use dm_protocol::v1::{
-    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadSummary, EnqueueRequest,
-    EnqueueResponse, FilePresence, HealthResponse, ListDownloadsResponse, PriorityMode,
-    RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
-    SearchResponse, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
+    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
+    DownloadSummary, EnqueueRequest, EnqueueResponse, FilePresence, HealthResponse,
+    ListDownloadsResponse, PriorityMode, RefreshRequest, RefreshResponse, RelinkRequest,
+    RelinkResponse, ResumeRequest, RoutingRuleSpec, SearchResponse, SettingsPatch, SettingsView,
+    ShutdownRequest, VerifyRequest, VerifyResponse,
 };
 use tempfile::TempDir;
 use tokio::sync::broadcast;
@@ -75,6 +76,21 @@ impl DaemonService for MockDaemon {
                 portable,
                 uptime_ms: 42,
                 active_downloads: active,
+            })
+        })
+    }
+    fn stats(&self) -> BoxFuture<'_, Result<DownloadStatsResponse, ApiError>> {
+        Box::pin(async {
+            let mut counts_by_state = std::collections::BTreeMap::new();
+            counts_by_state.insert("Running".to_owned(), 1);
+            let mut counts_by_category = std::collections::BTreeMap::new();
+            counts_by_category.insert("Programs".to_owned(), 1);
+            Ok(DownloadStatsResponse {
+                counts_by_state,
+                counts_by_category,
+                global_bps: 10_000_000,
+                active: 1,
+                queued: 0,
             })
         })
     }

@@ -1,22 +1,51 @@
-/* Milestone 2.1 placeholder. Full semantic tokens land in M2.3 per docs/design/MASTER.md. */
-:root {
-  color-scheme: light dark;
-  --bg-app: #f6f7f9;
-  --text-primary: #14171c;
-  --font-sans: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Noto Sans", sans-serif;
-}
+@import "./styles/tokens.css";
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg-app: #14161a;
-    --text-primary: #e6e8eb;
-  }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 html,
-body {
+body,
+#app {
   margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
   background: var(--bg-app);
   color: var(--text-primary);
-  font: 13px/18px var(--font-sans);
+  font: var(--fw-regular) var(--fs-md) / 18px var(--font-sans);
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "zero" 1;
+  text-align: right;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }

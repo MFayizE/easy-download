@@ -63,6 +63,7 @@ All payloads are UTF-8 JSON (`Content-Type: application/json`), typed in `dm-pro
 | Method & Path | Purpose | Key Request / Query Fields | Key Response Fields |
 | :--- | :--- | :--- | :--- |
 | `GET /v1/health` | Liveness & capability check | *(none)* | `{ "api_version": 1, "daemon_version", "pid", "portable": bool, "uptime_ms", "active_downloads" }` |
+| `GET /v1/stats` | Aggregate queue/history counts & live rate (G1) | *(none)* | `{ "counts_by_state": {...}, "counts_by_category": {...}, "global_bps", "active", "queued" }` |
 | `POST /v1/daemon/shutdown` | Graceful daemon stop | `{ "timeout_ms"?: 5000 }` | `202 Accepted` |
 | `POST /v1/downloads` | Enqueue 1+ downloads | `{ "url", "referrer_url"?, "headers"?: {..}, "dest_dir"?, "filename"?, "priority_mode"?, "expected_checksum"?: { "algo", "hex" }, "proxy"?, "allow_private_network"?: false, "start_paused"?: false, "tags"?: [] }` | `201 Created` `{ "id", "state", "dedup_warning"?: { "existing_id", "final_path" } }` |
 | `GET /v1/downloads` | List queue / history | `?state=&category=&limit=100&cursor=` | `{ "items": [DownloadSummary], "next_cursor"?: string }` |

@@ -24,10 +24,11 @@ use dm_ipc::{ApiError, BoxFuture, DaemonService};
 use dm_net::{SecureHttpTransport, validate_request_url};
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, DownloadDetail, DownloadEvent, DownloadProgressItem,
-    DownloadState, EnqueueRequest, EnqueueResponse, FilePresence, HealthResponse, Http3Mode,
-    ListDownloadsResponse, ProxySpec, RefreshRequest, RefreshResponse, RefreshVerificationMethod,
-    RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec, SearchResponse, SegmentProgress,
-    SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
+    DownloadState, DownloadStatsResponse, EnqueueRequest, EnqueueResponse, FilePresence,
+    HealthResponse, Http3Mode, ListDownloadsResponse, ProxySpec, RefreshRequest, RefreshResponse,
+    RefreshVerificationMethod, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
+    SearchResponse, SegmentProgress, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest,
+    VerifyResponse,
 };
 use dm_protocol::{ErrorCode, Redacted};
 use dm_storage::integrity::LocalIntegrityVerifier;
@@ -115,6 +116,7 @@ pub struct DownloadManager {
     started_at: Instant,
     portable: bool,
     progress_seq: Arc<AtomicU64>,
+    active_bps: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
 }
 
 impl DownloadManager {
@@ -159,6 +161,7 @@ impl DownloadManager {
             started_at: Instant::now(),
             portable,
             progress_seq: Arc::new(AtomicU64::new(1)),
+            active_bps: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -230,6 +233,9 @@ impl DownloadManager {
     }
 
     fn scrub_ephemeral(&self, id: &str) {
+        if let Ok(mut bps) = self.active_bps.lock() {
+            bps.remove(id);
+        }
         if let Ok(mut guard) = self.ephemeral.lock() {
             guard.remove(id);
         }
@@ -313,6 +319,9 @@ impl DownloadManager {
                 .await;
             if let Ok(mut map) = mgr.running.lock() {
                 map.remove(&id_clone);
+            }
+            if let Ok(mut bps) = mgr.active_bps.lock() {
+                bps.remove(&id_clone);
             }
             mgr.drain_queue();
         });
@@ -486,21 +495,24 @@ impl DownloadManager {
 
         // 3. Smart Router + SafeDestPath resolution.
         let rules = self.store.list_rules().await.unwrap_or_default();
-        let router =
-            match RuleRouter::new(PathBuf::from(&settings.default_dest_dir), "General", rules) {
-                Ok(r) => r,
-                Err(err) => {
-                    self.fail_download(
-                        id,
-                        DownloadState::Probing,
-                        err.to_error_code(),
-                        err.to_string(),
-                        false,
-                    )
-                    .await;
-                    return;
-                }
-            };
+        let router = match RuleRouter::new(
+            PathBuf::from(&settings.default_dest_dir),
+            "General",
+            rules.clone(),
+        ) {
+            Ok(r) => r,
+            Err(err) => {
+                self.fail_download(
+                    id,
+                    DownloadState::Probing,
+                    err.to_error_code(),
+                    err.to_string(),
+                    false,
+                )
+                .await;
+                return;
+            }
+        };
         let url_name = filename_from_url(&probe.final_url);
         let raw_name = eph
             .explicit_filename
@@ -536,6 +548,19 @@ impl DownloadManager {
         };
 
         let safe_dest = route.dest;
+        if let Some(ref rule_id) = route.matched_rule_id {
+            let rule_name = rules
+                .iter()
+                .find(|r| r.id.as_deref() == Some(rule_id.as_str()))
+                .map(|r| r.name.clone());
+            self.emit(DownloadEvent::RuleApplied {
+                id: id.to_owned(),
+                rule_id: Some(rule_id.clone()),
+                rule_name,
+                category: route.category.clone(),
+                dest_dir: safe_dest.dest_dir().to_string_lossy().into_owned(),
+            });
+        }
         let final_path_str = safe_dest.final_path().to_string_lossy().into_owned();
         let temp_path_str = safe_dest.partial_path().to_string_lossy().into_owned();
         let final_filename = safe_dest.final_path().file_name().map_or_else(
@@ -1019,6 +1044,7 @@ impl DownloadManager {
                             if_range: probe.etag.clone().or_else(|| probe.last_modified.clone()),
                             total_bytes,
                             progress_seq: Arc::clone(&self.progress_seq),
+                            active_bps: Arc::clone(&self.active_bps),
                             seg_id: seg.id,
                             seg_start: seg.start,
                             range_start,
@@ -1599,6 +1625,34 @@ impl DaemonService for DaemonServiceAdapter {
         })
     }
 
+    fn stats(&self) -> BoxFuture<'_, Result<DownloadStatsResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            let (counts_by_state, counts_by_category) =
+                mgr.store.get_stats().await.map_err(db_to_api_error)?;
+            let active = mgr
+                .running
+                .lock()
+                .map_or(0, |m| u64::try_from(m.len()).unwrap_or(0));
+            let queued = mgr
+                .pending_queue
+                .lock()
+                .map_or(0, |q| u64::try_from(q.len()).unwrap_or(0));
+            let global_bps = mgr.active_bps.lock().map_or(0, |mut map| {
+                map.retain(|_, (_, ts)| ts.elapsed() <= Duration::from_secs(5));
+                map.values()
+                    .fold(0u64, |acc, (bps, _)| acc.saturating_add(*bps))
+            });
+            Ok(DownloadStatsResponse {
+                counts_by_state,
+                counts_by_category,
+                global_bps,
+                active,
+                queued,
+            })
+        })
+    }
+
     fn request_shutdown(&self, _req: ShutdownRequest) -> BoxFuture<'_, Result<(), ApiError>> {
         let token = self.0.shutdown_token.clone();
         Box::pin(async move {
@@ -1772,16 +1826,20 @@ impl DaemonService for DaemonServiceAdapter {
     fn pause_all(&self) -> BoxFuture<'_, Result<u32, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
-            if let Ok(mut q) = mgr.pending_queue.lock() {
-                q.clear();
-            }
+            let queued_ids: Vec<String> = mgr
+                .pending_queue
+                .lock()
+                .ok()
+                .map(|mut q| q.drain(..).map(|(id, _)| id).collect())
+                .unwrap_or_default();
             let entries: Vec<(String, RunningTaskEntry)> = mgr
                 .running
                 .lock()
                 .ok()
                 .map(|mut m| m.drain().collect())
                 .unwrap_or_default();
-            let count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+            let running_ids: Vec<String> = entries.iter().map(|(id, _)| id.clone()).collect();
+
             for (_, entry) in &entries {
                 entry.pause_requested.store(true, Ordering::SeqCst);
                 entry.cancel.cancel();
@@ -1789,7 +1847,37 @@ impl DaemonService for DaemonServiceAdapter {
             for (_, entry) in entries {
                 let _ = tokio::time::timeout(Duration::from_secs(3), entry.handle).await;
             }
-            Ok(count)
+
+            let mut affected_ids = std::collections::HashSet::new();
+
+            // Persist `Paused` (dirty = false) and emit `StateChanged` for every drained queued/running item.
+            for id in queued_ids.into_iter().chain(running_ids) {
+                if !affected_ids.insert(id.clone()) {
+                    continue;
+                }
+                if let Ok(detail) = mgr.store.get_download(&id).await {
+                    let prev = detail.summary.state;
+                    if !matches!(
+                        prev,
+                        DownloadState::Paused
+                            | DownloadState::Completed
+                            | DownloadState::Cancelled
+                            | DownloadState::Failed
+                    ) && mgr
+                        .store
+                        .update_state(&id, DownloadState::Paused, false, None, None)
+                        .await
+                        .is_ok()
+                    {
+                        mgr.emit_state_change(&id, prev, DownloadState::Paused);
+                    }
+                }
+                if let Ok(mut bps) = mgr.active_bps.lock() {
+                    bps.remove(&id);
+                }
+            }
+
+            Ok(u32::try_from(affected_ids.len()).unwrap_or(u32::MAX))
         })
     }
 
@@ -1816,15 +1904,20 @@ impl DaemonService for DaemonServiceAdapter {
     fn resume_all(&self, restart_from_zero: bool) -> BoxFuture<'_, Result<u32, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
-            let paused = mgr
+            let paused_ids = mgr
                 .store
-                .list_downloads(Some(DownloadState::Paused), None, 500, None)
+                .list_paused_ids_in_order(500)
                 .await
                 .map_err(db_to_api_error)?;
             let mut started = 0u32;
-            for item in paused {
-                if !mgr.running.lock().is_ok_and(|m| m.contains_key(&item.id)) {
-                    mgr.spawn_download_runner(item.id, restart_from_zero);
+            for id in paused_ids {
+                let already_running = mgr.running.lock().is_ok_and(|m| m.contains_key(&id));
+                let already_queued = mgr
+                    .pending_queue
+                    .lock()
+                    .is_ok_and(|q| q.iter().any(|(existing, _)| existing == &id));
+                if !already_running && !already_queued {
+                    mgr.spawn_download_runner(id, restart_from_zero);
                     started += 1;
                 }
             }
@@ -2404,6 +2497,7 @@ struct SegmentWorkerCtx {
     if_range: Option<String>,
     total_bytes: u64,
     progress_seq: Arc<AtomicU64>,
+    active_bps: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
     seg_id: u32,
     seg_start: u64,
     range_start: u64,
@@ -2602,12 +2696,20 @@ fn spawn_segment_worker(
                         .load(Ordering::Relaxed)
                         .saturating_mul(1000)
                         / agg_elapsed_ms;
+                    if let Ok(mut bps_map) = ctx.active_bps.lock() {
+                        bps_map.insert(ctx.dl_id.clone(), (aggregate_bps, Instant::now()));
+                    }
+                    let global_bps = ctx.active_bps.lock().map_or(aggregate_bps, |mut map| {
+                        map.retain(|_, (_, ts)| ts.elapsed() <= Duration::from_secs(5));
+                        map.values()
+                            .fold(0u64, |acc, (b, _)| acc.saturating_add(*b))
+                    });
                     let seq = ctx.progress_seq.fetch_add(1, Ordering::Relaxed);
                     let _ = ctx.events_tx.send(DownloadEvent::ProgressBatch(
                         dm_protocol::v1::ProgressBatch {
                             seq,
                             ts_ms: now_epoch_ms(),
-                            global_bps: aggregate_bps,
+                            global_bps,
                             items: vec![DownloadProgressItem {
                                 id: ctx.dl_id.clone(),
                                 downloaded_bytes: dl_bytes,

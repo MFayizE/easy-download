@@ -13,10 +13,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use dm_protocol::v1::{
-    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, EnqueueRequest, EnqueueResponse,
-    FilePresence, HealthResponse, ListDownloadsResponse, RefreshRequest, RefreshResponse,
-    RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec, SearchResponse, SettingsPatch,
-    SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
+    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
+    EnqueueRequest, EnqueueResponse, FilePresence, HealthResponse, ListDownloadsResponse,
+    RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
+    SearchResponse, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
 };
 use dm_protocol::{ErrorCode, ErrorEnvelope};
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -160,6 +160,7 @@ impl BearerToken {
 /// Service interface implemented by `ezdl-daemon` and served over local IPC.
 pub trait DaemonService: Send + Sync + 'static {
     fn health(&self) -> BoxFuture<'_, Result<HealthResponse, ApiError>>;
+    fn stats(&self) -> BoxFuture<'_, Result<DownloadStatsResponse, ApiError>>;
     fn request_shutdown(&self, req: ShutdownRequest) -> BoxFuture<'_, Result<(), ApiError>>;
     fn enqueue(&self, req: EnqueueRequest) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>>;
     fn list_downloads(
@@ -230,6 +231,7 @@ pub fn build_router(service: Arc<dyn DaemonService>, token: BearerToken) -> Rout
 
     Router::new()
         .route("/v1/health", get(handle_health))
+        .route("/v1/stats", get(handle_stats))
         .route("/v1/daemon/shutdown", post(handle_shutdown))
         .route("/v1/downloads", post(handle_enqueue).get(handle_list))
         .route(
@@ -292,6 +294,12 @@ async fn auth_and_origin_middleware(
 
 async fn handle_health(State(state): State<AppState>) -> Result<Json<HealthResponse>, ApiError> {
     Ok(Json(state.service.health().await?))
+}
+
+async fn handle_stats(
+    State(state): State<AppState>,
+) -> Result<Json<DownloadStatsResponse>, ApiError> {
+    Ok(Json(state.service.stats().await?))
 }
 
 async fn handle_shutdown(

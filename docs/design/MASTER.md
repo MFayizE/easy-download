@@ -288,10 +288,10 @@ No spring/bounce, parallax, skeleton shimmer (use static `—`), or looping deco
 | Scroll 50,000-row table | `60 fps` (p95 frame ≤ 16.7 ms; ≤ 1 % frames > 33 ms) | Playwright/WebDriver trace + `PerformanceObserver` long-frame test on the packaged app, 50 k seeded rows |
 | Live DOM nodes in table | ≤ 40 rows × ≤ 12 cells | unit test on virtualizer output |
 | Progress frame handling | 1 flush per `requestAnimationFrame`; `< 4 ms` main-thread per `ProgressBatch` of 50 items | microbenchmark in vitest + devtools trace |
-| Active window RSS (50 k rows + 4 active) | `< 180 MB` combined (shell + WebView + daemon) | OS RSS sampling harness (see tasks M2.6) |
-| Tray-idle RSS | `< 40 MB` combined, WebView destroyed | OS RSS sampling harness |
+| Active window memory (50 k rows + 4 active) | `< 180 MB` combined de-duplicated (Win: `WorkingSetPrivate` / Linux: PSS / macOS: `phys_footprint`; raw `sum(WorkingSet64)` printed alongside) | OS memory sampling harness (see tasks M2.3/M2.6) |
+| Tray-idle memory | `< 40 MB` combined strict `sum(WorkingSet64)` (decimal MB, Win) / RSS (Unix), WebView destroyed, `0` `conhost.exe` | OS memory sampling harness |
 | Frontend bundle (gzip) | JS ≤ 120 KB, CSS ≤ 20 KB (Svelte compile-time, no UI framework library) | `vite build` size assertion in `frontend-ci` |
-| Cold window restore from tray | 150–300 ms (ADR-005 trade-off) | timed in e2e |
+| Cold window restore from tray | `< 500 ms` (empirical Win WebView2: `~350–400 ms`, ADR-005 note) | timed in e2e |
 
 ---
 

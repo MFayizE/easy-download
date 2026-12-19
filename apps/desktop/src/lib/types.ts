@@ -1,0 +1,212 @@
+export type DownloadState =
+  | "Queued"
+  | "Probing"
+  | "Running"
+  | "Paused"
+  | "AwaitingRefresh"
+  | "Verifying"
+  | "Finalizing"
+  | "Completed"
+  | "Failed"
+  | "Cancelled";
+
+export type FilePresence = "NotFinalized" | "Present" | "Relocated" | "Missing";
+
+export type ThemePref = "system" | "light" | "dark";
+export type DensityPref = "default" | "compact";
+
+export interface ColumnPref {
+  id: ColumnId;
+  width: number;
+  visible: boolean;
+}
+
+export type ColumnId =
+  | "select"
+  | "filename"
+  | "size"
+  | "progress"
+  | "speed"
+  | "eta"
+  | "protocol"
+  | "status"
+  | "added"
+  | "category"
+  | "destDir";
+
+export interface SortPref {
+  field: string;
+  dir: "asc" | "desc";
+}
+
+export interface UiPreferencesView {
+  theme: ThemePref;
+  density: DensityPref;
+  sidebarCollapsed: boolean;
+  sidebarWidth: number;
+  columns: ColumnPref[];
+  sort: SortPref;
+  silentMode: boolean;
+}
+
+export interface UiPreferencesPatch {
+  theme?: ThemePref;
+  density?: DensityPref;
+  sidebarCollapsed?: boolean;
+  sidebarWidth?: number;
+  columns?: ColumnPref[];
+  sort?: SortPref;
+  silentMode?: boolean;
+}
+
+export interface HealthView {
+  apiVersion: number;
+  daemonVersion: string;
+  portable: boolean;
+  uptimeMs: number;
+  activeDownloads: number;
+}
+
+export interface StatsView {
+  countsByState: Record<string, number>;
+  countsByCategory: Record<string, number>;
+  globalBps: number;
+  active: number;
+  queued: number;
+}
+
+export interface DownloadRow {
+  id: string;
+  state: DownloadState;
+  url: string;
+  filename: string;
+  destDir: string;
+  totalBytes: number | null;
+  downloadedBytes: number;
+  category: string;
+  filePresence: FilePresence;
+  errorCode: string | null;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+  // Live telemetry overlays patched from ProgressBatch (never written to DB)
+  speedBps?: number;
+  etaSecs?: number | null;
+  protocol?: string;
+}
+
+export interface DownloadListView {
+  items: DownloadRow[];
+  nextCursor: string | null;
+}
+
+export interface SearchHistoryView {
+  items: DownloadRow[];
+  totalEstimate: number;
+  elapsedMs: number;
+}
+
+export interface AddUrlResult {
+  id: string;
+  state: DownloadState;
+  duplicateOf: string | null;
+}
+
+export interface PortableStatus {
+  portable: boolean;
+  dataDir: string | null;
+  daemonPortable: boolean | null;
+  modeMismatch: boolean;
+  platform: string;
+  webviewCacheCaveat: boolean;
+  caveat: string | null;
+}
+
+export type ConnectionState =
+  | { state: "starting" }
+  | { state: "connected"; daemonVersion: string; portable: boolean }
+  | { state: "disconnected"; reason: string };
+
+export interface ProgressItemView {
+  id: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  speedBps: number;
+  etaSecs: number | null;
+  activeWorkers: number;
+  protocol: string;
+}
+
+export interface ProgressPayload {
+  seq: number;
+  tsMs: number;
+  globalBps: number;
+  items: ProgressItemView[];
+}
+
+export type DiscreteEventView =
+  | { type: "state_changed"; id: string; from: DownloadState; to: DownloadState; tsMs: number }
+  | { type: "smart_refresh_required"; downloadId: string; originalUrl: string; filename: string }
+  | { type: "media_preview_ready"; id: string }
+  | { type: "completed"; id: string; totalBytes: number; blake3Hex: string }
+  | { type: "download_failed"; id: string; code: string; message: string; retryable: boolean }
+  | { type: "rule_applied"; id: string; ruleId: string | null; ruleName: string | null; category: string };
+
+export interface ResyncPayload {
+  items: DownloadRow[];
+  nextCursor: string | null;
+  stats: StatsView;
+}
+
+export interface CommandError {
+  kind: string;
+  message: string;
+  status?: number;
+  code?: string;
+  retryable?: boolean;
+}
+
+export type QueueFilter =
+  | "All"
+  | "Active"
+  | "Queued"
+  | "Paused"
+  | "AwaitingRefresh"
+  | "Completed"
+  | "Failed";
+
+export interface ColumnDef {
+  id: ColumnId;
+  label: string;
+  numeric?: boolean;
+  sortField?: string;
+  minWidth: number;
+}
+
+export const ALL_COLUMNS: ColumnDef[] = [
+  { id: "select", label: "", minWidth: 32 },
+  { id: "filename", label: "Name", sortField: "filename", minWidth: 140 },
+  { id: "size", label: "Size", numeric: true, sortField: "totalBytes", minWidth: 68 },
+  { id: "progress", label: "Progress", sortField: "progress", minWidth: 110 },
+  { id: "speed", label: "Speed", numeric: true, sortField: "speedBps", minWidth: 78 },
+  { id: "eta", label: "ETA", numeric: true, minWidth: 56 },
+  { id: "protocol", label: "Proto", minWidth: 48 },
+  { id: "status", label: "Status", sortField: "state", minWidth: 96 },
+  { id: "added", label: "Added", numeric: true, sortField: "createdAt", minWidth: 68 },
+  { id: "category", label: "Category", sortField: "category", minWidth: 76 },
+  { id: "destDir", label: "Destination", minWidth: 120 },
+];
+
+export const DEFAULT_COLUMN_PREFS: ColumnPref[] = [
+  { id: "select", width: 32, visible: true },
+  { id: "filename", width: 280, visible: true },
+  { id: "size", width: 92, visible: true },
+  { id: "progress", width: 136, visible: true },
+  { id: "speed", width: 96, visible: true },
+  { id: "eta", width: 72, visible: true },
+  { id: "protocol", width: 58, visible: true },
+  { id: "status", width: 112, visible: true },
+  { id: "added", width: 88, visible: true },
+  { id: "category", width: 96, visible: false },
+  { id: "destDir", width: 180, visible: false },
+];

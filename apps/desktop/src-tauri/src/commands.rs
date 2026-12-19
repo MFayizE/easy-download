@@ -8,9 +8,12 @@
 // Tauri's `#[tauri::command]` extractors (`State`, `AppHandle`) must be taken by value.
 #![allow(clippy::needless_pass_by_value)]
 
+use std::collections::BTreeMap;
+
 use dm_ipc::IpcError;
 use dm_protocol::v1::{
-    DownloadState, DownloadSummary, EnqueueRequest, FilePresence, HealthResponse, ResumeRequest,
+    CancelRequest, DownloadState, DownloadStatsResponse, DownloadSummary, EnqueueRequest,
+    FilePresence, HealthResponse, ResumeRequest, SearchResponse,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, State};
@@ -18,6 +21,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::daemon::{ConnectionState, Supervisor, public_reason};
 use crate::state::{AppState, PortableInfo};
+use crate::ui_state::{UiPreferencesPatch, UiPreferencesView};
 use crate::validate::{
     ValidationError, validate_display_path, validate_download_id, validate_limit,
     validate_small_string, validate_url,
@@ -138,6 +142,62 @@ impl From<HealthResponse> for HealthView {
             active_downloads: h.active_downloads,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsView {
+    pub counts_by_state: BTreeMap<String, u64>,
+    pub counts_by_category: BTreeMap<String, u64>,
+    pub global_bps: u64,
+    pub active: u64,
+    pub queued: u64,
+}
+
+impl From<DownloadStatsResponse> for StatsView {
+    fn from(s: DownloadStatsResponse) -> Self {
+        Self {
+            counts_by_state: s.counts_by_state,
+            counts_by_category: s.counts_by_category,
+            global_bps: s.global_bps,
+            active: s.active,
+            queued: s.queued,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SearchHistoryArgs {
+    pub query: String,
+    pub presence: Option<FilePresence>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHistoryView {
+    pub items: Vec<DownloadRow>,
+    pub total_estimate: u64,
+    pub elapsed_ms: u64,
+}
+
+impl From<SearchResponse> for SearchHistoryView {
+    fn from(r: SearchResponse) -> Self {
+        Self {
+            items: r.items.into_iter().map(DownloadRow::from).collect(),
+            total_estimate: r.total_estimate,
+            elapsed_ms: r.elapsed_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CancelArgs {
+    pub id: String,
+    pub delete_partial: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -287,6 +347,45 @@ pub async fn health_impl(sup: &Supervisor) -> Result<HealthView, CommandError> {
         .map(HealthView::from)
 }
 
+pub async fn stats_impl(sup: &Supervisor) -> Result<StatsView, CommandError> {
+    with_client(sup, |c| async move { c.stats().await })
+        .await
+        .map(StatsView::from)
+}
+
+pub async fn search_history_impl(
+    sup: &Supervisor,
+    args: SearchHistoryArgs,
+) -> Result<SearchHistoryView, CommandError> {
+    if args.query.len() > 512 {
+        return Err(CommandError::Validation {
+            message: "search query exceeds 512 bytes".to_owned(),
+        });
+    }
+    let limit = args.limit.map(|l| l.clamp(1, 200));
+    let offset = args.offset;
+    let presence = args.presence;
+    let query = args.query;
+    with_client(sup, |c| async move {
+        c.search_history(&query, presence, limit, offset).await
+    })
+    .await
+    .map(SearchHistoryView::from)
+}
+
+pub async fn cancel_impl(sup: &Supervisor, args: CancelArgs) -> Result<(), CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    let req = CancelRequest {
+        delete_partial: args.delete_partial.unwrap_or(true),
+    };
+    with_client(sup, |c| async move { c.cancel(&id, req).await }).await
+}
+
+pub async fn delete_impl(sup: &Supervisor, args: IdArgs) -> Result<(), CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    with_client(sup, |c| async move { c.delete_download(&id).await }).await
+}
+
 pub async fn list_downloads_impl(
     sup: &Supervisor,
     args: ListDownloadsArgs,
@@ -384,13 +483,24 @@ pub async fn get_health(state: State<'_, AppState>) -> Result<HealthView, Comman
 }
 
 #[tauri::command]
+pub async fn get_stats(state: State<'_, AppState>) -> Result<StatsView, CommandError> {
+    stats_impl(&state.supervisor).await
+}
+
+#[tauri::command]
 pub fn get_connection_state(state: State<'_, AppState>) -> ConnectionState {
     state.supervisor.state()
 }
 
 #[tauri::command]
 pub async fn retry_daemon(state: State<'_, AppState>) -> Result<ConnectionState, CommandError> {
-    Ok(state.supervisor.connect().await)
+    let conn = state.supervisor.connect().await;
+    if let Ok(guard) = state.bridge.lock()
+        && let Some(bridge) = guard.as_ref()
+    {
+        bridge.request_resync();
+    }
+    Ok(conn)
 }
 
 #[tauri::command]
@@ -399,6 +509,14 @@ pub async fn list_downloads(
     args: Option<ListDownloadsArgs>,
 ) -> Result<DownloadListView, CommandError> {
     list_downloads_impl(&state.supervisor, args.unwrap_or_default()).await
+}
+
+#[tauri::command]
+pub async fn search_history(
+    state: State<'_, AppState>,
+    args: SearchHistoryArgs,
+) -> Result<SearchHistoryView, CommandError> {
+    search_history_impl(&state.supervisor, args).await
 }
 
 #[tauri::command]
@@ -420,6 +538,43 @@ pub async fn resume_download(
     args: ResumeArgs,
 ) -> Result<(), CommandError> {
     resume_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn cancel_download(
+    state: State<'_, AppState>,
+    args: CancelArgs,
+) -> Result<(), CommandError> {
+    cancel_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn delete_download(state: State<'_, AppState>, args: IdArgs) -> Result<(), CommandError> {
+    delete_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub fn get_ui_preferences(state: State<'_, AppState>) -> UiPreferencesView {
+    state.ui.preferences()
+}
+
+#[tauri::command]
+pub fn update_ui_preferences<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    patch: UiPreferencesPatch,
+) -> Result<UiPreferencesView, CommandError> {
+    let silent_changed = patch.silent_mode;
+    let updated = state
+        .ui
+        .apply_preferences_patch(patch)
+        .map_err(|_| CommandError::Internal {
+            message: "UI preferences could not be saved.".to_owned(),
+        })?;
+    if let Some(silent) = silent_changed {
+        crate::tray::set_silent_checked(&app, silent);
+    }
+    Ok(updated)
 }
 
 #[tauri::command]

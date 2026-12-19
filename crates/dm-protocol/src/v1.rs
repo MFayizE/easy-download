@@ -343,6 +343,21 @@ pub struct SearchResponse {
     pub elapsed_ms: u64,
 }
 
+/// Response payload for `GET /v1/stats` (approved additive endpoint G1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadStatsResponse {
+    #[serde(default)]
+    pub counts_by_state: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub counts_by_category: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub global_bps: u64,
+    #[serde(default)]
+    pub active: u64,
+    #[serde(default)]
+    pub queued: u64,
+}
+
 /// Response payload for `GET /v1/health`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HealthResponse {
@@ -500,6 +515,16 @@ pub enum DownloadEvent {
         message: String,
         retryable: bool,
     },
+    /// Emitted when a Smart Routing rule classifies an enqueued/probed download (G2).
+    RuleApplied {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule_name: Option<String>,
+        category: String,
+        dest_dir: String,
+    },
     Lagged {
         missed: u64,
     },
@@ -635,5 +660,39 @@ mod tests {
     fn resume_request_defaults_restart_from_zero_false() {
         let decoded: ResumeRequest = serde_json::from_str("{}").expect("decode default resume");
         assert!(!decoded.restart_from_zero);
+    }
+
+    #[test]
+    fn stats_response_and_rule_applied_roundtrip() {
+        let mut by_state = BTreeMap::new();
+        by_state.insert("Running".to_owned(), 2);
+        by_state.insert("Completed".to_owned(), 50_000);
+        let mut by_cat = BTreeMap::new();
+        by_cat.insert("ISOs".to_owned(), 10);
+        let stats = DownloadStatsResponse {
+            counts_by_state: by_state,
+            counts_by_category: by_cat,
+            global_bps: 125_000_000,
+            active: 2,
+            queued: 4,
+        };
+        let raw = serde_json::to_string(&stats).expect("serialize stats");
+        let parsed: DownloadStatsResponse = serde_json::from_str(&raw).expect("parse stats");
+        assert_eq!(parsed, stats);
+        let empty_stats: DownloadStatsResponse =
+            serde_json::from_str("{}").expect("forward-compat defaults");
+        assert_eq!(empty_stats, DownloadStatsResponse::default());
+
+        let rule_evt = DownloadEvent::RuleApplied {
+            id: "01JTEST".to_owned(),
+            rule_id: Some("rule-1".to_owned()),
+            rule_name: Some("Linux ISOs".to_owned()),
+            category: "ISOs".to_owned(),
+            dest_dir: "/downloads/isos".to_owned(),
+        };
+        let raw_evt = serde_json::to_string(&rule_evt).expect("serialize rule event");
+        assert!(raw_evt.contains("\"type\":\"RuleApplied\""));
+        let parsed_evt: DownloadEvent = serde_json::from_str(&raw_evt).expect("parse rule event");
+        assert_eq!(parsed_evt, rule_evt);
     }
 }

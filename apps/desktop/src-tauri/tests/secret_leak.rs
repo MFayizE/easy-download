@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use dm_ipc::IpcEndpoint;
 use ezdl_desktop_lib::commands::{
-    AddUrlArgs, CommandError, IdArgs, ListDownloadsArgs, add_url_impl, health_impl,
-    list_downloads_impl, pause_all_impl, pause_impl, portable_status, resume_all_impl,
+    AddUrlArgs, CancelArgs, CommandError, IdArgs, ListDownloadsArgs, SearchHistoryArgs,
+    add_url_impl, cancel_impl, delete_impl, health_impl, list_downloads_impl, pause_all_impl,
+    pause_impl, portable_status, resume_all_impl, search_history_impl, stats_impl,
 };
 use ezdl_desktop_lib::daemon::{ConnectionState, Supervisor, public_reason};
 use ezdl_desktop_lib::state::PortableInfo;
@@ -72,6 +73,64 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
         (
             "health",
             serde_json::to_string(&health_impl(&sup).await.unwrap()).unwrap(),
+        ),
+        (
+            "stats",
+            serde_json::to_string(&stats_impl(&sup).await.unwrap()).unwrap(),
+        ),
+        (
+            "search_history",
+            serde_json::to_string(
+                &search_history_impl(
+                    &sup,
+                    SearchHistoryArgs {
+                        query: "ubuntu".into(),
+                        presence: None,
+                        limit: Some(25),
+                        offset: Some(0),
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "cancel",
+            serde_json::to_string(
+                &cancel_impl(
+                    &sup,
+                    CancelArgs {
+                        id: SAMPLE_ID.into(),
+                        delete_partial: Some(false),
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "delete",
+            serde_json::to_string(
+                &delete_impl(
+                    &sup,
+                    IdArgs {
+                        id: SAMPLE_ID.into(),
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "ui_preferences",
+            serde_json::to_string(
+                &ezdl_desktop_lib::ui_state::UiStore::load(mock.dir.path().join("ui-state.json"))
+                    .preferences(),
+            )
+            .unwrap(),
         ),
         (
             "list",

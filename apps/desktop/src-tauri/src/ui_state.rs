@@ -47,6 +47,139 @@ impl WindowGeometry {
     }
 }
 
+/// Persisted theme preference.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePref {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// Persisted row-density preference (Default = `36 px`, Compact = `34 px`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DensityPref {
+    #[default]
+    Default,
+    Compact,
+}
+
+/// Persisted column configuration entry (order = vec index).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ColumnPref {
+    pub id: String,
+    pub width: f64,
+    pub visible: bool,
+}
+
+/// Persisted table sort setting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SortPref {
+    pub field: String,
+    pub dir: String,
+}
+
+impl Default for SortPref {
+    fn default() -> Self {
+        Self {
+            field: "createdAt".to_owned(),
+            dir: "desc".to_owned(),
+        }
+    }
+}
+
+/// Default visible/ordered columns matching `docs/design/MASTER.md` §5.2.
+#[must_use]
+pub fn default_columns() -> Vec<ColumnPref> {
+    vec![
+        ColumnPref {
+            id: "select".into(),
+            width: 32.0,
+            visible: true,
+        },
+        ColumnPref {
+            id: "filename".into(),
+            width: 280.0,
+            visible: true,
+        },
+        ColumnPref {
+            id: "size".into(),
+            width: 92.0,
+            visible: true,
+        },
+        ColumnPref {
+            id: "progress".into(),
+            width: 136.0,
+            visible: true,
+        },
+        ColumnPref {
+            id: "speed".into(),
+            width: 96.0,
+            visible: true,
+        },
+        ColumnPref {
+            id: "eta".into(),
+            width: 72.0,
+            visible: true,
+        },
+        ColumnPref {
+            id: "protocol".into(),
+            width: 58.0,
+            visible: true,
+        },
+        ColumnPref {
+            id: "status".into(),
+            width: 112.0,
+            visible: true,
+        },
+        ColumnPref {
+            id: "added".into(),
+            width: 88.0,
+            visible: true,
+        },
+        ColumnPref {
+            id: "category".into(),
+            width: 96.0,
+            visible: false,
+        },
+        ColumnPref {
+            id: "destDir".into(),
+            width: 180.0,
+            visible: false,
+        },
+    ]
+}
+
+/// UI preferences view returned to / updated by the WebView.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPreferencesView {
+    pub theme: ThemePref,
+    pub density: DensityPref,
+    pub sidebar_collapsed: bool,
+    pub sidebar_width: f64,
+    pub columns: Vec<ColumnPref>,
+    pub sort: SortPref,
+    pub silent_mode: bool,
+}
+
+/// Partial update patch for `update_ui_preferences`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UiPreferencesPatch {
+    pub theme: Option<ThemePref>,
+    pub density: Option<DensityPref>,
+    pub sidebar_collapsed: Option<bool>,
+    pub sidebar_width: Option<f64>,
+    pub columns: Option<Vec<ColumnPref>>,
+    pub sort: Option<SortPref>,
+    pub silent_mode: Option<bool>,
+}
+
 /// Everything the desktop shell remembers between launches.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -54,6 +187,12 @@ pub struct UiState {
     pub schema_version: u32,
     pub window: Option<WindowGeometry>,
     pub silent_mode: bool,
+    pub theme: ThemePref,
+    pub density: DensityPref,
+    pub sidebar_collapsed: bool,
+    pub sidebar_width: f64,
+    pub columns: Vec<ColumnPref>,
+    pub sort: SortPref,
 }
 
 impl Default for UiState {
@@ -62,6 +201,12 @@ impl Default for UiState {
             schema_version: SCHEMA_VERSION,
             window: None,
             silent_mode: false,
+            theme: ThemePref::default(),
+            density: DensityPref::default(),
+            sidebar_collapsed: false,
+            sidebar_width: 224.0,
+            columns: default_columns(),
+            sort: SortPref::default(),
         }
     }
 }
@@ -270,6 +415,8 @@ struct Inner {
 pub struct UiStore {
     path: PathBuf,
     inner: Mutex<Inner>,
+    /// Serializes disk writes so concurrent `persist()` calls never collide on `ui-state.json.tmp`.
+    write_lock: Mutex<()>,
 }
 
 impl UiStore {
@@ -281,6 +428,7 @@ impl UiStore {
         Self {
             path,
             inner: Mutex::new(Inner { state, tracker }),
+            write_lock: Mutex::new(()),
         }
     }
 
@@ -306,13 +454,106 @@ impl UiStore {
         }
     }
 
+    #[must_use]
+    pub fn preferences(&self) -> UiPreferencesView {
+        let state = self
+            .inner
+            .lock()
+            .map_or_else(|_| UiState::default(), |g| g.state.clone());
+        UiPreferencesView {
+            theme: state.theme,
+            density: state.density,
+            sidebar_collapsed: state.sidebar_collapsed,
+            sidebar_width: state.sidebar_width,
+            columns: if state.columns.is_empty() {
+                default_columns()
+            } else {
+                state.columns
+            },
+            sort: state.sort,
+            silent_mode: state.silent_mode,
+        }
+    }
+
+    /// Applies a validated partial preference update and persists atomically.
+    pub fn apply_preferences_patch(
+        &self,
+        patch: UiPreferencesPatch,
+    ) -> io::Result<UiPreferencesView> {
+        let view = {
+            let mut g = self
+                .inner
+                .lock()
+                .map_err(|_| io::Error::other("ui state lock poisoned"))?;
+            if let Some(t) = patch.theme {
+                g.state.theme = t;
+            }
+            if let Some(d) = patch.density {
+                g.state.density = d;
+            }
+            if let Some(c) = patch.sidebar_collapsed {
+                g.state.sidebar_collapsed = c;
+            }
+            if let Some(w) = patch.sidebar_width
+                && w.is_finite()
+            {
+                g.state.sidebar_width = w.clamp(160.0, 420.0);
+            }
+            if let Some(cols) = patch.columns {
+                g.state.columns = cols
+                    .into_iter()
+                    .take(24)
+                    .map(|mut col| {
+                        col.width = if col.width.is_finite() {
+                            col.width.clamp(32.0, 960.0)
+                        } else {
+                            96.0
+                        };
+                        col
+                    })
+                    .collect();
+            }
+            if let Some(sort) = patch.sort {
+                let valid_dir = matches!(sort.dir.as_str(), "asc" | "desc");
+                if valid_dir && sort.field.len() <= 32 {
+                    g.state.sort = sort;
+                }
+            }
+            if let Some(s) = patch.silent_mode {
+                g.state.silent_mode = s;
+            }
+            UiPreferencesView {
+                theme: g.state.theme,
+                density: g.state.density,
+                sidebar_collapsed: g.state.sidebar_collapsed,
+                sidebar_width: g.state.sidebar_width,
+                columns: if g.state.columns.is_empty() {
+                    default_columns()
+                } else {
+                    g.state.columns.clone()
+                },
+                sort: g.state.sort.clone(),
+                silent_mode: g.state.silent_mode,
+            }
+        };
+        self.persist()?;
+        Ok(view)
+    }
+
     /// Applies `f` to the geometry tracker.
     pub fn with_tracker<R>(&self, f: impl FnOnce(&mut GeometryTracker) -> R) -> Option<R> {
         self.inner.lock().ok().map(|mut g| f(&mut g.tracker))
     }
 
     /// Writes the current state (with the tracker's latest geometry) synchronously.
+    ///
+    /// Disk writes are serialized behind `write_lock` so concurrent callers cannot collide on
+    /// the shared temp file (`ui-state.json.tmp`).
     pub fn persist(&self) -> io::Result<()> {
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| io::Error::other("ui state write lock poisoned"))?;
         let snapshot = {
             let mut guard = self
                 .inner
@@ -521,5 +762,32 @@ mod tests {
         let g = reloaded.saved_geometry().expect("geometry");
         assert_eq!((g.x, g.y), (5, 6));
         assert!((g.scale_factor - 1.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn concurrent_persists_never_collide_on_temp_file() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join(FILE_NAME);
+        let store = Arc::new(UiStore::load(path.clone()));
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let s = Arc::clone(&store);
+                thread::spawn(move || {
+                    for j in 0..15 {
+                        s.set_silent_mode((i + j) % 2 == 0);
+                        s.persist().expect("concurrent persist must succeed");
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("thread join");
+        }
+        assert!(!path.with_extension("json.tmp").exists());
+        let reloaded = load(&path);
+        assert_eq!(reloaded.schema_version, SCHEMA_VERSION);
     }
 }

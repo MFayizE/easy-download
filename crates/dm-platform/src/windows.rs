@@ -27,7 +27,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess,
+    CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS, GetCurrentProcess,
     OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
@@ -605,9 +605,10 @@ fn rename_with_flags(src: &Path, dst: &Path, flags: u32) -> Result<(), PlatformE
 }
 
 /// Spawns a detached background child process on Windows with
-/// `bInheritHandles = FALSE` and `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`
+/// `bInheritHandles = FALSE` and `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`
 /// so the background daemon NEVER inherits caller stdout/stderr pipes
-/// (preventing hangs in PowerShell, scripts, or `Command::output()`).
+/// (preventing hangs in PowerShell, scripts, or `Command::output()`) and does
+/// not attach a ~8 MB `conhost.exe` console host.
 pub fn spawn_detached_background(exe: &Path, args: &[OsString]) -> Result<(), PlatformError> {
     let mut cmdline = quote_windows_arg(exe.as_os_str());
     for arg in args {
@@ -632,7 +633,7 @@ pub fn spawn_detached_background(exe: &Path, args: &[OsString]) -> Result<(), Pl
             ptr::null(),
             ptr::null(),
             0, // bInheritHandles = FALSE
-            CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
             ptr::null(),
             ptr::null(),
             &raw const si,

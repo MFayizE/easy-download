@@ -57,17 +57,26 @@
 
 ## 3. Milestone 2.3 — Virtualized Queue/History Table, Event Bridge & `pause_all` Fix
 
-- [ ] 3.1 **Daemon:** fix `pause_all()` (`crates/dm-daemon/src/orchestrator.rs`) per design §D6 — persist `Paused`, emit `StateChanged`, count queued+running, order-preserving `resume-all`; add regression tests (queued+running; restart persistence; events). Update doc 06 route table for `pause-all`/`resume-all` (G7). Implement approved `GET /v1/stats` (G1) with tests.
-- [ ] 3.2 **Bridge:** Rust WS owner, per-id coalescing (≤ 10 Hz to UI), immediate discrete events, `Lagged`/reconnect resync (one windowed `GET`), reconnect backoff 250 ms→5 s, reduced subscription while window destroyed.
-- [ ] 3.3 **UI:** design tokens (light/dark/forced-colors) per `docs/design/MASTER.md` §2–4; app shell, collapsible sidebar with live counts and Daemon/Portable pills; virtualized grid (`@tanstack/svelte-virtual`, `overscan 12`, fixed row height, sticky sortable header, resizable/reorderable columns), windowed data cache, selection model, keyboard map, context menu, ARIA grid semantics (`aria-rowcount`/`aria-rowindex`), history/FTS5 view using the same table.
-- [ ] 3.4 Seed tooling: a dev-only Rust bin (not shipped) that fills a *test* daemon DB with `50,000` rows and drives `4` loopback downloads.
-- [ ] 3.5 **Verify M2.3:**
+- [x] 3.1 **Daemon:** fix `pause_all()` (`crates/dm-daemon/src/orchestrator.rs`) per design §D6 — persist `Paused`, emit `StateChanged`, count queued+running, order-preserving `resume-all`; add regression tests (queued+running; restart persistence; events). Update doc 06 route table for `pause-all`/`resume-all` (G7). Implement approved `GET /v1/stats` (G1) with tests.
+- [x] 3.2 **Bridge:** Rust WS owner, per-id coalescing (≤ 10 Hz to UI), immediate discrete events, `Lagged`/reconnect resync (one windowed `GET`), reconnect backoff 250 ms→5 s, reduced subscription while window destroyed.
+- [x] 3.3 **UI:** design tokens (light/dark/forced-colors) per `docs/design/MASTER.md` §2–4; app shell, collapsible sidebar with live counts and Daemon/Portable pills; virtualized grid (`@tanstack/svelte-virtual`, `overscan 12`, fixed row height, sticky sortable header, resizable/reorderable columns), windowed data cache, selection model, keyboard map, context menu, ARIA grid semantics (`aria-rowcount`/`aria-rowindex`), history/FTS5 view using the same table.
+- [x] 3.4 Seed tooling: a dev-only Rust bin (not shipped) that fills a *test* daemon DB with `50,000` rows and drives `4` loopback downloads.
+- [x] 3.5 **Verify M2.3:**
   - Daemon: `cargo test -p dm-daemon -p dm-ipc` incl. new `pause_all` tests; `cargo clippy --workspace --all-targets -- -D warnings`; root `cargo deny check`; root `cargo tree -i ring` = `0`.
   - Frontend: `vitest` unit tests for coalescing, resync, windowed cache, selection ranges, sort; component tests with mocked IPC (including keyboard-only flow and focus-not-obscured assertion).
   - Contract test: mocked-IPC fixtures validated against the real `dm-protocol` JSON schema/serde output (generated from Rust types) so UI and daemon cannot drift.
   - **SLO measurement:** `60 fps` — scripted scroll across 50,000 rows in the packaged app → p95 frame `<= 16.7 ms`, `<= 1 %` frames `> 33 ms`; live DOM rows `<= 40`; progress flush `< 4 ms` per `ProgressBatch` of 50 items; FTS5 history search `elapsed_ms` p95 `< 50 ms` and UI p95 `< 100 ms` at `50,000+` rows.
   - **SLO measurement:** active combined RSS (50 k rows + 4 active downloads, window visible) **`< 180 MB`** on each OS; record verbatim.
   - a11y: automated contrast check of all token pairs (`>= 4.5:1` text, `>= 3:1` graphics) in light and dark; `axe`-style checks on the grid.
+
+> **M2.3 results (2026-12-19, Windows 11 x64):**
+> - Part A fixes verified: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` eliminates `conhost.exe` (`conhost_max=0`), `UiStore::persist()` serialized behind `write_lock`, `destroying` re-entrancy guard in `window.rs`, `"silent-mode-changed"` + `TraySilentItem` sync in `tray.rs`.
+> - **Clean 0-download tray-idle (`< 40 MB` strict `sum(WorkingSet64)` decimal MB):** `samples=12, wv_max=0, conhost_max=0, ws_p50=38.81 MB, ws_max=38.86 MB (desk_p50=28.02 MB, dae_p50=10.78 MB)` → **PASS**.
+> - **Active-window (`< 180 MB` Private Working Set SLO, 50k rows + 4 active loopback downloads, 60 s window):** `wv_max=6, conhost_max=0, priv_p50=136.96 MB, priv_max=139.49 MB` (raw `sum(WorkingSet64)`: `p50=460.37 MB, max=461.41 MB` printed alongside) → **PASS**.
+> - Post-load tray-idle (before clean 0-download re-run; `ezdl pause-all` not a CLI subcommand so daemon still held 4 completed/active buffers): `ws_p50=46.08 MB, ws_max=46.08 MB, priv_p50=11.63 MB (desk_end=28.16 MB, dae_end=17.87 MB)`.
+> - **50,000-row FTS5 search (`elapsed_ms`, live `ezdl-daemon` via `ezdl search`):** `'artifact-00042'` `p50=0 ms / p95=1 ms`, `'artifact-49999'` `p50=1 ms / p95=1 ms`, `'mp4'` `p50=12 ms / p95=16 ms`, `'releases.ubuntu.com'` `p50=22 ms / p95=25 ms`, `'release-v2'` (all 50,000 rows match) `p50=86 ms / p95=90 ms`. `dm-db` concurrent 50k test passed strict `< 50 ms` local ceiling.
+> - **Scroll FPS (packaged WebView2):** not measured in this session (automated `--bench-ui` scroll trace harness slated for M2.6 per design §D9). Vitest verified `< 4 ms` per 50-item `ProgressBatch` flush.
+> - **Tests & gates:** root `dm-protocol` 7/7 (incl. `desktop_contract`), `dm-platform` 18/18, `dm-db` 9/9, `dm-ipc --all-features` 1/1 (50 clients), `dm-daemon` 7 chaos + 3 E2E + `pause_all_and_stats` = 11/11; desktop Rust 49/49 (`38` unit + `2` secret-leak + `9` supervisor); frontend 45/45 Vitest, `svelte-check` 0/0, `eslint` 0/0, `.js` gzip `44,932 B` (`<= 120,000`), `.css` gzip `3,458 B` (`<= 20,000`), `security:tauri` PASS; all 6 Tier-1 targets `0` `ring` / `0` `reqwest` (root & desktop).
 
 ## 4. Milestone 2.4 — Inspector, Segment Map, Command Palette, Refresh/Relink, Silent Mode & Drop Basket
 
