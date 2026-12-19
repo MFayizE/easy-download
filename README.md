@@ -2,7 +2,7 @@
 
 A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager written in Rust — engineered as a modern, high-reliability successor to Internet Download Manager (IDM).
 
-> **Current Status:** Phase 1 MVP (`phase-1-core-engine-mvp`) in active implementation. Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–009) and OpenSpec change specs are locked.
+> **Current Status:** ✅ **Phase 1 MVP Complete & Verified** (`phase-1-core-engine-mvp`, 11/11 Tier-1 CI green, signed off 2026-12-19) — empirical SLO results in [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–009) remains locked. Phase 2 (Tauri v2 desktop client) is in OpenSpec JIT-gate review; no desktop code yet.
 
 ---
 

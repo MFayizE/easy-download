@@ -12,7 +12,7 @@ Each phase is strictly gated by measurable exit criteria tied back to [01_PRODUC
 
 ```mermaid
 flowchart LR
-    P0["Phase 0: Architecture & OpenSpec Setup (Current)"] --> P1["Phase 1: Core Engine + ezdl-daemon + ezdl CLI (MVP)"]
+    P0["Phase 0: Architecture & OpenSpec Setup (Complete)"] --> P1["Phase 1: Core Engine + ezdl-daemon + ezdl CLI (MVP) (Complete)"]
     P1 --> P2["Phase 2: Cross-Platform Tauri v2 Desktop App"]
     P2 --> P3["Phase 3: Browser Extension (WXT) & Smart Refresh"]
     P3 --> P4["Phase 4: Media Sidecars, LinkGrabber & Safe Auto-Extract"]
@@ -22,7 +22,7 @@ flowchart LR
 
 ---
 
-### Phase 0 — Research, Foundational Architecture & Phase 1 Executable Spec *(Current)*
+### Phase 0 — Research, Foundational Architecture & Phase 1 Executable Spec *(Complete)*
 - **Entry Criteria:** Vision blueprint & project constraints defined.
 - **Deliverables:**
   - All 9 Tier-1 foundational docs (`docs/architecture/01..09`) approved & ADRs 001–009 locked.
@@ -34,7 +34,8 @@ flowchart LR
 
 ---
 
-### Phase 1 — Core Engine, Local Daemon & Thin CLI (MVP)
+### Phase 1 — Core Engine, Local Daemon & Thin CLI (MVP) *(✅ Complete & Verified — 2026-12-19)*
+- **Status:** Signed off by Principal Architect; 11/11 GitHub Actions CI jobs green across all 6 Tier-1 targets (MSRV `1.95.0`, `cargo-deny`, `cargo-audit`, fuzz-compile, 0 `ring`, 0 `reqwest`); OpenSpec change archived as `phase-1-core-engine-mvp`. Empirical results: [`docs/benchmarks/phase-1-baseline.md`](../benchmarks/phase-1-baseline.md). The entry below is the locked Stage 0C plan and is intentionally left unmodified.
 - **Entry Criteria:** Stage 0D Phase 1 OpenSpec proposal approved.
 - **Specialist Skills Activated:** `full-stack-skills/rust-skills` (`rust-testing`, `rust-unsafe-ffi`, `rust-cargo-build`, `rust-code-review`, `rust-style-clippy`, `rust-documentation`, `rust-semver`, `rust-web`); `trailofbits/skills` (`rust-review`, `property-based-testing`, `static-analysis`, `differential-review`, `post-patch-validation`, `agentic-actions-auditor`, `cargo-fuzz`, `address-sanitizer`, `coverage-analysis`, `fuzz-harness-writing`; evaluate `cargo-mutants`).
 - **Concrete Deliverables:**
