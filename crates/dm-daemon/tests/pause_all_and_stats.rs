@@ -89,6 +89,16 @@ fn enqueue_req(url: String, dest_dir: String) -> EnqueueRequest {
     }
 }
 
+async fn wait_for_health(client: &IpcClient) {
+    for _ in 0..80 {
+        if client.health().await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("daemon IPC did not become ready within 2 s");
+}
+
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pause_all_persists_queued_and_running_and_resume_all_preserves_order() {
@@ -105,6 +115,7 @@ async fn pause_all_persists_queued_and_running_and_resume_all_preserves_order() 
     let runtime = DaemonRuntime::start(cfg).await.expect("start daemon");
 
     let client = IpcClient::from_app_dirs(&dirs).expect("ipc client");
+    wait_for_health(&client).await;
 
     // Cap concurrency to 2 so 2 stay Running and 10 stay Queued.
     client
@@ -208,6 +219,7 @@ async fn pause_all_persists_queued_and_running_and_resume_all_preserves_order() 
     cfg2.default_dest_dir = dest_dir.path().to_path_buf();
     let runtime2 = DaemonRuntime::start(cfg2).await.expect("restart daemon");
     let client2 = IpcClient::from_app_dirs(&dirs).expect("ipc client 2");
+    wait_for_health(&client2).await;
 
     tokio::time::sleep(Duration::from_millis(250)).await;
     let after_restart_stats = client2.stats().await.expect("stats after restart");
