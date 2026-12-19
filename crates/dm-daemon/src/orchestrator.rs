@@ -533,13 +533,25 @@ impl DownloadManager {
             .or(url_name.as_deref())
             .unwrap_or(&detail.summary.filename);
         let today = current_date_iso();
+        let preserve_existing_dest = !effective_restart
+            && (detail.summary.downloaded_bytes > 0
+                || existing_temp
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p).exists()));
+        let explicit_dest = if preserve_existing_dest {
+            eph.explicit_dest_dir
+                .as_deref()
+                .or(Some(Path::new(&detail.summary.dest_dir)))
+        } else {
+            eph.explicit_dest_dir.as_deref()
+        };
         let route = match router.route(&RouteInput {
             url: &probe.final_url,
             raw_filename: raw_name,
             content_type: probe.content_type.as_deref(),
             total_bytes: probe.total_bytes,
             date_iso: &today,
-            explicit_dest_dir: eph.explicit_dest_dir.as_deref(),
+            explicit_dest_dir: explicit_dest,
             requested_priority: Some(detail.summary.priority_mode),
         }) {
             Ok(decision) => decision,
