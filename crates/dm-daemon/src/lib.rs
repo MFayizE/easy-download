@@ -1,11 +1,155 @@
 #![forbid(unsafe_code)]
 
-//! Headless download engine daemon library (wired in Milestone 1.6).
+//! Headless download engine daemon (`ezdl-daemon`) composition root for
+//! `EASY DOWNLOAD`.
 
-pub use dm_core;
-pub use dm_db;
-pub use dm_ipc;
-pub use dm_net;
-pub use dm_platform;
-pub use dm_protocol;
-pub use dm_storage;
+pub mod orchestrator;
+pub mod recovery;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use dm_db::{DbConfig, SqliteStore};
+use dm_ipc::{BearerToken, DaemonService, IpcEndpoint, IpcError, serve_ipc};
+use dm_net::{SecureHttpTransport, TransportConfig};
+use dm_platform::{AppDirs, AppMode, SingleInstanceLock};
+use dm_storage::storage::CoalescedPositionedStorage;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+pub use orchestrator::{DaemonServiceAdapter, DownloadManager};
+pub use recovery::StorageRecoveryHooks;
+
+/// Hard graceful drain shutdown budget (`5 s`).
+pub const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Configuration options for launching [`DaemonRuntime`].
+#[derive(Debug, Clone)]
+pub struct DaemonConfig {
+    pub dirs: AppDirs,
+    pub default_dest_dir: PathBuf,
+    pub transport_config: TransportConfig,
+    pub sqlite_synchronous_full: bool,
+}
+
+impl DaemonConfig {
+    pub fn from_app_dirs(dirs: AppDirs) -> Self {
+        let default_dest_dir = dirs.root_dir.join("downloads");
+        Self {
+            dirs,
+            default_dest_dir,
+            transport_config: TransportConfig::default(),
+            sqlite_synchronous_full: false,
+        }
+    }
+}
+
+/// Running `ezdl-daemon` instance holding its single-instance lock, IPC server
+/// handle, bearer token path, and orchestrator reference.
+pub struct DaemonRuntime {
+    pub endpoint: IpcEndpoint,
+    pub token_path: PathBuf,
+    pub token: BearerToken,
+    pub manager: Arc<DownloadManager>,
+    pub shutdown: CancellationToken,
+    _lock: SingleInstanceLock,
+    server_task: Option<JoinHandle<Result<(), IpcError>>>,
+}
+
+impl DaemonRuntime {
+    /// Boots the daemon:
+    /// 1. Acquires exclusive single-instance lockfile (`LockFileEx` / `flock`).
+    /// 2. Opens `SqliteStore` (`rusqlite 0.44` / SQLite `3.55.0`) and runs
+    ///    `W1–W5` startup crash-consistency reconciliation.
+    /// 3. Generates & writes a 256-bit CSPRNG bearer token (`0600` / user DACL).
+    /// 4. Binds OS-secured local IPC (UDS / Windows `NamedPipeListener`) and
+    ///    spawns the authenticated `axum` HTTP + WebSocket server.
+    pub async fn start(config: DaemonConfig) -> Result<Self, String> {
+        let lock = SingleInstanceLock::try_acquire(&config.dirs.lock_path())
+            .map_err(|e| format!("failed to acquire daemon lock: {e}"))?;
+
+        let mut db_cfg = DbConfig::new(config.dirs.db_path());
+        db_cfg.synchronous_full = config.sqlite_synchronous_full;
+        let (store, open_report) =
+            SqliteStore::open(db_cfg).map_err(|e| format!("failed opening SQLite store: {e}"))?;
+        if let Some(ref qpath) = open_report.quarantined_db_path {
+            warn!(path = %qpath.display(), "quarantined corrupt SQLite database on startup");
+        }
+        let store = Arc::new(store);
+
+        let rec_report = store
+            .reconcile_startup(Arc::new(StorageRecoveryHooks))
+            .await
+            .map_err(|e| format!("startup W1–W5 crash reconciliation failed: {e}"))?;
+        info!(
+            sqlite_version = %open_report.sqlite_version,
+            paused_recovered = rec_report.paused_recovered.len(),
+            finalized_from_temp = rec_report.finalized_from_temp.len(),
+            reconciled_completed = rec_report.reconciled_completed.len(),
+            "startup crash reconciliation completed"
+        );
+
+        let transport = Arc::new(
+            SecureHttpTransport::new(config.transport_config)
+                .map_err(|e| format!("failed initializing HTTP transport: {e}"))?,
+        );
+        let storage = Arc::new(CoalescedPositionedStorage::new());
+        let shutdown = CancellationToken::new();
+        let portable = matches!(config.dirs.mode, AppMode::Portable(_));
+
+        let manager = Arc::new(
+            DownloadManager::new(
+                Arc::clone(&store),
+                transport,
+                storage,
+                config.default_dest_dir,
+                portable,
+                shutdown.clone(),
+            )
+            .await,
+        );
+
+        let endpoint = IpcEndpoint::from_app_dirs(&config.dirs)
+            .map_err(|e| format!("failed resolving IPC endpoint: {e}"))?;
+        let token = BearerToken::generate()
+            .map_err(|e| format!("failed generating IPC bearer token: {e}"))?;
+        let token_path = IpcEndpoint::token_path(&config.dirs);
+        token
+            .write_to_file(&token_path)
+            .map_err(|e| format!("failed writing IPC bearer token: {e}"))?;
+
+        let service: Arc<dyn DaemonService> = Arc::new(DaemonServiceAdapter(Arc::clone(&manager)));
+        let server_task = tokio::spawn(serve_ipc(
+            endpoint.clone(),
+            token.clone(),
+            service,
+            shutdown.clone(),
+        ));
+
+        Ok(Self {
+            endpoint,
+            token_path,
+            token,
+            manager,
+            shutdown,
+            _lock: lock,
+            server_task: Some(server_task),
+        })
+    }
+
+    /// Waits until shutdown is signalled (via IPC `/v1/daemon/shutdown` or OS signal),
+    /// then drains active downloads (`dirty = 0`), truncates WAL, and removes `daemon.token`.
+    pub async fn wait_and_shutdown(mut self) -> Result<(), String> {
+        self.shutdown.cancelled().await;
+        self.manager
+            .drain_for_shutdown(GRACEFUL_SHUTDOWN_TIMEOUT)
+            .await;
+        if let Some(handle) = self.server_task.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+        }
+        let _ = std::fs::remove_file(&self.token_path);
+        Ok(())
+    }
+}

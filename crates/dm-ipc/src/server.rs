@@ -1,0 +1,858 @@
+use std::fmt;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::http::{HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use dm_protocol::v1::{
+    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, EnqueueRequest, EnqueueResponse,
+    FilePresence, HealthResponse, ListDownloadsResponse, RefreshRequest, RefreshResponse,
+    RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec, SearchResponse, SettingsPatch,
+    SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
+};
+use dm_protocol::{ErrorCode, ErrorEnvelope};
+use futures_util::{SinkExt as _, StreamExt as _};
+use serde::Deserialize;
+use subtle::ConstantTimeEq as _;
+use tokio::sync::{Semaphore, broadcast};
+use tokio_util::sync::CancellationToken;
+
+use crate::endpoint::IpcEndpoint;
+use crate::error::IpcError;
+
+/// Hard HTTP JSON request body limit (`2 MiB`).
+pub const MAX_IPC_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum concurrent `/v1/events` WebSocket subscribers.
+pub const MAX_WS_SUBSCRIBERS: usize = 32;
+/// Default WebSocket progress batch interval (`100 ms`).
+pub const DEFAULT_WS_INTERVAL_MS: u64 = 100;
+/// Minimum WebSocket progress batch interval (`33 ms` ~= 30 Hz).
+pub const MIN_WS_INTERVAL_MS: u64 = 33;
+/// Maximum WebSocket progress batch interval (`1000 ms`).
+pub const MAX_WS_INTERVAL_MS: u64 = 1000;
+
+/// Boxed `Send` future alias used by [`DaemonService`].
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Structured API error returned by [`DaemonService`] handlers.
+#[derive(Debug, Clone)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub envelope: ErrorEnvelope,
+}
+
+impl ApiError {
+    pub fn new(
+        status: StatusCode,
+        code: ErrorCode,
+        message: impl Into<String>,
+        retryable: bool,
+    ) -> Self {
+        Self {
+            status,
+            envelope: ErrorEnvelope::new(code, message, retryable),
+        }
+    }
+
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthorized,
+            message,
+            false,
+        )
+    }
+
+    pub fn bad_request(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, code, message, false)
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, message, false)
+    }
+
+    pub fn conflict(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, code, message, false)
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::InternalError,
+            message,
+            false,
+        )
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(self.envelope)).into_response()
+    }
+}
+
+/// 256-bit CSPRNG session bearer token for local IPC defense-in-depth.
+#[derive(Clone)]
+pub struct BearerToken {
+    hex: Arc<str>,
+}
+
+impl fmt::Debug for BearerToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl BearerToken {
+    /// Generates a fresh 256-bit (64 lowercase hex chars) bearer token from OS CSPRNG.
+    pub fn generate() -> Result<Self, IpcError> {
+        let mut raw = [0u8; 32];
+        getrandom::fill(&mut raw).map_err(|err| {
+            IpcError::Protocol(format!(
+                "OS CSPRNG failed generating IPC bearer token: {err}"
+            ))
+        })?;
+        let mut hex = String::with_capacity(64);
+        for b in raw {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        Ok(Self { hex: hex.into() })
+    }
+
+    /// Wraps an already-generated token string (primarily for tests).
+    pub fn from_secret(secret: impl Into<String>) -> Self {
+        Self {
+            hex: secret.into().into(),
+        }
+    }
+
+    /// Constant-time comparison against an incoming candidate token.
+    pub fn verify(&self, candidate: &str) -> bool {
+        let expected = self.hex.as_bytes();
+        let actual = candidate.as_bytes();
+        if expected.len() != actual.len() {
+            return false;
+        }
+        bool::from(expected.ct_eq(actual))
+    }
+
+    /// Persists the token atomically with current-user-only OS ACLs (`0600` / SID DACL).
+    pub fn write_to_file(&self, path: &Path) -> Result<(), IpcError> {
+        dm_platform::write_secret_file_user_only(path, self.hex.as_bytes())?;
+        Ok(())
+    }
+
+    /// Audited accessor for passing the token to an in-process test client.
+    pub fn expose_secret(&self) -> &str {
+        &self.hex
+    }
+}
+
+/// Service interface implemented by `ezdl-daemon` and served over local IPC.
+pub trait DaemonService: Send + Sync + 'static {
+    fn health(&self) -> BoxFuture<'_, Result<HealthResponse, ApiError>>;
+    fn request_shutdown(&self, req: ShutdownRequest) -> BoxFuture<'_, Result<(), ApiError>>;
+    fn enqueue(&self, req: EnqueueRequest) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>>;
+    fn list_downloads(
+        &self,
+        state: Option<DownloadState>,
+        category: Option<String>,
+        limit: u32,
+        cursor: Option<String>,
+    ) -> BoxFuture<'_, Result<ListDownloadsResponse, ApiError>>;
+    fn get_download(&self, id: String) -> BoxFuture<'_, Result<DownloadDetail, ApiError>>;
+    fn pause(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>>;
+    fn pause_all(&self) -> BoxFuture<'_, Result<u32, ApiError>>;
+    fn resume(&self, id: String, req: ResumeRequest) -> BoxFuture<'_, Result<(), ApiError>>;
+    fn resume_all(&self, restart_from_zero: bool) -> BoxFuture<'_, Result<u32, ApiError>>;
+    fn cancel(&self, id: String, req: CancelRequest) -> BoxFuture<'_, Result<(), ApiError>>;
+    fn delete_download(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>>;
+    fn refresh(
+        &self,
+        id: String,
+        req: RefreshRequest,
+    ) -> BoxFuture<'_, Result<RefreshResponse, ApiError>>;
+    fn relink(
+        &self,
+        id: String,
+        req: RelinkRequest,
+    ) -> BoxFuture<'_, Result<RelinkResponse, ApiError>>;
+    fn verify(
+        &self,
+        id: String,
+        req: VerifyRequest,
+    ) -> BoxFuture<'_, Result<VerifyResponse, ApiError>>;
+    fn search_history(
+        &self,
+        query: String,
+        presence: Option<FilePresence>,
+        limit: u32,
+        offset: u32,
+    ) -> BoxFuture<'_, Result<SearchResponse, ApiError>>;
+    fn get_settings(&self) -> BoxFuture<'_, Result<SettingsView, ApiError>>;
+    fn update_settings(
+        &self,
+        patch: SettingsPatch,
+    ) -> BoxFuture<'_, Result<SettingsView, ApiError>>;
+    fn list_rules(&self) -> BoxFuture<'_, Result<Vec<RoutingRuleSpec>, ApiError>>;
+    fn create_rule(
+        &self,
+        rule: RoutingRuleSpec,
+    ) -> BoxFuture<'_, Result<RoutingRuleSpec, ApiError>>;
+    fn delete_rule(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>>;
+    fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent>;
+}
+
+#[derive(Clone)]
+struct AppState {
+    service: Arc<dyn DaemonService>,
+    token: BearerToken,
+    ws_slots: Arc<Semaphore>,
+}
+
+/// Builds the authenticated `/v1/...` `axum::Router` enforcing constant-time
+/// bearer auth, unexpected-`Origin` rejection, and the `2 MiB` JSON body limit.
+pub fn build_router(service: Arc<dyn DaemonService>, token: BearerToken) -> Router {
+    let state = AppState {
+        service,
+        token,
+        ws_slots: Arc::new(Semaphore::new(MAX_WS_SUBSCRIBERS)),
+    };
+
+    Router::new()
+        .route("/v1/health", get(handle_health))
+        .route("/v1/daemon/shutdown", post(handle_shutdown))
+        .route("/v1/downloads", post(handle_enqueue).get(handle_list))
+        .route(
+            "/v1/downloads/{id}",
+            get(handle_get_download).delete(handle_delete_download),
+        )
+        .route("/v1/downloads/{id}/pause", post(handle_pause))
+        .route("/v1/downloads/pause-all", post(handle_pause_all))
+        .route("/v1/downloads/{id}/resume", post(handle_resume))
+        .route("/v1/downloads/resume-all", post(handle_resume_all))
+        .route("/v1/downloads/{id}/cancel", post(handle_cancel))
+        .route("/v1/downloads/{id}/refresh", post(handle_refresh))
+        .route("/v1/downloads/{id}/relink", post(handle_relink))
+        .route("/v1/downloads/{id}/verify", post(handle_verify))
+        .route("/v1/history/search", get(handle_search))
+        .route(
+            "/v1/settings",
+            get(handle_get_settings).put(handle_update_settings),
+        )
+        .route("/v1/rules", get(handle_list_rules).post(handle_create_rule))
+        .route("/v1/rules/{id}", delete(handle_delete_rule))
+        .route("/v1/events", get(handle_events_ws))
+        .layer(DefaultBodyLimit::max(MAX_IPC_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_and_origin_middleware,
+        ))
+        .with_state(state)
+}
+
+async fn auth_and_origin_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    // Reject unexpected browser `Origin` headers (CSRF / DNS-rebinding defense).
+    if req.headers().contains_key(http::header::ORIGIN) {
+        return ApiError::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Unauthorized,
+            "unexpected Origin header rejected on local IPC",
+            false,
+        )
+        .into_response();
+    }
+
+    let auth_ok = req
+        .headers()
+        .get(http::header::AUTHORIZATION)
+        .and_then(|v: &HeaderValue| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .is_some_and(|candidate| state.token.verify(candidate));
+
+    if !auth_ok {
+        return ApiError::unauthorized("missing or invalid IPC bearer token").into_response();
+    }
+
+    next.run(req).await
+}
+
+async fn handle_health(State(state): State<AppState>) -> Result<Json<HealthResponse>, ApiError> {
+    Ok(Json(state.service.health().await?))
+}
+
+async fn handle_shutdown(
+    State(state): State<AppState>,
+    body: Option<Json<ShutdownRequest>>,
+) -> Result<StatusCode, ApiError> {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    state.service.request_shutdown(req).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn handle_enqueue(
+    State(state): State<AppState>,
+    Json(req): Json<EnqueueRequest>,
+) -> Result<(StatusCode, Json<EnqueueResponse>), ApiError> {
+    let resp = state.service.enqueue(req).await?;
+    Ok((StatusCode::CREATED, Json(resp)))
+}
+
+#[derive(Debug, Deserialize)]
+struct ListQuery {
+    state: Option<String>,
+    category: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+async fn handle_list(
+    State(state): State<AppState>,
+    Query(q): Query<ListQuery>,
+) -> Result<Json<ListDownloadsResponse>, ApiError> {
+    let parsed_state = match q.state.as_deref() {
+        None | Some("") => None,
+        Some(raw) => Some(parse_download_state(raw).ok_or_else(|| {
+            ApiError::bad_request(ErrorCode::InvalidUrl, format!("unknown state `{raw}`"))
+        })?),
+    };
+    let limit = q.limit.unwrap_or(50).clamp(1, 500);
+    let resp = state
+        .service
+        .list_downloads(parsed_state, q.category, limit, q.cursor)
+        .await?;
+    Ok(Json(resp))
+}
+
+async fn handle_get_download(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<DownloadDetail>, ApiError> {
+    Ok(Json(state.service.get_download(id).await?))
+}
+
+async fn handle_pause(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    state.service.pause(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(serde::Serialize)]
+struct BulkActionResponse {
+    affected: u32,
+}
+
+async fn handle_pause_all(
+    State(state): State<AppState>,
+) -> Result<Json<BulkActionResponse>, ApiError> {
+    let affected = state.service.pause_all().await?;
+    Ok(Json(BulkActionResponse { affected }))
+}
+
+async fn handle_resume(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<ResumeRequest>>,
+) -> Result<StatusCode, ApiError> {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    state.service.resume(id, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_resume_all(
+    State(state): State<AppState>,
+    body: Option<Json<ResumeRequest>>,
+) -> Result<Json<BulkActionResponse>, ApiError> {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let affected = state.service.resume_all(req.restart_from_zero).await?;
+    Ok(Json(BulkActionResponse { affected }))
+}
+
+async fn handle_cancel(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<CancelRequest>>,
+) -> Result<StatusCode, ApiError> {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    state.service.cancel(id, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_delete_download(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    state.service.delete_download(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_refresh(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<RefreshRequest>,
+) -> Result<Json<RefreshResponse>, ApiError> {
+    Ok(Json(state.service.refresh(id, req).await?))
+}
+
+async fn handle_relink(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<RelinkRequest>,
+) -> Result<Json<RelinkResponse>, ApiError> {
+    Ok(Json(state.service.relink(id, req).await?))
+}
+
+async fn handle_verify(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<VerifyRequest>>,
+) -> Result<Json<VerifyResponse>, ApiError> {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    Ok(Json(state.service.verify(id, req).await?))
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchQuery {
+    #[serde(default)]
+    q: String,
+    presence: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+async fn handle_search(
+    State(state): State<AppState>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<SearchResponse>, ApiError> {
+    let presence = match query.presence.as_deref() {
+        None | Some("") => None,
+        Some(raw) => Some(parse_file_presence(raw).ok_or_else(|| {
+            ApiError::bad_request(ErrorCode::InvalidUrl, format!("unknown presence `{raw}`"))
+        })?),
+    };
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0);
+    Ok(Json(
+        state
+            .service
+            .search_history(query.q, presence, limit, offset)
+            .await?,
+    ))
+}
+
+async fn handle_get_settings(
+    State(state): State<AppState>,
+) -> Result<Json<SettingsView>, ApiError> {
+    Ok(Json(state.service.get_settings().await?))
+}
+
+async fn handle_update_settings(
+    State(state): State<AppState>,
+    Json(patch): Json<SettingsPatch>,
+) -> Result<Json<SettingsView>, ApiError> {
+    Ok(Json(state.service.update_settings(patch).await?))
+}
+
+async fn handle_list_rules(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<RoutingRuleSpec>>, ApiError> {
+    Ok(Json(state.service.list_rules().await?))
+}
+
+async fn handle_create_rule(
+    State(state): State<AppState>,
+    Json(rule): Json<RoutingRuleSpec>,
+) -> Result<(StatusCode, Json<RoutingRuleSpec>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(state.service.create_rule(rule).await?),
+    ))
+}
+
+async fn handle_delete_rule(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    state.service.delete_rule(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+struct EventsQuery {
+    interval_ms: Option<u64>,
+}
+
+async fn handle_events_ws(
+    State(state): State<AppState>,
+    Query(q): Query<EventsQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let permit = Arc::clone(&state.ws_slots)
+        .try_acquire_owned()
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::Conflict,
+                "maximum WebSocket event subscriber limit (32) reached",
+                true,
+            )
+        })?;
+    let interval_ms = q
+        .interval_ms
+        .unwrap_or(DEFAULT_WS_INTERVAL_MS)
+        .clamp(MIN_WS_INTERVAL_MS, MAX_WS_INTERVAL_MS);
+    let rx = state.service.subscribe_events();
+    Ok(ws.on_upgrade(move |socket| drive_events_ws(socket, rx, interval_ms, permit)))
+}
+
+async fn drive_events_ws(
+    socket: WebSocket,
+    mut rx: broadcast::Receiver<DownloadEvent>,
+    interval_ms: u64,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+) {
+    let (mut sink, mut stream) = socket.split();
+    let min_gap = Duration::from_millis(interval_ms);
+    let mut last_progress_sent: Option<Instant> = None;
+    let mut pending_progress: Option<DownloadEvent> = None;
+    let mut flush_tick = tokio::time::interval(min_gap);
+    flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            ws_in = stream.next() => {
+                match ws_in {
+                    Some(Ok(Message::Ping(payload))) => {
+                        if sink.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                    _ => {}
+                }
+            }
+            _ = flush_tick.tick() => {
+                if let Some(evt) = pending_progress.take() {
+                    last_progress_sent = Some(Instant::now());
+                    if send_event_json(&mut sink, &evt).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            evt_res = rx.recv() => {
+                match evt_res {
+                    Ok(evt @ DownloadEvent::ProgressBatch(_)) => {
+                        let due = last_progress_sent.is_none_or(|t| t.elapsed() >= min_gap);
+                        if due {
+                            pending_progress = None;
+                            last_progress_sent = Some(Instant::now());
+                            if send_event_json(&mut sink, &evt).await.is_err() {
+                                break;
+                            }
+                        } else {
+                            pending_progress = Some(evt);
+                        }
+                    }
+                    Ok(discrete_evt) => {
+                        if send_event_json(&mut sink, &discrete_evt).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        let lagged = DownloadEvent::Lagged { missed };
+                        if send_event_json(&mut sink, &lagged).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+}
+
+async fn send_event_json(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    event: &DownloadEvent,
+) -> Result<(), ()> {
+    let payload = serde_json::to_string(event).map_err(|_| ())?;
+    sink.send(Message::Text(payload.into()))
+        .await
+        .map_err(|_| ())
+}
+
+fn parse_download_state(raw: &str) -> Option<DownloadState> {
+    match raw.to_ascii_lowercase().as_str() {
+        "queued" => Some(DownloadState::Queued),
+        "probing" => Some(DownloadState::Probing),
+        "running" => Some(DownloadState::Running),
+        "paused" => Some(DownloadState::Paused),
+        "awaitingrefresh" | "awaiting_refresh" => Some(DownloadState::AwaitingRefresh),
+        "verifying" => Some(DownloadState::Verifying),
+        "finalizing" => Some(DownloadState::Finalizing),
+        "completed" => Some(DownloadState::Completed),
+        "failed" => Some(DownloadState::Failed),
+        "cancelled" | "canceled" => Some(DownloadState::Cancelled),
+        _ => None,
+    }
+}
+
+fn parse_file_presence(raw: &str) -> Option<FilePresence> {
+    match raw.to_ascii_lowercase().as_str() {
+        "notfinalized" | "not_finalized" => Some(FilePresence::NotFinalized),
+        "present" => Some(FilePresence::Present),
+        "relocated" => Some(FilePresence::Relocated),
+        "missing" => Some(FilePresence::Missing),
+        _ => None,
+    }
+}
+
+/// Starts serving the authenticated `/v1/...` HTTP + WebSocket API over the
+/// OS-secured local IPC endpoint until `shutdown` is cancelled.
+pub async fn serve_ipc(
+    endpoint: IpcEndpoint,
+    token: BearerToken,
+    service: Arc<dyn DaemonService>,
+    shutdown: CancellationToken,
+) -> Result<(), IpcError> {
+    let router = build_router(service, token);
+    match endpoint {
+        #[cfg(windows)]
+        IpcEndpoint::NamedPipe(pipe_name) => {
+            let listener = windows_pipe::NamedPipeListener::bind(pipe_name)?;
+            axum::serve(listener, router)
+                .with_graceful_shutdown(shutdown.cancelled_owned())
+                .await
+                .map_err(IpcError::Io)
+        }
+        #[cfg(unix)]
+        IpcEndpoint::UnixSocket(sock_path) => {
+            let listener = unix_sock::UnixIpcListener::bind(&sock_path)?;
+            let res = axum::serve(listener, router)
+                .with_graceful_shutdown(shutdown.cancelled_owned())
+                .await
+                .map_err(IpcError::Io);
+            let _ = std::fs::remove_file(&sock_path);
+            res
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows_pipe {
+    use std::io;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use axum::serve::Listener;
+    use dm_platform::windows::{OwnedSecurityDescriptor, create_user_only_named_pipe};
+    use tokio::net::windows::named_pipe::NamedPipeServer;
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+
+    use crate::error::IpcError;
+
+    /// Pre-warmed kernel listening pipe backlog (Windows Named Pipe equivalent
+    /// of TCP `listen(fd, 8)`), eliminating `ERROR_PIPE_BUSY` under 50+ client bursts.
+    const PIPE_LISTEN_BACKLOG: usize = 8;
+
+    /// Custom Windows Named Pipe `axum::serve::Listener` implementing:
+    /// - Current-user SID SDDL (`D:(A;;GA;;;<USER_SID>)`) via `dm-platform`
+    /// - `reject_remote_clients(true)`
+    /// - Pre-warmed kernel listen backlog (`8` concurrent listening instances)
+    ///   with immediate replacement creation BEFORE handing off each accepted stream
+    /// - Bounded exponential backoff (`10 ms -> 50 ms -> 200 ms`, cap `500 ms`)
+    ///   on transient Win32 errors.
+    pub struct NamedPipeListener {
+        rx: mpsc::Receiver<NamedPipeServer>,
+        stop: CancellationToken,
+    }
+
+    impl Drop for NamedPipeListener {
+        fn drop(&mut self) {
+            self.stop.cancel();
+        }
+    }
+
+    impl NamedPipeListener {
+        pub fn bind(pipe_name: String) -> Result<Self, IpcError> {
+            let sd = Arc::new(OwnedSecurityDescriptor::for_current_user()?);
+            let mut initial_instances = Vec::with_capacity(PIPE_LISTEN_BACKLOG);
+            initial_instances.push(create_user_only_named_pipe(&pipe_name, true, &sd)?);
+            for _ in 1..PIPE_LISTEN_BACKLOG {
+                initial_instances.push(create_user_only_named_pipe(&pipe_name, false, &sd)?);
+            }
+
+            let (tx, rx) = mpsc::channel::<NamedPipeServer>(64);
+            let stop = CancellationToken::new();
+            let pipe_arc: Arc<str> = pipe_name.into();
+
+            for server in initial_instances {
+                let tx = tx.clone();
+                let sd = Arc::clone(&sd);
+                let pipe = Arc::clone(&pipe_arc);
+                let stop = stop.clone();
+                tokio::spawn(async move {
+                    accept_worker(pipe, sd, server, tx, stop).await;
+                });
+            }
+
+            Ok(Self { rx, stop })
+        }
+    }
+
+    async fn accept_worker(
+        pipe_name: Arc<str>,
+        sd: Arc<OwnedSecurityDescriptor>,
+        mut current: NamedPipeServer,
+        tx: mpsc::Sender<NamedPipeServer>,
+        stop: CancellationToken,
+    ) {
+        let mut backoff_ms: u64 = 10;
+        loop {
+            let connect_res = tokio::select! {
+                biased;
+                () = stop.cancelled() => return,
+                res = current.connect() => res,
+            };
+
+            match connect_res {
+                Ok(()) => {
+                    backoff_ms = 10;
+                    // Immediately create & swap replacement instance BEFORE sending `connected`.
+                    let replacement = loop {
+                        if stop.is_cancelled() {
+                            return;
+                        }
+                        match create_user_only_named_pipe(&pipe_name, false, &sd) {
+                            Ok(inst) => break inst,
+                            Err(err) => {
+                                tracing::warn!(
+                                    error = %err,
+                                    backoff_ms,
+                                    "transient NamedPipe replacement create error; backing off"
+                                );
+                                tokio::select! {
+                                    biased;
+                                    () = stop.cancelled() => return,
+                                    () = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
+                                }
+                                backoff_ms = next_backoff_ms(backoff_ms);
+                            }
+                        }
+                    };
+                    let connected = std::mem::replace(&mut current, replacement);
+                    if tx.send(connected).await.is_err() {
+                        return;
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        backoff_ms,
+                        "transient NamedPipe connect error; rotating instance with backoff"
+                    );
+                    tokio::select! {
+                        biased;
+                        () = stop.cancelled() => return,
+                        () = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
+                    }
+                    backoff_ms = next_backoff_ms(backoff_ms);
+                    if let Ok(fresh) = create_user_only_named_pipe(&pipe_name, false, &sd) {
+                        current = fresh;
+                    }
+                }
+            }
+        }
+    }
+
+    impl Listener for NamedPipeListener {
+        type Io = NamedPipeServer;
+        type Addr = ();
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            match self.rx.recv().await {
+                Some(io) => (io, ()),
+                None => std::future::pending().await,
+            }
+        }
+
+        fn local_addr(&self) -> io::Result<Self::Addr> {
+            Ok(())
+        }
+    }
+
+    const fn next_backoff_ms(cur: u64) -> u64 {
+        match cur {
+            0..=10 => 50,
+            11..=50 => 200,
+            _ => 500,
+        }
+    }
+}
+
+#[cfg(unix)]
+mod unix_sock {
+    use std::io;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use axum::serve::Listener;
+    use tokio::net::{UnixListener, UnixStream};
+
+    use crate::error::IpcError;
+
+    pub struct UnixIpcListener {
+        inner: UnixListener,
+    }
+
+    impl UnixIpcListener {
+        pub fn bind(sock_path: &Path) -> Result<Self, IpcError> {
+            dm_platform::ensure_private_socket_dir(sock_path)?;
+            if sock_path.exists() {
+                let _ = std::fs::remove_file(sock_path);
+            }
+            let inner = UnixListener::bind(sock_path)?;
+            dm_platform::restrict_unix_socket_mode(sock_path)?;
+            Ok(Self { inner })
+        }
+    }
+
+    impl Listener for UnixIpcListener {
+        type Io = UnixStream;
+        type Addr = ();
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            let mut backoff_ms: u64 = 10;
+            loop {
+                match self.inner.accept().await {
+                    Ok((stream, _)) => return (stream, ()),
+                    Err(err) => {
+                        tracing::warn!(error = %err, backoff_ms, "transient UDS accept error");
+                        tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        backoff_ms = (backoff_ms * 2).min(500);
+                    }
+                }
+            }
+        }
+
+        fn local_addr(&self) -> io::Result<Self::Addr> {
+            Ok(())
+        }
+    }
+}

@@ -257,6 +257,104 @@ pub fn read_at_offset(file: &File, mut offset: u64, mut buf: &mut [u8]) -> std::
     Ok(total)
 }
 
+/// Atomically writes a secret runtime file (such as `daemon.token`) with
+/// strict current-user-only permissions (`0600` inside `0700` dir on Unix;
+/// explicit current-user SID DACL on Windows).
+pub fn write_secret_file_user_only(path: &Path, content: &[u8]) -> Result<(), PlatformError> {
+    #[cfg(windows)]
+    {
+        windows::write_secret_file_user_only(path, content)
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+
+        if let Some(parent) = path.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+        let tmp_path = path.with_extension("token.tmp");
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp_path)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp_path, path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    }
+}
+
+/// Ensures the parent directory of a Unix Domain Socket exists with `0700`
+/// permissions (no-op on Windows).
+pub fn ensure_private_socket_dir(sock_path: &Path) -> Result<(), PlatformError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+        if let Some(parent) = sock_path.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let _ = sock_path;
+        Ok(())
+    }
+}
+
+/// Spawns a detached background daemon process without inheriting the caller's
+/// stdin/stdout/stderr pipe handles (critical on Windows where `Command::spawn`
+/// sets `bInheritHandles = TRUE`).
+pub fn spawn_detached_background(
+    exe: &Path,
+    args: &[std::ffi::OsString],
+) -> Result<(), PlatformError> {
+    #[cfg(windows)]
+    {
+        windows::spawn_detached_background(exe, args)
+    }
+    #[cfg(unix)]
+    {
+        use std::process::{Command, Stdio};
+        let _child = Command::new(exe)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+}
+
+/// Restricts a bound Unix Domain Socket file to `0600` (no-op on Windows).
+pub fn restrict_unix_socket_mode(sock_path: &Path) -> Result<(), PlatformError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let _ = sock_path;
+        Ok(())
+    }
+}
+
 /// Calls `fsync()` on the parent directory of `path` on Unix so atomic rename
 /// directory entries are durable across sudden power loss.
 pub fn sync_parent_dir(path: &Path) -> Result<(), PlatformError> {

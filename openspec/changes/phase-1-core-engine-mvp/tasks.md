@@ -39,11 +39,11 @@
 
 ## 6. Milestone 1.6 — OS-Secured Local IPC, `ezdl-daemon` & Thin `ezdl` CLI (`dm-ipc`, `dm-daemon`, `dm-cli`)
 
-- [ ] 6.1 Implement `dm-ipc` (`server` feature: `axum 0.8.9`, Unix `UnixListener` `0700`/`0600` + `sun_path` guard, custom Windows `NamedPipeListener` implementing `axum::serve::Listener` with SDDL `D:(A;;GA;;;<USER_SID>)`, `reject_remote_clients(true)`, RAII `LocalFree`, canonical portable pipe hash, bounded transient backoff, concurrent pipe-instance rotation) and constant-time 256-bit bearer token middleware + `/v1/...` HTTP & throttled WebSocket `/v1/events`.
-- [ ] 6.2 Implement `dm-ipc` (`client` feature: `hyper` + `hyper-util` + `tokio-tungstenite 0.30.0` over UDS / Named Pipe, zero `reqwest`).
-- [ ] 6.3 Wire `ezdl-daemon` composition root: queue orchestrator, `HttpProtocolDriver`, Smart Refresh coordinator (`ETag` / Block-0 BLAKE3 / `< 64 KiB` byte-0 restart), single-instance lockfile, graceful `5 s` drain shutdown (`dirty = 0`, WAL truncate, token/socket cleanup).
-- [ ] 6.4 Implement `ezdl` CLI (`clap 4.6+`): auto-daemon spawn, `add` (stdin `-`, `--wait`, `--priority`, `--proxy`, `--checksum`, `--allow-private-network`), `pause`, `resume` (`--restart`), `cancel`, `refresh`, `relink`, `status` (`--watch`), `list`, `search`, `inspect`, `verify`, `daemon <start|stop|status>`, `--portable`, `--json`, `--quiet`.
-- [ ] 6.5 Verify Milestone 1.6: 50-concurrent-client UDS/Named Pipe burst test, cross-user ACL & `401` bearer auth tests, graceful shutdown `dirty = 0` test, end-to-end `ezdl` CLI integration tests; assert `cargo tree -p dm-cli` contains zero SQLite/server crates.
+- [x] 6.1 Implement `dm-ipc` (`server` feature: `axum 0.8.9`, Unix `UnixListener` `0700`/`0600` + `sun_path` guard, custom Windows `NamedPipeListener` implementing `axum::serve::Listener` with SDDL `D:(A;;GA;;;<USER_SID>)`, `reject_remote_clients(true)`, RAII `LocalFree`, canonical portable pipe hash, bounded transient backoff, concurrent pipe-instance rotation) and constant-time 256-bit bearer token middleware + `/v1/...` HTTP & throttled WebSocket `/v1/events`.
+- [x] 6.2 Implement `dm-ipc` (`client` feature: `hyper` + `hyper-util` + `tokio-tungstenite 0.29.0` matching `axum 0.8.9` over UDS / Named Pipe, zero `reqwest`).
+- [x] 6.3 Wire `ezdl-daemon` composition root: queue orchestrator, `HttpProtocolDriver`, Smart Refresh coordinator (`ETag` / Block-0 BLAKE3 / `< 64 KiB` byte-0 restart), single-instance lockfile, graceful `5 s` drain shutdown (`dirty = 0`, WAL truncate, token/socket cleanup).
+- [x] 6.4 Implement `ezdl` CLI (`clap 4.6+`): auto-daemon spawn, `add` (stdin `-`, `--wait`, `--priority`, `--proxy`, `--checksum`, `--allow-private-network`), `pause`, `resume` (`--restart`), `cancel`, `refresh`, `relink`, `status` (`--watch`), `list`, `search`, `inspect`, `verify`, `daemon <start|stop|status>`, `--portable`, `--json`, `--quiet`.
+- [x] 6.5 Verify Milestone 1.6: 50-concurrent-client UDS/Named Pipe burst test, cross-user ACL & `401` bearer auth tests, graceful shutdown `dirty = 0` test, end-to-end `ezdl` CLI integration tests; assert `cargo tree -p dm-cli` contains zero SQLite/server crates.
 
 ## 7. Milestone 1.7 — Fault/Crash Chaos Suite, Fuzz Targets, Benchmarks & CI Gate
 

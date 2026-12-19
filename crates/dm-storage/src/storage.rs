@@ -106,6 +106,104 @@ impl CoalescedPositionedStorage {
             .and_then(|h| h.get(download_id).copied())
     }
 
+    /// Seeds previously checkpointed `1 MiB` block chaining values into an active
+    /// writer session when resuming from SQLite.
+    pub async fn seed_verified_blocks(
+        &self,
+        handle: &PreparedFileHandle,
+        blocks: Vec<(u64, [u8; 32])>,
+    ) -> Result<(), StorageError> {
+        let writer = self.get_writer(&handle.download_id)?;
+        writer.seed_completed_blocks(blocks).await
+    }
+
+    /// Flushes, `sync_data()`s, and closes the writer handle for pause/cancel
+    /// so OS file handles on `.edpart` are released immediately.
+    pub async fn close_for_pause(
+        &self,
+        handle: PreparedFileHandle,
+    ) -> Result<Vec<VerifiedBlockCv>, StorageError> {
+        let writer_arc = {
+            let mut map = self
+                .writers
+                .lock()
+                .map_err(|_| StorageError::Io("storage writers lock poisoned".to_owned()))?;
+            map.remove(&handle.download_id).ok_or_else(|| {
+                StorageError::Io(format!(
+                    "no active writer found for download {}",
+                    handle.download_id
+                ))
+            })?
+        };
+        let writer = Arc::try_unwrap(writer_arc).map_err(|_| {
+            StorageError::Io(
+                "cannot close writer while concurrent write_chunk calls are in flight".to_owned(),
+            )
+        })?;
+        writer.pause_and_close().await
+    }
+
+    /// Stage 1 of W5-safe finalization: flushes, `sync_data()`s, folds exact
+    /// standard BLAKE3 in `< 1 ms` in RAM, closes `.edpart`, and returns
+    /// [`crate::writer::CompletedWriterSummary`] so the daemon can persist
+    /// `computed_blake3` inside `Verifying -> Finalizing` SQLite transaction
+    /// **before** calling [`Self::commit_finalize`].
+    pub async fn finish_writer_for_finalize(
+        &self,
+        handle: PreparedFileHandle,
+    ) -> Result<crate::writer::CompletedWriterSummary, StorageError> {
+        let writer_arc = {
+            let mut map = self
+                .writers
+                .lock()
+                .map_err(|_| StorageError::Io("storage writers lock poisoned".to_owned()))?;
+            map.remove(&handle.download_id).ok_or_else(|| {
+                StorageError::Io(format!(
+                    "no active writer found for download {}",
+                    handle.download_id
+                ))
+            })?
+        };
+
+        let writer = Arc::try_unwrap(writer_arc).map_err(|_| {
+            StorageError::Io(
+                "cannot finalize while concurrent write_chunk calls are in flight".to_owned(),
+            )
+        })?;
+
+        let summary = writer.finish_and_close().await?;
+        if let Ok(mut hist) = self.peak_bytes_history.lock() {
+            hist.insert(handle.download_id, summary.peak_inflight_bytes);
+        }
+        Ok(summary)
+    }
+
+    /// Stage 2 of W5-safe finalization: verifies optional user-requested checksum,
+    /// applies CRLF-safe OS MOTW, executes non-clobbering atomic rename, and
+    /// fsyncs parent directory on Unix.
+    pub async fn commit_finalize(
+        &self,
+        summary: crate::writer::CompletedWriterSummary,
+        dest: dm_core::sanitize::SafeDestPath,
+        origin: OriginInfo,
+        expected_checksum: Option<ChecksumSpec>,
+        overwrite_existing: bool,
+    ) -> Result<FinalizedFile, StorageError> {
+        let hooks = Arc::clone(&self.hooks);
+        tokio::task::spawn_blocking(move || {
+            execute_finalize(
+                &summary,
+                &dest,
+                &origin,
+                expected_checksum.as_ref(),
+                overwrite_existing,
+                hooks.as_ref(),
+            )
+        })
+        .await
+        .map_err(|e| StorageError::Io(format!("finalize task panicked: {e}")))?
+    }
+
     /// Finalizes `handle` with an optional user-requested checksum verification
     /// (`SHA-256` / `SHA-512` / `MD5` / `BLAKE3`) before applying OS MOTW and
     /// atomic rename.

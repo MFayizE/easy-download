@@ -1,0 +1,543 @@
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use dm_platform::AppDirs;
+use dm_protocol::ErrorEnvelope;
+use dm_protocol::v1::{
+    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, EnqueueRequest, EnqueueResponse,
+    FilePresence, HealthResponse, ListDownloadsResponse, RefreshRequest, RefreshResponse,
+    RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec, SearchResponse, SettingsPatch,
+    SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
+};
+use futures_util::StreamExt as _;
+use http::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
+use http::{Method, Request, StatusCode};
+use http_body_util::{BodyExt as _, Full};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+use crate::endpoint::IpcEndpoint;
+use crate::error::IpcError;
+
+#[cfg(windows)]
+const ERROR_PIPE_BUSY: i32 = 231;
+
+/// Zero-`reqwest`, zero-`axum` local HTTP + WebSocket IPC client connecting
+/// strictly over Unix Domain Sockets or Windows Named Pipes.
+#[derive(Clone)]
+pub struct IpcClient {
+    endpoint: IpcEndpoint,
+    token: String,
+}
+
+impl std::fmt::Debug for IpcClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IpcClient")
+            .field("endpoint", &self.endpoint)
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct BulkActionResponse {
+    affected: u32,
+}
+
+/// Live WebSocket event stream returned by [`IpcClient::subscribe_events`].
+pub struct EventStream {
+    inner: tokio_tungstenite::WebSocketStream<LocalIpcStream>,
+}
+
+impl EventStream {
+    /// Reads the next typed [`DownloadEvent`] from `/v1/events`, returning
+    /// `Ok(None)` cleanly on server shutdown / close frame.
+    pub async fn next_event(&mut self) -> Result<Option<DownloadEvent>, IpcError> {
+        loop {
+            match self.inner.next().await {
+                None | Some(Ok(Message::Close(_))) => return Ok(None),
+                Some(Ok(Message::Text(text))) => {
+                    let evt: DownloadEvent =
+                        serde_json::from_str(text.as_str()).map_err(|err| {
+                            IpcError::Protocol(format!("invalid event JSON frame: {err}"))
+                        })?;
+                    return Ok(Some(evt));
+                }
+                Some(Ok(
+                    Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_),
+                )) => {}
+                Some(Err(err)) => {
+                    return Err(IpcError::Protocol(format!("WebSocket stream error: {err}")));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+type LocalIpcStream = tokio::net::windows::named_pipe::NamedPipeClient;
+#[cfg(unix)]
+type LocalIpcStream = tokio::net::UnixStream;
+
+impl IpcClient {
+    /// Creates an [`IpcClient`] from an explicit endpoint and bearer token.
+    pub fn new(endpoint: IpcEndpoint, token: impl Into<String>) -> Self {
+        Self {
+            endpoint,
+            token: token.into(),
+        }
+    }
+
+    /// Resolves endpoint & reads the current session bearer token from [`AppDirs`].
+    pub fn from_app_dirs(dirs: &AppDirs) -> Result<Self, IpcError> {
+        let endpoint = IpcEndpoint::from_app_dirs(dirs)?;
+        let token_path = IpcEndpoint::token_path(dirs);
+        Self::from_endpoint_and_token_file(endpoint, &token_path)
+    }
+
+    pub fn from_endpoint_and_token_file(
+        endpoint: IpcEndpoint,
+        token_path: &Path,
+    ) -> Result<Self, IpcError> {
+        let raw = std::fs::read_to_string(token_path).map_err(|err| {
+            IpcError::DaemonUnavailable(format!(
+                "cannot read daemon token `{}`: {err}",
+                token_path.display()
+            ))
+        })?;
+        let token = raw.trim().to_owned();
+        if token.is_empty() {
+            return Err(IpcError::Unauthorized("empty daemon token file".to_owned()));
+        }
+        Ok(Self { endpoint, token })
+    }
+
+    pub const fn endpoint(&self) -> &IpcEndpoint {
+        &self.endpoint
+    }
+
+    /// Opens a raw local IPC stream with bounded retry on Windows `ERROR_PIPE_BUSY`.
+    async fn connect_stream(&self) -> Result<LocalIpcStream, IpcError> {
+        match &self.endpoint {
+            #[cfg(windows)]
+            IpcEndpoint::NamedPipe(pipe_name) => {
+                use tokio::net::windows::named_pipe::ClientOptions;
+
+                let deadline = Instant::now() + Duration::from_millis(1500);
+                let mut delay_ms: u64 = 5;
+                loop {
+                    match ClientOptions::new().open(pipe_name) {
+                        Ok(client) => return Ok(client),
+                        Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                            if Instant::now() >= deadline {
+                                return Err(IpcError::DaemonUnavailable(format!(
+                                    "named pipe `{pipe_name}` stayed busy past 1500 ms"
+                                )));
+                            }
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                            delay_ms = (delay_ms * 2).min(50);
+                        }
+                        Err(err) => {
+                            return Err(IpcError::DaemonUnavailable(format!(
+                                "failed to open named pipe `{pipe_name}`: {err}"
+                            )));
+                        }
+                    }
+                }
+            }
+            #[cfg(unix)]
+            IpcEndpoint::UnixSocket(sock_path) => tokio::net::UnixStream::connect(sock_path)
+                .await
+                .map_err(|err| {
+                    IpcError::DaemonUnavailable(format!(
+                        "failed to connect to UDS `{}`: {err}",
+                        sock_path.display()
+                    ))
+                }),
+        }
+    }
+
+    /// Sends a raw HTTP/1.1 request over the local IPC transport with custom headers
+    /// (useful for negative security tests such as injecting `Origin` or oversized bodies).
+    pub async fn send_raw(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        body: Bytes,
+        extra_headers: &[(&str, &str)],
+        include_auth: bool,
+    ) -> Result<(StatusCode, Bytes), IpcError> {
+        let stream = self.connect_stream().await?;
+        send_http1_over_stream(
+            stream,
+            method,
+            path_and_query,
+            body,
+            if include_auth {
+                Some(self.token.as_str())
+            } else {
+                None
+            },
+            extra_headers,
+        )
+        .await
+    }
+
+    async fn request_json<Req, Resp>(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        payload: Option<&Req>,
+    ) -> Result<Resp, IpcError>
+    where
+        Req: Serialize,
+        Resp: DeserializeOwned,
+    {
+        let (body, extra): (Bytes, &[(&str, &str)]) = match payload {
+            Some(v) => {
+                let encoded = serde_json::to_vec(v)
+                    .map_err(|err| IpcError::Protocol(format!("JSON encode error: {err}")))?;
+                (
+                    Bytes::from(encoded),
+                    &[("content-type", "application/json")],
+                )
+            }
+            None => (Bytes::new(), &[]),
+        };
+        let (status, resp_bytes) = self
+            .send_raw(method, path_and_query, body, extra, true)
+            .await?;
+        if !status.is_success() {
+            return Err(decode_api_error(status, &resp_bytes));
+        }
+        serde_json::from_slice(&resp_bytes)
+            .map_err(|err| IpcError::Protocol(format!("JSON decode error: {err}")))
+    }
+
+    async fn request_empty<Req>(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        payload: Option<&Req>,
+    ) -> Result<(), IpcError>
+    where
+        Req: Serialize,
+    {
+        let (body, extra): (Bytes, &[(&str, &str)]) = match payload {
+            Some(v) => {
+                let encoded = serde_json::to_vec(v)
+                    .map_err(|err| IpcError::Protocol(format!("JSON encode error: {err}")))?;
+                (
+                    Bytes::from(encoded),
+                    &[("content-type", "application/json")],
+                )
+            }
+            None => (Bytes::new(), &[]),
+        };
+        let (status, resp_bytes) = self
+            .send_raw(method, path_and_query, body, extra, true)
+            .await?;
+        if !status.is_success() {
+            return Err(decode_api_error(status, &resp_bytes));
+        }
+        Ok(())
+    }
+
+    pub async fn health(&self) -> Result<HealthResponse, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/health", None)
+            .await
+    }
+
+    pub async fn shutdown(&self, req: ShutdownRequest) -> Result<(), IpcError> {
+        self.request_empty(Method::POST, "/v1/daemon/shutdown", Some(&req))
+            .await
+    }
+
+    pub async fn enqueue(&self, req: &EnqueueRequest) -> Result<EnqueueResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/downloads", Some(req))
+            .await
+    }
+
+    pub async fn list_downloads(
+        &self,
+        state: Option<DownloadState>,
+        category: Option<&str>,
+        limit: Option<u32>,
+        cursor: Option<&str>,
+    ) -> Result<ListDownloadsResponse, IpcError> {
+        let mut url = url::Url::parse("http://localhost/v1/downloads")
+            .map_err(|e| IpcError::Protocol(e.to_string()))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            if let Some(st) = state {
+                pairs.append_pair("state", &format!("{st:?}"));
+            }
+            if let Some(cat) = category {
+                pairs.append_pair("category", cat);
+            }
+            if let Some(lim) = limit {
+                pairs.append_pair("limit", &lim.to_string());
+            }
+            if let Some(cur) = cursor {
+                pairs.append_pair("cursor", cur);
+            }
+        }
+        let pq = match url.query() {
+            Some(q) if !q.is_empty() => format!("{}?{q}", url.path()),
+            _ => url.path().to_owned(),
+        };
+        self.request_json::<(), _>(Method::GET, &pq, None).await
+    }
+
+    pub async fn get_download(&self, id: &str) -> Result<DownloadDetail, IpcError> {
+        self.request_json::<(), _>(Method::GET, &format!("/v1/downloads/{id}"), None)
+            .await
+    }
+
+    pub async fn pause(&self, id: &str) -> Result<(), IpcError> {
+        self.request_empty::<()>(Method::POST, &format!("/v1/downloads/{id}/pause"), None)
+            .await
+    }
+
+    pub async fn pause_all(&self) -> Result<u32, IpcError> {
+        let resp: BulkActionResponse = self
+            .request_json::<(), _>(Method::POST, "/v1/downloads/pause-all", None)
+            .await?;
+        Ok(resp.affected)
+    }
+
+    pub async fn resume(&self, id: &str, req: ResumeRequest) -> Result<(), IpcError> {
+        self.request_empty(
+            Method::POST,
+            &format!("/v1/downloads/{id}/resume"),
+            Some(&req),
+        )
+        .await
+    }
+
+    pub async fn resume_all(&self, restart_from_zero: bool) -> Result<u32, IpcError> {
+        let resp: BulkActionResponse = self
+            .request_json(
+                Method::POST,
+                "/v1/downloads/resume-all",
+                Some(&ResumeRequest { restart_from_zero }),
+            )
+            .await?;
+        Ok(resp.affected)
+    }
+
+    pub async fn cancel(&self, id: &str, req: CancelRequest) -> Result<(), IpcError> {
+        self.request_empty(
+            Method::POST,
+            &format!("/v1/downloads/{id}/cancel"),
+            Some(&req),
+        )
+        .await
+    }
+
+    pub async fn delete_download(&self, id: &str) -> Result<(), IpcError> {
+        self.request_empty::<()>(Method::DELETE, &format!("/v1/downloads/{id}"), None)
+            .await
+    }
+
+    pub async fn refresh(
+        &self,
+        id: &str,
+        req: &RefreshRequest,
+    ) -> Result<RefreshResponse, IpcError> {
+        self.request_json(
+            Method::POST,
+            &format!("/v1/downloads/{id}/refresh"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn relink(&self, id: &str, req: &RelinkRequest) -> Result<RelinkResponse, IpcError> {
+        self.request_json(
+            Method::POST,
+            &format!("/v1/downloads/{id}/relink"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn verify(&self, id: &str, req: &VerifyRequest) -> Result<VerifyResponse, IpcError> {
+        self.request_json(
+            Method::POST,
+            &format!("/v1/downloads/{id}/verify"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn search_history(
+        &self,
+        query: &str,
+        presence: Option<FilePresence>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<SearchResponse, IpcError> {
+        let mut url = url::Url::parse("http://localhost/v1/history/search")
+            .map_err(|e| IpcError::Protocol(e.to_string()))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("q", query);
+            if let Some(p) = presence {
+                pairs.append_pair("presence", &format!("{p:?}"));
+            }
+            if let Some(lim) = limit {
+                pairs.append_pair("limit", &lim.to_string());
+            }
+            if let Some(off) = offset {
+                pairs.append_pair("offset", &off.to_string());
+            }
+        }
+        let pq = match url.query() {
+            Some(q) => format!("{}?{q}", url.path()),
+            None => url.path().to_owned(),
+        };
+        self.request_json::<(), _>(Method::GET, &pq, None).await
+    }
+
+    pub async fn get_settings(&self) -> Result<SettingsView, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/settings", None)
+            .await
+    }
+
+    pub async fn update_settings(&self, patch: &SettingsPatch) -> Result<SettingsView, IpcError> {
+        self.request_json(Method::PUT, "/v1/settings", Some(patch))
+            .await
+    }
+
+    pub async fn list_rules(&self) -> Result<Vec<RoutingRuleSpec>, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/rules", None)
+            .await
+    }
+
+    pub async fn create_rule(&self, rule: &RoutingRuleSpec) -> Result<RoutingRuleSpec, IpcError> {
+        self.request_json(Method::POST, "/v1/rules", Some(rule))
+            .await
+    }
+
+    pub async fn delete_rule(&self, id: &str) -> Result<(), IpcError> {
+        self.request_empty::<()>(Method::DELETE, &format!("/v1/rules/{id}"), None)
+            .await
+    }
+
+    /// Connects to `/v1/events` WebSocket over the exact same OS-secured UDS /
+    /// Windows Named Pipe using `tokio-tungstenite::client_async`.
+    pub async fn subscribe_events(
+        &self,
+        interval_ms: Option<u64>,
+    ) -> Result<EventStream, IpcError> {
+        let stream = self.connect_stream().await?;
+        let uri = match interval_ms {
+            Some(ms) => format!("ws://localhost/v1/events?interval_ms={ms}"),
+            None => "ws://localhost/v1/events".to_owned(),
+        };
+        let mut req = uri
+            .into_client_request()
+            .map_err(|err| IpcError::Protocol(format!("invalid WS request: {err}")))?;
+        let auth_val = format!("Bearer {}", self.token)
+            .parse()
+            .map_err(|err| IpcError::Protocol(format!("invalid auth header: {err}")))?;
+        req.headers_mut().insert(AUTHORIZATION, auth_val);
+
+        let (ws_stream, _resp) = tokio_tungstenite::client_async(req, stream)
+            .await
+            .map_err(|err| IpcError::Protocol(format!("WS handshake failed: {err}")))?;
+        Ok(EventStream { inner: ws_stream })
+    }
+}
+
+async fn send_http1_over_stream<S>(
+    stream: S,
+    method: Method,
+    path_and_query: &str,
+    body: Bytes,
+    bearer_token: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> Result<(StatusCode, Bytes), IpcError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = http1::handshake(io)
+        .await
+        .map_err(|err| IpcError::Protocol(format!("HTTP/1.1 handshake failed: {err}")))?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path_and_query)
+        .header(HOST, "localhost");
+
+    if let Some(tok) = bearer_token {
+        builder = builder.header(AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let mut has_ct = false;
+    for &(k, v) in extra_headers {
+        if k.eq_ignore_ascii_case("content-type") {
+            has_ct = true;
+        }
+        builder = builder.header(k, v);
+    }
+    if !body.is_empty() && !has_ct {
+        builder = builder.header(CONTENT_TYPE, "application/json");
+    }
+
+    let req = builder
+        .body(Full::new(body))
+        .map_err(|err| IpcError::Protocol(format!("failed building HTTP request: {err}")))?;
+
+    let resp = sender
+        .send_request(req)
+        .await
+        .map_err(|err| IpcError::Protocol(format!("IPC HTTP request failed: {err}")))?;
+
+    let status = resp.status();
+    let collected = resp
+        .into_body()
+        .collect()
+        .await
+        .map_err(|err| IpcError::Protocol(format!("IPC HTTP response read failed: {err}")))?;
+    Ok((status, collected.to_bytes()))
+}
+
+fn decode_api_error(status: StatusCode, body: &Bytes) -> IpcError {
+    if let Ok(env) = serde_json::from_slice::<ErrorEnvelope>(body) {
+        return IpcError::from_api_envelope(status.as_u16(), env);
+    }
+    let msg = String::from_utf8_lossy(body).trim().to_owned();
+    let fallback = if msg.is_empty() {
+        status.canonical_reason().unwrap_or("HTTP error").to_owned()
+    } else {
+        msg
+    };
+    if status == StatusCode::UNAUTHORIZED {
+        IpcError::Unauthorized(fallback)
+    } else if status == StatusCode::PAYLOAD_TOO_LARGE {
+        IpcError::Api {
+            status: status.as_u16(),
+            code: dm_protocol::ErrorCode::PayloadTooLarge,
+            message: fallback,
+            retryable: false,
+        }
+    } else {
+        IpcError::Api {
+            status: status.as_u16(),
+            code: dm_protocol::ErrorCode::InternalError,
+            message: fallback,
+            retryable: false,
+        }
+    }
+}

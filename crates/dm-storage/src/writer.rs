@@ -57,6 +57,12 @@ enum WriterCmd {
         expected_cv: [u8; 32],
         reply: oneshot::Sender<Result<bool, StorageError>>,
     },
+    SeedCompletedBlocks {
+        blocks: Vec<(u64, [u8; 32])>,
+    },
+    PauseAndClose {
+        reply: oneshot::Sender<Result<Vec<VerifiedBlockCv>, StorageError>>,
+    },
     FinishAndClose {
         reply: oneshot::Sender<Result<CompletedWriterSummary, StorageError>>,
     },
@@ -239,6 +245,40 @@ impl DownloadWriterHandle {
             .map_err(|_| StorageError::Io("disk writer dropped VerifyBlock reply".to_owned()))?
     }
 
+    /// Seeds already-verified `1 MiB` block chaining values loaded from SQLite
+    /// when resuming an existing `.edpart` file.
+    pub async fn seed_completed_blocks(
+        &self,
+        blocks: Vec<(u64, [u8; 32])>,
+    ) -> Result<(), StorageError> {
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        self.tx
+            .send(WriterCmd::SeedCompletedBlocks { blocks })
+            .await
+            .map_err(|_| StorageError::Io("disk writer channel closed".to_owned()))
+    }
+
+    /// Flushes and `sync_data()`s all buffered writes, returns newly completed
+    /// `1 MiB`-aligned block CVs, and closes the OS file handle cleanly for pause/cancel.
+    pub async fn pause_and_close(mut self) -> Result<Vec<VerifiedBlockCv>, StorageError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(WriterCmd::PauseAndClose { reply: reply_tx })
+            .await
+            .map_err(|_| StorageError::Io("disk writer channel closed".to_owned()))?;
+
+        let cvs = reply_rx.await.map_err(|_| {
+            StorageError::Io("disk writer dropped PauseAndClose reply".to_owned())
+        })??;
+
+        if let Some(join) = self.join.take() {
+            let _ = tokio::task::spawn_blocking(move || join.join()).await;
+        }
+        Ok(cvs)
+    }
+
     /// Flushes remaining writes, syncs data, folds the exact standard BLAKE3
     /// digest in RAM (`< 1 ms`), clears NTFS sparse attribute best-effort, and
     /// closes the OS file handle cleanly so rename can proceed without lock conflicts.
@@ -358,6 +398,25 @@ impl WriterThreadState {
                 } => {
                     let res = self.handle_verify_block(block_index, expected_cv);
                     let _ = reply.send(res);
+                }
+                WriterCmd::SeedCompletedBlocks { blocks } => {
+                    for (block_idx, cv) in blocks {
+                        self.completed_cvs.entry(block_idx).or_insert(cv);
+                        let end = block_idx
+                            .saturating_add(1)
+                            .saturating_mul(MERKLE_BLOCK_SIZE_U64);
+                        if let Some(total) = self.known_total_bytes {
+                            self.max_written_end = self.max_written_end.max(end.min(total));
+                        } else {
+                            self.max_written_end = self.max_written_end.max(end);
+                        }
+                    }
+                }
+                WriterCmd::PauseAndClose { reply } => {
+                    let res = self.handle_flush_and_sync();
+                    let _ = self.file.take();
+                    let _ = reply.send(res);
+                    break;
                 }
                 WriterCmd::FinishAndClose { reply } => {
                     let res = self.handle_finish_and_close();

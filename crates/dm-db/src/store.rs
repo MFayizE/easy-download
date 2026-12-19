@@ -64,6 +64,23 @@ pub struct NewDownloadRecord {
     pub notes: String,
 }
 
+/// Probe & routing metadata persisted after HTTP `HEAD`/`Range: bytes=0-0` probe.
+#[derive(Debug, Clone)]
+pub struct ProbeMetadataUpdate {
+    pub final_url: String,
+    pub filename: String,
+    pub dest_dir: String,
+    pub final_path: String,
+    pub temp_path: String,
+    pub total_bytes: Option<u64>,
+    pub accept_ranges: bool,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub content_type: Option<String>,
+    pub category: String,
+    pub priority_mode: PriorityMode,
+}
+
 /// Report returned by [`SqliteStore::open`] capturing any corruption quarantine.
 #[derive(Debug, Clone, Default)]
 pub struct StoreOpenReport {
@@ -122,6 +139,30 @@ enum WriteCmd {
     InsertRule {
         rule: Box<RoutingRuleSpec>,
         reply: oneshot::Sender<Result<String, DbError>>,
+    },
+    DeleteRule {
+        id: String,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+    UpdateProbeMetadata {
+        id: String,
+        update: Box<ProbeMetadataUpdate>,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    UpdateDownloadUrl {
+        id: String,
+        new_url: String,
+        referrer_url: Option<String>,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    ResetProgressForRestart {
+        id: String,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    SetSetting {
+        key: String,
+        value_json: String,
+        reply: oneshot::Sender<Result<(), DbError>>,
     },
     UpsertHostMaxConns {
         host_port: String,
@@ -414,6 +455,136 @@ impl SqliteStore {
         self.writer_tx
             .send(WriteCmd::InsertRule {
                 rule: Box::new(rule),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Deletes a smart routing rule by ID.
+    pub async fn delete_rule(&self, id: &str) -> Result<bool, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::DeleteRule {
+                id: id.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Persists probe metadata & resolved safe destination paths cleanly.
+    pub async fn update_probe_metadata(
+        &self,
+        id: &str,
+        update: ProbeMetadataUpdate,
+    ) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::UpdateProbeMetadata {
+                id: id.to_owned(),
+                update: Box::new(update),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Updates `original_url` (and optional `referrer_url`) after Smart Refresh verification.
+    pub async fn update_download_url(
+        &self,
+        id: &str,
+        new_url: &str,
+        referrer_url: Option<&str>,
+    ) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::UpdateDownloadUrl {
+                id: id.to_owned(),
+                new_url: new_url.to_owned(),
+                referrer_url: referrer_url.map(ToOwned::to_owned),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Resets segment cursors, block hashes, and validators for `restart_from_zero: true`.
+    pub async fn reset_progress_for_restart(&self, id: &str) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::ResetProgressForRestart {
+                id: id.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Reads `temp_path` and all stored `1 MiB` block chaining values for resume / Smart Refresh.
+    pub async fn get_temp_path_and_block_cvs(
+        &self,
+        id: &str,
+    ) -> Result<(Option<String>, Vec<(u64, [u8; 32])>), DbError> {
+        let reader = self.acquire_reader();
+        let id_owned = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            let temp_path: Option<String> = conn
+                .query_row(
+                    "SELECT temp_path FROM downloads WHERE id = ?1",
+                    params![id_owned],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| DbError::Backend(e.to_string()))?
+                .ok_or_else(|| DbError::NotFound(id_owned.clone()))?;
+            let cvs = crate::recovery::load_block_cvs(&conn, &id_owned)?;
+            Ok((temp_path, cvs))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("get_temp_path_and_block_cvs panicked: {e}")))?
+    }
+
+    /// Reads a JSON-encoded setting value from the `settings` table.
+    pub async fn get_setting(&self, key: &str) -> Result<Option<String>, DbError> {
+        let reader = self.acquire_reader();
+        let key_owned = key.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            conn.query_row(
+                "SELECT value_json FROM settings WHERE key = ?1",
+                params![key_owned],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| DbError::Backend(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("get_setting panicked: {e}")))?
+    }
+
+    /// Upserts a JSON-encoded setting value in the `settings` table.
+    pub async fn set_setting(&self, key: &str, value_json: String) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::SetSetting {
+                key: key.to_owned(),
+                value_json,
                 reply: tx,
             })
             .await
@@ -801,6 +972,35 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
         }
         WriteCmd::InsertRule { rule, reply } => {
             let _ = reply.send(exec_insert_rule(conn, &rule));
+        }
+        WriteCmd::DeleteRule { id, reply } => {
+            let _ = reply.send(exec_delete_rule(conn, &id));
+        }
+        WriteCmd::UpdateProbeMetadata { id, update, reply } => {
+            let _ = reply.send(exec_update_probe_metadata(conn, &id, &update));
+        }
+        WriteCmd::UpdateDownloadUrl {
+            id,
+            new_url,
+            referrer_url,
+            reply,
+        } => {
+            let _ = reply.send(exec_update_download_url(
+                conn,
+                &id,
+                &new_url,
+                referrer_url.as_deref(),
+            ));
+        }
+        WriteCmd::ResetProgressForRestart { id, reply } => {
+            let _ = reply.send(exec_reset_progress_for_restart(conn, &id));
+        }
+        WriteCmd::SetSetting {
+            key,
+            value_json,
+            reply,
+        } => {
+            let _ = reply.send(exec_set_setting(conn, &key, &value_json));
         }
         WriteCmd::UpsertHostMaxConns {
             host_port,
@@ -1191,6 +1391,124 @@ fn exec_insert_rule(conn: &mut Connection, rule: &RoutingRuleSpec) -> Result<Str
     .map_err(|e| DbError::Backend(e.to_string()))?;
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))?;
     Ok(id)
+}
+
+fn exec_delete_rule(conn: &mut Connection, id: &str) -> Result<bool, DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let deleted = tx
+        .execute("DELETE FROM routing_rules WHERE id = ?1", params![id])
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))?;
+    Ok(deleted > 0)
+}
+
+fn exec_update_probe_metadata(
+    conn: &mut Connection,
+    id: &str,
+    u: &ProbeMetadataUpdate,
+) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let total_i64 = u.total_bytes.and_then(|v| i64::try_from(v).ok());
+    let changed = tx
+        .execute(
+            "UPDATE downloads
+             SET final_url = ?2, filename = ?3, dest_dir = ?4, final_path = ?5,
+                 temp_path = ?6, total_bytes = ?7, accept_ranges = ?8, etag = ?9,
+                 last_modified = ?10, content_type = ?11, category = ?12,
+                 priority_mode = ?13, updated_at = ?14
+             WHERE id = ?1",
+            params![
+                id,
+                u.final_url,
+                u.filename,
+                u.dest_dir,
+                u.final_path,
+                u.temp_path,
+                total_i64,
+                i64::from(u.accept_ranges),
+                u.etag,
+                u.last_modified,
+                u.content_type,
+                u.category,
+                priority_mode_to_str(u.priority_mode),
+                now_epoch_ms()
+            ],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(id.to_owned()));
+    }
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_update_download_url(
+    conn: &mut Connection,
+    id: &str,
+    new_url: &str,
+    referrer_url: Option<&str>,
+) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let changed = tx
+        .execute(
+            "UPDATE downloads
+             SET original_url = ?2, final_url = ?2, referrer_url = COALESCE(?3, referrer_url),
+                 error_code = NULL, error_message = NULL, updated_at = ?4
+             WHERE id = ?1",
+            params![id, new_url, referrer_url, now_epoch_ms()],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(id.to_owned()));
+    }
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_reset_progress_for_restart(conn: &mut Connection, id: &str) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let changed = tx
+        .execute(
+            "UPDATE downloads
+             SET downloaded_bytes = 0, etag = NULL, last_modified = NULL,
+                 error_code = NULL, error_message = NULL, dirty = 0, updated_at = ?2
+             WHERE id = ?1",
+            params![id, now_epoch_ms()],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(id.to_owned()));
+    }
+    tx.execute("DELETE FROM segments WHERE download_id = ?1", params![id])
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "DELETE FROM download_block_hashes WHERE download_id = ?1",
+        params![id],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_set_setting(conn: &mut Connection, key: &str, value_json: &str) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "INSERT INTO settings (key, value_json, updated_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET
+             value_json = excluded.value_json,
+             updated_at = excluded.updated_at",
+        params![key, value_json, now_epoch_ms()],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
 }
 
 fn exec_upsert_host_max_conns(

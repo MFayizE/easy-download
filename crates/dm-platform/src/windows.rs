@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS,
-    ERROR_INSUFFICIENT_BUFFER, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GetLastError, HANDLE,
-    HLOCAL, LocalFree,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_WRITE,
+    GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -20,12 +20,16 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetVolumeInformationW, GetVolumePathNameW, LOCKFILE_EXCLUSIVE_LOCK,
-    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MOVEFILE_REPLACE_EXISTING, MoveFileExW, UnlockFileEx,
+    CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, GetDiskFreeSpaceExW, GetVolumeInformationW,
+    GetVolumePathNameW, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    MOVEFILE_REPLACE_EXISTING, MoveFileExW, UnlockFileEx,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess,
+    OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
+};
 
 use crate::error::PlatformError;
 use crate::motw::{OriginMetadata, format_windows_zone_identifier};
@@ -91,6 +95,14 @@ pub struct OwnedSecurityDescriptor {
     guard: LocalAllocGuard,
 }
 
+// SAFETY: The underlying Win32 `SECURITY_DESCRIPTOR` allocated by
+// `ConvertStringSecurityDescriptorToSecurityDescriptorW` is immutable after
+// creation, read-only when passed via `SECURITY_ATTRIBUTES`, and freed once
+// exclusively on `Drop` via `LocalFree`.
+unsafe impl Send for OwnedSecurityDescriptor {}
+// SAFETY: Same as `Send` — read-only Win32 descriptor safe to share across threads.
+unsafe impl Sync for OwnedSecurityDescriptor {}
+
 impl OwnedSecurityDescriptor {
     /// Builds a `SECURITY_DESCRIPTOR` from `D:(A;;GA;;;<CURRENT_USER_SID>)`.
     pub fn for_current_user() -> Result<Self, PlatformError> {
@@ -135,6 +147,74 @@ impl OwnedSecurityDescriptor {
             bInheritHandle: 0,
         }
     }
+}
+
+/// Creates a current-user-only Tokio Windows Named Pipe server instance
+/// (`D:(A;;GA;;;<USER_SID>)`, `reject_remote_clients(true)`).
+#[cfg(feature = "tokio-ipc")]
+pub fn create_user_only_named_pipe(
+    pipe_name: &str,
+    first_pipe_instance: bool,
+    sd: &OwnedSecurityDescriptor,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let mut sa = sd.as_security_attributes();
+    let mut opts = ServerOptions::new();
+    opts.first_pipe_instance(first_pipe_instance)
+        .reject_remote_clients(true);
+
+    // SAFETY: `sa` points to a valid, initialized `SECURITY_ATTRIBUTES` whose
+    // `lpSecurityDescriptor` is owned and kept alive by `sd` across the
+    // synchronous `CreateNamedPipeW` call inside `create_with_security_attributes_raw`.
+    unsafe { opts.create_with_security_attributes_raw(pipe_name, (&raw mut sa).cast::<c_void>()) }
+}
+
+/// Atomically writes `content` to `path` with a strict current-user-only DACL
+/// (`D:(A;;GA;;;<USER_SID>)`) applied at file creation time (zero TOCTOU window).
+pub fn write_secret_file_user_only(path: &Path, content: &[u8]) -> Result<(), PlatformError> {
+    use std::os::windows::io::FromRawHandle as _;
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let sd = OwnedSecurityDescriptor::for_current_user()?;
+    let mut sa = sd.as_security_attributes();
+    let tmp_path = path.with_extension("token.tmp");
+    let wide = to_wide_null(tmp_path.as_os_str())?;
+
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path; `sa` holds a valid
+    // current-user-only `SECURITY_DESCRIPTOR` kept alive by `sd`. On success,
+    // handle ownership transfers immediately to `File::from_raw_handle`.
+    let raw_handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &raw mut sa,
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            ptr::null_mut(),
+        )
+    };
+    if raw_handle == INVALID_HANDLE_VALUE || raw_handle.is_null() {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        return Err(PlatformError::Win32 {
+            code,
+            context: "CreateFileW(user-only secret file)",
+        });
+    }
+
+    // SAFETY: `raw_handle` is a valid, exclusively owned Win32 file handle.
+    let mut file = unsafe { File::from_raw_handle(raw_handle) };
+    file.write_all(content)?;
+    file.sync_all()?;
+    drop(file);
+    drop(sd);
+
+    rename_replace(&tmp_path, path)
 }
 
 /// Queries the current process user SID as a canonical string (e.g. `S-1-5-21-...`).
@@ -522,6 +602,89 @@ fn rename_with_flags(src: &Path, dst: &Path, flags: u32) -> Result<(), PlatformE
             context: "MoveFileExW",
         });
     }
+}
+
+/// Spawns a detached background child process on Windows with
+/// `bInheritHandles = FALSE` and `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`
+/// so the background daemon NEVER inherits caller stdout/stderr pipes
+/// (preventing hangs in PowerShell, scripts, or `Command::output()`).
+pub fn spawn_detached_background(exe: &Path, args: &[OsString]) -> Result<(), PlatformError> {
+    let mut cmdline = quote_windows_arg(exe.as_os_str());
+    for arg in args {
+        cmdline.push(" ");
+        cmdline.push(quote_windows_arg(arg));
+    }
+    let mut cmdline_wide = to_wide_null(&cmdline)?;
+    let exe_wide = to_wide_null(exe.as_os_str())?;
+
+    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = u32::try_from(size_of::<STARTUPINFOW>()).unwrap_or(0);
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+
+    // SAFETY: `exe_wide` is a NUL-terminated UTF-16 executable path; `cmdline_wide`
+    // is a mutable NUL-terminated UTF-16 buffer as required by `CreateProcessW`;
+    // `bInheritHandles = 0` prevents inheriting any parent pipe handles; `si` and
+    // `pi` are valid zero-initialized structs with `si.cb` set.
+    let ok = unsafe {
+        CreateProcessW(
+            exe_wide.as_ptr(),
+            cmdline_wide.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0, // bInheritHandles = FALSE
+            CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+            ptr::null(),
+            ptr::null(),
+            &raw const si,
+            &raw mut pi,
+        )
+    };
+    if ok == 0 {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        return Err(PlatformError::Win32 {
+            code,
+            context: "CreateProcessW(detached daemon)",
+        });
+    }
+
+    let _proc = OwnedHandle(pi.hProcess);
+    let _thread = OwnedHandle(pi.hThread);
+    Ok(())
+}
+
+/// Quotes a single argument following MSVC `CommandLineToArgvW` rules.
+fn quote_windows_arg(arg: &OsStr) -> OsString {
+    let text = arg.to_string_lossy();
+    let needs_quotes = text.is_empty() || text.chars().any(|c| c == ' ' || c == '\t' || c == '"');
+    if !needs_quotes {
+        return OsString::from(arg);
+    }
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in text.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..=(backslashes * 2) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    OsString::from(out)
 }
 
 fn to_wide_null(s: &OsStr) -> Result<Vec<u16>, PlatformError> {
