@@ -20,7 +20,11 @@
     | "chevron-down"
     | "layers"
     | "download"
-    | "ban";
+    | "ban"
+    | "command"
+    | "shield"
+    | "external"
+    | "pin";
 
   let { name, size = 16 }: { name: IconName; size?: number } = $props();
 </script>
@@ -89,6 +93,18 @@
   {:else if name === "ban"}
     <circle cx="8" cy="8" r="6" />
     <path d="M3.8 12.2l8.4-8.4" />
+  {:else if name === "command"}
+    <rect x="2.5" y="2.5" width="3" height="3" rx="0.8" />
+    <rect x="10.5" y="2.5" width="3" height="3" rx="0.8" />
+    <rect x="2.5" y="10.5" width="3" height="3" rx="0.8" />
+    <rect x="10.5" y="10.5" width="3" height="3" rx="0.8" />
+    <path d="M5.5 5.5h5v5h-5z" />
+  {:else if name === "shield"}
+    <path d="M8 2L3 4v4c0 3.2 2.2 5.4 5 6 2.8-.6 5-2.8 5-6V4L8 2z" />
+  {:else if name === "external"}
+    <path d="M6.5 3.5H3.5v9h9v-3M9 3.5h3.5V7M7.5 8.5l5-5" />
+  {:else if name === "pin"}
+    <path d="M9.5 2.5l4 4-2.5 1-2.5 2.5.5 2.5L6.5 10 3 13.5 6 10 3.5 7.5 6 8l2.5-2.5 1-3z" />
   {/if}
 </svg>
 

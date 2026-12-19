@@ -1734,6 +1734,8 @@ fn query_download_detail(conn: &Connection, id: &str) -> Result<DownloadDetail, 
         tags,
         notes,
         error_message,
+        protocol: None,
+        motw_mechanism: None,
         segments,
     })
 }

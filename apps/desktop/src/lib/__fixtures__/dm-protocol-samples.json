@@ -46,6 +46,50 @@
     ],
     "next_cursor": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b"
   },
+  "detail": {
+    "summary": {
+      "id": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6c",
+      "state": "Completed",
+      "original_url": "https://releases.ubuntu.com/ubuntu-24.04.iso",
+      "filename": "ubuntu-24.04.iso",
+      "dest_dir": "D:/Downloads",
+      "final_path": "D:/Downloads/ubuntu-24.04.iso",
+      "total_bytes": 4939212390,
+      "downloaded_bytes": 4939212390,
+      "category": "Programs",
+      "priority_mode": "NormalSegmented",
+      "file_presence": "Present",
+      "computed_blake3": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "error_code": null,
+      "created_at": 1797619100000,
+      "updated_at": 1797619150000,
+      "completed_at": 1797619150000
+    },
+    "final_url": "https://releases.ubuntu.com/ubuntu-24.04.iso",
+    "referrer_url": "https://ubuntu.com/download",
+    "source_title": "Ubuntu 24.04 LTS",
+    "accept_ranges": true,
+    "etag": "\"abc123\"",
+    "last_modified": "Tue, 18 Dec 2026 00:00:00 GMT",
+    "content_type": "application/octet-stream",
+    "expected_checksum": null,
+    "computed_sha256": null,
+    "tags": ["linux", "iso"],
+    "notes": "",
+    "error_message": null,
+    "protocol": "h2",
+    "motw_mechanism": "Zone.Identifier",
+    "segments": [
+      {
+        "segment_id": 0,
+        "start_offset": 0,
+        "end_offset": 4939212390,
+        "verified_cursor": 4939212390,
+        "state": "Done",
+        "speed_bps": 128450560
+      }
+    ]
+  },
   "search": {
     "items": [
       {

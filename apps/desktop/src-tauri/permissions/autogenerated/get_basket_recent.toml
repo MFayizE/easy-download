@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-basket-recent"
+description = "Enables the get_basket_recent command without any pre-configured scope."
+commands.allow = ["get_basket_recent"]
+
+[[permission]]
+identifier = "deny-get-basket-recent"
+description = "Denies the get_basket_recent command without any pre-configured scope."
+commands.deny = ["get_basket_recent"]

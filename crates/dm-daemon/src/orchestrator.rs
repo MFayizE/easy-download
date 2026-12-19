@@ -25,10 +25,10 @@ use dm_net::{SecureHttpTransport, validate_request_url};
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, DownloadDetail, DownloadEvent, DownloadProgressItem,
     DownloadState, DownloadStatsResponse, EnqueueRequest, EnqueueResponse, FilePresence,
-    HealthResponse, Http3Mode, ListDownloadsResponse, ProxySpec, RefreshRequest, RefreshResponse,
-    RefreshVerificationMethod, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
-    SearchResponse, SegmentProgress, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest,
-    VerifyResponse,
+    HealthResponse, Http3Mode, ListDownloadsResponse, ProtocolKind, ProxySpec, RefreshRequest,
+    RefreshResponse, RefreshVerificationMethod, RelinkRequest, RelinkResponse, ResumeRequest,
+    RoutingRuleSpec, SearchResponse, SegmentProgress, SettingsPatch, SettingsView, ShutdownRequest,
+    VerifyRequest, VerifyResponse,
 };
 use dm_protocol::{ErrorCode, Redacted};
 use dm_storage::integrity::LocalIntegrityVerifier;
@@ -117,6 +117,7 @@ pub struct DownloadManager {
     portable: bool,
     progress_seq: Arc<AtomicU64>,
     active_bps: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
+    active_protocols: Arc<Mutex<HashMap<String, ProtocolKind>>>,
 }
 
 impl DownloadManager {
@@ -162,6 +163,7 @@ impl DownloadManager {
             portable,
             progress_seq: Arc::new(AtomicU64::new(1)),
             active_bps: Arc::new(Mutex::new(HashMap::new())),
+            active_protocols: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -792,6 +794,37 @@ impl DownloadManager {
                     return;
                 }
 
+                // Persist G5 protocol & MOTW mechanism metadata (additive, zero schema migration).
+                let motw_label = if cfg!(windows) {
+                    Some("Zone.Identifier")
+                } else if cfg!(target_os = "macos") {
+                    Some("com.apple.quarantine")
+                } else if cfg!(target_os = "linux") {
+                    Some("user.xdg.origin.url")
+                } else {
+                    None
+                };
+                if let Some(motw) = motw_label {
+                    let _ = self
+                        .store
+                        .set_setting(&format!("dl_motw:{id}"), motw.to_owned())
+                        .await;
+                }
+                if let Some(proto) = self
+                    .active_protocols
+                    .lock()
+                    .ok()
+                    .and_then(|mut m| m.remove(id))
+                {
+                    let _ = self
+                        .store
+                        .set_setting(
+                            &format!("dl_proto:{id}"),
+                            format!("{proto:?}").to_ascii_lowercase(),
+                        )
+                        .await;
+                }
+
                 // Scrub ephemeral auth headers from memory immediately on completion.
                 self.scrub_ephemeral(id);
                 self.emit_state_change(id, DownloadState::Finalizing, DownloadState::Completed);
@@ -1045,6 +1078,7 @@ impl DownloadManager {
                             total_bytes,
                             progress_seq: Arc::clone(&self.progress_seq),
                             active_bps: Arc::clone(&self.active_bps),
+                            active_protocols: Arc::clone(&self.active_protocols),
                             seg_id: seg.id,
                             seg_start: seg.start,
                             range_start,
@@ -1795,6 +1829,27 @@ impl DaemonService for DaemonServiceAdapter {
                     .unwrap_or(detail.summary.file_presence);
                 detail.summary.file_presence = presence;
             }
+            detail.protocol = mgr
+                .active_protocols
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&id).copied());
+            if detail.protocol.is_none()
+                && let Ok(Some(saved)) = mgr.store.get_setting(&format!("dl_proto:{id}")).await
+            {
+                detail.protocol = match saved.as_str() {
+                    "h1" => Some(ProtocolKind::H1),
+                    "h2" => Some(ProtocolKind::H2),
+                    "h3" => Some(ProtocolKind::H3),
+                    _ => None,
+                };
+            }
+            detail.motw_mechanism = mgr
+                .store
+                .get_setting(&format!("dl_motw:{id}"))
+                .await
+                .ok()
+                .flatten();
             Ok(detail)
         })
     }
@@ -1956,7 +2011,11 @@ impl DaemonService for DaemonServiceAdapter {
         })
     }
 
-    fn delete_download(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>> {
+    fn delete_download(
+        &self,
+        id: String,
+        delete_file: bool,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
             mgr.remove_from_queue(&id);
@@ -1964,6 +2023,18 @@ impl DaemonService for DaemonServiceAdapter {
             if let Some(entry) = running {
                 entry.cancel.cancel();
                 let _ = tokio::time::timeout(Duration::from_secs(2), entry.handle).await;
+            }
+            if delete_file {
+                if let Ok((temp_opt, _)) = mgr.store.get_temp_path_and_block_cvs(&id).await
+                    && let Some(tp) = temp_opt
+                {
+                    let _ = std::fs::remove_file(tp);
+                }
+                if let Ok(detail) = mgr.store.get_download(&id).await
+                    && let Some(fp) = detail.summary.final_path
+                {
+                    let _ = std::fs::remove_file(fp);
+                }
             }
             mgr.scrub_ephemeral(&id);
             let deleted = mgr
@@ -2498,6 +2569,7 @@ struct SegmentWorkerCtx {
     total_bytes: u64,
     progress_seq: Arc<AtomicU64>,
     active_bps: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
+    active_protocols: Arc<Mutex<HashMap<String, ProtocolKind>>>,
     seg_id: u32,
     seg_start: u64,
     range_start: u64,
@@ -2543,6 +2615,9 @@ fn spawn_segment_worker(
 
         let mut cursor = range_start;
         let protocol = stream.negotiated_protocol();
+        if let Ok(mut pm) = ctx.active_protocols.lock() {
+            pm.insert(ctx.dl_id.clone(), protocol);
+        }
         let worker_start = Instant::now();
         let mut worker_written: u64 = 0;
 

@@ -157,11 +157,17 @@ pub fn default_columns() -> Vec<ColumnPref> {
 /// UI preferences view returned to / updated by the WebView.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct UiPreferencesView {
     pub theme: ThemePref,
     pub density: DensityPref,
     pub sidebar_collapsed: bool,
     pub sidebar_width: f64,
+    pub drawer_open: bool,
+    pub drawer_height: f64,
+    pub drawer_dock: String,
+    pub drop_basket_enabled: bool,
+    pub recent_commands: Vec<String>,
     pub columns: Vec<ColumnPref>,
     pub sort: SortPref,
     pub silent_mode: bool,
@@ -175,14 +181,32 @@ pub struct UiPreferencesPatch {
     pub density: Option<DensityPref>,
     pub sidebar_collapsed: Option<bool>,
     pub sidebar_width: Option<f64>,
+    pub drawer_open: Option<bool>,
+    pub drawer_height: Option<f64>,
+    pub drawer_dock: Option<String>,
+    pub drop_basket_enabled: Option<bool>,
+    pub recent_commands: Option<Vec<String>>,
     pub columns: Option<Vec<ColumnPref>>,
     pub sort: Option<SortPref>,
     pub silent_mode: Option<bool>,
 }
 
+fn default_sidebar_width() -> f64 {
+    224.0
+}
+
+fn default_drawer_height() -> f64 {
+    280.0
+}
+
+fn default_drawer_dock() -> String {
+    "bottom".to_owned()
+}
+
 /// Everything the desktop shell remembers between launches.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct UiState {
     pub schema_version: u32,
     pub window: Option<WindowGeometry>,
@@ -190,7 +214,16 @@ pub struct UiState {
     pub theme: ThemePref,
     pub density: DensityPref,
     pub sidebar_collapsed: bool,
+    #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f64,
+    pub drawer_open: bool,
+    #[serde(default = "default_drawer_height")]
+    pub drawer_height: f64,
+    #[serde(default = "default_drawer_dock")]
+    pub drawer_dock: String,
+    pub drop_basket_enabled: bool,
+    pub drop_basket_pos: Option<(i32, i32)>,
+    pub recent_commands: Vec<String>,
     pub columns: Vec<ColumnPref>,
     pub sort: SortPref,
 }
@@ -204,7 +237,13 @@ impl Default for UiState {
             theme: ThemePref::default(),
             density: DensityPref::default(),
             sidebar_collapsed: false,
-            sidebar_width: 224.0,
+            sidebar_width: default_sidebar_width(),
+            drawer_open: false,
+            drawer_height: default_drawer_height(),
+            drawer_dock: default_drawer_dock(),
+            drop_basket_enabled: false,
+            drop_basket_pos: None,
+            recent_commands: Vec::new(),
             columns: default_columns(),
             sort: SortPref::default(),
         }
@@ -303,6 +342,24 @@ fn overlap(a_start: i64, a_end: i64, b_start: i64, b_end: i64) -> i64 {
 /// primary). Falls back to a centered default when nothing was saved, the saved rectangle does not
 /// show at least [`MIN_VISIBLE_PX`] x [`MIN_VISIBLE_PX`] on any monitor (monitor removed,
 /// resolution changed, corrupt values), and always clamps the size to the target work area.
+/// Validates a saved floating Drop Basket position against attached monitors.
+#[must_use]
+pub fn validate_basket_position(
+    saved: Option<(i32, i32)>,
+    monitors: &[MonitorRect],
+) -> Option<(i32, i32)> {
+    let (x, y) = saved?;
+    let rect = WindowGeometry {
+        x,
+        y,
+        width: 280.0,
+        height: 120.0,
+        maximized: false,
+        scale_factor: 1.0,
+    };
+    validate_geometry(Some(&rect), monitors).position
+}
+
 #[must_use]
 pub fn validate_geometry(saved: Option<&WindowGeometry>, monitors: &[MonitorRect]) -> Placement {
     let Some(geometry) = saved.filter(|g| g.is_sane()) else {
@@ -455,6 +512,28 @@ impl UiStore {
     }
 
     #[must_use]
+    pub fn drop_basket_enabled(&self) -> bool {
+        self.inner.lock().is_ok_and(|g| g.state.drop_basket_enabled)
+    }
+
+    pub fn set_drop_basket_enabled(&self, enabled: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state.drop_basket_enabled = enabled;
+        }
+    }
+
+    #[must_use]
+    pub fn drop_basket_pos(&self) -> Option<(i32, i32)> {
+        self.inner.lock().ok().and_then(|g| g.state.drop_basket_pos)
+    }
+
+    pub fn set_drop_basket_pos(&self, pos: Option<(i32, i32)>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state.drop_basket_pos = pos;
+        }
+    }
+
+    #[must_use]
     pub fn preferences(&self) -> UiPreferencesView {
         let state = self
             .inner
@@ -465,6 +544,11 @@ impl UiStore {
             density: state.density,
             sidebar_collapsed: state.sidebar_collapsed,
             sidebar_width: state.sidebar_width,
+            drawer_open: state.drawer_open,
+            drawer_height: state.drawer_height,
+            drawer_dock: state.drawer_dock,
+            drop_basket_enabled: state.drop_basket_enabled,
+            recent_commands: state.recent_commands,
             columns: if state.columns.is_empty() {
                 default_columns()
             } else {
@@ -499,6 +583,29 @@ impl UiStore {
             {
                 g.state.sidebar_width = w.clamp(160.0, 420.0);
             }
+            if let Some(o) = patch.drawer_open {
+                g.state.drawer_open = o;
+            }
+            if let Some(h) = patch.drawer_height
+                && h.is_finite()
+            {
+                g.state.drawer_height = h.clamp(160.0, 640.0);
+            }
+            if let Some(dock) = patch.drawer_dock
+                && matches!(dock.as_str(), "bottom" | "right")
+            {
+                g.state.drawer_dock = dock;
+            }
+            if let Some(b) = patch.drop_basket_enabled {
+                g.state.drop_basket_enabled = b;
+            }
+            if let Some(cmds) = patch.recent_commands {
+                g.state.recent_commands = cmds
+                    .into_iter()
+                    .filter(|s| !s.is_empty() && s.len() <= 64)
+                    .take(10)
+                    .collect();
+            }
             if let Some(cols) = patch.columns {
                 g.state.columns = cols
                     .into_iter()
@@ -527,6 +634,11 @@ impl UiStore {
                 density: g.state.density,
                 sidebar_collapsed: g.state.sidebar_collapsed,
                 sidebar_width: g.state.sidebar_width,
+                drawer_open: g.state.drawer_open,
+                drawer_height: g.state.drawer_height,
+                drawer_dock: g.state.drawer_dock.clone(),
+                drop_basket_enabled: g.state.drop_basket_enabled,
+                recent_commands: g.state.recent_commands.clone(),
                 columns: if g.state.columns.is_empty() {
                     default_columns()
                 } else {

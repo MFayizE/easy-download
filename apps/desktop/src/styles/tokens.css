@@ -29,6 +29,7 @@
   --status-success: #176b30;
   --status-warning: #7a5000;
   --status-danger: #b42318;
+  --on-danger: #ffffff;
   --status-info: #0b63a8;
   --focus-ring: #1f5fd1;
 
@@ -99,6 +100,7 @@
   --status-success: #4cc26b;
   --status-warning: #e0a83a;
   --status-danger: #ff7b72;
+  --on-danger: #0b1220;
   --status-info: #5cb8f5;
   --focus-ring: #6aa3ff;
 }
@@ -125,6 +127,7 @@
     --status-success: #4cc26b;
     --status-warning: #e0a83a;
     --status-danger: #ff7b72;
+    --on-danger: #0b1220;
     --status-info: #5cb8f5;
     --focus-ring: #6aa3ff;
   }
@@ -163,6 +166,7 @@
     --text-muted: CanvasText;
     --accent: LinkText;
     --on-accent: Canvas;
+    --on-danger: Canvas;
     --focus-ring: Highlight;
   }
   *:focus-visible {

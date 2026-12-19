@@ -347,9 +347,13 @@ impl IpcClient {
         .await
     }
 
-    pub async fn delete_download(&self, id: &str) -> Result<(), IpcError> {
-        self.request_empty::<()>(Method::DELETE, &format!("/v1/downloads/{id}"), None)
-            .await
+    pub async fn delete_download(&self, id: &str, delete_file: bool) -> Result<(), IpcError> {
+        let pq = if delete_file {
+            format!("/v1/downloads/{id}?delete_file=true")
+        } else {
+            format!("/v1/downloads/{id}")
+        };
+        self.request_empty::<()>(Method::DELETE, &pq, None).await
     }
 
     pub async fn refresh(

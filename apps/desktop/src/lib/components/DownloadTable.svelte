@@ -35,6 +35,7 @@
     rowMap,
     totalCount,
     rowHeight = 36,
+    bottomPaddingPx = 0,
     columns,
     sort,
     selection,
@@ -45,6 +46,7 @@
     onSortChange,
     onColumnsChange,
     onNeedMore,
+    onVisibleRangeChange,
     onTogglePause,
     onDelete,
     onCancel,
@@ -52,9 +54,10 @@
     onInspect,
   }: {
     rowOrder: string[];
-    rowMap: Map<string, DownloadRow>;
+    rowMap: ReadonlyMap<string, DownloadRow>;
     totalCount: number;
     rowHeight?: number;
+    bottomPaddingPx?: number;
     columns: ColumnPref[];
     sort: SortPref;
     selection: SelectionState;
@@ -65,6 +68,7 @@
     onSortChange: (next: SortPref) => void;
     onColumnsChange: (next: ColumnPref[]) => void;
     onNeedMore: (endIndex: number) => void;
+    onVisibleRangeChange?: (start: number, end: number, viewportRows: number) => void;
     onTogglePause: (row: DownloadRow) => void;
     onDelete: (ids: string[], deleteFile: boolean) => void;
     onCancel: (row: DownloadRow) => void;
@@ -99,6 +103,7 @@
   $effect(() => {
     const order = rowOrder;
     const h = rowHeight;
+    const bp = bottomPaddingPx;
     const el = scrollEl;
     untrack(() => {
       const v = get(virtualizer);
@@ -109,7 +114,7 @@
         overscan: 12,
         initialRect: { width: 1000, height: 600 },
         scrollPaddingStart: HEADER_H,
-        scrollPaddingEnd: 0,
+        scrollPaddingEnd: bp,
         getItemKey: (index) => order[index] ?? String(index),
       });
       v.measure();
@@ -122,7 +127,12 @@
 
   $effect(() => {
     const items = $virtualizer.getVirtualItems();
+    const first = items[0];
     const last = items[items.length - 1];
+    if (first && last && onVisibleRangeChange) {
+      const viewportRows = Math.max(1, Math.ceil((scrollEl?.clientHeight ?? 600) / rowHeight));
+      onVisibleRangeChange(first.index, last.index, viewportRows);
+    }
     if (last && last.index >= rowOrder.length - 40 && rowOrder.length < totalCount) {
       onNeedMore(last.index);
     }
@@ -316,6 +326,7 @@
 
 <div
   class="table-viewport"
+  style={`scroll-padding-block-end:${bottomPaddingPx}px;`}
   bind:this={scrollEl}
   role="grid"
   aria-label="Downloads"

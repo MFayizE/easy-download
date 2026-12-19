@@ -13,6 +13,7 @@ pub mod bridge;
 pub mod commands;
 pub mod daemon;
 pub mod lifecycle;
+pub mod notifications;
 pub mod portable;
 pub mod state;
 pub mod tray;
@@ -79,6 +80,7 @@ pub fn run() {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn try_run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<OsString> = std::env::args_os().collect();
     let exe = std::env::current_exe().ok();
@@ -114,18 +116,31 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::get_connection_state,
             commands::retry_daemon,
             commands::list_downloads,
+            commands::get_download_detail,
             commands::search_history,
             commands::add_url,
             commands::pause_download,
             commands::resume_download,
             commands::cancel_download,
             commands::delete_download,
+            commands::verify_download,
+            commands::refresh_download,
+            commands::relink_download,
+            commands::reveal_in_folder,
+            commands::open_file,
             commands::pause_all,
             commands::resume_all,
             commands::pick_directory,
+            commands::pick_file,
+            commands::get_settings,
+            commands::update_settings,
+            commands::set_inspected_download,
             commands::get_portable_status,
             commands::get_ui_preferences,
             commands::update_ui_preferences,
+            commands::toggle_drop_basket,
+            commands::close_drop_basket,
+            commands::get_basket_recent,
             commands::take_pending_urls,
             commands::quit_app,
             commands::quit_and_stop_daemon,

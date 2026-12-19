@@ -26,6 +26,7 @@ pub struct MockDaemon {
     pub active_downloads: AtomicU32,
     pub shutdown_calls: AtomicU32,
     pub enqueue_calls: AtomicU32,
+    pub delete_calls: std::sync::Mutex<Vec<(String, bool)>>,
     pub last_enqueued_url: std::sync::Mutex<Option<String>>,
 }
 
@@ -38,6 +39,7 @@ impl MockDaemon {
             active_downloads: AtomicU32::new(active),
             shutdown_calls: AtomicU32::new(0),
             enqueue_calls: AtomicU32::new(0),
+            delete_calls: std::sync::Mutex::new(Vec::new()),
             last_enqueued_url: std::sync::Mutex::new(None),
         })
     }
@@ -124,7 +126,36 @@ impl DaemonService for MockDaemon {
         })
     }
     fn get_download(&self, id: String) -> BoxFuture<'_, Result<DownloadDetail, ApiError>> {
-        Box::pin(async move { Err(ApiError::not_found(id)) })
+        Box::pin(async move {
+            Ok(DownloadDetail {
+                summary: DownloadSummary {
+                    id,
+                    ..sample_summary()
+                },
+                final_url: Some("https://cdn.example.com/big.iso".to_owned()),
+                referrer_url: Some("https://example.com/dl".to_owned()),
+                source_title: Some("Big ISO".to_owned()),
+                accept_ranges: true,
+                etag: Some("\"abc123\"".to_owned()),
+                last_modified: None,
+                content_type: Some("application/octet-stream".to_owned()),
+                expected_checksum: None,
+                computed_sha256: None,
+                tags: vec!["iso".to_owned()],
+                notes: String::new(),
+                error_message: None,
+                protocol: Some(dm_protocol::v1::ProtocolKind::H2),
+                motw_mechanism: Some("Zone.Identifier".to_owned()),
+                segments: vec![dm_protocol::v1::SegmentView {
+                    segment_id: 0,
+                    start_offset: 0,
+                    end_offset: 1000,
+                    verified_cursor: 250,
+                    state: dm_protocol::v1::SegmentState::Active,
+                    speed_bps: 1024,
+                }],
+            })
+        })
     }
     fn pause(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Ok(()) })
@@ -141,7 +172,12 @@ impl DaemonService for MockDaemon {
     fn cancel(&self, _id: String, _req: CancelRequest) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Ok(()) })
     }
-    fn delete_download(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
+    fn delete_download(
+        &self,
+        id: String,
+        delete_file: bool,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        self.delete_calls.lock().unwrap().push((id, delete_file));
         Box::pin(async { Ok(()) })
     }
     fn refresh(
@@ -149,21 +185,40 @@ impl DaemonService for MockDaemon {
         id: String,
         _req: RefreshRequest,
     ) -> BoxFuture<'_, Result<RefreshResponse, ApiError>> {
-        Box::pin(async move { Err(ApiError::not_found(id)) })
+        Box::pin(async move {
+            Ok(RefreshResponse {
+                id,
+                verified_by: dm_protocol::v1::RefreshVerificationMethod::Etag,
+                state: DownloadState::Queued,
+            })
+        })
     }
     fn relink(
         &self,
         id: String,
-        _req: RelinkRequest,
+        req: RelinkRequest,
     ) -> BoxFuture<'_, Result<RelinkResponse, ApiError>> {
-        Box::pin(async move { Err(ApiError::not_found(id)) })
+        Box::pin(async move {
+            Ok(RelinkResponse {
+                id,
+                file_presence: FilePresence::Present,
+                final_path: req.new_path,
+            })
+        })
     }
     fn verify(
         &self,
-        id: String,
-        _req: VerifyRequest,
+        _id: String,
+        req: VerifyRequest,
     ) -> BoxFuture<'_, Result<VerifyResponse, ApiError>> {
-        Box::pin(async move { Err(ApiError::not_found(id)) })
+        Box::pin(async move {
+            Ok(VerifyResponse {
+                matched: true,
+                algo: req.algo.unwrap_or(dm_protocol::v1::ChecksumAlgo::Blake3),
+                computed_hex: "aa".repeat(32),
+                blake3_hex: "aa".repeat(32),
+            })
+        })
     }
     fn search_history(
         &self,
@@ -181,13 +236,37 @@ impl DaemonService for MockDaemon {
         })
     }
     fn get_settings(&self) -> BoxFuture<'_, Result<SettingsView, ApiError>> {
-        Box::pin(async { Err(ApiError::not_found("settings")) })
+        Box::pin(async {
+            Ok(SettingsView {
+                default_dest_dir: "D:/Downloads".to_owned(),
+                max_concurrent_downloads: 4,
+                default_max_conns_per_download: 8,
+                write_buffer_mb: 16,
+                global_max_bps: None,
+                http3_mode: dm_protocol::v1::Http3Mode::Auto,
+                overwrite_existing: false,
+                sqlite_synchronous_full: false,
+            })
+        })
     }
     fn update_settings(
         &self,
-        _patch: SettingsPatch,
+        patch: SettingsPatch,
     ) -> BoxFuture<'_, Result<SettingsView, ApiError>> {
-        Box::pin(async { Err(ApiError::not_found("settings")) })
+        Box::pin(async move {
+            Ok(SettingsView {
+                default_dest_dir: patch
+                    .default_dest_dir
+                    .unwrap_or_else(|| "D:/Downloads".to_owned()),
+                max_concurrent_downloads: patch.max_concurrent_downloads.unwrap_or(4),
+                default_max_conns_per_download: patch.default_max_conns_per_download.unwrap_or(8),
+                write_buffer_mb: patch.write_buffer_mb.unwrap_or(16),
+                global_max_bps: patch.global_max_bps.flatten(),
+                http3_mode: patch.http3_mode.unwrap_or(dm_protocol::v1::Http3Mode::Auto),
+                overwrite_existing: patch.overwrite_existing.unwrap_or(false),
+                sqlite_synchronous_full: patch.sqlite_synchronous_full.unwrap_or(false),
+            })
+        })
     }
     fn list_rules(&self) -> BoxFuture<'_, Result<Vec<RoutingRuleSpec>, ApiError>> {
         Box::pin(async { Ok(Vec::new()) })

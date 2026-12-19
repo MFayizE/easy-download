@@ -1,0 +1,233 @@
+//! Silent-mode OS notification coalescer (docs/design/MASTER.md §5.5).
+//!
+//! Coalesces bursts of `Completed`, `DownloadFailed`, and `SmartRefreshRequired` events to at most
+//! **1 notification per 2 seconds** (rolling up bursts into e.g. `"12 downloads completed"`).
+//! Never raises, restores, or focuses any application window.
+
+use std::time::{Duration, Instant};
+
+/// Minimum interval between emitted OS notifications (`2 s`).
+pub const COALESCE_WINDOW: Duration = Duration::from_secs(2);
+
+/// Notification-eligible event classes in silent mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotifyKind {
+    Completed { filename: String },
+    Failed { filename: String },
+    RefreshRequired { filename: String },
+}
+
+/// Ready-to-display coalesced OS notification payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationMessage {
+    pub title: String,
+    pub body: String,
+}
+
+/// Stateful rate-limiter guaranteeing `<= 1` OS notification per [`COALESCE_WINDOW`].
+#[derive(Debug, Default)]
+pub struct NotificationCoalescer {
+    last_sent: Option<Instant>,
+    completed_count: u32,
+    failed_count: u32,
+    refresh_count: u32,
+    last_completed_name: Option<String>,
+    last_failed_name: Option<String>,
+    last_refresh_name: Option<String>,
+}
+
+impl NotificationCoalescer {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records a notification-eligible event and immediately returns a message if the coalescing
+    /// window has elapsed since the last emission (or if none has ever been emitted).
+    pub fn record(&mut self, kind: NotifyKind, now: Instant) -> Option<NotificationMessage> {
+        match kind {
+            NotifyKind::Completed { filename } => {
+                self.completed_count = self.completed_count.saturating_add(1);
+                self.last_completed_name = Some(filename);
+            }
+            NotifyKind::Failed { filename } => {
+                self.failed_count = self.failed_count.saturating_add(1);
+                self.last_failed_name = Some(filename);
+            }
+            NotifyKind::RefreshRequired { filename } => {
+                self.refresh_count = self.refresh_count.saturating_add(1);
+                self.last_refresh_name = Some(filename);
+            }
+        }
+        self.flush_if_due(now)
+    }
+
+    /// Emits a rollup notification if pending events exist and `COALESCE_WINDOW` has elapsed.
+    pub fn flush_if_due(&mut self, now: Instant) -> Option<NotificationMessage> {
+        let total = self.pending_total();
+        if total == 0 {
+            return None;
+        }
+        if let Some(last) = self.last_sent
+            && now.saturating_duration_since(last) < COALESCE_WINDOW
+        {
+            return None;
+        }
+        self.last_sent = Some(now);
+        Some(self.drain_message())
+    }
+
+    #[must_use]
+    pub const fn pending_total(&self) -> u32 {
+        self.completed_count
+            .saturating_add(self.failed_count)
+            .saturating_add(self.refresh_count)
+    }
+
+    fn drain_message(&mut self) -> NotificationMessage {
+        let c = std::mem::take(&mut self.completed_count);
+        let f = std::mem::take(&mut self.failed_count);
+        let r = std::mem::take(&mut self.refresh_count);
+        let c_name = self.last_completed_name.take();
+        let f_name = self.last_failed_name.take();
+        let r_name = self.last_refresh_name.take();
+
+        if c > 0 && f == 0 && r == 0 {
+            if c == 1 {
+                return NotificationMessage {
+                    title: "Download completed".to_owned(),
+                    body: c_name.unwrap_or_else(|| "1 download finished".to_owned()),
+                };
+            }
+            return NotificationMessage {
+                title: "Downloads completed".to_owned(),
+                body: format!("{c} downloads completed"),
+            };
+        }
+        if f > 0 && c == 0 && r == 0 {
+            if f == 1 {
+                return NotificationMessage {
+                    title: "Download failed".to_owned(),
+                    body: f_name.unwrap_or_else(|| "1 download failed".to_owned()),
+                };
+            }
+            return NotificationMessage {
+                title: "Downloads failed".to_owned(),
+                body: format!("{f} downloads failed"),
+            };
+        }
+        if r > 0 && c == 0 && f == 0 {
+            if r == 1 {
+                return NotificationMessage {
+                    title: "Smart Refresh required".to_owned(),
+                    body: r_name.unwrap_or_else(|| "1 download needs a fresh URL".to_owned()),
+                };
+            }
+            return NotificationMessage {
+                title: "Smart Refresh required".to_owned(),
+                body: format!("{r} downloads need a fresh URL"),
+            };
+        }
+
+        let mut parts = Vec::new();
+        if c > 0 {
+            parts.push(format!("{c} completed"));
+        }
+        if f > 0 {
+            parts.push(format!("{f} failed"));
+        }
+        if r > 0 {
+            parts.push(format!("{r} need refresh"));
+        }
+        NotificationMessage {
+            title: "EASY DOWNLOAD".to_owned(),
+            body: parts.join(" · "),
+        }
+    }
+}
+
+/// Sends an OS-native notification strictly from Rust (`tauri-plugin-notification` is never
+/// exposed to the WebView). Never raises or focuses any window.
+pub fn send_os_notification<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    msg: &NotificationMessage,
+) {
+    use tauri_plugin_notification::NotificationExt as _;
+    let _ = app
+        .notification()
+        .builder()
+        .title(&msg.title)
+        .body(&msg.body)
+        .show();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesces_burst_to_at_most_one_notification_per_two_seconds() {
+        let mut c = NotificationCoalescer::new();
+        let t0 = Instant::now();
+
+        let first = c.record(
+            NotifyKind::Completed {
+                filename: "a.iso".into(),
+            },
+            t0,
+        );
+        assert_eq!(
+            first,
+            Some(NotificationMessage {
+                title: "Download completed".into(),
+                body: "a.iso".into(),
+            })
+        );
+
+        // Next 12 completions within 1.5 s must coalesce and NOT fire early.
+        for i in 0..12 {
+            let msg = c.record(
+                NotifyKind::Completed {
+                    filename: format!("f{i}.bin"),
+                },
+                t0 + Duration::from_millis(100 * (i + 1)),
+            );
+            assert!(msg.is_none(), "must suppress inside 2 s window (i={i})");
+        }
+        assert_eq!(c.pending_total(), 12);
+
+        // Still suppressed at 1999 ms.
+        assert!(c.flush_if_due(t0 + Duration::from_millis(1999)).is_none());
+
+        // Flushes at 2000 ms as a single rollup.
+        let rollup = c.flush_if_due(t0 + Duration::from_secs(2)).expect("rollup");
+        assert_eq!(rollup.body, "12 downloads completed");
+        assert_eq!(c.pending_total(), 0);
+    }
+
+    #[test]
+    fn mixed_events_produce_combined_summary() {
+        let mut c = NotificationCoalescer::new();
+        let t0 = Instant::now();
+        let _ = c.record(
+            NotifyKind::Completed {
+                filename: "ok.bin".into(),
+            },
+            t0,
+        );
+        let _ = c.record(
+            NotifyKind::Failed {
+                filename: "bad.bin".into(),
+            },
+            t0 + Duration::from_millis(200),
+        );
+        let _ = c.record(
+            NotifyKind::RefreshRequired {
+                filename: "exp.bin".into(),
+            },
+            t0 + Duration::from_millis(400),
+        );
+        let msg = c.flush_if_due(t0 + Duration::from_secs(2)).expect("mixed");
+        assert_eq!(msg.body, "1 failed · 1 need refresh");
+    }
+}

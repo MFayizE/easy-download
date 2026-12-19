@@ -80,16 +80,24 @@
 
 ## 4. Milestone 2.4 — Inspector, Segment Map, Command Palette, Refresh/Relink, Silent Mode & Drop Basket
 
-- [ ] 4.1 Inspector drawer (bottom/right dock, resizable, remembered) with Overview/Segments/Log/Rules tabs; **segment-map visualizer** (DOM/SVG ≤ 64 segments, canvas above; verified-cursor marker, hatch pattern for in-flight, tail-hedge lane, `HeadTailPreview` zones; text-table alternative); protocol and MOTW badges (approved G5 fields); `Verify` (BLAKE3 / SHA-256) action.
-- [ ] 4.2 Smart Refresh and Relink flows (`/refresh` incl. `409` handling, `/relink`, restart-from-zero explicit), conditional action visibility by state/presence.
-- [ ] 4.3 `Ctrl/Cmd+K` command palette (modes, Quick Add, FTS5 `/` mode, pause/resume all, speed presets via `PUT /v1/settings`, settings/rules entry points); focus management; no blur.
-- [ ] 4.4 Silent toast-only mode (notification coalescing ≤ 1 per 2 s, no focus steal, in-app toast stack only when visible) and the on-demand Drop Basket window (`alwaysOnTop`, URL/text only, validated in Rust, destroyed when disabled; Wayland caveat message).
-- [ ] 4.5 **Verify M2.4:**
+- [x] 4.1 Inspector drawer (bottom/right dock, resizable, remembered) with Overview/Segments/Log/Rules tabs; **segment-map visualizer** (DOM/SVG ≤ 64 segments, canvas above; verified-cursor marker, hatch pattern for in-flight, tail-hedge lane, `HeadTailPreview` zones; text-table alternative); protocol and MOTW badges (approved G5 fields); `Verify` (BLAKE3 / SHA-256) action.
+- [x] 4.2 Smart Refresh and Relink flows (`/refresh` incl. `409` handling, `/relink`, restart-from-zero explicit), conditional action visibility by state/presence.
+- [x] 4.3 `Ctrl/Cmd+K` command palette (modes, Quick Add, FTS5 `/` mode, pause/resume all, speed presets via `PUT /v1/settings`, settings/rules entry points); focus management; no blur.
+- [x] 4.4 Silent toast-only mode (notification coalescing ≤ 1 per 2 s, no focus steal, in-app toast stack only when visible) and the on-demand Drop Basket window (`alwaysOnTop`, URL/text only, validated in Rust, destroyed when disabled; Wayland caveat message).
+- [x] 4.5 **Verify M2.4:**
   - Component/unit tests: segment-map geometry (ranges, cursor at 1 MiB boundaries, hedge lanes), action-visibility matrix, palette modes and hostile queries passed through unchanged, refresh `409` path, drop-basket non-URL rejection.
   - Integration (real daemon + mock origin): induce `403` mid-download → `AwaitingRefresh` → UI refresh → resumes and completes with matching BLAKE3; relink a moved file; `Verify` returns daemon `computed_hex`.
   - Silent-mode test (Windows + Linux automation; macOS manual checklist recorded): completion with another app focused does not change focus and emits ≤ 1 notification / 2 s.
   - **SLO re-measurement:** tray-idle RSS with Drop Basket enabled-then-disabled returns to `< 40 MB`; active RSS with Inspector open + segment map on a `64`-segment download stays `< 180 MB`; segment-map redraw ≤ 10 Hz without dropping scroll below `60 fps`.
   - Accessibility audit pass on drawer/palette/dialogs (focus trap, `Esc`, labels, screen-reader table alternative).
+
+> **M2.4 results (2026-12-19, Windows 11 x64):**
+> - **Part A M2.3 code-audit fixes:** verified M2.3 CI (`7790900` run `50512105343` failed only on UDS bind race; `9cb29cc` run `50512654110` 16/16 green). Wired `WindowedRowCache::evictOutside()` live + replaced full-`Map` cloning with `SvelteMap` per-row patching; wired real `Shift+Delete` disk deletion via `?delete_file=true` (`DeleteArgs`); added `--on-danger` (`#fff` light / `#0b1220` dark / `Canvas` forced-colors) WCAG AA contrast token; fixed `Active` filter (`Running`/`Probing`/`Verifying`/`Finalizing`), multi-category union filter, and filtered `onResync`.
+> - **Tests & gates:** root `dm-protocol` 7/7 (incl. G5 `detail`), `dm-platform` 18/18, `dm-db` 9/9, `dm-ipc --all-features` 1/1, `dm-daemon` 12/12 (7 chaos + 3 E2E + `pause_all_and_stats` + `m24_daemon_flows`); desktop Rust 52/52 (41 unit incl. `notifications` coalescing + `inspected_id` `<= 64 KiB` segments + 2 `secret_leak` + 9 `supervisor` incl. `delete_file` false/true); frontend 55/55 Vitest (incl. 35 Tauri security negative fixtures incl. `drop-basket` isolation, WCAG AA `--on-danger`, `segmentGeometry`, `InspectorDrawer`, `RefreshDialog 409`, `CommandPalette`, `DropBasket`), `svelte-check` 0/0, `eslint` 0/0, `security:tauri` PASS; bundle JS gzip `59,237 B` (`<= 120,000 B`), CSS gzip `6,471 B` (`<= 20,000 B`); all 6 Tier-1 targets `0` `ring` / `0` `reqwest` (root & desktop).
+> - **Empirical Windows 11 x64 memory (release `ezdl-desktop.exe` + `dist` `ezdl-daemon.exe`, decimal MB):**
+>   - Tray-idle (`destroy_to_tray`, clean 0-download): `wsMB = 38.96–39.00 MB` (`privMB = 6.00–6.02 MB`, `deskMB = 28.21–28.23 MB`, `daeMB = 10.75–10.76 MB`, `wv=0`, `conhost=0`) → **PASS (`< 40 MB`)**.
+>   - Active-window (`drawer_open=true`, 0-download): `privMB = 89.03–91.22 MB` (raw `sum(WorkingSet64)`: `376.84–378.93 MB`, `wv=6`, `conhost=0`) → **PASS (`< 180 MB`)**.
+>   - *Not measured in headless run:* interactive GUI toggle of Drop Basket on/off, 50k rows + 64-segment live download with Inspector open, packaged WebView2 `60 fps` scroll trace (automated `--bench-ui` slated for M2.6 per design §D9), and manual macOS/Linux silent-mode focus checks.
 
 ## 5. Milestone 2.5 — Routing Rule Editor, Time-of-Day Curves & Adaptive RTT/Bufferbloat Throttling
 

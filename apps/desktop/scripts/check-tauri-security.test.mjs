@@ -13,7 +13,8 @@ const failsWith = (mutate, needle) => {
 const setCsp = (inputs, fn) => {
   inputs.conf.app.security.csp = fn(inputs.conf.app.security.csp);
 };
-const cap = (inputs) => Object.values(inputs.capabilities)[0];
+const cap = (inputs) => inputs.capabilities["default.json"];
+const basketCap = (inputs) => inputs.capabilities["drop-basket.json"];
 
 describe("positive baseline", () => {
   it("passes on the real repository files", () => {
@@ -95,6 +96,15 @@ describe("capability negative fixtures", () => {
     failsWith((i) => { cap(i).windows = ["*"]; }, "windows must be exactly");
     failsWith((i) => { cap(i).permissions = cap(i).permissions.filter((p) => p !== "allow-get-health"); }, "allow-get-health");
   });
+  it("enforces least-privilege isolation on drop-basket capability", () => {
+    failsWith((i) => { basketCap(i).windows = ["*"]; }, 'windows must be exactly ["drop-basket"]');
+    failsWith((i) => { basketCap(i).windows = ["main", "drop-basket"]; }, 'windows must be exactly ["drop-basket"]');
+    failsWith((i) => { basketCap(i).permissions.push("allow-delete-download"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("allow-open-file"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("allow-relink-download"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("opener:allow-open-path"); }, "banned permission");
+    failsWith((i) => { i.capabilities["extra.json"] = { windows: ["main"], permissions: [] }; }, "unexpected capability file");
+  });
   it("rejects a handler/build.rs command mismatch", () =>
     failsWith((i) => { i.sources["src/lib.rs"] = i.sources["src/lib.rs"].replace("commands::quit_app,", ""); }, "differ from build.rs"));
 });
@@ -139,8 +149,8 @@ describe("npm / manifest / lockfile / source negative fixtures", () => {
     failsWith((i) => { i.sources["src/commands.rs"] += "\nfn y() { unsafe { core::hint::unreachable_unchecked() } }"; }, "unsafe code");
     failsWith((i) => { i.sources["src/window.rs"] += "\nfn z(w: &W) { w.hide(); }"; }, "hide() is forbidden");
     failsWith((i) => { i.sources["src/window.rs"] += "\nfn z(b: B) { b.data_directory(p); }"; }, "data_directory");
-    failsWith((i) => { i.sources["src/window.rs"] = i.sources["src/window.rs"].replace(".on_navigation(", ".on_page_load("); }, "on_navigation guard missing");
-    failsWith((i) => { i.sources["src/window.rs"] = i.sources["src/window.rs"].replace(".on_new_window(", ".on_other("); }, "on_new_window deny missing");
+    failsWith((i) => { i.sources["src/window.rs"] = i.sources["src/window.rs"].replace(".on_navigation(", ".on_page_load("); }, "on_navigation guard");
+    failsWith((i) => { i.sources["src/window.rs"] = i.sources["src/window.rs"].replace(".on_new_window(", ".on_other("); }, "on_new_window deny");
     failsWith((i) => { i.sources["src/lib.rs"] = i.sources["src/lib.rs"].replace("prevent_exit()", "noop()"); }, "prevent_exit");
   });
 });

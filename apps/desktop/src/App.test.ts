@@ -155,6 +155,13 @@ describe("App shell (M2.3)", () => {
     await fireEvent.keyDown(grid, { key: "Delete", shiftKey: true });
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
     expect(screen.getByText("Delete 1 file from disk?")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("delete_download", {
+        args: { id: sampleRow.id, deleteFile: true },
+      });
+    });
   });
 
   it("shows Disconnected banner with Retry when daemon is unavailable", async () => {

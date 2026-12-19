@@ -49,6 +49,7 @@ describe("Design tokens WCAG AA contrast & forbidden CSS rules", () => {
     ["--text-muted", "--bg-surface"],
     ["--text-muted", "--bg-selected"],
     ["--on-accent", "--accent"],
+    ["--on-danger", "--status-danger"],
     ["--accent", "--bg-surface"],
     ["--status-success", "--bg-surface"],
     ["--status-warning", "--bg-surface"],

@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use dm_platform::AppDirs;
 use ezdl_desktop_lib::commands::{
-    AddUrlArgs, CommandError, IdArgs, ListDownloadsArgs, ResumeArgs, add_url_impl, health_impl,
-    list_downloads_impl, pause_all_impl, pause_impl, resume_all_impl, resume_impl,
+    AddUrlArgs, CommandError, DeleteArgs, IdArgs, ListDownloadsArgs, RefreshArgs, RelinkArgs,
+    ResumeArgs, SettingsPatchDto, add_url_impl, delete_impl, health_impl, list_downloads_impl,
+    pause_all_impl, pause_impl, resume_all_impl, resume_impl,
 };
 use ezdl_desktop_lib::daemon::{
     ConnectionState, DaemonSpawner, QuitOutcome, SpawnError, Supervisor,
@@ -299,6 +300,30 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
     assert_eq!(pause_all_impl(&sup).await.unwrap().affected, 3);
     assert_eq!(resume_all_impl(&sup).await.unwrap().affected, 2);
 
+    // Delete-file forwarding: plain delete keeps file (false), Shift+Delete removes file (true).
+    delete_impl(
+        &sup,
+        DeleteArgs {
+            id: SAMPLE_ID.into(),
+            delete_file: None,
+        },
+    )
+    .await
+    .unwrap();
+    delete_impl(
+        &sup,
+        DeleteArgs {
+            id: SAMPLE_ID.into(),
+            delete_file: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *mock.daemon.delete_calls.lock().unwrap(),
+        vec![(SAMPLE_ID.to_owned(), false), (SAMPLE_ID.to_owned(), true)]
+    );
+
     // Rejected inputs never reach the daemon.
     let before = mock.daemon.enqueue_calls.load(Ordering::SeqCst);
     for bad in [
@@ -375,4 +400,21 @@ fn unknown_fields_are_rejected_by_every_argument_struct() {
     // Wrong enum value / type confusion.
     assert!(serde_json::from_value::<ListDownloadsArgs>(json!({"state":"Bogus"})).is_err());
     assert!(serde_json::from_value::<AddUrlArgs>(json!({"url":123})).is_err());
+    assert!(
+        serde_json::from_value::<DeleteArgs>(json!({"id":SAMPLE_ID,"deleteFile":true})).is_ok()
+    );
+    assert!(serde_json::from_value::<DeleteArgs>(json!({"id":SAMPLE_ID,"path":"x"})).is_err());
+    assert!(
+        serde_json::from_value::<RefreshArgs>(
+            json!({"id":SAMPLE_ID,"newUrl":"https://a.test/x","headers":{"Cookie":"a=b"}})
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<RelinkArgs>(json!({"id":SAMPLE_ID,"newPath":"D:/x","extra":1}))
+            .is_err()
+    );
+    assert!(
+        serde_json::from_value::<SettingsPatchDto>(json!({"globalMaxBps":1000,"sql":"x"})).is_err()
+    );
 }

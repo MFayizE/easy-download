@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Runtime, WebviewWindow,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Runtime, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 use url::Url;
@@ -18,6 +18,8 @@ use crate::validate::validate_url;
 
 /// Label of the single main window (`tauri.conf.json` sets `"create": false`).
 pub const MAIN_LABEL: &str = "main";
+/// Label of the optional on-demand floating Drop Basket window (destroyed when disabled).
+pub const BASKET_LABEL: &str = "drop-basket";
 
 /// Returns `true` only for the application's own origin. Everything else — remote sites, `file:`,
 /// `javascript:`, `data:`, `blob:`, look-alike hosts, userinfo tricks — is denied.
@@ -227,6 +229,9 @@ pub fn destroy_to_tray<R: Runtime>(app: &AppHandle<R>) {
     track_geometry(&window);
     if let Some(state) = app.try_state::<AppState>() {
         let _ = state.ui.persist();
+        if !state.ui.drop_basket_enabled() {
+            destroy_drop_basket_window(app);
+        }
         if let Ok(guard) = state.bridge.lock()
             && let Some(bridge) = guard.as_ref()
         {
@@ -237,6 +242,104 @@ pub fn destroy_to_tray<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.run_on_main_thread(move || {
         let _ = window.destroy();
     });
+}
+
+/// Returns `true` when running inside a Linux Wayland session (where `alwaysOnTop` is
+/// compositor-dependent and may degrade gracefully to a normal window).
+#[must_use]
+pub fn is_wayland_session() -> bool {
+    cfg!(target_os = "linux")
+        && (std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland")))
+}
+
+/// Creates the on-demand floating Drop Basket window (`~280 × 120`, undecorated, `alwaysOnTop`,
+/// `skipTaskbar`, non-resizable) with identical navigation hardening (`on_navigation` +
+/// `on_new_window` deny) and no `data_directory` override.
+pub fn create_drop_basket_window<R: Runtime>(
+    app: &AppHandle<R>,
+) -> tauri::Result<WebviewWindow<R>> {
+    if let Some(existing) = app.get_webview_window(BASKET_LABEL) {
+        let _ = existing.show();
+        return Ok(existing);
+    }
+
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        BASKET_LABEL,
+        WebviewUrl::App("drop-basket.html".into()),
+    )
+    .title("EASY DOWNLOAD Drop Basket")
+    .inner_size(280.0, 120.0)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .visible(false)
+    .on_navigation(is_allowed_navigation)
+    .on_new_window(|_url, _features| NewWindowResponse::Deny);
+
+    let saved_pos = app
+        .try_state::<AppState>()
+        .and_then(|s| s.ui.drop_basket_pos());
+    if let Some((x, y)) = crate::ui_state::validate_basket_position(saved_pos, &monitor_rects(app))
+    {
+        builder = builder.position(f64::from(x), f64::from(y));
+    }
+
+    let window = builder.build()?;
+    window.show()?;
+
+    let handle = app.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Moved(pos) => {
+            if let Some(state) = handle.try_state::<AppState>() {
+                state.ui.set_drop_basket_pos(Some((pos.x, pos.y)));
+            }
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            if let Some(state) = handle.try_state::<AppState>() {
+                state.ui.set_drop_basket_enabled(false);
+                let _ = state.ui.persist();
+            }
+            destroy_drop_basket_window(&handle);
+        }
+        _ => {}
+    });
+
+    Ok(window)
+}
+
+/// Destroys (never hides) the floating Drop Basket window so its WebView memory is reclaimed.
+pub fn destroy_drop_basket_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(BASKET_LABEL) {
+        if let Ok(pos) = window.outer_position()
+            && let Some(state) = app.try_state::<AppState>()
+        {
+            state.ui.set_drop_basket_pos(Some((pos.x, pos.y)));
+            let _ = state.ui.persist();
+        }
+        let _ = app.run_on_main_thread(move || {
+            let _ = window.destroy();
+        });
+    }
+}
+
+/// Toggles the floating Drop Basket window and persists the new enabled state.
+pub fn toggle_drop_basket_window<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let currently_open = app.get_webview_window(BASKET_LABEL).is_some();
+    let next = !currently_open;
+    if let Some(state) = app.try_state::<AppState>() {
+        state.ui.set_drop_basket_enabled(next);
+        let _ = state.ui.persist();
+    }
+    if next {
+        let _ = create_drop_basket_window(app);
+    } else {
+        destroy_drop_basket_window(app);
+    }
+    next
 }
 
 /// Restores the window: focus an existing one, or rebuild it after a tray destroy.

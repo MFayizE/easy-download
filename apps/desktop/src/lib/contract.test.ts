@@ -26,5 +26,8 @@ describe("dm-protocol <-> desktop contract fixture", () => {
     expect(types).toContain("ProgressBatch");
     expect(types).toContain("StateChanged");
     expect(types).toContain("RuleApplied");
+
+    expect(fixture.detail.protocol).toBe("h2");
+    expect(fixture.detail.motw_mechanism).toBe("Zone.Identifier");
   });
 });

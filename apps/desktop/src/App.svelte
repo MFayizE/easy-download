@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { SvelteSet } from "svelte/reactivity";
+  import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { api } from "./lib/ipc";
   import { formatSpeed } from "./lib/format";
   import {
@@ -18,8 +18,10 @@
     type ConnectionState,
     type DensityPref,
     type DiscreteEventView,
+    type DownloadDetailView,
     type DownloadRow,
     type DownloadState,
+    type InspectedSegmentsPayload,
     type PortableStatus,
     type QueueFilter,
     type SortPref,
@@ -27,8 +29,12 @@
     type ThemePref,
   } from "./lib/types";
   import AddUrlDialog from "./lib/components/AddUrlDialog.svelte";
+  import CommandPalette, { type PaletteCommand } from "./lib/components/CommandPalette.svelte";
   import DownloadTable from "./lib/components/DownloadTable.svelte";
   import Icon, { type IconName } from "./lib/components/Icon.svelte";
+  import InspectorDrawer from "./lib/components/InspectorDrawer.svelte";
+  import RefreshDialog from "./lib/components/RefreshDialog.svelte";
+  import RelinkDialog from "./lib/components/RelinkDialog.svelte";
 
   const QUEUE_FILTERS: { id: QueueFilter; label: string; icon: IconName }[] = [
     { id: "All", label: "All", icon: "layers" },
@@ -40,8 +46,11 @@
     { id: "Failed", label: "Failed", icon: "alert" },
   ];
 
+  const ACTIVE_STATES = new Set<DownloadState>(["Running", "Probing", "Verifying", "Finalizing"]);
+
   const cache = new WindowedRowCache();
   const coalescer = new FrameProgressCoalescer();
+  const rowMap = new SvelteMap<string, DownloadRow>();
 
   let connection = $state<ConnectionState>({ state: "starting" });
   let portable = $state<PortableStatus | null>(null);
@@ -54,7 +63,6 @@
   });
 
   let rowOrder = $state<string[]>([]);
-  let rowMap = $state<Map<string, DownloadRow>>(new Map());
   let totalForFilter = $state(0);
   let searchElapsedMs = $state<number | null>(null);
 
@@ -66,17 +74,33 @@
   let theme = $state<ThemePref>("system");
   let density = $state<DensityPref>("default");
   let sidebarCollapsed = $state(false);
+  let drawerOpen = $state(false);
+  let drawerHeight = $state(280);
+  let drawerDock = $state<"bottom" | "right">("bottom");
+  let dropBasketEnabled = $state(false);
+  let recentCommandIds = $state<string[]>([]);
   let columns = $state<ColumnPref[]>(DEFAULT_COLUMN_PREFS.map((c) => ({ ...c })));
   let sort = $state<SortPref>({ field: "createdAt", dir: "desc" });
   let silentMode = $state(false);
 
   let selection = $state<SelectionState>(createSelection());
   let focusedIndex = $state(0);
+  let viewportWidth = $state(typeof window !== "undefined" ? window.innerWidth : 1200);
+
+  let inspectedId = $state<string | null>(null);
+  let inspectedDetail = $state<DownloadDetailView | null>(null);
+  let inspectedSegments = $state<InspectedSegmentsPayload | null>(null);
+  let sessionLogs = new SvelteMap<string, string[]>();
 
   let addOpen = $state(false);
   let addInitialUrl = $state("");
+  let paletteOpen = $state(false);
+  let refreshTarget = $state<DownloadRow | null>(null);
+  let relinkTarget = $state<DownloadRow | null>(null);
   let deleteConfirm = $state<{ ids: string[]; count: number } | null>(null);
   let undoToast = $state<{ message: string; ids: string[]; timer: ReturnType<typeof setTimeout> } | null>(null);
+  let toasts = $state<{ id: number; message: string; tone: "info" | "ok" | "err"; timer: ReturnType<typeof setTimeout> }[]>([]);
+  let toastSeq = 0;
   let statusNotice = $state<string | null>(null);
   let liveAnnouncement = $state("");
   let lastLiveAt = 0;
@@ -85,9 +109,18 @@
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let rafId: number | null = null;
   let loadingMore = false;
+  let refetchingEvicted = false;
   let unlisteners: (() => void)[] = [];
 
   let rowHeight = $derived(density === "compact" ? 34 : 36);
+  let effectiveDock = $derived<"bottom" | "right">(
+    viewportWidth >= 1400 || drawerDock === "right" ? "right" : "bottom",
+  );
+  let inspectedRow = $derived(inspectedId ? (rowMap.get(inspectedId) ?? null) : null);
+  let inspectedLogs = $derived(inspectedId ? (sessionLogs.get(inspectedId) ?? []) : []);
+  let drawerBottomPadding = $derived(
+    drawerOpen && inspectedRow && effectiveDock === "bottom" ? drawerHeight : 0,
+  );
   let categories = $derived(
     Object.entries(stats.countsByCategory).sort((a, b) => a[0].localeCompare(b[0])),
   );
@@ -115,12 +148,43 @@
   function stateParamFor(filter: QueueFilter): DownloadState | undefined {
     switch (filter) {
       case "All":
-        return undefined;
       case "Active":
-        return "Running";
+        // Active includes Running + Probing + Verifying + Finalizing (filtered in matchesClientFilters).
+        return undefined;
       default:
         return filter;
     }
+  }
+
+  function matchesClientFilters(row: DownloadRow): boolean {
+    if (activeFilter === "Active" && !ACTIVE_STATES.has(row.state)) return false;
+    if (selectedCategories.size > 1 && !selectedCategories.has(row.category)) return false;
+    return true;
+  }
+
+  function pushLog(id: string, entry: string) {
+    const existing = sessionLogs.get(id) ?? [];
+    const next = [...existing, `${new Date().toLocaleTimeString()} ${entry}`].slice(-40);
+    sessionLogs.set(id, next);
+  }
+
+  function pushToast(message: string, tone: "info" | "ok" | "err" = "info") {
+    if (silentMode) return;
+    const id = ++toastSeq;
+    const timer = setTimeout(() => {
+      toasts = toasts.filter((t) => t.id !== id);
+    }, 5000);
+    const next = [...toasts, { id, message, tone, timer }];
+    if (next.length > 3) {
+      const evicted = next.shift();
+      if (evicted) clearTimeout(evicted.timer);
+    }
+    toasts = next;
+  }
+
+  function dismissAllToasts() {
+    for (const t of toasts) clearTimeout(t.timer);
+    toasts = [];
   }
 
   function applyThemeAndDensity() {
@@ -150,7 +214,13 @@
 
   function syncCacheView() {
     rowOrder = [...cache.order];
-    rowMap = new Map(cache.rows);
+    // Reconcile SvelteMap keys in place without cloning unchanged row objects.
+    for (const existingKey of Array.from(rowMap.keys())) {
+      if (!cache.rows.has(existingKey)) rowMap.delete(existingKey);
+    }
+    for (const [id, row] of cache.rows) {
+      if (rowMap.get(id) !== row) rowMap.set(id, row);
+    }
   }
 
   function scheduleProgressFlush() {
@@ -161,10 +231,40 @@
       if (updates.length === 0) return;
       stats = { ...stats, globalBps: coalescer.lastGlobalBps };
       const touched = cache.applyProgress(updates);
-      if (touched.length > 0) {
-        rowMap = new Map(cache.rows);
+      // Patch ONLY active changed rows inside SvelteMap (zero full-Map cloning at 10 Hz).
+      for (const id of touched) {
+        const updated = cache.rows.get(id);
+        if (updated) rowMap.set(id, { ...updated });
       }
     });
+  }
+
+  function handleVisibleRangeChange(start: number, end: number, viewportRows: number) {
+    const pinned = new SvelteSet<string>(selection.ids);
+    const focusedId = rowOrder[focusedIndex];
+    if (focusedId) pinned.add(focusedId);
+    if (inspectedId) pinned.add(inspectedId);
+
+    const evicted = cache.evictOutside(start, end, viewportRows, pinned);
+    if (evicted > 0) {
+      for (const existingKey of Array.from(rowMap.keys())) {
+        if (!cache.rows.has(existingKey)) rowMap.delete(existingKey);
+      }
+    }
+
+    // If user scrolled back into a previously evicted range, restore from daemon once.
+    if (!refetchingEvicted && !activeSearch.trim()) {
+      for (let i = start; i <= end; i += 1) {
+        const id = rowOrder[i];
+        if (id && !cache.rows.has(id)) {
+          refetchingEvicted = true;
+          void loadInitialList().finally(() => {
+            refetchingEvicted = false;
+          });
+          break;
+        }
+      }
+    }
   }
 
   async function loadStats() {
@@ -190,7 +290,8 @@
       if (st !== undefined) args.state = st;
       if (cat !== undefined) args.category = cat;
       const page = await api.listDownloads(args);
-      const sorted = sortLoadedRows(page.items, sort);
+      const filtered = page.items.filter(matchesClientFilters);
+      const sorted = sortLoadedRows(filtered, sort);
       cache.reset(sorted, page.nextCursor);
       totalForFilter = filterCount(activeFilter);
       syncCacheView();
@@ -230,7 +331,7 @@
       if (st !== undefined) args.state = st;
       if (cat !== undefined) args.category = cat;
       const page = await api.listDownloads(args);
-      cache.appendPage(page.items, page.nextCursor);
+      cache.appendPage(page.items.filter(matchesClientFilters), page.nextCursor);
       syncCacheView();
     } finally {
       loadingMore = false;
@@ -427,7 +528,7 @@
     deleteConfirm = null;
     for (const id of ids) {
       await api.cancelDownload(id, true).catch(() => {});
-      await api.deleteDownload(id).catch(() => {});
+      await api.deleteDownload(id, true).catch(() => {});
     }
     selection = createSelection();
     await Promise.all([loadStats(), loadInitialList()]);
@@ -443,22 +544,163 @@
     }
   }
 
+  async function loadInspectedDetail(id: string) {
+    try {
+      const detail = await api.getDownloadDetail(id);
+      if (inspectedId === id) inspectedDetail = detail;
+    } catch {
+      // Keep summary data visible if detail call fails temporarily.
+    }
+  }
+
+  function setInspected(id: string | null) {
+    inspectedId = id;
+    inspectedSegments = null;
+    inspectedDetail = null;
+    void api.setInspectedDownload(id).catch(() => {});
+    if (id) void loadInspectedDetail(id);
+  }
+
   function handleInspect(row: DownloadRow) {
     const idx = cache.indexOf(row.id);
     if (idx >= 0) {
       focusedIndex = idx;
       selection = selectSingle(row.id, idx);
     }
-    announce(`Selected ${row.filename} (${row.state})`);
+    drawerOpen = true;
+    persistPrefs({ drawerOpen: true });
+    setInspected(row.id);
+    announce(`Inspecting ${row.filename} (${row.state})`);
   }
+
+  function toggleInspector() {
+    if (drawerOpen) {
+      drawerOpen = false;
+      persistPrefs({ drawerOpen: false });
+      setInspected(null);
+    } else {
+      const id = rowOrder[focusedIndex] ?? Array.from(selection.ids)[0] ?? null;
+      if (!id) return;
+      drawerOpen = true;
+      persistPrefs({ drawerOpen: true });
+      setInspected(id);
+    }
+  }
+
+  function recordRecentCommand(id: string) {
+    const next = [id, ...recentCommandIds.filter((c) => c !== id)].slice(0, 10);
+    recentCommandIds = next;
+    persistPrefs({ recentCommands: next });
+  }
+
+  async function toggleBasket() {
+    try {
+      dropBasketEnabled = await api.toggleDropBasket();
+    } catch {
+      showNotice("Could not toggle drop basket.");
+    }
+  }
+
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showNotice(`Copied ${label}`);
+    } catch {
+      showNotice("Clipboard unavailable.");
+    }
+  }
+
+  let paletteCommands = $derived<PaletteCommand[]>([
+    {
+      id: "add-url",
+      label: "Add URL…",
+      group: "Downloads",
+      shortcut: "Ctrl+N",
+      run: () => {
+        addInitialUrl = "";
+        addOpen = true;
+      },
+    },
+    { id: "pause-all", label: "Pause all", group: "Queue", shortcut: "Ctrl+Shift+P", run: pauseAll },
+    { id: "resume-all", label: "Resume all", group: "Queue", shortcut: "Ctrl+Shift+R", run: resumeAll },
+    {
+      id: "limit-unlimited",
+      label: "Speed limit: Unlimited",
+      group: "Speed",
+      run: async () => {
+        await api.updateSettings({ globalMaxBps: null }).catch(() => {});
+        showNotice("Speed limit removed.");
+      },
+    },
+    {
+      id: "limit-50mb",
+      label: "Speed limit: 50 MB/s",
+      group: "Speed",
+      run: async () => {
+        await api.updateSettings({ globalMaxBps: 50_000_000 }).catch(() => {});
+        showNotice("Speed limit set to 50 MB/s.");
+      },
+    },
+    {
+      id: "limit-10mb",
+      label: "Speed limit: 10 MB/s",
+      group: "Speed",
+      run: async () => {
+        await api.updateSettings({ globalMaxBps: 10_000_000 }).catch(() => {});
+        showNotice("Speed limit set to 10 MB/s.");
+      },
+    },
+    {
+      id: "limit-2mb",
+      label: "Speed limit: 2 MB/s",
+      group: "Speed",
+      run: async () => {
+        await api.updateSettings({ globalMaxBps: 2_000_000 }).catch(() => {});
+        showNotice("Speed limit set to 2 MB/s.");
+      },
+    },
+    {
+      id: "toggle-silent",
+      label: silentMode ? "Disable Silent Mode" : "Enable Silent Mode",
+      group: "Notifications",
+      run: () => {
+        silentMode = !silentMode;
+        persistPrefs({ silentMode });
+      },
+    },
+    {
+      id: "toggle-basket",
+      label: dropBasketEnabled ? "Hide Drop Basket" : "Show Drop Basket",
+      group: "Window",
+      run: toggleBasket,
+    },
+    {
+      id: "toggle-inspector",
+      label: drawerOpen ? "Close Inspector" : "Open Inspector",
+      group: "View",
+      shortcut: "Ctrl+I",
+      run: toggleInspector,
+    },
+    { id: "cycle-theme", label: `Cycle theme (${theme})`, group: "View", run: cycleTheme },
+    { id: "toggle-density", label: `Toggle density (${density})`, group: "View", run: toggleDensity },
+    { id: "toggle-sidebar", label: "Toggle sidebar", group: "View", shortcut: "Ctrl+B", run: toggleSidebar },
+    {
+      id: "settings-rules",
+      label: "Settings & Routing Rules (M2.5)",
+      group: "Config",
+      run: () => showNotice("Full Settings & Rules panel lands in Milestone 2.5."),
+    },
+  ]);
 
   function handleDiscreteEvent(evt: DiscreteEventView) {
     if (evt.type === "state_changed") {
       const existing = cache.rows.get(evt.id);
       if (existing) {
         existing.state = evt.to;
-        rowMap = new Map(cache.rows);
+        rowMap.set(evt.id, { ...existing });
       }
+      pushLog(evt.id, `${evt.from} → ${evt.to}`);
+      if (inspectedId === evt.id) void loadInspectedDetail(evt.id);
       void loadStats();
     } else if (evt.type === "completed") {
       const existing = cache.rows.get(evt.id);
@@ -466,27 +708,38 @@
         existing.state = "Completed";
         existing.downloadedBytes = evt.totalBytes;
         existing.totalBytes = evt.totalBytes;
-        rowMap = new Map(cache.rows);
+        rowMap.set(evt.id, { ...existing });
         announce(`${existing.filename} completed`);
+        pushToast(`Completed: ${existing.filename}`, "ok");
       }
+      pushLog(evt.id, `Completed (${evt.totalBytes} bytes)`);
+      if (inspectedId === evt.id) void loadInspectedDetail(evt.id);
       void loadStats();
     } else if (evt.type === "download_failed") {
       const existing = cache.rows.get(evt.id);
       if (existing) {
         existing.state = "Failed";
         existing.errorCode = evt.code;
-        rowMap = new Map(cache.rows);
+        rowMap.set(evt.id, { ...existing });
         announce(`${existing.filename} failed`);
+        pushToast(`Failed: ${existing.filename}`, "err");
       }
+      pushLog(evt.id, `Failed (${evt.code}): ${evt.message}`);
+      if (inspectedId === evt.id) void loadInspectedDetail(evt.id);
       void loadStats();
     } else if (evt.type === "smart_refresh_required") {
       const existing = cache.rows.get(evt.downloadId);
       if (existing) {
         existing.state = "AwaitingRefresh";
-        rowMap = new Map(cache.rows);
+        rowMap.set(evt.downloadId, { ...existing });
       }
+      pushLog(evt.downloadId, "Smart Refresh required (link expired)");
       announce(`${evt.filename} needs refresh`);
+      pushToast(`Refresh needed: ${evt.filename}`, "info");
+      if (inspectedId === evt.downloadId) void loadInspectedDetail(evt.downloadId);
       void loadStats();
+    } else if (evt.type === "rule_applied") {
+      pushLog(evt.id, `Routed to ${evt.category}${evt.ruleName ? ` (${evt.ruleName})` : ""}`);
     }
   }
 
@@ -495,7 +748,16 @@
     const tag = (e.target as HTMLElement | null)?.tagName ?? "";
     const inInput = tag === "INPUT" || tag === "TEXTAREA";
 
-    if (mod && e.key.toLowerCase() === "b") {
+    if (e.key === "Escape" && toasts.length > 0) {
+      dismissAllToasts();
+    }
+    if (mod && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      paletteOpen = !paletteOpen;
+    } else if (mod && e.key.toLowerCase() === "i") {
+      e.preventDefault();
+      toggleInspector();
+    } else if (mod && e.key.toLowerCase() === "b") {
       e.preventDefault();
       toggleSidebar();
     } else if (mod && e.key.toLowerCase() === "f") {
@@ -538,6 +800,11 @@
       theme = prefs.theme;
       density = prefs.density;
       sidebarCollapsed = prefs.sidebarCollapsed;
+      drawerOpen = prefs.drawerOpen ?? false;
+      drawerHeight = prefs.drawerHeight ?? 280;
+      drawerDock = prefs.drawerDock === "right" ? "right" : "bottom";
+      dropBasketEnabled = prefs.dropBasketEnabled ?? false;
+      recentCommandIds = prefs.recentCommands ?? [];
       if (prefs.columns.length > 0) columns = prefs.columns;
       sort = prefs.sort;
       silentMode = prefs.silentMode;
@@ -572,6 +839,9 @@
         coalescer.push(payload);
         scheduleProgressFlush();
       }),
+      api.onSegments((segPayload) => {
+        if (inspectedId === segPayload.id) inspectedSegments = segPayload;
+      }),
       api.onDownloadEvent((evt) => {
         handleDiscreteEvent(evt);
       }),
@@ -582,6 +852,8 @@
           cache.reset(sortLoadedRows(payload.items, sort), payload.nextCursor);
           totalForFilter = filterCount("All");
           syncCacheView();
+        } else {
+          void loadInitialList();
         }
       }),
     ]).catch(() => [] as (() => void)[]);
@@ -593,11 +865,15 @@
     if (rafId !== null) cancelAnimationFrame(rafId);
     if (searchTimer) clearTimeout(searchTimer);
     if (undoToast) clearTimeout(undoToast.timer);
+    dismissAllToasts();
     for (const unlisten of unlisteners) unlisten();
   });
 </script>
 
-<svelte:window onkeydown={handleGlobalKeydown} />
+<svelte:window
+  onkeydown={handleGlobalKeydown}
+  onresize={() => (viewportWidth = window.innerWidth)}
+/>
 
 <div class="shell" data-silent={silentMode}>
   <nav
@@ -744,6 +1020,24 @@
         <button
           type="button"
           class="icon-btn"
+          aria-label="Command palette (Ctrl+K)"
+          title="Command palette (Ctrl+K)"
+          onclick={() => (paletteOpen = true)}
+        >
+          <Icon name="command" size={15} />
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
+          aria-label={dropBasketEnabled ? "Hide drop basket" : "Show drop basket"}
+          title="Toggle floating drop basket"
+          onclick={() => void toggleBasket()}
+        >
+          <Icon name="pin" size={15} />
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
           aria-label={density === "compact" ? "Switch to default row density" : "Switch to compact row density"}
           title={`Row density: ${density}`}
           onclick={toggleDensity}
@@ -771,12 +1065,13 @@
       <div class="banner info" role="status">{statusNotice}</div>
     {/if}
 
-    <main class="main">
+    <main class="main" class:dock-right={drawerOpen && inspectedRow && effectiveDock === "right"}>
       <DownloadTable
         {rowOrder}
         {rowMap}
         totalCount={effectiveTotal}
         {rowHeight}
+        bottomPaddingPx={drawerBottomPadding}
         {columns}
         {sort}
         {selection}
@@ -789,12 +1084,66 @@
         onSortChange={handleSortChange}
         onColumnsChange={handleColumnsChange}
         onNeedMore={() => void loadMore()}
+        onVisibleRangeChange={handleVisibleRangeChange}
         onTogglePause={(row) => void togglePause(row)}
         onDelete={requestDelete}
         onCancel={(row) => void cancelOne(row)}
         onCopyUrls={(rows) => void copyUrls(rows)}
         onInspect={handleInspect}
       />
+
+      <InspectorDrawer
+        open={drawerOpen}
+        dock={effectiveDock}
+        heightPx={drawerHeight}
+        row={inspectedRow}
+        detail={inspectedDetail}
+        liveSegments={inspectedSegments}
+        logs={inspectedLogs}
+        onClose={() => {
+          drawerOpen = false;
+          persistPrefs({ drawerOpen: false });
+          setInspected(null);
+        }}
+        onHeightChange={(px) => {
+          drawerHeight = px;
+          persistPrefs({ drawerHeight: px });
+        }}
+        onDockToggle={() => {
+          drawerDock = drawerDock === "bottom" ? "right" : "bottom";
+          persistPrefs({ drawerDock });
+        }}
+        onPause={(row) => void togglePause(row)}
+        onResume={(row) => void togglePause(row)}
+        onRestartFromZero={(row) => {
+          void api.resumeDownload(row.id, true).then(() => Promise.all([loadStats(), loadInitialList()]));
+        }}
+        onCancel={(row) => void cancelOne(row)}
+        onOpenFile={(id) => void api.openFile(id).catch(() => showNotice("Could not open file."))}
+        onRevealInFolder={(id) => void api.revealInFolder(id).catch(() => showNotice("Could not reveal file."))}
+        onVerify={async (id) => {
+          try {
+            return await api.verifyDownload({ id });
+          } catch {
+            showNotice("Checksum verification failed.");
+            return null;
+          }
+        }}
+        onOpenRefresh={(row) => (refreshTarget = row)}
+        onOpenRelink={(row) => (relinkTarget = row)}
+        onDelete={requestDelete}
+        onCopy={(text, label) => void copyText(text, label)}
+      />
+
+      {#if toasts.length > 0 && !silentMode}
+        <div class="toast-stack" aria-live="polite">
+          {#each toasts as t (t.id)}
+            <div class={`toast-item tone-${t.tone}`} role="status">
+              <span>{t.message}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
 
       {#if undoToast}
         <div class="toast" role="status">
@@ -826,6 +1175,50 @@
   onClose={() => (addOpen = false)}
   onSubmit={handleAddUrl}
   onPickDirectory={async () => (await api.pickDirectory()).path}
+/>
+
+<RefreshDialog
+  open={refreshTarget !== null}
+  row={refreshTarget}
+  onClose={() => (refreshTarget = null)}
+  onRefresh={async (id, newUrl, referrerUrl) => {
+    const res = await api.refreshDownload(
+      referrerUrl ? { id, newUrl, referrerUrl } : { id, newUrl },
+    );
+    await Promise.all([loadStats(), loadInitialList()]);
+    if (inspectedId === id) void loadInspectedDetail(id);
+    return res;
+  }}
+  onRestartFromZero={async (id) => {
+    await api.resumeDownload(id, true);
+    await Promise.all([loadStats(), loadInitialList()]);
+  }}
+/>
+
+<RelinkDialog
+  open={relinkTarget !== null}
+  row={relinkTarget}
+  onClose={() => (relinkTarget = null)}
+  onPickFile={async () => (await api.pickFile()).path}
+  onRelink={async (id, newPath, verifyBlake3) => {
+    const res = await api.relinkDownload({ id, newPath, verifyBlake3 });
+    await Promise.all([loadStats(), loadInitialList()]);
+    if (inspectedId === id) void loadInspectedDetail(id);
+    return res;
+  }}
+/>
+
+<CommandPalette
+  open={paletteOpen}
+  commands={paletteCommands}
+  {recentCommandIds}
+  onClose={() => (paletteOpen = false)}
+  onExecuteCommand={recordRecentCommand}
+  onQuickAdd={async (url, startPaused) => {
+    await handleAddUrl({ url, startPaused });
+  }}
+  onSearchHistory={async (query) => api.searchHistory({ query, limit: 25, offset: 0 })}
+  onSelectRow={handleInspect}
 />
 
 {#if deleteConfirm}
@@ -1079,7 +1472,7 @@
   }
   .btn.danger {
     background: var(--status-danger);
-    color: #ffffff;
+    color: var(--on-danger);
   }
   .icon-btn {
     width: 28px;
@@ -1119,6 +1512,37 @@
     display: flex;
     flex-direction: column;
     position: relative;
+  }
+  .main.dock-right {
+    flex-direction: row;
+  }
+  .toast-stack {
+    position: absolute;
+    top: var(--sp-2);
+    right: var(--sp-3);
+    z-index: 35;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    pointer-events: none;
+  }
+  .toast-item {
+    padding: 6px var(--sp-3);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    border: var(--hairline) solid var(--line-strong);
+    box-shadow: var(--shadow-popover);
+    font-size: var(--fs-xs);
+    max-width: 320px;
+  }
+  .toast-item.tone-ok {
+    border-left: 3px solid var(--status-success);
+  }
+  .toast-item.tone-err {
+    border-left: 3px solid var(--status-danger);
+  }
+  .toast-item.tone-info {
+    border-left: 3px solid var(--status-info);
   }
   .toast {
     position: absolute;

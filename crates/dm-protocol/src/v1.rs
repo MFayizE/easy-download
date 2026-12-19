@@ -237,6 +237,12 @@ pub struct DownloadDetail {
     pub notes: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
+    /// Negotiated HTTP transport protocol (G5, additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<ProtocolKind>,
+    /// OS Mark-of-the-Web mechanism applied on finalization, if any (G5, additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motw_mechanism: Option<String>,
     pub segments: Vec<SegmentView>,
 }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-inspected-download"
+description = "Enables the set_inspected_download command without any pre-configured scope."
+commands.allow = ["set_inspected_download"]
+
+[[permission]]
+identifier = "deny-set-inspected-download"
+description = "Denies the set_inspected_download command without any pre-configured scope."
+commands.deny = ["set_inspected_download"]

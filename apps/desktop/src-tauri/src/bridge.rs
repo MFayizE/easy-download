@@ -21,13 +21,16 @@ use std::time::Duration;
 use dm_ipc::{EventStream, IpcClient, IpcError};
 use dm_protocol::v1::{
     DownloadEvent, DownloadProgressItem, DownloadState, DownloadStatsResponse, ProgressBatch,
+    SegmentProgress,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::{Notify, watch};
 
 use crate::commands::{DownloadRow, StatsView};
 use crate::daemon::{Supervisor, public_reason};
+use crate::notifications::{NotifyKind, send_os_notification};
+use crate::state::AppState;
 
 /// Active-window WebSocket progress subscription interval (`100 ms` = `10 Hz`).
 pub const ACTIVE_INTERVAL_MS: u64 = 100;
@@ -62,6 +65,39 @@ pub struct ProgressItemView {
     pub eta_secs: Option<u64>,
     pub active_workers: u8,
     pub protocol: String,
+}
+
+/// Live segment progress snapshot for the currently inspected download ONLY (`"segments"` event).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentProgressView {
+    pub id: u32,
+    pub start: u64,
+    pub end: u64,
+    pub cursor: u64,
+    pub bps: u64,
+}
+
+impl From<SegmentProgress> for SegmentProgressView {
+    fn from(s: SegmentProgress) -> Self {
+        Self {
+            id: s.id,
+            start: s.start,
+            end: s.end,
+            cursor: s.cursor,
+            bps: s.bps,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectedSegmentsPayload {
+    pub id: String,
+    pub total_bytes: Option<u64>,
+    pub speed_bps: u64,
+    pub protocol: String,
+    pub segments: Vec<SegmentProgressView>,
 }
 
 impl From<DownloadProgressItem> for ProgressItemView {
@@ -135,21 +171,60 @@ pub struct ProgressCoalescer {
     ts_ms: i64,
     global_bps: u64,
     by_id: BTreeMap<String, ProgressItemView>,
+    inspected_segments: Option<InspectedSegmentsPayload>,
 }
 
 impl ProgressCoalescer {
     pub fn push(&mut self, batch: ProgressBatch) {
+        self.push_with_inspected(batch, None);
+    }
+
+    pub fn push_with_inspected(&mut self, batch: ProgressBatch, inspected_id: Option<&str>) {
         self.seq = batch.seq;
         self.ts_ms = batch.ts_ms;
         self.global_bps = batch.global_bps;
         for item in batch.items {
+            if let Some(target_id) = inspected_id
+                && item.id == target_id
+                && !item.segments.is_empty()
+            {
+                let mut segs: Vec<SegmentProgressView> = item
+                    .segments
+                    .iter()
+                    .cloned()
+                    .map(SegmentProgressView::from)
+                    .collect();
+                // Keep emitted segment payload strictly <= 64 KiB.
+                let mut payload = InspectedSegmentsPayload {
+                    id: item.id.clone(),
+                    total_bytes: item.total_bytes,
+                    speed_bps: item.speed_bps,
+                    protocol: format!("{:?}", item.protocol).to_ascii_lowercase(),
+                    segments: segs,
+                };
+                while payload.segments.len() > 1
+                    && serde_json::to_vec(&payload).map_or(0, |b| b.len())
+                        > MAX_PROGRESS_PAYLOAD_BYTES
+                {
+                    segs = std::mem::take(&mut payload.segments);
+                    let half = segs.len() / 2;
+                    segs.truncate(half.max(1));
+                    payload.segments = segs;
+                }
+                self.inspected_segments = Some(payload);
+            }
             self.by_id
                 .insert(item.id.clone(), ProgressItemView::from(item));
         }
     }
 
+    pub fn take_inspected_segments(&mut self) -> Option<InspectedSegmentsPayload> {
+        self.inspected_segments.take()
+    }
+
     pub fn clear(&mut self) {
         self.by_id.clear();
+        self.inspected_segments = None;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -275,9 +350,14 @@ pub fn next_backoff(current: Duration) -> Duration {
 /// Abstract output sink for unit-testing the bridge without a Tauri window.
 pub trait BridgeSink: Send + Sync + 'static {
     fn emit_progress(&self, payload: &ProgressPayload);
+    fn emit_segments(&self, _payload: &InspectedSegmentsPayload) {}
     fn emit_discrete(&self, event: &DiscreteEventView);
     fn emit_resync(&self, payload: &ResyncPayload);
     fn on_disconnected(&self, reason: String);
+    fn inspected_id(&self) -> Option<String> {
+        None
+    }
+    fn tick_notifications(&self) {}
 }
 
 /// Abstract event/resync source for unit-testing the bridge loop deterministically.
@@ -366,8 +446,62 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
         let _ = self.app.emit("progress", payload);
     }
 
+    fn emit_segments(&self, payload: &InspectedSegmentsPayload) {
+        let _ = self.app.emit("segments", payload);
+    }
+
     fn emit_discrete(&self, event: &DiscreteEventView) {
         let _ = self.app.emit("download-event", event);
+        if let Some(state) = self.app.try_state::<AppState>() {
+            // Keep Drop Basket recent-item state badges live.
+            let state_update = match event {
+                DiscreteEventView::StateChanged { id, to, .. } => Some((id.as_str(), *to)),
+                DiscreteEventView::Completed { id, .. } => {
+                    Some((id.as_str(), DownloadState::Completed))
+                }
+                DiscreteEventView::DownloadFailed { id, .. } => {
+                    Some((id.as_str(), DownloadState::Failed))
+                }
+                DiscreteEventView::SmartRefreshRequired { download_id, .. } => {
+                    Some((download_id.as_str(), DownloadState::AwaitingRefresh))
+                }
+                _ => None,
+            };
+            if let Some((target_id, new_state)) = state_update
+                && let Ok(mut list) = state.basket_recent.lock()
+                && let Some(item) = list.iter_mut().find(|x| x.id == target_id)
+            {
+                item.state = new_state;
+            }
+
+            // Silent mode: OS-native coalesced notification ONLY (never raise/focus any window).
+            if state.ui.silent_mode() {
+                let kind = match event {
+                    DiscreteEventView::Completed { id, .. } => Some(NotifyKind::Completed {
+                        filename: id.chars().take(8).collect::<String>(),
+                    }),
+                    DiscreteEventView::DownloadFailed { message, .. } => Some(NotifyKind::Failed {
+                        filename: message.chars().take(120).collect(),
+                    }),
+                    DiscreteEventView::SmartRefreshRequired { filename, .. } => {
+                        Some(NotifyKind::RefreshRequired {
+                            filename: filename.clone(),
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(k) = kind {
+                    let msg = state
+                        .notifications
+                        .lock()
+                        .ok()
+                        .and_then(|mut c| c.record(k, std::time::Instant::now()));
+                    if let Some(m) = msg {
+                        send_os_notification(&self.app, &m);
+                    }
+                }
+            }
+        }
     }
 
     fn emit_resync(&self, payload: &ResyncPayload) {
@@ -376,6 +510,27 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
 
     fn on_disconnected(&self, reason: String) {
         self.supervisor.mark_disconnected(reason);
+    }
+
+    fn inspected_id(&self) -> Option<String> {
+        self.app
+            .try_state::<AppState>()
+            .and_then(|s| s.inspected_id.lock().ok().and_then(|g| g.clone()))
+    }
+
+    fn tick_notifications(&self) {
+        if let Some(state) = self.app.try_state::<AppState>()
+            && state.ui.silent_mode()
+        {
+            let due = state
+                .notifications
+                .lock()
+                .ok()
+                .and_then(|mut c| c.flush_if_due(std::time::Instant::now()));
+            if let Some(m) = due {
+                send_os_notification(&self.app, &m);
+            }
+        }
     }
 }
 
@@ -432,6 +587,7 @@ impl EventBridge {
 }
 
 /// Core reconnect/coalescing/resync loop (testable without a Tauri runtime).
+#[allow(clippy::too_many_lines)]
 pub async fn run_bridge_loop<S, K>(
     source: Arc<S>,
     sink: Arc<K>,
@@ -499,11 +655,16 @@ pub async fn run_bridge_loop<S, K>(
                     for chunk in coalescer.drain_chunked(MAX_PROGRESS_PAYLOAD_BYTES) {
                         sink.emit_progress(&chunk);
                     }
+                    if let Some(seg_payload) = coalescer.take_inspected_segments() {
+                        sink.emit_segments(&seg_payload);
+                    }
+                    sink.tick_notifications();
                 }
                 res = stream.next_evt() => {
                     match res {
                         Ok(Some(DownloadEvent::ProgressBatch(batch))) => {
-                            coalescer.push(batch);
+                            let inspected = sink.inspected_id();
+                            coalescer.push_with_inspected(batch, inspected.as_deref());
                         }
                         Ok(Some(DownloadEvent::Lagged { .. })) => {
                             coalescer.clear();
@@ -812,5 +973,60 @@ mod tests {
         assert!(drop_at.elapsed() < Duration::from_secs(2));
 
         task.abort();
+    }
+
+    #[test]
+    fn coalescer_emits_segments_only_for_inspected_id_and_caps_payload_at_64kib() {
+        let mut c = ProgressCoalescer::default();
+        let make_seg = |i: u32| SegmentProgress {
+            id: i,
+            start: u64::from(i) * 1_048_576,
+            end: u64::from(i + 1) * 1_048_576,
+            cursor: u64::from(i) * 1_048_576 + 512,
+            bps: 10_000,
+        };
+        let batch = ProgressBatch {
+            seq: 1,
+            ts_ms: 100,
+            global_bps: 10_000,
+            items: vec![
+                DownloadProgressItem {
+                    id: "other".into(),
+                    downloaded_bytes: 100,
+                    total_bytes: Some(1_000_000),
+                    speed_bps: 5_000,
+                    eta_secs: Some(10),
+                    active_workers: 2,
+                    protocol: ProtocolKind::H2,
+                    segments: vec![make_seg(0)],
+                },
+                DownloadProgressItem {
+                    id: "inspected".into(),
+                    downloaded_bytes: 200,
+                    total_bytes: Some(2_000_000_000),
+                    speed_bps: 5_000,
+                    eta_secs: Some(10),
+                    active_workers: 8,
+                    protocol: ProtocolKind::H3,
+                    segments: (0..2_000).map(make_seg).collect(),
+                },
+            ],
+        };
+
+        // Non-matching inspected ID emits nothing.
+        c.push_with_inspected(batch.clone(), Some("missing"));
+        assert!(c.take_inspected_segments().is_none());
+
+        // Matching inspected ID emits strictly for that ID and caps JSON <= 64 KiB.
+        c.push_with_inspected(batch, Some("inspected"));
+        let segs = c.take_inspected_segments().expect("segments emitted");
+        assert_eq!(segs.id, "inspected");
+        assert_eq!(segs.protocol, "h3");
+        assert_ne!(segs.segments.len(), 0);
+        let json_len = serde_json::to_vec(&segs).unwrap().len();
+        assert!(
+            json_len <= MAX_PROGRESS_PAYLOAD_BYTES,
+            "segment payload {json_len} > 64 KiB"
+        );
     }
 }

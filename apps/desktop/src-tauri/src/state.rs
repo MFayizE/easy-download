@@ -11,7 +11,17 @@ use dm_platform::{AppDirs, AppMode};
 
 use crate::bridge::EventBridge;
 use crate::daemon::Supervisor;
+use crate::notifications::NotificationCoalescer;
 use crate::ui_state::UiStore;
+
+/// Recent item displayed inside the floating Drop Basket (last 5 enqueued).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BasketItemView {
+    pub id: String,
+    pub label: String,
+    pub state: dm_protocol::v1::DownloadState,
+}
 
 /// What the shell knows about its own portable/standard mode (display data only).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +62,12 @@ pub struct AppState {
     pub pending_urls: Mutex<Vec<String>>,
     /// Single Rust-owned `/v1/events` WebSocket bridge handle.
     pub bridge: Mutex<Option<EventBridge>>,
+    /// Coalesced silent-mode OS notification rate limiter (`<= 1 / 2 s`).
+    pub notifications: Mutex<NotificationCoalescer>,
+    /// Last 5 enqueued URLs for the floating Drop Basket.
+    pub basket_recent: Mutex<Vec<BasketItemView>>,
+    /// Currently inspected download ID for targeted segment telemetry.
+    pub inspected_id: Arc<Mutex<Option<String>>>,
 }
 
 impl AppState {
@@ -71,6 +87,17 @@ impl AppState {
             destroying: AtomicBool::new(false),
             pending_urls: Mutex::new(initial_urls),
             bridge: Mutex::new(None),
+            notifications: Mutex::new(NotificationCoalescer::new()),
+            basket_recent: Mutex::new(Vec::new()),
+            inspected_id: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn record_basket_item(&self, item: BasketItemView) {
+        if let Ok(mut list) = self.basket_recent.lock() {
+            list.retain(|existing| existing.id != item.id);
+            list.insert(0, item);
+            list.truncate(5);
         }
     }
 }

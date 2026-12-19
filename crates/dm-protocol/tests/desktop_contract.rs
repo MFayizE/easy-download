@@ -1,5 +1,6 @@
 use dm_protocol::v1::{
-    DownloadEvent, DownloadStatsResponse, HealthResponse, ListDownloadsResponse, SearchResponse,
+    DownloadDetail, DownloadEvent, DownloadStatsResponse, HealthResponse, ListDownloadsResponse,
+    SearchResponse,
 };
 use serde::Deserialize;
 
@@ -8,6 +9,7 @@ struct ContractBundle {
     health: HealthResponse,
     stats: DownloadStatsResponse,
     list: ListDownloadsResponse,
+    detail: DownloadDetail,
     search: SearchResponse,
     events: Vec<DownloadEvent>,
 }
@@ -20,6 +22,8 @@ fn desktop_contract_fixtures_match_rust_dm_protocol() {
     assert_eq!(bundle.health.api_version, 1);
     assert!(bundle.stats.counts_by_state.contains_key("Completed"));
     assert_ne!(bundle.list.items.len(), 0);
+    assert!(bundle.detail.protocol.is_some());
+    assert!(bundle.detail.motw_mechanism.is_some());
     assert_eq!(bundle.search.items.len(), 1);
     assert!(
         bundle
@@ -39,6 +43,7 @@ fn desktop_contract_fixtures_match_rust_dm_protocol() {
     let _ = serde_json::to_string(&bundle.health).expect("re-serialize health");
     let _ = serde_json::to_string(&bundle.stats).expect("re-serialize stats");
     let _ = serde_json::to_string(&bundle.list).expect("re-serialize list");
+    let _ = serde_json::to_string(&bundle.detail).expect("re-serialize detail");
     let _ = serde_json::to_string(&bundle.search).expect("re-serialize search");
     let _ = serde_json::to_string(&bundle.events).expect("re-serialize events");
 }

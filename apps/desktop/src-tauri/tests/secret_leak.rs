@@ -10,9 +10,11 @@ use std::time::Duration;
 
 use dm_ipc::IpcEndpoint;
 use ezdl_desktop_lib::commands::{
-    AddUrlArgs, CancelArgs, CommandError, IdArgs, ListDownloadsArgs, SearchHistoryArgs,
-    add_url_impl, cancel_impl, delete_impl, health_impl, list_downloads_impl, pause_all_impl,
-    pause_impl, portable_status, resume_all_impl, search_history_impl, stats_impl,
+    AddUrlArgs, CancelArgs, CommandError, DeleteArgs, IdArgs, ListDownloadsArgs, RefreshArgs,
+    RelinkArgs, SearchHistoryArgs, SettingsPatchDto, VerifyArgs, add_url_impl, cancel_impl,
+    delete_impl, get_detail_impl, get_settings_impl, health_impl, list_downloads_impl,
+    pause_all_impl, pause_impl, portable_status, refresh_impl, relink_impl, resume_all_impl,
+    search_history_impl, stats_impl, update_settings_impl, verify_impl,
 };
 use ezdl_desktop_lib::daemon::{ConnectionState, Supervisor, public_reason};
 use ezdl_desktop_lib::state::PortableInfo;
@@ -115,8 +117,90 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
             serde_json::to_string(
                 &delete_impl(
                     &sup,
+                    DeleteArgs {
+                        id: SAMPLE_ID.into(),
+                        delete_file: Some(false),
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "get_download_detail",
+            serde_json::to_string(
+                &get_detail_impl(
+                    &sup,
                     IdArgs {
                         id: SAMPLE_ID.into(),
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "verify_download",
+            serde_json::to_string(
+                &verify_impl(
+                    &sup,
+                    VerifyArgs {
+                        id: SAMPLE_ID.into(),
+                        algo: None,
+                        expected_hex: None,
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "refresh_download",
+            serde_json::to_string(
+                &refresh_impl(
+                    &sup,
+                    RefreshArgs {
+                        id: SAMPLE_ID.into(),
+                        new_url: "https://example.com/fresh.iso".into(),
+                        referrer_url: None,
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "relink_download",
+            serde_json::to_string(
+                &relink_impl(
+                    &sup,
+                    RelinkArgs {
+                        id: SAMPLE_ID.into(),
+                        new_path: "D:/Moved/big.iso".into(),
+                        verify_blake3: Some(true),
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "get_settings",
+            serde_json::to_string(&get_settings_impl(&sup).await.unwrap()).unwrap(),
+        ),
+        (
+            "update_settings",
+            serde_json::to_string(
+                &update_settings_impl(
+                    &sup,
+                    SettingsPatchDto {
+                        global_max_bps: Some(Some(5_000_000)),
+                        ..SettingsPatchDto::default()
                     },
                 )
                 .await

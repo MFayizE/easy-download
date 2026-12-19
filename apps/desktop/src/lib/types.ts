@@ -39,11 +39,21 @@ export interface SortPref {
   dir: "asc" | "desc";
 }
 
+export type ChecksumAlgo = "blake3" | "sha256" | "sha512" | "md5";
+export type Http3Mode = "disabled" | "auto" | "prefer";
+export type SegmentState = "Pending" | "Active" | "Done";
+export type RefreshVerificationMethod = "etag" | "block0_blake3" | "restart_from_zero";
+
 export interface UiPreferencesView {
   theme: ThemePref;
   density: DensityPref;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
+  drawerOpen: boolean;
+  drawerHeight: number;
+  drawerDock: "bottom" | "right";
+  dropBasketEnabled: boolean;
+  recentCommands: string[];
   columns: ColumnPref[];
   sort: SortPref;
   silentMode: boolean;
@@ -54,6 +64,11 @@ export interface UiPreferencesPatch {
   density?: DensityPref;
   sidebarCollapsed?: boolean;
   sidebarWidth?: number;
+  drawerOpen?: boolean;
+  drawerHeight?: number;
+  drawerDock?: "bottom" | "right";
+  dropBasketEnabled?: boolean;
+  recentCommands?: string[];
   columns?: ColumnPref[];
   sort?: SortPref;
   silentMode?: boolean;
@@ -93,6 +108,106 @@ export interface DownloadRow {
   speedBps?: number;
   etaSecs?: number | null;
   protocol?: string;
+}
+
+export interface SegmentViewDto {
+  segmentId: number;
+  startOffset: number;
+  endOffset: number;
+  verifiedCursor: number;
+  state: SegmentState;
+  speedBps: number;
+}
+
+export interface DownloadDetailView {
+  summary: DownloadRow;
+  finalPath: string | null;
+  finalUrl: string | null;
+  referrerUrl: string | null;
+  sourceTitle: string | null;
+  acceptRanges: boolean;
+  etag: string | null;
+  lastModified: string | null;
+  contentType: string | null;
+  computedBlake3: string | null;
+  computedSha256: string | null;
+  expectedChecksumAlgo: string | null;
+  expectedChecksumHex: string | null;
+  tags: string[];
+  notes: string;
+  errorMessage: string | null;
+  protocol: string | null;
+  motwMechanism: string | null;
+  segments: SegmentViewDto[];
+}
+
+export interface SegmentProgressView {
+  id: number;
+  start: number;
+  end: number;
+  cursor: number;
+  bps: number;
+}
+
+export interface InspectedSegmentsPayload {
+  id: string;
+  totalBytes: number | null;
+  speedBps: number;
+  protocol: string;
+  segments: SegmentProgressView[];
+}
+
+export interface VerifyView {
+  matched: boolean;
+  algo: ChecksumAlgo;
+  computedHex: string;
+  blake3Hex: string;
+}
+
+export interface RefreshView {
+  id: string;
+  verifiedBy: RefreshVerificationMethod;
+  state: DownloadState;
+}
+
+export interface RelinkView {
+  id: string;
+  filePresence: FilePresence;
+  finalPath: string;
+}
+
+export interface SettingsViewDto {
+  defaultDestDir: string;
+  maxConcurrentDownloads: number;
+  defaultMaxConnsPerDownload: number;
+  writeBufferMb: number;
+  globalMaxBps: number | null;
+  http3Mode: Http3Mode;
+  overwriteExisting: boolean;
+  sqliteSynchronousFull: boolean;
+}
+
+export interface SettingsPatchDto {
+  defaultDestDir?: string;
+  maxConcurrentDownloads?: number;
+  defaultMaxConnsPerDownload?: number;
+  writeBufferMb?: number;
+  globalMaxBps?: number | null;
+  http3Mode?: Http3Mode;
+  overwriteExisting?: boolean;
+  sqliteSynchronousFull?: boolean;
+}
+
+export interface BasketItemView {
+  id: string;
+  label: string;
+  state: DownloadState;
+}
+
+export interface BasketRecentView {
+  items: BasketItemView[];
+  globalBps: number;
+  isWayland: boolean;
 }
 
 export interface DownloadListView {

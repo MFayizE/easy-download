@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "drop-basket",
+  "description": "Least-privilege capability strictly for the secondary on-demand drop-basket window: URL enqueue, stats, connection state, recent items, and close only.",
+  "windows": [
+    "drop-basket"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-add-url",
+    "allow-get-stats",
+    "allow-get-connection-state",
+    "allow-close-drop-basket",
+    "allow-get-basket-recent"
+  ]
+}

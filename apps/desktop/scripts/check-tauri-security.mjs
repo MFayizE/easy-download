@@ -69,6 +69,17 @@ export const FORBIDDEN_LOCK_CRATES = [
 
 const CORE_PERMISSIONS = ["core:event:allow-listen", "core:event:allow-unlisten"];
 
+/** Exact least-privilege permission allow-list for the secondary on-demand drop-basket window. */
+export const DROP_BASKET_PERMISSIONS = [
+  "core:event:allow-listen",
+  "core:event:allow-unlisten",
+  "allow-add-url",
+  "allow-get-stats",
+  "allow-get-connection-state",
+  "allow-close-drop-basket",
+  "allow-get-basket-recent",
+];
+
 /** `["get_health", ...]` from build.rs `APP_COMMANDS`. */
 export function parseBuildCommands(buildRs) {
   const m = /APP_COMMANDS\s*:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\]\s*;/.exec(buildRs);
@@ -164,15 +175,28 @@ function checkConf(conf, fail) {
 
 function checkCapabilities(capabilities, buildCommands, fail) {
   const allowedPlain = new Set(buildCommands.map((c) => `allow-${c.replaceAll("_", "-")}`));
-  const allowed = new Set([...CORE_PERMISSIONS, ...allowedPlain]);
-  const granted = new Set();
+  const allowedMain = new Set([...CORE_PERMISSIONS, ...allowedPlain]);
+  const allowedBasket = new Set(DROP_BASKET_PERMISSIONS);
+  const grantedMain = new Set();
   const entries = Object.entries(capabilities);
   if (entries.length === 0) fail("no capability files found");
   for (const [file, cap] of entries) {
     if (cap.remote) fail(`capabilities/${file}: remote capability not allowed`);
-    if (JSON.stringify(cap.windows) !== JSON.stringify(["main"]))
-      fail(`capabilities/${file}: windows must be exactly ["main"]`);
     if (cap.webviews) fail(`capabilities/${file}: webviews scoping is not used`);
+    const wins = JSON.stringify(cap.windows);
+    const isMain = file === "default.json";
+    const isBasket = file === "drop-basket.json";
+    if (isMain) {
+      if (wins !== JSON.stringify(["main"]))
+        fail(`capabilities/${file}: windows must be exactly ["main"]`);
+    } else if (isBasket) {
+      if (wins !== JSON.stringify(["drop-basket"]))
+        fail(`capabilities/${file}: windows must be exactly ["drop-basket"]`);
+    } else {
+      fail(`capabilities/${file}: unexpected capability file (windows must be strictly ["main"] or ["drop-basket"])`);
+    }
+    const allowSet = isBasket ? allowedBasket : allowedMain;
+    const seen = new Set();
     for (const p of cap.permissions ?? []) {
       const id = typeof p === "string" ? p : p?.identifier;
       if (typeof id !== "string") {
@@ -182,11 +206,17 @@ function checkCapabilities(capabilities, buildCommands, fail) {
       if (typeof p !== "string") fail(`capabilities/${file}: scoped permission objects are not allowed (${id})`);
       const banned = BANNED_PERMISSION_PREFIXES.find((b) => id.startsWith(b));
       if (banned) fail(`capabilities/${file}: banned permission ${id}`);
-      else if (!allowed.has(id)) fail(`capabilities/${file}: permission ${id} is not on the allow-list`);
-      granted.add(id);
+      else if (!allowSet.has(id)) fail(`capabilities/${file}: permission ${id} is not on the allow-list`);
+      seen.add(id);
+      if (isMain) grantedMain.add(id);
+    }
+    if (isBasket) {
+      for (const req of DROP_BASKET_PERMISSIONS) {
+        if (!seen.has(req)) fail(`capabilities/${file}: missing required minimal permission ${req}`);
+      }
     }
   }
-  for (const c of allowedPlain) if (!granted.has(c)) fail(`no capability grants ${c} (command would be uncallable)`);
+  for (const c of allowedPlain) if (!grantedMain.has(c)) fail(`no capability grants ${c} (command would be uncallable)`);
 }
 
 /** Pure checker. Returns an array of error strings (empty = pass). */
@@ -237,8 +267,14 @@ export function checkAll(inputs) {
     if (/\bunsafe\s*(\{|fn\b|impl\b|trait\b)/.test(code)) fail(`${path}: unsafe code`);
   }
   const windowRs = sources["src/window.rs"] ?? "";
-  if (!/\.on_navigation\(/.test(windowRs)) fail("src/window.rs: on_navigation guard missing");
-  if (!/\.on_new_window\(/.test(windowRs)) fail("src/window.rs: on_new_window deny missing");
+  const navCount = (windowRs.match(/\.on_navigation\(/g) ?? []).length;
+  const newWinCount = (windowRs.match(/\.on_new_window\(/g) ?? []).length;
+  if (navCount < 1) fail("src/window.rs: on_navigation guard missing");
+  if (newWinCount < 1) fail("src/window.rs: on_new_window deny missing");
+  if (/create_drop_basket_window/.test(windowRs)) {
+    if (navCount < 2) fail("src/window.rs: create_drop_basket_window missing on_navigation guard");
+    if (newWinCount < 2) fail("src/window.rs: create_drop_basket_window missing on_new_window deny");
+  }
   if (!/\.destroy\(\)/.test(windowRs)) fail("src/window.rs: window.destroy() missing (tray lifecycle)");
   if (/\.hide\(\)/.test(windowRs.replace(/\/\/.*$/gm, "")))
     fail("src/window.rs: window.hide() is forbidden (tray lifecycle must destroy the window)");

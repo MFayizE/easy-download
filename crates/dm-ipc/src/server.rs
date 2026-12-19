@@ -176,7 +176,8 @@ pub trait DaemonService: Send + Sync + 'static {
     fn resume(&self, id: String, req: ResumeRequest) -> BoxFuture<'_, Result<(), ApiError>>;
     fn resume_all(&self, restart_from_zero: bool) -> BoxFuture<'_, Result<u32, ApiError>>;
     fn cancel(&self, id: String, req: CancelRequest) -> BoxFuture<'_, Result<(), ApiError>>;
-    fn delete_download(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>>;
+    fn delete_download(&self, id: String, delete_file: bool)
+    -> BoxFuture<'_, Result<(), ApiError>>;
     fn refresh(
         &self,
         id: String,
@@ -401,11 +402,18 @@ async fn handle_cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Debug, Deserialize)]
+struct DeleteQuery {
+    #[serde(default)]
+    delete_file: bool,
+}
+
 async fn handle_delete_download(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<DeleteQuery>,
 ) -> Result<StatusCode, ApiError> {
-    state.service.delete_download(id).await?;
+    state.service.delete_download(id, q.delete_file).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

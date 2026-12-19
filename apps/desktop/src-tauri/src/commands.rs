@@ -12,15 +12,18 @@ use std::collections::BTreeMap;
 
 use dm_ipc::IpcError;
 use dm_protocol::v1::{
-    CancelRequest, DownloadState, DownloadStatsResponse, DownloadSummary, EnqueueRequest,
-    FilePresence, HealthResponse, ResumeRequest, SearchResponse,
+    CancelRequest, ChecksumAlgo, DownloadDetail, DownloadState, DownloadStatsResponse,
+    DownloadSummary, EnqueueRequest, FilePresence, HealthResponse, Http3Mode, RefreshRequest,
+    RefreshVerificationMethod, RelinkRequest, ResumeRequest, SearchResponse, SegmentState,
+    SettingsPatch, SettingsView, VerifyRequest,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 
 use crate::daemon::{ConnectionState, Supervisor, public_reason};
-use crate::state::{AppState, PortableInfo};
+use crate::state::{AppState, BasketItemView, PortableInfo};
 use crate::ui_state::{UiPreferencesPatch, UiPreferencesView};
 use crate::validate::{
     ValidationError, validate_display_path, validate_download_id, validate_limit,
@@ -198,6 +201,194 @@ impl From<SearchResponse> for SearchHistoryView {
 pub struct CancelArgs {
     pub id: String,
     pub delete_partial: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DeleteArgs {
+    pub id: String,
+    pub delete_file: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentViewDto {
+    pub segment_id: u32,
+    pub start_offset: u64,
+    pub end_offset: u64,
+    pub verified_cursor: u64,
+    pub state: SegmentState,
+    pub speed_bps: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadDetailView {
+    pub summary: DownloadRow,
+    pub final_path: Option<String>,
+    pub final_url: Option<String>,
+    pub referrer_url: Option<String>,
+    pub source_title: Option<String>,
+    pub accept_ranges: bool,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub content_type: Option<String>,
+    pub computed_blake3: Option<String>,
+    pub computed_sha256: Option<String>,
+    pub expected_checksum_algo: Option<String>,
+    pub expected_checksum_hex: Option<String>,
+    pub tags: Vec<String>,
+    pub notes: String,
+    pub error_message: Option<String>,
+    pub protocol: Option<String>,
+    pub motw_mechanism: Option<String>,
+    pub segments: Vec<SegmentViewDto>,
+}
+
+impl From<DownloadDetail> for DownloadDetailView {
+    fn from(d: DownloadDetail) -> Self {
+        let final_path = d.summary.final_path.clone();
+        let computed_blake3 = d.summary.computed_blake3.clone();
+        Self {
+            summary: DownloadRow::from(d.summary),
+            final_path,
+            final_url: d.final_url,
+            referrer_url: d.referrer_url,
+            source_title: d.source_title,
+            accept_ranges: d.accept_ranges,
+            etag: d.etag,
+            last_modified: d.last_modified,
+            content_type: d.content_type,
+            computed_blake3,
+            computed_sha256: d.computed_sha256,
+            expected_checksum_algo: d
+                .expected_checksum
+                .as_ref()
+                .map(|c| format!("{:?}", c.algo).to_ascii_lowercase()),
+            expected_checksum_hex: d.expected_checksum.map(|c| c.hex),
+            tags: d.tags,
+            notes: d.notes,
+            error_message: d.error_message,
+            protocol: d.protocol.map(|p| format!("{p:?}").to_ascii_lowercase()),
+            motw_mechanism: d.motw_mechanism,
+            segments: d
+                .segments
+                .into_iter()
+                .map(|s| SegmentViewDto {
+                    segment_id: s.segment_id,
+                    start_offset: s.start_offset,
+                    end_offset: s.end_offset,
+                    verified_cursor: s.verified_cursor,
+                    state: s.state,
+                    speed_bps: s.speed_bps,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct VerifyArgs {
+    pub id: String,
+    pub algo: Option<ChecksumAlgo>,
+    pub expected_hex: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyView {
+    pub matched: bool,
+    pub algo: ChecksumAlgo,
+    pub computed_hex: String,
+    pub blake3_hex: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RefreshArgs {
+    pub id: String,
+    pub new_url: String,
+    pub referrer_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshView {
+    pub id: String,
+    pub verified_by: RefreshVerificationMethod,
+    pub state: DownloadState,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RelinkArgs {
+    pub id: String,
+    pub new_path: String,
+    pub verify_blake3: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelinkView {
+    pub id: String,
+    pub file_presence: FilePresence,
+    pub final_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsViewDto {
+    pub default_dest_dir: String,
+    pub max_concurrent_downloads: u8,
+    pub default_max_conns_per_download: u8,
+    pub write_buffer_mb: u8,
+    pub global_max_bps: Option<u64>,
+    pub http3_mode: Http3Mode,
+    pub overwrite_existing: bool,
+    pub sqlite_synchronous_full: bool,
+}
+
+impl From<SettingsView> for SettingsViewDto {
+    fn from(s: SettingsView) -> Self {
+        Self {
+            default_dest_dir: s.default_dest_dir,
+            max_concurrent_downloads: s.max_concurrent_downloads,
+            default_max_conns_per_download: s.default_max_conns_per_download,
+            write_buffer_mb: s.write_buffer_mb,
+            global_max_bps: s.global_max_bps,
+            http3_mode: s.http3_mode,
+            overwrite_existing: s.overwrite_existing,
+            sqlite_synchronous_full: s.sqlite_synchronous_full,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SettingsPatchDto {
+    pub default_dest_dir: Option<String>,
+    pub max_concurrent_downloads: Option<u8>,
+    pub default_max_conns_per_download: Option<u8>,
+    pub write_buffer_mb: Option<u8>,
+    pub global_max_bps: Option<Option<u64>>,
+    pub http3_mode: Option<Http3Mode>,
+    pub overwrite_existing: Option<bool>,
+    pub sqlite_synchronous_full: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BasketRecentView {
+    pub items: Vec<BasketItemView>,
+    pub global_bps: u64,
+    pub is_wayland: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SetInspectedArgs {
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -381,9 +572,148 @@ pub async fn cancel_impl(sup: &Supervisor, args: CancelArgs) -> Result<(), Comma
     with_client(sup, |c| async move { c.cancel(&id, req).await }).await
 }
 
-pub async fn delete_impl(sup: &Supervisor, args: IdArgs) -> Result<(), CommandError> {
+pub async fn delete_impl(sup: &Supervisor, args: DeleteArgs) -> Result<(), CommandError> {
     let id = validate_download_id(&args.id)?.to_owned();
-    with_client(sup, |c| async move { c.delete_download(&id).await }).await
+    let delete_file = args.delete_file.unwrap_or(false);
+    with_client(
+        sup,
+        |c| async move { c.delete_download(&id, delete_file).await },
+    )
+    .await
+}
+
+pub async fn get_detail_impl(
+    sup: &Supervisor,
+    args: IdArgs,
+) -> Result<DownloadDetailView, CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    with_client(sup, |c| async move { c.get_download(&id).await })
+        .await
+        .map(DownloadDetailView::from)
+}
+
+pub async fn verify_impl(sup: &Supervisor, args: VerifyArgs) -> Result<VerifyView, CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    let expected_hex = args
+        .expected_hex
+        .as_deref()
+        .map(|h| validate_small_string("expected_hex", h))
+        .transpose()?;
+    let req = VerifyRequest {
+        algo: args.algo,
+        expected_hex,
+    };
+    with_client(sup, |c| async move { c.verify(&id, &req).await })
+        .await
+        .map(|r| VerifyView {
+            matched: r.matched,
+            algo: r.algo,
+            computed_hex: r.computed_hex,
+            blake3_hex: r.blake3_hex,
+        })
+}
+
+pub async fn refresh_impl(
+    sup: &Supervisor,
+    args: RefreshArgs,
+) -> Result<RefreshView, CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    let new_url = validate_url(&args.new_url)?;
+    let referrer_url = args.referrer_url.as_deref().map(validate_url).transpose()?;
+    let req = RefreshRequest {
+        new_url,
+        referrer_url,
+        headers: BTreeMap::new(),
+    };
+    with_client(sup, |c| async move { c.refresh(&id, &req).await })
+        .await
+        .map(|r| RefreshView {
+            id: r.id,
+            verified_by: r.verified_by,
+            state: r.state,
+        })
+}
+
+pub async fn relink_impl(sup: &Supervisor, args: RelinkArgs) -> Result<RelinkView, CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    let new_path = validate_display_path(&args.new_path)?;
+    let req = RelinkRequest {
+        new_path,
+        verify_blake3: args.verify_blake3.unwrap_or(true),
+    };
+    with_client(sup, |c| async move { c.relink(&id, &req).await })
+        .await
+        .map(|r| RelinkView {
+            id: r.id,
+            file_presence: r.file_presence,
+            final_path: r.final_path,
+        })
+}
+
+pub async fn get_settings_impl(sup: &Supervisor) -> Result<SettingsViewDto, CommandError> {
+    with_client(sup, |c| async move { c.get_settings().await })
+        .await
+        .map(SettingsViewDto::from)
+}
+
+pub async fn update_settings_impl(
+    sup: &Supervisor,
+    patch: SettingsPatchDto,
+) -> Result<SettingsViewDto, CommandError> {
+    let default_dest_dir = patch
+        .default_dest_dir
+        .as_deref()
+        .map(validate_display_path)
+        .transpose()?;
+    if let Some(n) = patch.max_concurrent_downloads
+        && !(1..=16).contains(&n)
+    {
+        return Err(CommandError::Validation {
+            message: "maxConcurrentDownloads must be between 1 and 16".to_owned(),
+        });
+    }
+    if let Some(n) = patch.default_max_conns_per_download
+        && !(1..=16).contains(&n)
+    {
+        return Err(CommandError::Validation {
+            message: "defaultMaxConnsPerDownload must be between 1 and 16".to_owned(),
+        });
+    }
+    if let Some(mb) = patch.write_buffer_mb
+        && !(1..=32).contains(&mb)
+    {
+        return Err(CommandError::Validation {
+            message: "writeBufferMb must be between 1 and 32".to_owned(),
+        });
+    }
+    let req = SettingsPatch {
+        default_dest_dir,
+        max_concurrent_downloads: patch.max_concurrent_downloads,
+        default_max_conns_per_download: patch.default_max_conns_per_download,
+        write_buffer_mb: patch.write_buffer_mb,
+        global_max_bps: patch.global_max_bps,
+        http3_mode: patch.http3_mode,
+        overwrite_existing: patch.overwrite_existing,
+        sqlite_synchronous_full: patch.sqlite_synchronous_full,
+    };
+    with_client(sup, |c| async move { c.update_settings(&req).await })
+        .await
+        .map(SettingsViewDto::from)
+}
+
+fn basket_label_from_url(raw_url: &str) -> String {
+    if let Ok(parsed) = url::Url::parse(raw_url) {
+        if let Some(seg) = parsed
+            .path_segments()
+            .and_then(|mut s| s.rfind(|part| !part.is_empty()))
+        {
+            return seg.chars().take(64).collect();
+        }
+        if let Some(host) = parsed.host_str() {
+            return host.chars().take(64).collect();
+        }
+    }
+    raw_url.chars().take(64).collect()
 }
 
 pub async fn list_downloads_impl(
@@ -524,7 +854,190 @@ pub async fn add_url(
     state: State<'_, AppState>,
     args: AddUrlArgs,
 ) -> Result<AddUrlResult, CommandError> {
-    add_url_impl(&state.supervisor, args).await
+    let label = basket_label_from_url(&args.url);
+    let result = add_url_impl(&state.supervisor, args).await?;
+    state.record_basket_item(BasketItemView {
+        id: result.id.clone(),
+        label,
+        state: result.state,
+    });
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn get_download_detail(
+    state: State<'_, AppState>,
+    args: IdArgs,
+) -> Result<DownloadDetailView, CommandError> {
+    get_detail_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn verify_download(
+    state: State<'_, AppState>,
+    args: VerifyArgs,
+) -> Result<VerifyView, CommandError> {
+    verify_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn refresh_download(
+    state: State<'_, AppState>,
+    args: RefreshArgs,
+) -> Result<RefreshView, CommandError> {
+    refresh_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn relink_download(
+    state: State<'_, AppState>,
+    args: RelinkArgs,
+) -> Result<RelinkView, CommandError> {
+    relink_impl(&state.supervisor, args).await
+}
+
+/// Reveals a daemon-owned download path in the OS file manager strictly from Rust.
+/// Accepts ONLY a validated `download_id` (never a raw path from JS).
+#[tauri::command]
+pub async fn reveal_in_folder<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: IdArgs,
+) -> Result<(), CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    let detail = with_client(
+        &state.supervisor,
+        |c| async move { c.get_download(&id).await },
+    )
+    .await?;
+    let target = detail
+        .summary
+        .final_path
+        .as_deref()
+        .filter(|p| std::path::Path::new(p).exists())
+        .or_else(|| {
+            let d = detail.summary.dest_dir.as_str();
+            std::path::Path::new(d).exists().then_some(d)
+        })
+        .ok_or_else(|| CommandError::Validation {
+            message: "The file or destination folder no longer exists on disk.".to_owned(),
+        })?
+        .to_owned();
+    app.opener()
+        .reveal_item_in_dir(target)
+        .map_err(|_| CommandError::Internal {
+            message: "Could not reveal the file in the OS file manager.".to_owned(),
+        })
+}
+
+/// Opens a completed, daemon-owned download path using the OS default handler strictly from Rust.
+/// Accepts ONLY a validated `download_id` (never a raw path from JS).
+#[tauri::command]
+pub async fn open_file<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: IdArgs,
+) -> Result<(), CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    let detail = with_client(
+        &state.supervisor,
+        |c| async move { c.get_download(&id).await },
+    )
+    .await?;
+    if detail.summary.state != DownloadState::Completed {
+        return Err(CommandError::Validation {
+            message: "Only completed downloads can be opened.".to_owned(),
+        });
+    }
+    let path = detail
+        .summary
+        .final_path
+        .filter(|p| std::path::Path::new(p).is_file())
+        .ok_or_else(|| CommandError::Validation {
+            message: "The completed file no longer exists on disk.".to_owned(),
+        })?;
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|_| CommandError::Internal {
+            message: "Could not open the file with the default application.".to_owned(),
+        })
+}
+
+/// Opens the native file picker **from Rust** (for Relink) and returns a display path string only.
+#[tauri::command]
+pub async fn pick_file<R: Runtime>(app: AppHandle<R>) -> Result<PickDirectoryResult, CommandError> {
+    let picked =
+        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_file())
+            .await
+            .map_err(|_| CommandError::Internal {
+                message: "The file picker could not be opened.".to_owned(),
+            })?;
+    let path = picked
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned());
+    Ok(PickDirectoryResult { path })
+}
+
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> Result<SettingsViewDto, CommandError> {
+    get_settings_impl(&state.supervisor).await
+}
+
+#[tauri::command]
+pub async fn update_settings(
+    state: State<'_, AppState>,
+    patch: SettingsPatchDto,
+) -> Result<SettingsViewDto, CommandError> {
+    update_settings_impl(&state.supervisor, patch).await
+}
+
+#[tauri::command]
+pub fn set_inspected_download(
+    state: State<'_, AppState>,
+    args: SetInspectedArgs,
+) -> Result<(), CommandError> {
+    let validated = args
+        .id
+        .as_deref()
+        .map(validate_download_id)
+        .transpose()?
+        .map(str::to_owned);
+    if let Ok(mut guard) = state.inspected_id.lock() {
+        *guard = validated;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_drop_basket<R: Runtime>(app: AppHandle<R>) -> bool {
+    crate::window::toggle_drop_basket_window(&app)
+}
+
+#[tauri::command]
+pub fn close_drop_basket<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) {
+    state.ui.set_drop_basket_enabled(false);
+    let _ = state.ui.persist();
+    crate::window::destroy_drop_basket_window(&app);
+}
+
+#[tauri::command]
+pub async fn get_basket_recent(
+    state: State<'_, AppState>,
+) -> Result<BasketRecentView, CommandError> {
+    let items = state
+        .basket_recent
+        .lock()
+        .map(|list| list.clone())
+        .unwrap_or_default();
+    let global_bps = match stats_impl(&state.supervisor).await {
+        Ok(s) => s.global_bps,
+        Err(_) => 0,
+    };
+    Ok(BasketRecentView {
+        items,
+        global_bps,
+        is_wayland: crate::window::is_wayland_session(),
+    })
 }
 
 #[tauri::command]
@@ -549,7 +1062,10 @@ pub async fn cancel_download(
 }
 
 #[tauri::command]
-pub async fn delete_download(state: State<'_, AppState>, args: IdArgs) -> Result<(), CommandError> {
+pub async fn delete_download(
+    state: State<'_, AppState>,
+    args: DeleteArgs,
+) -> Result<(), CommandError> {
     delete_impl(&state.supervisor, args).await
 }
 

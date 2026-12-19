@@ -105,7 +105,11 @@ impl DaemonService for MockDaemon {
         Box::pin(async { Ok(()) })
     }
 
-    fn delete_download(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
+    fn delete_download(
+        &self,
+        _id: String,
+        _delete_file: bool,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Ok(()) })
     }
 
