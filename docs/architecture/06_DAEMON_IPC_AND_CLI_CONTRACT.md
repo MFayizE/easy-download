@@ -2,7 +2,7 @@
 
 **Status:** Stage 0B Approved (Patched & Locked for Stage 0C)  
 **Crates Covered:** `dm-protocol`, `dm-ipc` (`server` / `client` features), `dm-daemon`, `dm-cli`, `dm-platform`  
-**Transport Stack:** `axum 0.8.9` + `hyper 1.13.1` + `hyper-util 0.1.21+` + `tokio-tungstenite 0.30.0` + `windows-sys 0.101.0` (Zero `reqwest`, zero `protoc`)
+**Transport Stack:** `axum 0.8.9` + `hyper 1.13.1` + `hyper-util 0.1.21+` + `tokio-tungstenite 0.29.0` + `windows-sys 0.101.0` (Zero `reqwest`, zero `protoc`)
 
 ---
 
@@ -39,7 +39,7 @@
 ### 1.3 Client-Side Local HTTP & WebSocket Transport (`dm-ipc` `client` Feature)
 Both `dm-cli` and the Phase 2 Tauri Rust backend share `dm-ipc` (compiled with `default-features = false, features = ["client"]`, pulling zero `axum` server or `reqwest` code):
 - **HTTP Requests:** `hyper 1.13.1` (`hyper::client::conn::http1::handshake`) + `hyper_util::rt::TokioIo` directly over `UnixStream` (Unix) or `ClientOptions::new().open(pipe_name)` (Windows, with jittered retry `5 ms..50 ms` up to `500 ms` on transient `ERROR_PIPE_BUSY`).
-- **WebSocket Event Stream:** `tokio-tungstenite 0.30.0` (`client_async`) upgrading over the exact same `UnixStream` or `NamedPipeClient` with `Authorization: Bearer <token>`.
+- **WebSocket Event Stream:** `tokio-tungstenite 0.29.0` (`client_async`) upgrading over the exact same `UnixStream` or `NamedPipeClient` with `Authorization: Bearer <token>`.
 
 ---
 

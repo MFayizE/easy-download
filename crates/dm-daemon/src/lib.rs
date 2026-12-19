@@ -67,6 +67,15 @@ impl DaemonRuntime {
     /// 4. Binds OS-secured local IPC (UDS / Windows `NamedPipeListener`) and
     ///    spawns the authenticated `axum` HTTP + WebSocket server.
     pub async fn start(config: DaemonConfig) -> Result<Self, String> {
+        Self::start_with_storage(config, Arc::new(CoalescedPositionedStorage::new())).await
+    }
+
+    /// Boots the daemon with a caller-provided [`CoalescedPositionedStorage`]
+    /// (used for deterministic `ENOSPC` and disk-fault injection tests).
+    pub async fn start_with_storage(
+        config: DaemonConfig,
+        storage: Arc<CoalescedPositionedStorage>,
+    ) -> Result<Self, String> {
         let lock = SingleInstanceLock::try_acquire(&config.dirs.lock_path())
             .map_err(|e| format!("failed to acquire daemon lock: {e}"))?;
 
@@ -95,7 +104,6 @@ impl DaemonRuntime {
             SecureHttpTransport::new(config.transport_config)
                 .map_err(|e| format!("failed initializing HTTP transport: {e}"))?,
         );
-        let storage = Arc::new(CoalescedPositionedStorage::new());
         let shutdown = CancellationToken::new();
         let portable = matches!(config.dirs.mode, AppMode::Portable(_));
 

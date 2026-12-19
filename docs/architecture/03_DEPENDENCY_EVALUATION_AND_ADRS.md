@@ -112,7 +112,7 @@
 #### `axum` + `tokio-tungstenite` + `windows-sys` (vs `interprocess` / `tonic`)
 - **Official Repos & Verified Versions:**
   - **`axum`**: `https://github.com/tokio-rs/axum` | `0.8.9` | `MIT`
-  - **`tokio-tungstenite`**: `https://github.com/snapview/tokio-tungstenite` | `0.30.0` | `MIT` (client-side WebSocket over UDS / Named Pipe for `dm-cli` & Tauri Rust bridge)
+  - **`tokio-tungstenite`**: `https://github.com/snapview/tokio-tungstenite` | `0.29.0` | `MIT` (client-side WebSocket over UDS / Named Pipe for `dm-cli` & Tauri Rust bridge; aligned with `axum 0.8.9`'s internal `^0.29.0`)
   - **`windows-sys`**: `https://github.com/microsoft/windows-rs` | `0.101.0` | `MIT OR Apache-2.0` (thin, zero-overhead Win32 FFI for Named Pipe SDDL/DACL security attributes, `IP_UNICAST_IF`, sparse/pre-alloc ioctls, `GetVolumeInformationW`)
   - **`interprocess`** *(evaluated)*: `https://github.com/kotauskas/interprocess` | `2.4.10`–`2.4.11` | `MIT OR Apache-2.0`
   - **`tonic`** *(evaluated)*: `https://github.com/hyperium/tonic` | `0.14.11` | `MIT` (rejected for local IPC: `protoc` tooling overhead, larger binary, lacks native browser Web UI compatibility)
@@ -174,7 +174,7 @@
 - **Status:** `ACCEPTED` (Stage 0A Locked)
 - **Problem:** Connect `dm-daemon` to `dm-cli`, Desktop UI (Phase 2), Native Messaging shim (Phase 3), and Remote Web UI (Phase 6) with zero unauthenticated localhost exposure.
 - **Constraints:** Same-user OS isolation, live throttled event streaming, `< 25 MB` daemon RAM, zero `protoc` tooling overhead.
-- **Decision:** Serve a versioned `axum 0.8.9` HTTP + WebSocket JSON API over Unix Domain Sockets (`0600` dir/socket) on Unix and a **custom `NamedPipeListener` implementing `axum::serve::Listener`** (with explicit current-user SID DACL via `windows-sys` and concurrent pipe-instance rotation) on Windows, layered with a per-session bearer token in a user-only runtime file. Local clients (`dm-cli`, Tauri Rust bridge) connect via `hyper`/`hyper-util` + `tokio-tungstenite 0.30.0` over UDS/Named Pipes (no `reqwest`).
+- **Decision:** Serve a versioned `axum 0.8.9` HTTP + WebSocket JSON API over Unix Domain Sockets (`0600` dir/socket) on Unix and a **custom `NamedPipeListener` implementing `axum::serve::Listener`** (with explicit current-user SID DACL via `windows-sys` and concurrent pipe-instance rotation) on Windows, layered with a per-session bearer token in a user-only runtime file. Local clients (`dm-cli`, Tauri Rust bridge) connect via `hyper`/`hyper-util` + `tokio-tungstenite 0.29.0` over UDS/Named Pipes (no `reqwest`).
 - **Trade-offs:** ~180 LOC of platform listener/client boilerplate vs `127.0.0.1` TCP, eliminating local-port CSRF/DNS-rebinding and multi-user hijacking.
 - **Risks:** Windows Named Pipe concurrency bugs (`ERROR_PIPE_BUSY`) if next pipe instance isn't created before yielding accepted stream (explicitly solved in `06_DAEMON_IPC_AND_CLI_CONTRACT.md`).
 - **Verification:** Cross-user ACL rejection test, bearer-token rejection test, 50-concurrent-client pipe burst test, WebSocket backpressure test.

@@ -47,7 +47,7 @@
 
 ## 7. Milestone 1.7 — Fault/Crash Chaos Suite, Fuzz Targets, Benchmarks & CI Gate
 
-- [ ] 7.1 Implement fault-injection & `SIGKILL`/`TerminateProcess` crash-loop test suite exercising `W1–W6`, `429 Retry-After` storms, slow-tail hedging, `ENOSPC`, and corrupt `.edpart` detection.
-- [ ] 7.2 Add Phase 1 `cargo-fuzz` targets (`fuzz_url_redirect_parser`, `fuzz_content_disposition`, `fuzz_content_range_retry_after`, `fuzz_filename_template_sanitizer`, `fuzz_fts5_query_sanitizer`, `fuzz_ipc_json_payloads`).
-- [ ] 7.3 Build reproducible benchmark harness in `benches/` covering `BENCH-01`..`BENCH-07` (`1 Gbps+` saturation, per-stream throttling, `10 GiB` `< 50 ms` finalization, `50k`-row FTS5 `< 50 ms` p95, `< 25 MB` daemon idle RSS) and record empirical baseline results.
-- [ ] 7.4 Author `.github/workflows/ci.yml` (SHA-pinned Actions, read-only permissions, MSRV `1.95` + Tier-1 OS/ARM64 matrix with `macos-15-intel` & `windows-11-arm` `clang-cl`, `cargo-deny`, `cargo-audit`, `ring`/`reqwest` bans, `taiki-e/install-action` `cargo-fuzz build`) and run full `openspec-verify-change` gate.
+- [x] 7.1 Implement fault-injection & `SIGKILL`/`TerminateProcess` crash-loop test suite exercising `W1–W6`, `429 Retry-After` storms, slow-tail hedging, `ENOSPC`, and corrupt `.edpart` detection.
+- [x] 7.2 Add Phase 1 `cargo-fuzz` targets (`fuzz_url_redirect_parser`, `fuzz_content_disposition`, `fuzz_content_range_retry_after`, `fuzz_filename_template_sanitizer`, `fuzz_fts5_query_sanitizer`, `fuzz_ipc_json_payloads`).
+- [x] 7.3 Build reproducible benchmark harness in `benches/` covering `BENCH-01`..`BENCH-07` (`1 Gbps+` saturation, per-stream throttling, `10 GiB` `< 50 ms` finalization, `50k`-row FTS5 `< 50 ms` p95, `< 25 MB` daemon idle RSS) and record empirical baseline results.
+- [x] 7.4 Author `.github/workflows/ci.yml` (SHA-pinned Actions, read-only permissions, MSRV `1.95` + Tier-1 OS/ARM64 matrix with `macos-15-intel` & `windows-11-arm` `clang-cl`, `cargo-deny`, `cargo-audit`, `ring`/`reqwest` bans, `taiki-e/install-action` `cargo-fuzz build`) and run full `openspec-verify-change` gate.

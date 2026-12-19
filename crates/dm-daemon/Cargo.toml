@@ -12,6 +12,11 @@ repository.workspace = true
 name = "ezdl-daemon"
 path = "src/main.rs"
 
+[[bench]]
+name = "phase1_bench"
+path = "../../benches/phase1_bench.rs"
+harness = false
+
 [lints]
 workspace = true
 
@@ -37,8 +42,11 @@ uuid.workspace = true
 
 [dev-dependencies]
 dm-ipc = { workspace = true, features = ["client", "server"] }
+futures-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true
-hyper = { workspace = true, features = ["server", "http1"] }
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["server", "server-auto", "tokio"] }
+rusqlite.workspace = true
+sha2.workspace = true
 tempfile.workspace = true

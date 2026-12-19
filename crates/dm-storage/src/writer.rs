@@ -503,8 +503,18 @@ impl WriterThreadState {
                 .file
                 .as_ref()
                 .ok_or_else(|| StorageError::Io("writer file handle already closed".to_owned()))?;
-            write_all_at_offset(file, coalescer.start_offset, &coalescer.buf)
-                .map_err(|e| StorageError::Io(e.to_string()))?;
+            write_all_at_offset(file, coalescer.start_offset, &coalescer.buf).map_err(|e| {
+                let is_disk_full = e.kind() == std::io::ErrorKind::StorageFull
+                    || matches!(e.raw_os_error(), Some(28 | 112));
+                if is_disk_full {
+                    StorageError::InsufficientDiskSpace {
+                        needed: coalescer.buf.len() as u64,
+                        available: 0,
+                    }
+                } else {
+                    StorageError::Io(e.to_string())
+                }
+            })?;
 
             let write_end = coalescer
                 .start_offset

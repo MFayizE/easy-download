@@ -11,7 +11,10 @@ use dm_core::refresh::{
 };
 use dm_core::router::RuleRouter;
 use dm_core::sanitize::resolve_safe_dest;
-use dm_core::scheduler::{AdaptiveController, BLOCK_SIZE, SegmentPlan};
+use dm_core::scheduler::{
+    AdaptiveController, BLOCK_SIZE, HEDGE_MAX_REM_BYTES, HEDGE_SPEED_RATIO, HEDGE_STALL_MS,
+    SchedulerAction, SegmentPlan,
+};
 use dm_core::traits::{
     FileAllocationSpec, IntegrityVerifier as _, MetadataStore as _, OriginInfo, ProbeRequest,
     RangeRequest, RouteInput, SegmentCheckpoint, SmartRouter as _, StorageBackend as _,
@@ -40,8 +43,38 @@ const SETTINGS_DB_KEY: &str = "global_settings_v1";
 const CHECKPOINT_BYTES_THRESHOLD: u64 = 8 * 1024 * 1024;
 /// Periodic checkpoint time threshold (`2 s`).
 const CHECKPOINT_TIME_INTERVAL: Duration = Duration::from_secs(2);
+/// Maximum retries on `429`/`503` rate-limit storms before failing cleanly.
+const MAX_RATE_LIMIT_RETRIES: u8 = 6;
+/// Bit flag mixed into writer coalescer IDs for speculative hedged workers so
+/// primary and hedged streams never interleave inside the same coalescer buffer.
+const HEDGE_COALESCER_FLAG: u32 = 0x8000_0000;
 /// Bounded event broadcast capacity (`256` frames).
 const EVENT_CHANNEL_CAPACITY: usize = 256;
+
+#[derive(Debug)]
+enum WorkerError {
+    Net(NetError),
+    Storage(StorageError),
+}
+
+impl From<NetError> for WorkerError {
+    fn from(err: NetError) -> Self {
+        Self::Net(err)
+    }
+}
+
+impl From<StorageError> for WorkerError {
+    fn from(err: StorageError) -> Self {
+        Self::Storage(err)
+    }
+}
+
+fn host_port_key(raw_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw_url).ok()?;
+    let host = parsed.host_str()?;
+    let port = parsed.port_or_known_default()?;
+    Some(format!("{host}:{port}"))
+}
 
 /// Ephemeral, memory-only per-download runtime metadata (never written to SQLite).
 #[derive(Clone)]
@@ -503,13 +536,51 @@ impl DownloadManager {
         } else {
             existing_cvs
         };
-        if !resumed_cvs.is_empty()
-            && let Err(err) = self
+        if !resumed_cvs.is_empty() {
+            // Verify durably checkpointed 1 MiB blocks in `.edpart` on resume so
+            // external tampering/corruption is detected cleanly before continuing.
+            for (block_index, expected_cv) in &resumed_cvs {
+                match self
+                    .storage
+                    .verify_block(&handle, *block_index, *expected_cv)
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let _ = self.storage.close_for_pause(handle).await;
+                        self.fail_download(
+                            id,
+                            DownloadState::Probing,
+                            ErrorCode::LocalFileCorrupted,
+                            format!(
+                                "partial file block {block_index} failed BLAKE3 integrity check on resume"
+                            ),
+                            false,
+                        )
+                        .await;
+                        return;
+                    }
+                    Err(err) => {
+                        let _ = self.storage.close_for_pause(handle).await;
+                        self.fail_download(
+                            id,
+                            DownloadState::Probing,
+                            err.to_error_code(),
+                            err.to_string(),
+                            err.is_retryable(),
+                        )
+                        .await;
+                        return;
+                    }
+                }
+            }
+            if let Err(err) = self
                 .storage
                 .seed_verified_blocks(&handle, resumed_cvs.clone())
                 .await
-        {
-            warn!(download_id = %id, error = %err, "failed seeding resumed block CVs");
+            {
+                warn!(download_id = %id, error = %err, "failed seeding resumed block CVs");
+            }
         }
 
         if let Err(err) = self
@@ -742,6 +813,26 @@ impl DownloadManager {
         }
 
         let total_bytes = probe.total_bytes.unwrap_or(0);
+        let host_key = host_port_key(&probe.final_url);
+        let learned_cap = if let Some(ref hk) = host_key {
+            self.store.get_host_max_conns(hk).await.ok().flatten()
+        } else {
+            None
+        };
+        let requested_cap = eph
+            .max_conns
+            .unwrap_or(settings.default_max_conns_per_download)
+            .clamp(1, 16);
+        let effective_cap = learned_cap.map_or(requested_cap, |c| requested_cap.min(c));
+        let mut ctrl = AdaptiveController::new(
+            probe.accept_ranges,
+            probe.total_bytes,
+            effective_cap,
+            probe.ttfb_ms,
+            0,
+        );
+        let epoch_origin = Instant::now();
+
         let initial_segments: Vec<SegmentCheckpoint> =
             if !restart_from_zero && !detail.segments.is_empty() {
                 detail
@@ -756,17 +847,6 @@ impl DownloadManager {
                     })
                     .collect()
             } else {
-                let max_conns = eph
-                    .max_conns
-                    .unwrap_or(settings.default_max_conns_per_download)
-                    .clamp(1, 16);
-                let ctrl = AdaptiveController::new(
-                    probe.accept_ranges,
-                    probe.total_bytes,
-                    max_conns,
-                    probe.ttfb_ms,
-                    0,
-                );
                 let mut plan = SegmentPlan::new(total_bytes, detail.summary.priority_mode);
                 let target_workers = ctrl.target_conns();
                 while plan.assign_or_split(target_workers, 0).is_some() {}
@@ -785,245 +865,329 @@ impl DownloadManager {
         let shared_segments = Arc::new(Mutex::new(initial_segments));
         let bytes_since_checkpoint = Arc::new(AtomicU64::new(0));
         let last_checkpoint_at = Arc::new(Mutex::new(Instant::now()));
+        let mut rate_limit_retries: u8 = 0;
 
-        // Spawn concurrent workers across active segments (bounded by segment count).
-        let seg_count = shared_segments.lock().map_or(0, |g| g.len());
-        let mut join_set = tokio::task::JoinSet::new();
+        loop {
+            let pending_segments: Vec<SegmentCheckpoint> = shared_segments
+                .lock()
+                .map(|g| {
+                    g.iter()
+                        .filter(|s| !s.done && s.verified_cursor < s.end_offset)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
 
-        for idx in 0..seg_count {
-            let seg = {
-                let guard = shared_segments.lock().expect("segments lock");
-                guard[idx].clone()
-            };
-            if seg.done || seg.verified_cursor >= seg.end_offset {
-                continue;
+            if pending_segments.is_empty() {
+                return TransferOutcome::Completed { total_bytes };
             }
 
-            let transport = Arc::clone(&self.transport);
-            let storage = Arc::clone(&self.storage);
-            let store = Arc::clone(&self.store);
-            let events_tx = self.events_tx.clone();
-            let handle_clone = handle.clone();
-            let shared_segs = Arc::clone(&shared_segments);
-            let since_cp = Arc::clone(&bytes_since_checkpoint);
-            let last_cp = Arc::clone(&last_checkpoint_at);
-            let dl_id = id.to_owned();
-            let url = probe.final_url.clone();
-            let referrer = detail.referrer_url.clone();
-            let headers = eph.headers.clone();
-            let proxy = eph.proxy.clone();
-            let allow_private = eph.allow_private_network;
-            let http3_mode = settings.http3_mode;
-            let if_range = probe.etag.clone().or_else(|| probe.last_modified.clone());
-            let worker_cancel = cancel.child_token();
-            let seq_base = self.progress_seq.fetch_add(1, Ordering::Relaxed);
+            let round_cancel = cancel.child_token();
+            let concurrency_sem = Arc::new(tokio::sync::Semaphore::new(usize::from(
+                ctrl.target_conns().max(1),
+            )));
+            let live_progress: LiveProgressMap = Arc::new(Mutex::new(HashMap::new()));
+            let seg_cancels: Arc<Mutex<HashMap<u32, CancellationToken>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+            let hedged_segments: Arc<Mutex<std::collections::HashSet<u32>>> =
+                Arc::new(Mutex::new(std::collections::HashSet::new()));
+            let peer_bps_bits = Arc::new(AtomicU64::new(0));
 
-            join_set.spawn(async move {
-                let range_start = seg.verified_cursor;
-                let range_end_inclusive = seg.end_offset - 1;
-                let mut stream = transport
-                    .open_range_stream_with_cancel(
-                        RangeRequest {
-                            url,
-                            referrer_url: referrer,
-                            headers,
-                            proxy,
-                            allow_private_network: allow_private,
-                            http3_mode,
-                            range: Some((range_start, range_end_inclusive)),
-                            if_range,
-                        },
-                        worker_cancel.clone(),
-                    )
-                    .await?;
-
-                // If server ignored Range on a non-zero offset resume and replied 200 OK, abort safely!
-                if range_start > 0 && stream.status_code() == 200 {
-                    return Err(NetError::HttpStatus { status: 412 });
+            let mut join_set = tokio::task::JoinSet::new();
+            for seg in &pending_segments {
+                let seg_cancel = round_cancel.child_token();
+                if let Ok(mut sc) = seg_cancels.lock() {
+                    sc.insert(seg.segment_id, seg_cancel.clone());
                 }
+                if let Ok(mut lp) = live_progress.lock() {
+                    lp.insert(
+                        seg.segment_id,
+                        (seg.verified_cursor, Instant::now(), 0.0, None),
+                    );
+                }
+                spawn_segment_worker(
+                    &mut join_set,
+                    SegmentWorkerCtx {
+                        transport: Arc::clone(&self.transport),
+                        storage: Arc::clone(&self.storage),
+                        store: Arc::clone(&self.store),
+                        events_tx: self.events_tx.clone(),
+                        handle: handle.clone(),
+                        shared_segments: Arc::clone(&shared_segments),
+                        bytes_since_checkpoint: Arc::clone(&bytes_since_checkpoint),
+                        last_checkpoint_at: Arc::clone(&last_checkpoint_at),
+                        live_progress: Arc::clone(&live_progress),
+                        peer_bps_bits: Arc::clone(&peer_bps_bits),
+                        dl_id: id.to_owned(),
+                        url: probe.final_url.clone(),
+                        referrer: detail.referrer_url.clone(),
+                        headers: eph.headers.clone(),
+                        proxy: eph.proxy.clone(),
+                        allow_private: eph.allow_private_network,
+                        http3_mode: settings.http3_mode,
+                        if_range: probe.etag.clone().or_else(|| probe.last_modified.clone()),
+                        total_bytes,
+                        protocol_seq: self.progress_seq.fetch_add(1, Ordering::Relaxed),
+                        seg: seg.clone(),
+                        range_start: seg.verified_cursor,
+                        coalescer_id: seg.segment_id,
+                        is_hedge: false,
+                        worker_cancel: seg_cancel.clone(),
+                        seg_cancel,
+                        concurrency_sem: Some(Arc::clone(&concurrency_sem)),
+                    },
+                );
+            }
 
-                let mut cursor = range_start;
-                let protocol = stream.negotiated_protocol();
-                let worker_start = Instant::now();
-                let mut worker_written: u64 = 0;
+            let mut first_err: Option<WorkerError> = None;
+            let mut hedge_tick = tokio::time::interval(Duration::from_millis(250));
+            hedge_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-                while cursor < seg.end_offset {
-                    if worker_cancel.is_cancelled() {
-                        return Err(NetError::Cancelled);
-                    }
-                    let Some(chunk_res) = stream.next_chunk().await else {
-                        break;
-                    };
-                    let mut chunk = chunk_res?;
-                    let remaining = seg.end_offset - cursor;
-                    if (chunk.len() as u64) > remaining {
-                        chunk = chunk.slice(..usize::try_from(remaining).unwrap_or(chunk.len()));
-                    }
-                    let len = chunk.len() as u64;
-                    if len == 0 {
-                        continue;
-                    }
-
-                    storage
-                        .write_chunk(&handle_clone, seg.segment_id, cursor, chunk)
-                        .await
-                        .map_err(|e| NetError::Transport(e.to_string()))?;
-
-                    cursor = cursor.saturating_add(len);
-                    worker_written = worker_written.saturating_add(len);
-
-                    // Advance segment verified_cursor strictly at completed 1 MiB block boundaries
-                    // or exact segment completion (maintaining the 1 MiB checkpoint invariant!).
-                    let block_aligned_cursor = if cursor >= seg.end_offset {
-                        seg.end_offset
-                    } else {
-                        let aligned = (cursor / BLOCK_SIZE).saturating_mul(BLOCK_SIZE);
-                        aligned.max(seg.start_offset)
-                    };
-
-                    let snapshot = {
-                        if let Ok(mut g) = shared_segs.lock() {
-                            if let Some(entry) =
-                                g.iter_mut().find(|s| s.segment_id == seg.segment_id)
-                            {
-                                entry.verified_cursor =
-                                    entry.verified_cursor.max(block_aligned_cursor);
-                                entry.done = entry.verified_cursor >= entry.end_offset;
+            while !join_set.is_empty() {
+                tokio::select! {
+                    joined = join_set.join_next() => {
+                        let Some(joined) = joined else { break; };
+                        match joined {
+                            Ok(Ok(())) => {}
+                            Ok(Err(WorkerError::Net(NetError::Cancelled))) => {
+                                // Ignore cancellations triggered by a winning sibling hedge
+                                // unless the whole round/download was cancelled.
+                                if round_cancel.is_cancelled() && first_err.is_none() {
+                                    first_err = Some(WorkerError::Net(NetError::Cancelled));
+                                }
                             }
-                            g.clone()
-                        } else {
-                            Vec::new()
+                            Ok(Err(err)) => {
+                                if first_err.is_none() {
+                                    first_err = Some(err);
+                                    round_cancel.cancel();
+                                }
+                            }
+                            Err(join_err) => {
+                                if first_err.is_none() {
+                                    first_err = Some(WorkerError::Net(NetError::Transport(format!(
+                                        "worker panicked: {join_err}"
+                                    ))));
+                                    round_cancel.cancel();
+                                }
+                            }
                         }
-                    };
-
-                    let acc = since_cp.fetch_add(len, Ordering::AcqRel) + len;
-                    let time_due = last_cp
-                        .lock()
-                        .is_ok_and(|t| t.elapsed() >= CHECKPOINT_TIME_INTERVAL);
-
-                    if acc >= CHECKPOINT_BYTES_THRESHOLD || time_due {
-                        since_cp.store(0, Ordering::Release);
-                        if let Ok(mut t) = last_cp.lock() {
-                            *t = Instant::now();
-                        }
-                        if let Ok(cvs) = storage.flush_and_sync(&handle_clone).await {
-                            let dl_bytes: u64 = snapshot
+                    }
+                    _ = hedge_tick.tick(), if first_err.is_none() && !round_cancel.is_cancelled() => {
+                        // Speculative slow-tail straggler hedging: when only 1 segment
+                        // remains with <= 4 MiB left and has stalled/slowed (< 20% peer
+                        // speed or idle >= 3 s), launch at most 1 hedged range request.
+                        let sole_candidate = shared_segments.lock().ok().and_then(|segs| {
+                            let mut unfinished = segs
                                 .iter()
-                                .map(|s| s.verified_cursor.saturating_sub(s.start_offset))
-                                .sum();
-                            let _ = store
-                                .commit_checkpoint(&dl_id, dl_bytes, &snapshot, &cvs)
-                                .await;
-                            let elapsed_ms = worker_start.elapsed().as_millis().max(1);
-                            let bps = worker_written
-                                .saturating_mul(1000)
-                                .checked_div(u64::try_from(elapsed_ms).unwrap_or(1))
-                                .unwrap_or(0);
-                            let _ = events_tx.send(DownloadEvent::ProgressBatch(
-                                dm_protocol::v1::ProgressBatch {
-                                    seq: seq_base,
-                                    ts_ms: now_epoch_ms(),
-                                    global_bps: bps,
-                                    items: vec![DownloadProgressItem {
-                                        id: dl_id.clone(),
-                                        downloaded_bytes: dl_bytes,
-                                        total_bytes: Some(total_bytes),
-                                        speed_bps: bps,
-                                        eta_secs: total_bytes
-                                            .saturating_sub(dl_bytes)
-                                            .checked_div(bps),
-                                        active_workers: u8::try_from(snapshot.len()).unwrap_or(1),
-                                        protocol,
-                                        segments: snapshot
-                                            .iter()
-                                            .map(|s| SegmentProgress {
-                                                id: s.segment_id,
-                                                start: s.start_offset,
-                                                end: s.end_offset,
-                                                cursor: s.verified_cursor,
-                                                bps,
-                                            })
-                                            .collect(),
-                                    }],
-                                },
-                            ));
+                                .filter(|s| !s.done && s.verified_cursor < s.end_offset);
+                            let sole = unfinished.next()?.clone();
+                            if unfinished.next().is_some() {
+                                return None;
+                            }
+                            Some(sole)
+                        });
+                        if let Some(sole) = sole_candidate {
+                            let already_hedged = hedged_segments
+                                .lock()
+                                .is_ok_and(|h| h.contains(&sole.segment_id));
+                            if !already_hedged
+                                && let Some((cur, last_prog, worker_bps, stall_since)) = live_progress
+                                    .lock()
+                                    .ok()
+                                    .and_then(|lp| lp.get(&sole.segment_id).copied())
+                            {
+                                let rem = sole.end_offset.saturating_sub(cur);
+                                let peer_bps = f64::from_bits(peer_bps_bits.load(Ordering::Relaxed));
+                                let idle =
+                                    last_prog.elapsed() >= Duration::from_millis(HEDGE_STALL_MS);
+                                let slow_now = peer_bps > 0.0
+                                    && worker_bps < HEDGE_SPEED_RATIO * peer_bps;
+                                let slow_stalled = if slow_now {
+                                    let since = stall_since.unwrap_or_else(Instant::now);
+                                    if stall_since.is_none()
+                                        && let Ok(mut lp) = live_progress.lock()
+                                        && let Some(entry) = lp.get_mut(&sole.segment_id)
+                                    {
+                                        entry.3 = Some(since);
+                                    }
+                                    since.elapsed() >= Duration::from_millis(HEDGE_STALL_MS)
+                                } else {
+                                    if stall_since.is_some()
+                                        && let Ok(mut lp) = live_progress.lock()
+                                        && let Some(entry) = lp.get_mut(&sole.segment_id)
+                                    {
+                                        entry.3 = None;
+                                    }
+                                    false
+                                };
+                                if rem > 0
+                                    && rem <= HEDGE_MAX_REM_BYTES
+                                    && (idle || slow_stalled)
+                                    && let Some(seg_cancel) = seg_cancels
+                                        .lock()
+                                        .ok()
+                                        .and_then(|sc| sc.get(&sole.segment_id).cloned())
+                                {
+                                    if let Ok(mut h) = hedged_segments.lock() {
+                                        h.insert(sole.segment_id);
+                                    }
+                                    info!(
+                                        download_id = %id,
+                                        segment_id = sole.segment_id,
+                                        hedge_start = cur,
+                                        remaining_bytes = rem,
+                                        "triggering speculative tail-chunk hedge"
+                                    );
+                                    spawn_segment_worker(
+                                        &mut join_set,
+                                        SegmentWorkerCtx {
+                                            transport: Arc::clone(&self.transport),
+                                            storage: Arc::clone(&self.storage),
+                                            store: Arc::clone(&self.store),
+                                            events_tx: self.events_tx.clone(),
+                                            handle: handle.clone(),
+                                            shared_segments: Arc::clone(&shared_segments),
+                                            bytes_since_checkpoint: Arc::clone(
+                                                &bytes_since_checkpoint,
+                                            ),
+                                            last_checkpoint_at: Arc::clone(&last_checkpoint_at),
+                                            live_progress: Arc::clone(&live_progress),
+                                            peer_bps_bits: Arc::clone(&peer_bps_bits),
+                                            dl_id: id.to_owned(),
+                                            url: probe.final_url.clone(),
+                                            referrer: detail.referrer_url.clone(),
+                                            headers: eph.headers.clone(),
+                                            proxy: eph.proxy.clone(),
+                                            allow_private: eph.allow_private_network,
+                                            http3_mode: settings.http3_mode,
+                                            if_range: probe
+                                                .etag
+                                                .clone()
+                                                .or_else(|| probe.last_modified.clone()),
+                                            total_bytes,
+                                            protocol_seq: self
+                                                .progress_seq
+                                                .fetch_add(1, Ordering::Relaxed),
+                                            seg: sole.clone(),
+                                            range_start: cur,
+                                            coalescer_id: sole.segment_id | HEDGE_COALESCER_FLAG,
+                                            is_hedge: true,
+                                            worker_cancel: seg_cancel.clone(),
+                                            seg_cancel,
+                                            concurrency_sem: None,
+                                        },
+                                    );
+                                }
+                            }
                         }
                     }
                 }
+            }
 
-                if cursor < seg.end_offset {
-                    return Err(NetError::Transport(format!(
-                        "segment {} truncated early at {cursor}/{}",
-                        seg.segment_id, seg.end_offset
-                    )));
-                }
-                Ok::<(), NetError>(())
-            });
-        }
+            let final_segments = shared_segments
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let downloaded_bytes: u64 = final_segments
+                .iter()
+                .map(|s| s.verified_cursor.saturating_sub(s.start_offset))
+                .sum();
 
-        let mut first_err: Option<NetError> = None;
-        while let Some(joined) = join_set.join_next().await {
-            match joined {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => {
-                    if first_err.is_none() {
-                        first_err = Some(err);
-                        cancel.cancel();
+            match first_err {
+                None => return TransferOutcome::Completed { total_bytes },
+                Some(WorkerError::Net(NetError::RateLimited {
+                    status,
+                    retry_after_secs,
+                })) if rate_limit_retries < MAX_RATE_LIMIT_RETRIES && !cancel.is_cancelled() => {
+                    rate_limit_retries = rate_limit_retries.saturating_add(1);
+                    let now_ms = u64::try_from(epoch_origin.elapsed().as_millis()).unwrap_or(0);
+                    let actions = ctrl.on_rate_limit(retry_after_secs, now_ms);
+                    let mut wait_ms: u64 = 1_000;
+                    for action in actions {
+                        match action {
+                            SchedulerAction::UpdateHostPolicy { learned_max_conns } => {
+                                if let Some(ref hk) = host_key {
+                                    let _ = self
+                                        .store
+                                        .upsert_host_max_conns(hk, learned_max_conns)
+                                        .await;
+                                }
+                                info!(
+                                    download_id = %id,
+                                    host = host_key.as_deref().unwrap_or("-"),
+                                    status,
+                                    learned_max_conns,
+                                    "persisted lowered host_policies cap after rate limit"
+                                );
+                            }
+                            SchedulerAction::BackoffUntil { resume_at_ms } => {
+                                wait_ms = resume_at_ms.saturating_sub(now_ms);
+                            }
+                        }
+                    }
+                    if let Ok(cvs) = self.storage.flush_and_sync(handle).await {
+                        let _ = self
+                            .store
+                            .commit_checkpoint(id, downloaded_bytes, &final_segments, &cvs)
+                            .await;
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
+                        () = cancel.cancelled() => {
+                            return TransferOutcome::Paused {
+                                downloaded_bytes,
+                                segments: final_segments,
+                            };
+                        }
                     }
                 }
-                Err(join_err) => {
-                    if first_err.is_none() {
-                        first_err =
-                            Some(NetError::Transport(format!("worker panicked: {join_err}")));
-                        cancel.cancel();
-                    }
+                Some(WorkerError::Net(NetError::Cancelled))
+                    if pause_requested.load(Ordering::SeqCst)
+                        || self.shutdown_token.is_cancelled()
+                        || cancel.is_cancelled() =>
+                {
+                    return TransferOutcome::Paused {
+                        downloaded_bytes,
+                        segments: final_segments,
+                    };
+                }
+                Some(WorkerError::Net(NetError::AuthExpired { status })) => {
+                    return TransferOutcome::AwaitingRefresh {
+                        status,
+                        downloaded_bytes,
+                        segments: final_segments,
+                    };
+                }
+                Some(WorkerError::Net(NetError::HttpStatus { status: 412 })) => {
+                    return TransferOutcome::Failed {
+                        code: ErrorCode::RemoteFileChanged,
+                        message:
+                            "server returned 200 OK instead of 206 Partial Content on ranged resume"
+                                .to_owned(),
+                        retryable: false,
+                        downloaded_bytes,
+                        segments: final_segments,
+                    };
+                }
+                Some(WorkerError::Storage(err)) => {
+                    return TransferOutcome::Failed {
+                        code: err.to_error_code(),
+                        message: err.to_string(),
+                        retryable: err.is_retryable(),
+                        downloaded_bytes,
+                        segments: final_segments,
+                    };
+                }
+                Some(WorkerError::Net(err)) => {
+                    return TransferOutcome::Failed {
+                        code: err.to_error_code(),
+                        message: err.to_string(),
+                        retryable: err.is_retryable(),
+                        downloaded_bytes,
+                        segments: final_segments,
+                    };
                 }
             }
-        }
-
-        let final_segments = shared_segments
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        let downloaded_bytes: u64 = final_segments
-            .iter()
-            .map(|s| s.verified_cursor.saturating_sub(s.start_offset))
-            .sum();
-
-        match first_err {
-            None => TransferOutcome::Completed { total_bytes },
-            Some(NetError::Cancelled)
-                if pause_requested.load(Ordering::SeqCst) || self.shutdown_token.is_cancelled() =>
-            {
-                TransferOutcome::Paused {
-                    downloaded_bytes,
-                    segments: final_segments,
-                }
-            }
-            Some(NetError::Cancelled) => TransferOutcome::Paused {
-                downloaded_bytes,
-                segments: final_segments,
-            },
-            Some(NetError::AuthExpired { status }) => TransferOutcome::AwaitingRefresh {
-                status,
-                downloaded_bytes,
-                segments: final_segments,
-            },
-            Some(NetError::HttpStatus { status: 412 }) => TransferOutcome::Failed {
-                code: ErrorCode::RemoteFileChanged,
-                message: "server returned 200 OK instead of 206 Partial Content on ranged resume"
-                    .to_owned(),
-                retryable: false,
-                downloaded_bytes,
-                segments: final_segments,
-            },
-            Some(err) => TransferOutcome::Failed {
-                code: err.to_error_code(),
-                message: err.to_string(),
-                retryable: err.is_retryable(),
-                downloaded_bytes,
-                segments: final_segments,
-            },
         }
     }
 
@@ -1965,4 +2129,215 @@ fn core_to_api_error(err: CoreError) -> ApiError {
         err.to_string(),
         err.is_retryable(),
     )
+}
+
+type LiveProgressMap = Arc<Mutex<HashMap<u32, (u64, Instant, f64, Option<Instant>)>>>;
+
+struct SegmentWorkerCtx {
+    transport: Arc<SecureHttpTransport>,
+    storage: Arc<CoalescedPositionedStorage>,
+    store: Arc<SqliteStore>,
+    events_tx: broadcast::Sender<DownloadEvent>,
+    handle: dm_core::traits::PreparedFileHandle,
+    shared_segments: Arc<Mutex<Vec<SegmentCheckpoint>>>,
+    bytes_since_checkpoint: Arc<AtomicU64>,
+    last_checkpoint_at: Arc<Mutex<Instant>>,
+    live_progress: LiveProgressMap,
+    peer_bps_bits: Arc<AtomicU64>,
+    dl_id: String,
+    url: String,
+    referrer: Option<String>,
+    headers: BTreeMap<String, Redacted<String>>,
+    proxy: Option<ProxySpec>,
+    allow_private: bool,
+    http3_mode: Http3Mode,
+    if_range: Option<String>,
+    total_bytes: u64,
+    protocol_seq: u64,
+    seg: SegmentCheckpoint,
+    range_start: u64,
+    coalescer_id: u32,
+    is_hedge: bool,
+    worker_cancel: CancellationToken,
+    seg_cancel: CancellationToken,
+    concurrency_sem: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+#[allow(clippy::too_many_lines)]
+fn spawn_segment_worker(
+    join_set: &mut tokio::task::JoinSet<Result<(), WorkerError>>,
+    ctx: SegmentWorkerCtx,
+) {
+    join_set.spawn(async move {
+        let _permit = if let Some(ref sem) = ctx.concurrency_sem {
+            tokio::select! {
+                res = sem.acquire() => Some(res.map_err(|_| WorkerError::Net(NetError::Cancelled))?),
+                () = ctx.worker_cancel.cancelled() => return Err(WorkerError::Net(NetError::Cancelled)),
+            }
+        } else {
+            None
+        };
+
+        let range_start = ctx.range_start;
+        let range_end_inclusive = ctx.seg.end_offset - 1;
+        let mut stream = ctx
+            .transport
+            .open_range_stream_with_cancel(
+                RangeRequest {
+                    url: ctx.url,
+                    referrer_url: ctx.referrer,
+                    headers: ctx.headers,
+                    proxy: ctx.proxy,
+                    allow_private_network: ctx.allow_private,
+                    http3_mode: ctx.http3_mode,
+                    range: Some((range_start, range_end_inclusive)),
+                    if_range: ctx.if_range,
+                },
+                ctx.worker_cancel.clone(),
+            )
+            .await?;
+
+        // If server ignored Range on a non-zero offset resume and replied 200 OK, abort safely!
+        if range_start > 0 && stream.status_code() == 200 {
+            return Err(WorkerError::Net(NetError::HttpStatus { status: 412 }));
+        }
+
+        let mut cursor = range_start;
+        let protocol = stream.negotiated_protocol();
+        let worker_start = Instant::now();
+        let mut worker_written: u64 = 0;
+
+        while cursor < ctx.seg.end_offset {
+            if ctx.worker_cancel.is_cancelled() {
+                return Err(WorkerError::Net(NetError::Cancelled));
+            }
+            let chunk_opt = tokio::select! {
+                res = stream.next_chunk() => res,
+                () = ctx.worker_cancel.cancelled() => return Err(WorkerError::Net(NetError::Cancelled)),
+            };
+            let Some(chunk_res) = chunk_opt else {
+                break;
+            };
+            let mut chunk = chunk_res?;
+            let remaining = ctx.seg.end_offset - cursor;
+            if (chunk.len() as u64) > remaining {
+                chunk = chunk.slice(..usize::try_from(remaining).unwrap_or(chunk.len()));
+            }
+            let len = chunk.len() as u64;
+            if len == 0 {
+                continue;
+            }
+
+            ctx.storage
+                .write_chunk(&ctx.handle, ctx.coalescer_id, cursor, chunk)
+                .await?;
+
+            cursor = cursor.saturating_add(len);
+            worker_written = worker_written.saturating_add(len);
+
+            let elapsed_ms = worker_start.elapsed().as_millis().max(1);
+            let bps = worker_written
+                .saturating_mul(1000)
+                .checked_div(u64::try_from(elapsed_ms).unwrap_or(1))
+                .unwrap_or(0);
+            #[allow(clippy::cast_precision_loss)]
+            let bps_f = bps as f64;
+            if !ctx.is_hedge {
+                let prev = f64::from_bits(ctx.peer_bps_bits.load(Ordering::Relaxed));
+                if bps_f > prev {
+                    ctx.peer_bps_bits.store(bps_f.to_bits(), Ordering::Relaxed);
+                }
+                if let Ok(mut lp) = ctx.live_progress.lock() {
+                    let prev_stall = lp.get(&ctx.seg.segment_id).and_then(|e| e.3);
+                    lp.insert(
+                        ctx.seg.segment_id,
+                        (cursor, Instant::now(), bps_f, prev_stall),
+                    );
+                }
+            }
+
+            // Advance segment verified_cursor strictly at completed 1 MiB block boundaries
+            // or exact segment completion (maintaining the 1 MiB checkpoint invariant!).
+            let block_aligned_cursor = if cursor >= ctx.seg.end_offset {
+                ctx.seg.end_offset
+            } else {
+                let aligned = (cursor / BLOCK_SIZE).saturating_mul(BLOCK_SIZE);
+                aligned.max(ctx.seg.start_offset)
+            };
+
+            let snapshot = {
+                if let Ok(mut g) = ctx.shared_segments.lock() {
+                    if let Some(entry) = g.iter_mut().find(|s| s.segment_id == ctx.seg.segment_id) {
+                        entry.verified_cursor = entry.verified_cursor.max(block_aligned_cursor);
+                        entry.done = entry.verified_cursor >= entry.end_offset;
+                    }
+                    g.clone()
+                } else {
+                    Vec::new()
+                }
+            };
+
+            let acc = ctx.bytes_since_checkpoint.fetch_add(len, Ordering::AcqRel) + len;
+            let time_due = ctx
+                .last_checkpoint_at
+                .lock()
+                .is_ok_and(|t| t.elapsed() >= CHECKPOINT_TIME_INTERVAL);
+
+            if acc >= CHECKPOINT_BYTES_THRESHOLD || time_due {
+                ctx.bytes_since_checkpoint.store(0, Ordering::Release);
+                if let Ok(mut t) = ctx.last_checkpoint_at.lock() {
+                    *t = Instant::now();
+                }
+                if let Ok(cvs) = ctx.storage.flush_and_sync(&ctx.handle).await {
+                    let dl_bytes: u64 = snapshot
+                        .iter()
+                        .map(|s| s.verified_cursor.saturating_sub(s.start_offset))
+                        .sum();
+                    let _ = ctx
+                        .store
+                        .commit_checkpoint(&ctx.dl_id, dl_bytes, &snapshot, &cvs)
+                        .await;
+                    let _ = ctx.events_tx.send(DownloadEvent::ProgressBatch(
+                        dm_protocol::v1::ProgressBatch {
+                            seq: ctx.protocol_seq,
+                            ts_ms: now_epoch_ms(),
+                            global_bps: bps,
+                            items: vec![DownloadProgressItem {
+                                id: ctx.dl_id.clone(),
+                                downloaded_bytes: dl_bytes,
+                                total_bytes: Some(ctx.total_bytes),
+                                speed_bps: bps,
+                                eta_secs: ctx
+                                    .total_bytes
+                                    .saturating_sub(dl_bytes)
+                                    .checked_div(bps),
+                                active_workers: u8::try_from(snapshot.len()).unwrap_or(1),
+                                protocol,
+                                segments: snapshot
+                                    .iter()
+                                    .map(|s| SegmentProgress {
+                                        id: s.segment_id,
+                                        start: s.start_offset,
+                                        end: s.end_offset,
+                                        cursor: s.verified_cursor,
+                                        bps,
+                                    })
+                                    .collect(),
+                            }],
+                        },
+                    ));
+                }
+            }
+        }
+
+        if cursor >= ctx.seg.end_offset {
+            ctx.seg_cancel.cancel();
+            Ok(())
+        } else {
+            Err(WorkerError::Net(NetError::Transport(format!(
+                "segment {} truncated early at {cursor}/{}",
+                ctx.seg.segment_id, ctx.seg.end_offset
+            ))))
+        }
+    });
 }

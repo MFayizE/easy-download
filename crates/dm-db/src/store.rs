@@ -593,6 +593,28 @@ impl SqliteStore {
             .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
     }
 
+    /// Reads a learned per-host concurrency cap (`host_policies`), if recorded.
+    pub async fn get_host_max_conns(&self, host_port: &str) -> Result<Option<u8>, DbError> {
+        let reader = self.acquire_reader();
+        let host_owned = host_port.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            let val: Option<i64> = conn
+                .query_row(
+                    "SELECT learned_max_conns FROM host_policies WHERE host_port = ?1",
+                    params![host_owned],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            Ok(val.and_then(|v| u8::try_from(v.clamp(1, 16)).ok()))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("get_host_max_conns panicked: {e}")))?
+    }
+
     /// Persists learned per-host concurrency cap (`host_policies`).
     pub async fn upsert_host_max_conns(
         &self,
