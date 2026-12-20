@@ -371,3 +371,198 @@ async fn fifty_concurrent_clients_succeed_without_pipe_busy_and_security_guards_
     let _ = tokio::time::timeout(Duration::from_secs(2), srv_handle).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), srv2).await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn g_p3_1_header_validation_blocks_dangerous_headers_and_allows_normal_headers() {
+    let dir = TempDir::new().expect("tempdir");
+    let app_dirs = resolve_app_dirs(Some(dir.path()), None).expect("portable dirs");
+    let endpoint = IpcEndpoint::from_app_dirs(&app_dirs).expect("endpoint");
+    let token = BearerToken::generate().expect("token");
+    token
+        .write_to_file(&IpcEndpoint::token_path(&app_dirs))
+        .expect("write token");
+    let shutdown = CancellationToken::new();
+    let srv_handle = tokio::spawn(serve_ipc(
+        endpoint.clone(),
+        token.clone(),
+        Arc::new(MockDaemon::new(true)),
+        shutdown.clone(),
+    ));
+    let client = IpcClient::from_app_dirs(&app_dirs).expect("client");
+    let _ = wait_for_health(&client).await;
+
+    let denied_names = [
+        "Host",
+        "host",
+        "Range",
+        "If-Range",
+        "Content-Length",
+        "Transfer-Encoding",
+        "Accept-Encoding",
+        "Connection",
+        "Upgrade",
+        "TE",
+        "Expect",
+        "Proxy-Authorization",
+        "Proxy-Connection",
+        "proxy-custom",
+    ];
+    for name in denied_names {
+        let payload = serde_json::json!({
+            "url": "https://cdn.example.com/file.bin",
+            "headers": { name: "val" }
+        });
+        let body = Bytes::from(serde_json::to_vec(&payload).expect("json"));
+        let (status, resp_body) = client
+            .send_raw(
+                Method::POST,
+                "/v1/downloads",
+                body,
+                &[("content-type", "application/json")],
+                true,
+            )
+            .await
+            .expect("enqueue denied");
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "enqueue must reject {name}"
+        );
+        let env: serde_json::Value = serde_json::from_slice(&resp_body).expect("error envelope");
+        assert!(
+            env["error"]["code"].is_string(),
+            "missing error envelope for {name}"
+        );
+
+        let ref_payload = serde_json::json!({
+            "new_url": "https://cdn.example.com/file.bin",
+            "headers": { name: "val" }
+        });
+        let ref_body = Bytes::from(serde_json::to_vec(&ref_payload).expect("json"));
+        let (ref_status, _) = client
+            .send_raw(
+                Method::POST,
+                "/v1/downloads/dl-1/refresh",
+                ref_body,
+                &[("content-type", "application/json")],
+                true,
+            )
+            .await
+            .expect("refresh denied");
+        assert_eq!(
+            ref_status,
+            StatusCode::BAD_REQUEST,
+            "refresh must reject {name}"
+        );
+    }
+
+    // Control bytes (CR, LF, NUL, non-ASCII).
+    for bad_val in ["a\r\nb", "a\nb", "a\rb", "a\0b", "café"] {
+        let payload = serde_json::json!({
+            "url": "https://cdn.example.com/file.bin",
+            "headers": { "X-Test": bad_val }
+        });
+        let (status, _) = client
+            .send_raw(
+                Method::POST,
+                "/v1/downloads",
+                Bytes::from(serde_json::to_vec(&payload).expect("json")),
+                &[("content-type", "application/json")],
+                true,
+            )
+            .await
+            .expect("bad val");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "must reject {bad_val:?}");
+    }
+
+    // > 32 headers.
+    let mut too_many = serde_json::Map::new();
+    for i in 0..33 {
+        too_many.insert(format!("X-H{i}"), serde_json::Value::String("v".to_owned()));
+    }
+    let (status_many, _) = client
+        .send_raw(
+            Method::POST,
+            "/v1/downloads",
+            Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "url": "https://cdn.example.com/file.bin",
+                    "headers": too_many
+                }))
+                .expect("json"),
+            ),
+            &[("content-type", "application/json")],
+            true,
+        )
+        .await
+        .expect("many headers");
+    assert_eq!(status_many, StatusCode::BAD_REQUEST);
+
+    // > 16 KiB aggregate bytes.
+    let (status_big, _) = client
+        .send_raw(
+            Method::POST,
+            "/v1/downloads",
+            Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "url": "https://cdn.example.com/file.bin",
+                    "headers": { "X-Big": "a".repeat(16 * 1024) }
+                }))
+                .expect("json"),
+            ),
+            &[("content-type", "application/json")],
+            true,
+        )
+        .await
+        .expect("big headers");
+    assert_eq!(status_big, StatusCode::BAD_REQUEST);
+
+    // Positive regression: CLI / Desktop normal headers still accepted (`201 Created`).
+    let (status_ok, _) = client
+        .send_raw(
+            Method::POST,
+            "/v1/downloads",
+            Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "url": "https://cdn.example.com/file.bin",
+                    "headers": {
+                        "Cookie": "sid=abc",
+                        "Authorization": "Bearer tok",
+                        "Referer": "https://example.com/page",
+                        "User-Agent": "ezdl/0.1",
+                        "Accept": "*/*",
+                        "X-Custom": "ok"
+                    }
+                }))
+                .expect("json"),
+            ),
+            &[("content-type", "application/json")],
+            true,
+        )
+        .await
+        .expect("normal headers");
+    assert_eq!(status_ok, StatusCode::CREATED);
+
+    // Refresh with normal headers passes validation (reaches mock -> 404 Not Found).
+    let (ref_ok, _) = client
+        .send_raw(
+            Method::POST,
+            "/v1/downloads/dl-1/refresh",
+            Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "new_url": "https://cdn.example.com/file.bin",
+                    "headers": { "Cookie": "sid=new" }
+                }))
+                .expect("json"),
+            ),
+            &[("content-type", "application/json")],
+            true,
+        )
+        .await
+        .expect("normal refresh");
+    assert_eq!(ref_ok, StatusCode::NOT_FOUND);
+
+    shutdown.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(2), srv_handle).await;
+}

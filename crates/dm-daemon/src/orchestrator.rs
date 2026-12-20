@@ -1005,6 +1005,14 @@ impl DownloadManager {
         let checkpoint_in_flight = Arc::new(AtomicBool::new(false));
         let streamed_total = Arc::new(AtomicU64::new(0));
         let mut rate_limit_retries: u8 = 0;
+        // Cross-origin credential hygiene (CVE-2026-64684 + G-P3-2): if the probe
+        // redirected to a different origin, never reuse original cookies/auth/full Referer.
+        let (worker_referrer, worker_headers) = dm_net::sanitize_for_final_url(
+            &detail.summary.original_url,
+            &probe.final_url,
+            detail.referrer_url.as_deref(),
+            &eph.headers,
+        );
 
         loop {
             let now_ms = u64::try_from(epoch_origin.elapsed().as_millis()).unwrap_or(0);
@@ -1089,8 +1097,8 @@ impl DownloadManager {
                             epoch_origin,
                             dl_id: id.to_owned(),
                             url: probe.final_url.clone(),
-                            referrer: detail.referrer_url.clone(),
-                            headers: eph.headers.clone(),
+                            referrer: worker_referrer.clone(),
+                            headers: worker_headers.clone(),
                             proxy: eph.proxy.clone(),
                             allow_private: eph.allow_private_network,
                             http3_mode: settings.http3_mode,
@@ -1518,13 +1526,19 @@ impl DownloadManager {
         cancel: &CancellationToken,
         pause_requested: &Arc<std::sync::atomic::AtomicBool>,
     ) -> TransferOutcome {
+        let (stream_referrer, stream_headers) = dm_net::sanitize_for_final_url(
+            &detail.summary.original_url,
+            &probe.final_url,
+            detail.referrer_url.as_deref(),
+            &eph.headers,
+        );
         let mut stream = match self
             .transport
             .open_range_stream_with_cancel(
                 RangeRequest {
                     url: probe.final_url.clone(),
-                    referrer_url: detail.referrer_url.clone(),
-                    headers: eph.headers.clone(),
+                    referrer_url: stream_referrer,
+                    headers: stream_headers,
                     proxy: eph.proxy.clone(),
                     allow_private_network: eph.allow_private_network,
                     http3_mode: settings.http3_mode,

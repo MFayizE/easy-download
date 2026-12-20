@@ -30,8 +30,8 @@ pub use headers::{
     parse_content_range, parse_retry_after_clamped,
 };
 pub use redirect::{
-    MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, is_sensitive_header, same_origin,
-    validate_request_url,
+    MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, is_sensitive_header, origin_only_referrer,
+    same_origin, sanitize_for_final_url, validate_request_url,
 };
 pub use ssrf::{validate_ip, validate_target_host};
 pub use transport::{SecureHttpTransport, TransportConfig};

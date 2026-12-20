@@ -24,7 +24,10 @@ use crate::headers::{
     parse_alt_svc_h3, parse_content_disposition_filename, parse_content_range,
     parse_retry_after_clamped,
 };
-use crate::redirect::{MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, validate_request_url};
+use crate::redirect::{
+    MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, origin_only_referrer, same_origin,
+    validate_request_url,
+};
 
 /// Configuration for [`SecureHttpTransport`].
 #[derive(Debug, Clone)]
@@ -223,6 +226,7 @@ impl SecureHttpTransport {
             allow_private_network,
         };
         let mut state = RedirectState::new(initial_method, initial_url, headers, policy);
+        let mut current_referrer: Option<String> = referrer_url.map(str::to_owned);
 
         loop {
             let resp = self
@@ -230,7 +234,7 @@ impl SecureHttpTransport {
                     state.current_method().clone(),
                     state.current_url(),
                     state.headers(),
-                    referrer_url,
+                    current_referrer.as_deref(),
                     range,
                     if_range,
                     proxy,
@@ -259,7 +263,12 @@ impl SecureHttpTransport {
                     .get(http::header::LOCATION)
                     .and_then(|v| v.to_str().ok())
                     .ok_or(NetError::HttpStatus { status })?;
+                let prev_url = state.current_url().clone();
                 state.advance(status, location)?;
+                // Cross-origin redirect hygiene (G-P3-2): trim Referer to origin only.
+                if !same_origin(&prev_url, state.current_url()) {
+                    current_referrer = current_referrer.as_deref().and_then(origin_only_referrer);
+                }
                 tracing::debug!(
                     hop = state.hops(),
                     status,

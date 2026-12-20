@@ -87,6 +87,51 @@ pub fn same_origin(a: &Url, b: &Url) -> bool {
     scheme_eq && host_eq && port_eq
 }
 
+/// Trims an HTTP(S) `Referer` URL to origin-only (`scheme://host[:port]/`) for
+/// cross-origin redirect hops (Phase 3 G-P3-2).
+///
+/// Strips userinfo, path, query string, and fragment. Returns `None` for
+/// malformed URLs, non-http(s) schemes, or opaque origins.
+pub fn origin_only_referrer(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let origin = parsed.origin();
+    if !origin.is_tuple() {
+        return None;
+    }
+    Some(format!("{}/", origin.ascii_serialization()))
+}
+
+/// Sanitizes caller-supplied `referrer_url` and `headers` when opening subsequent
+/// range/stream requests directly against a probe's resolved `final_url`.
+///
+/// Prevents cross-origin credential and `Referer` leaks (`CVE-2026-64684` + G-P3-2)
+/// whenever the initial probe followed a cross-origin redirect hop. Fails closed
+/// (strips sensitive headers & trims referrer) if either URL cannot be parsed.
+pub fn sanitize_for_final_url(
+    original_url: &str,
+    final_url: &str,
+    referrer_url: Option<&str>,
+    headers: &BTreeMap<String, Redacted<String>>,
+) -> (Option<String>, BTreeMap<String, Redacted<String>>) {
+    let is_same = match (Url::parse(original_url), Url::parse(final_url)) {
+        (Ok(orig), Ok(fin)) => same_origin(&orig, &fin),
+        _ => false,
+    };
+    if is_same {
+        return (referrer_url.map(str::to_owned), headers.clone());
+    }
+    let trimmed_ref = referrer_url.and_then(origin_only_referrer);
+    let safe_headers = headers
+        .iter()
+        .filter(|(k, _)| !is_sensitive_header(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    (trimmed_ref, safe_headers)
+}
+
 /// Manual per-hop redirect state machine tracking hops, cycle detection,
 /// method updates, and cross-origin sensitive header stripping.
 #[derive(Debug)]
@@ -305,5 +350,23 @@ mod tests {
             hop_st.advance(302, "https://a.example/overflow"),
             Err(NetError::TooManyRedirects(MAX_REDIRECT_HOPS))
         );
+    }
+
+    #[test]
+    fn trims_cross_origin_referrer_to_origin_only() {
+        assert_eq!(
+            origin_only_referrer("https://origin.example/secret/path?token=xyz#frag").as_deref(),
+            Some("https://origin.example/")
+        );
+        assert_eq!(
+            origin_only_referrer("http://127.0.0.1:8080/a/b?c=d").as_deref(),
+            Some("http://127.0.0.1:8080/")
+        );
+        assert_eq!(
+            origin_only_referrer("https://user:pass@origin.example:443/private?x=1").as_deref(),
+            Some("https://origin.example/")
+        );
+        assert_eq!(origin_only_referrer("ftp://origin.example/a"), None);
+        assert_eq!(origin_only_referrer("not a url"), None);
     }
 }

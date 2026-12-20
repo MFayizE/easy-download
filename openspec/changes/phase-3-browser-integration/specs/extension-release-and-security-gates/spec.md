@@ -66,7 +66,7 @@ The gate SHALL enforce **R-6** no dangerous source patterns (dynamic code, HTML 
 - **THEN** the gate MUST fail naming R-9
 
 ### Requirement: Artifact Gate Rules R-10 Through R-14
-The gate SHALL enforce **R-10** size budgets, **R-11** Firefox `gecko.id` and `data_collection_permissions` present, **R-12** no `storage` write whose key matches `/cookie|authorization|token|secret/i`, **R-13** store-release zips contain no manifest `"key"`, and **R-14** the Firefox manifest contains no `minimum_chrome_version`.
+The gate SHALL enforce **R-10** size budgets, **R-11** Firefox `gecko.id`, `strict_min_version: "140.0"`, `gecko_android.strict_min_version: "142.0"`, and `data_collection_permissions` present, **R-12** no `storage` write whose key matches `/cookie|authorization|token|secret/i`, **R-13** store-release zips contain no manifest `"key"`, and **R-14** the Firefox manifest contains no `minimum_chrome_version`.
 
 #### Scenario: R-10 size budget
 - **WHEN** an extension zip exceeds `250 KB` or popup JS exceeds `40 KB` gzip

@@ -188,8 +188,8 @@ jobs:
           } else {
             Write-Host "::warning::clang-cl not preinstalled on runner; relying on default toolchain"
           }
-      - name: Build dm-cli binary for E2E smoke test
-        run: cargo build -p dm-cli --locked
+      - name: Build dm-cli and dm-daemon binaries for E2E tests
+        run: cargo build -p dm-cli -p dm-daemon --locked
       - name: Run workspace test suite
         run: cargo test --workspace --locked
 

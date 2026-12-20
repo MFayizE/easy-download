@@ -165,7 +165,10 @@ impl Request {
     pub fn validate_limits(&self) -> Result<(), ErrorCode> {
         match self {
             Self::Hello { client, .. } => {
-                if client.ext_version.is_empty() || client.ext_version.len() > 32 {
+                if client.ext_version.is_empty()
+                    || client.ext_version.len() > 32
+                    || client.ext_version.chars().any(char::is_control)
+                {
                     return Err(ErrorCode::InvalidRequest);
                 }
             }
@@ -189,10 +192,9 @@ impl Request {
                 sanitize::validate_download_id(id).map_err(ErrorCode::from_sanitize)?;
             }
             Self::ListAttention { cursor, .. } => {
-                if cursor
-                    .as_ref()
-                    .is_some_and(|c| c.is_empty() || c.len() > 128)
-                {
+                if cursor.as_ref().is_some_and(|c| {
+                    c.is_empty() || c.len() > 128 || c.chars().any(char::is_control)
+                }) {
                     return Err(ErrorCode::InvalidRequest);
                 }
             }
@@ -223,8 +225,14 @@ impl Item {
             .map(sanitize::sanitize_filename_hint)
             .transpose()
             .map_err(ErrorCode::from_sanitize)?;
-        if self.title.as_ref().is_some_and(|t| t.len() > 512)
-            || self.mime_hint.as_ref().is_some_and(|m| m.len() > 127)
+        if self
+            .title
+            .as_ref()
+            .is_some_and(|t| t.len() > 512 || t.chars().any(char::is_control))
+            || self
+                .mime_hint
+                .as_ref()
+                .is_some_and(|m| m.len() > 127 || m.chars().any(char::is_control))
         {
             return Err(ErrorCode::InvalidRequest);
         }
@@ -242,6 +250,46 @@ impl Item {
             dropped_headers: headers.dropped,
         })
     }
+}
+
+/// Validated `refresh` parameters (produced by [`validate_refresh`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedRefresh {
+    pub id: String,
+    pub new_url: String,
+    pub referrer: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub dropped_headers: u32,
+}
+
+/// Validates `refresh` arguments with the exact same URL/header/consent sanitizer rules as
+/// [`Item::validate`].
+pub fn validate_refresh(
+    id: &str,
+    new_url: &str,
+    referrer: Option<&str>,
+    headers: Option<&BTreeMap<String, String>>,
+    consent: Consent,
+) -> Result<ValidatedRefresh, ErrorCode> {
+    let valid_id = sanitize::validate_download_id(id).map_err(ErrorCode::from_sanitize)?;
+    let valid_url = sanitize::validate_url(new_url).map_err(ErrorCode::from_sanitize)?;
+    let valid_ref = referrer
+        .map(sanitize::validate_url)
+        .transpose()
+        .map_err(ErrorCode::from_sanitize)?;
+    let sanitized = match headers {
+        Some(h) => {
+            sanitize::sanitize_headers(h, consent.into()).map_err(ErrorCode::from_sanitize)?
+        }
+        None => sanitize::SanitizedHeaders::default(),
+    };
+    Ok(ValidatedRefresh {
+        id: valid_id.to_owned(),
+        new_url: valid_url,
+        referrer: valid_ref,
+        headers: sanitized.headers,
+        dropped_headers: sanitized.dropped,
+    })
 }
 
 /// An [`Item`] after sanitization (what M3.2 will turn into an `EnqueueRequest`).
@@ -780,6 +828,107 @@ mod tests {
             .unwrap_err()
             .code,
             ErrorCode::InvalidRequest
+        );
+        // Control chars rejected in ext_version, cursor, title, mime_hint.
+        assert_eq!(
+            parse(
+                r#"{"v":1,"rid":1,"op":"hello","client":{"kind":"chrome","ext_version":"0.1\n0"}}"#
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            parse(r#"{"v":1,"rid":1,"op":"list_attention","cursor":"abc\u0000def"}"#)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+        let bad_title = Item {
+            url: "https://cdn.example.com/a.iso".to_owned(),
+            referrer: None,
+            title: Some("bad\ttitle".to_owned()),
+            filename_hint: None,
+            size_hint: None,
+            mime_hint: None,
+            headers: None,
+            consent: Consent {
+                cookies: false,
+                authorization: false,
+            },
+        };
+        assert_eq!(bad_title.validate().unwrap_err(), ErrorCode::InvalidRequest);
+        let bad_mime = Item {
+            title: None,
+            mime_hint: Some("application/octet-stream\r".to_owned()),
+            ..bad_title
+        };
+        assert_eq!(bad_mime.validate().unwrap_err(), ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn validate_refresh_enforces_url_referrer_header_and_consent_rules() {
+        let mut headers = BTreeMap::new();
+        headers.insert("Cookie".to_owned(), "sid=abc".to_owned());
+        headers.insert("Authorization".to_owned(), "Bearer tok".to_owned());
+        headers.insert("Host".to_owned(), "evil.example".to_owned());
+        let ok = validate_refresh(
+            ID,
+            "https://cdn.example.com/new.iso",
+            Some("https://example.com/page"),
+            Some(&headers),
+            Consent {
+                cookies: true,
+                authorization: false,
+            },
+        )
+        .expect("valid refresh");
+        assert!(ok.headers.contains_key("Cookie"));
+        assert!(!ok.headers.contains_key("Authorization"));
+        assert!(!ok.headers.contains_key("Host"));
+        assert_eq!(ok.dropped_headers, 2);
+
+        assert_eq!(
+            validate_refresh(
+                "not-a-uuid",
+                "https://cdn.example.com/new.iso",
+                None,
+                None,
+                Consent {
+                    cookies: false,
+                    authorization: false,
+                },
+            )
+            .unwrap_err(),
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            validate_refresh(
+                ID,
+                "javascript:alert(1)",
+                None,
+                None,
+                Consent {
+                    cookies: false,
+                    authorization: false,
+                },
+            )
+            .unwrap_err(),
+            ErrorCode::UnsupportedScheme
+        );
+        assert_eq!(
+            validate_refresh(
+                ID,
+                "https://cdn.example.com/new.iso",
+                Some("file:///etc/passwd"),
+                None,
+                Consent {
+                    cookies: false,
+                    authorization: false,
+                },
+            )
+            .unwrap_err(),
+            ErrorCode::UnsupportedScheme
         );
     }
 

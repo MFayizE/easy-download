@@ -1,13 +1,16 @@
 //! `ezdl-native-host` — launched by the browser. Verifies its caller **before** touching stdin,
-//! then speaks framed JSON protocol v1 on stdin/stdout. Only frames are ever written to stdout.
+//! then speaks framed JSON protocol v1 on stdin/stdout using dedicated OS reader/writer threads
+//! so a still-open stdin pipe can never hang runtime shutdown. Only frames are ever written to
+//! stdout.
 
 #![deny(clippy::print_stdout)]
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use dm_native_host::caller::{AllowList, verify_caller};
 use dm_native_host::frame::DEFAULT_STALL;
-use dm_native_host::serve::{SessionEnd, serve};
+use dm_native_host::session::{LocalDaemonApi, SessionEnd, run_stdio};
 
 /// Exit status for a refused caller (missing/unknown/multiple/malformed identity).
 const EXIT_CALLER_REFUSED: u8 = 3;
@@ -29,20 +32,26 @@ fn main() -> ExitCode {
         return refused();
     }
 
+    let Ok(api) = LocalDaemonApi::from_current_exe() else {
+        return ExitCode::from(EXIT_INTERNAL);
+    };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
         .enable_time()
         .build()
     else {
         return ExitCode::from(EXIT_INTERNAL);
     };
-    runtime.block_on(async {
-        let mut stdin = tokio::io::stdin();
-        let mut stdout = tokio::io::stdout();
-        match serve(&mut stdin, &mut stdout, DEFAULT_STALL).await {
-            SessionEnd::Eof => ExitCode::SUCCESS,
-            SessionEnd::Fatal(_) => ExitCode::from(EXIT_FATAL_FRAMING),
-        }
-    })
+
+    let (end, writer_thread) = runtime.block_on(run_stdio(Arc::new(api), DEFAULT_STALL));
+    let _ = writer_thread.join();
+    // Never hang waiting for the OS stdin reader thread when stdin stays open after a fatal frame.
+    runtime.shutdown_background();
+
+    match end {
+        SessionEnd::Eof => ExitCode::SUCCESS,
+        SessionEnd::Fatal(_) => ExitCode::from(EXIT_FATAL_FRAMING),
+    }
 }
 
 /// Terse, non-secret diagnostic on stderr only (browsers surface stderr in their logs).

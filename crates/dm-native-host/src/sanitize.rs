@@ -81,7 +81,7 @@ pub fn validate_url(raw: &str) -> Result<String, SanitizeError> {
 /// characters. The daemon's `SafeDestPath` remains authoritative.
 pub fn sanitize_filename_hint(raw: &str) -> Result<String, SanitizeError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         return Err(SanitizeError::InvalidFilename);
     }
     if trimmed.len() > MAX_FILENAME_BYTES {
@@ -270,7 +270,9 @@ mod tests {
             sanitize_filename_hint("  big.iso ").as_deref(),
             Ok("big.iso")
         );
-        for bad in ["", "   ", "a/b.iso", "a\\b.iso", "a\u{0}b", "a\nb", "../x"] {
+        for bad in [
+            "", "   ", ".", "..", "a/b.iso", "a\\b.iso", "a\u{0}b", "a\nb", "../x",
+        ] {
             assert_eq!(
                 sanitize_filename_hint(bad),
                 Err(SanitizeError::InvalidFilename),

@@ -159,7 +159,7 @@ sequenceDiagram
 ## 5. Forward-Compatibility Mapping (Phases 3 & 6)
 
 ### 5.1 Phase 3 — Browser Extension Native Messaging Host (`ezdl-native-host`) — Contract v1
-**Status:** specified (Phase 3 Gate 2); implemented in Milestones 3.1–3.5. Normative detail lives in `openspec/changes/phase-3-browser-integration/{design.md,specs/}`; this section is the contract summary every client must honour.
+**Status:** implemented v1 (Phase 3 Milestones 3.1–3.2; extension UI/interception & registration CLI follow in M3.3–M3.5). Normative detail lives in `openspec/changes/phase-3-browser-integration/{design.md,specs/}`; this section is the contract summary every client must honour.
 
 **Process & boundaries.** `ezdl-native-host` (crate `dm-native-host`, 10th workspace crate) is launched **by the browser**; the manifest `path` carries no arguments. It depends only on `dm-protocol`, `dm-ipc` (`client`), `dm-platform`, `serde`, `serde_json`, `tokio`, `url`, `thiserror` and contains none of `ring`, `reqwest`, `openssl`, `native-tls`, SQLite, GUI, `clap`, `dm-core/db/net/storage`. It resolves Standard vs Portable from **its own executable directory** (`.portable`) via `dm_platform::resolve_app_dirs`, adopts a running daemon through `GET /v1/health`, and **never starts the daemon** except on an explicit user-gesture `start_daemon` request (path from a validated side-config `ezdl-native-host.json`). The extension never receives `daemon.token`, pipe/socket names, or arbitrary filesystem paths.
 

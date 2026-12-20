@@ -911,9 +911,13 @@ async fn manual_redirects_strip_cross_origin_secrets_and_enforce_policies() {
     let dest_addr = dest_listener.local_addr().expect("addr dest");
     let leaked_secrets = Arc::new(AtomicUsize::new(0));
     let saw_range_and_if_range = Arc::new(AtomicUsize::new(0));
+    let saw_trimmed_referer = Arc::new(AtomicUsize::new(0));
+    let expected_origin_ref = Arc::new(std::sync::Mutex::new(String::new()));
     {
         let leaked = Arc::clone(&leaked_secrets);
         let range_ok = Arc::clone(&saw_range_and_if_range);
+        let ref_ok = Arc::clone(&saw_trimmed_referer);
+        let exp_ref = Arc::clone(&expected_origin_ref);
         tokio::spawn(async move {
             loop {
                 let Ok((tcp, _)) = dest_listener.accept().await else {
@@ -921,10 +925,14 @@ async fn manual_redirects_strip_cross_origin_secrets_and_enforce_policies() {
                 };
                 let leaked = Arc::clone(&leaked);
                 let range_ok = Arc::clone(&range_ok);
+                let ref_ok = Arc::clone(&ref_ok);
+                let exp_ref = Arc::clone(&exp_ref);
                 tokio::spawn(async move {
                     let svc = service_fn(move |req: Request<Incoming>| {
                         let leaked = Arc::clone(&leaked);
                         let range_ok = Arc::clone(&range_ok);
+                        let ref_ok = Arc::clone(&ref_ok);
+                        let exp_ref = Arc::clone(&exp_ref);
                         async move {
                             let h = req.headers();
                             if h.contains_key(http::header::AUTHORIZATION)
@@ -933,6 +941,12 @@ async fn manual_redirects_strip_cross_origin_secrets_and_enforce_policies() {
                                 || h.contains_key("x-custom-secret")
                             {
                                 leaked.fetch_add(1, Ordering::SeqCst);
+                            }
+                            let got_ref =
+                                h.get(http::header::REFERER).and_then(|v| v.to_str().ok());
+                            let want_ref = exp_ref.lock().expect("exp_ref lock").clone();
+                            if got_ref == Some(want_ref.as_str()) {
+                                ref_ok.fetch_add(1, Ordering::SeqCst);
                             }
                             if h.get(http::header::RANGE).and_then(|v| v.to_str().ok())
                                 == Some("bytes=0-15")
@@ -1035,10 +1049,13 @@ async fn manual_redirects_strip_cross_origin_secrets_and_enforce_policies() {
         Redacted::new("custom-session".to_owned()),
     );
 
+    *expected_origin_ref.lock().expect("exp_ref lock") = format!("http://{source_addr}/");
     let stream = transport
         .open_range_stream(RangeRequest {
             url: format!("http://{source_addr}/cross"),
-            referrer_url: None,
+            referrer_url: Some(format!(
+                "http://{source_addr}/private/page?token=supersecret#frag"
+            )),
             headers,
             proxy: None,
             allow_private_network: true,
@@ -1055,6 +1072,11 @@ async fn manual_redirects_strip_cross_origin_secrets_and_enforce_policies() {
         "CVE-2026-64684 violation: secret headers leaked across origins"
     );
     assert_eq!(saw_range_and_if_range.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        saw_trimmed_referer.load(Ordering::SeqCst),
+        1,
+        "G-P3-2 violation: cross-origin redirect must trim Referer to origin only"
+    );
 
     // 2. Non-HTTP scheme redirect blocked.
     let err_scheme = transport

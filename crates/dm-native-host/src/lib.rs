@@ -17,6 +17,7 @@ pub mod ids;
 pub mod protocol;
 pub mod sanitize;
 pub mod serve;
+pub mod session;
 
 /// Local daemon IPC client type (used from M3.2; re-exported now to pin the dependency boundary).
 pub type DaemonClient = dm_ipc::IpcClient;

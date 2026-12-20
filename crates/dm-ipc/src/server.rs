@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::path::Path;
@@ -19,7 +20,7 @@ use dm_protocol::v1::{
     RuleTestRequest, RuleTestResponse, ScheduleConfig, SearchResponse, SettingsPatch, SettingsView,
     ShutdownRequest, VerifyRequest, VerifyResponse,
 };
-use dm_protocol::{ErrorCode, ErrorEnvelope};
+use dm_protocol::{ErrorCode, ErrorEnvelope, Redacted};
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde::Deserialize;
 use subtle::ConstantTimeEq as _;
@@ -39,6 +40,82 @@ pub const DEFAULT_WS_INTERVAL_MS: u64 = 100;
 pub const MIN_WS_INTERVAL_MS: u64 = 33;
 /// Maximum WebSocket progress batch interval (`1000 ms`).
 pub const MAX_WS_INTERVAL_MS: u64 = 1000;
+/// Hard cap on caller-supplied HTTP headers for `/v1/downloads` and `/refresh` (G-P3-1).
+pub const MAX_REQUEST_HEADERS: usize = 32;
+/// Hard cap on aggregate name+value bytes for caller-supplied HTTP headers (G-P3-1).
+pub const MAX_REQUEST_HEADERS_TOTAL_BYTES: usize = 16 * 1024;
+
+/// Validates caller-supplied HTTP request headers on `POST /v1/downloads` and
+/// `POST /v1/downloads/{id}/refresh` (Phase 3 G-P3-1 backstop).
+///
+/// Rejects CR/LF/NUL/control/non-ASCII bytes, hop-by-hop/framing/engine-owned
+/// header names (`Host`, `Range`, `If-Range`, `Content-Length`,
+/// `Transfer-Encoding`, `Accept-Encoding`, `Connection`, `Upgrade`, `TE`,
+/// `Expect`, and any `Proxy-*`), more than [`MAX_REQUEST_HEADERS`] headers, or
+/// more than [`MAX_REQUEST_HEADERS_TOTAL_BYTES`] total bytes.
+pub fn validate_request_headers(
+    headers: &BTreeMap<String, Redacted<String>>,
+) -> Result<(), ApiError> {
+    if headers.len() > MAX_REQUEST_HEADERS {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            format!("too many request headers (max {MAX_REQUEST_HEADERS})"),
+        ));
+    }
+    let mut total_bytes = 0usize;
+    for (name, redacted_val) in headers {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        {
+            return Err(ApiError::bad_request(
+                ErrorCode::InvalidUrl,
+                "invalid HTTP header name",
+            ));
+        }
+        let lower = name.to_ascii_lowercase();
+        let forbidden = matches!(
+            lower.as_str(),
+            "host"
+                | "range"
+                | "if-range"
+                | "content-length"
+                | "transfer-encoding"
+                | "accept-encoding"
+                | "connection"
+                | "upgrade"
+                | "te"
+                | "expect"
+        ) || lower.starts_with("proxy-");
+        if forbidden {
+            return Err(ApiError::bad_request(
+                ErrorCode::InvalidUrl,
+                format!("disallowed request header `{name}`"),
+            ));
+        }
+        let value = redacted_val.expose_secret();
+        if !value
+            .bytes()
+            .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
+        {
+            return Err(ApiError::bad_request(
+                ErrorCode::InvalidUrl,
+                "invalid control or non-ASCII bytes in request header value",
+            ));
+        }
+        total_bytes = total_bytes
+            .saturating_add(name.len())
+            .saturating_add(value.len());
+        if total_bytes > MAX_REQUEST_HEADERS_TOTAL_BYTES {
+            return Err(ApiError::bad_request(
+                ErrorCode::InvalidUrl,
+                format!("request headers exceed {MAX_REQUEST_HEADERS_TOTAL_BYTES} byte limit"),
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Boxed `Send` future alias used by [`DaemonService`].
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -336,6 +413,7 @@ async fn handle_enqueue(
     State(state): State<AppState>,
     Json(req): Json<EnqueueRequest>,
 ) -> Result<(StatusCode, Json<EnqueueResponse>), ApiError> {
+    validate_request_headers(&req.headers)?;
     let resp = state.service.enqueue(req).await?;
     Ok((StatusCode::CREATED, Json(resp)))
 }
@@ -442,6 +520,7 @@ async fn handle_refresh(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<RefreshRequest>,
 ) -> Result<Json<RefreshResponse>, ApiError> {
+    validate_request_headers(&req.headers)?;
     Ok(Json(state.service.refresh(id, req).await?))
 }
 
