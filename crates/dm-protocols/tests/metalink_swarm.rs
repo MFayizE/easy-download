@@ -353,7 +353,8 @@ async fn multi_mirror_swarm_downloads_across_three_mirrors_and_applies_motw() {
     }
     #[cfg(target_os = "macos")]
     {
-        let raw = dm_platform::read_origin_or_raw_motw(&report.final_path);
+        let raw = dm_platform::read_origin_or_raw_motw(&report.final_path, None)
+            .expect("read macOS quarantine xattr");
         assert!(raw.is_some(), "expected com.apple.quarantine xattr");
     }
 }
