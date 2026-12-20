@@ -17,6 +17,7 @@ dm-db = { path = "../crates/dm-db" }
 dm-native-host = { path = "../crates/dm-native-host" }
 dm-net = { path = "../crates/dm-net" }
 dm-postproc = { path = "../crates/dm-postproc" }
+dm-protocols = { path = "../crates/dm-protocols" }
 dm-protocol = { path = "../crates/dm-protocol" }
 http = "1.6.0"
 libfuzzer-sys = "0.4.13"
@@ -98,6 +99,13 @@ bench = false
 [[bin]]
 name = "fuzz_checksum_file"
 path = "fuzz_targets/fuzz_checksum_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_metalink_xml"
+path = "fuzz_targets/fuzz_metalink_xml.rs"
 test = false
 doc = false
 bench = false

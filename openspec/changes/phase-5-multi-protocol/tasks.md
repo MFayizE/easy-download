@@ -4,9 +4,9 @@
 
 ## M5.1 — `dm-protocols` Scaffold, CI Boundary Gates & Metalink / Multi-Mirror
 
-- [ ] `1.1` Create 12th acyclic workspace crate `crates/dm-protocols` (`unsafe_code = "deny"`, `unwrap_used = "deny"`, `MIT OR Apache-2.0`) with locked `roxmltree 0.21.3` and `dm-protocols` boundary checks added to `.github/workflows/ci.yml` (`dm-core`, `dm-cli`, `dm-native-host`, `ezdl-desktop` strictly free of Phase 5 protocol crates; root/desktop free of `ring`/`reqwest`/`openssl`/`native-tls`/`ssh2`/`axum-extra` across all 6 Tier-1 targets).
-- [ ] `1.2` Implement `dm-protocols::metalink` (`<= 1 MiB` input cap, RFC 5854 `.meta4` & v3 `.metalink` parsing via `roxmltree 0.21.3`, normalized `http`/`https` mirror priority list, piece/full-file hash extraction).
-- [ ] `1.3` Implement multi-mirror swarming coordinator over `dm-net` (per-mirror SSRF/redirect/proxy/NIC enforcement, piece-hash verification, poisoned-mirror demotion/recovery) + unit/integration tests + `fuzz/fuzz_targets/fuzz_metalink_xml.rs` compiling in CI.
+- [x] `1.1` Create 12th acyclic workspace crate `crates/dm-protocols` (`unsafe_code = "deny"`, `unwrap_used = "deny"`, `MIT OR Apache-2.0`) with locked `roxmltree 0.21.3` and `dm-protocols` boundary checks added to `.github/workflows/ci.yml` (`dm-core`, `dm-cli`, `dm-native-host`, `ezdl-desktop` strictly free of Phase 5 protocol crates; root/desktop free of `ring`/`reqwest`/`openssl`/`native-tls`/`ssh2`/`axum-extra` across all 6 Tier-1 targets).
+- [x] `1.2` Implement `dm-protocols::metalink` (`<= 1 MiB` input cap, RFC 5854 `.meta4` & v3 `.metalink` parsing via `roxmltree 0.21.3`, normalized `http`/`https` mirror priority list, piece/full-file hash extraction).
+- [x] `1.3` Implement multi-mirror swarming coordinator over `dm-net` (per-mirror SSRF/redirect/proxy/NIC enforcement, piece-hash verification, poisoned-mirror demotion/recovery) + unit/integration tests + `fuzz/fuzz_targets/fuzz_metalink_xml.rs` compiling in CI.
 
 ## M5.2 — Modular BitTorrent, Native BEP-19 WebSeed, Pad Isolation & BEP-27
 

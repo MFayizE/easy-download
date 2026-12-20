@@ -12,6 +12,7 @@ members = [
     "crates/dm-cli",
     "crates/dm-native-host",
     "crates/dm-postproc",
+    "crates/dm-protocols",
 ]
 exclude = ["fuzz", "apps/desktop/src-tauri"]
 
@@ -53,6 +54,7 @@ blake3 = "1.8.9"
 bytes = "1.12.2"
 md-5 = "0.11.0"
 regex = "1.13.2"
+roxmltree = "0.21.3"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
