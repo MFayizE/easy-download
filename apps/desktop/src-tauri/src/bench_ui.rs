@@ -76,7 +76,8 @@ pub fn on_document_title_changed(title: &str) {
     } else if let Some(stage) = title.strip_prefix(STAGE_PREFIX) {
         let slot = BENCH_STAGE.get_or_init(|| Mutex::new(String::new()));
         if let Ok(mut guard) = slot.lock() {
-            *guard = stage.to_owned();
+            guard.clear();
+            guard.push_str(stage);
         }
     }
 }
