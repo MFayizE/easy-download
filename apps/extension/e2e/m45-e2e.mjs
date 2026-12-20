@@ -173,6 +173,9 @@ async function main() {
     const launchArgs = [
       `--disable-extensions-except=${EXT_DIR}`,
       `--load-extension=${EXT_DIR}`,
+      "--headless=new",
+      "--no-first-run",
+      "--no-default-browser-check",
       "--no-sandbox",
       "--disable-dev-shm-usage",
     ];
@@ -220,9 +223,9 @@ async function main() {
     assert.equal(ssrfResult.ok, false, `expected loopback SSRF rejection, got ${JSON.stringify(ssrfResult)}`);
     assert.equal(hits.length, 0, "SSRF guard must prevent hitting 127.0.0.1 mock server");
 
-    // 2. Seed stream sniffer cache (clean HLS, FairPlay HLS, Widevine DASH) and verify popup UI.
-    const tabPage = await context.newPage();
-    await tabPage.goto("about:blank");
+    // 2. Open popupPage first so its tabId IS the active tab when `popup.html` loads.
+    const popupPage = await context.newPage();
+    await popupPage.goto("about:blank");
     const activeTabId = await sw.evaluate(async () => {
       const tabs = await globalThis.chrome.tabs.query({ active: true, currentWindow: true });
       return tabs[0]?.id ?? -1;
@@ -293,7 +296,6 @@ async function main() {
       });
     }, activeTabId);
 
-    const popupPage = await context.newPage();
     await popupPage.goto(`chrome-extension://${extId}/popup.html`);
     await popupPage.getByText("Streams on this tab").waitFor({ timeout: 5_000 });
     await popupPage.getByText("DRM (FairPlay) — Unsupported").waitFor({ timeout: 5_000 });
