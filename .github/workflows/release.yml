@@ -37,14 +37,13 @@ jobs:
 
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          command: check
+          command: check advisories licenses bans sources
           rust-version: stable
 
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          command: check
-          manifest-path: apps/desktop/src-tauri/Cargo.toml
-          config: apps/desktop/src-tauri/deny.toml
+          manifest-path: ./apps/desktop/src-tauri/Cargo.toml
+          command: check advisories licenses bans sources
           rust-version: stable
 
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
@@ -52,24 +51,31 @@ jobs:
           tool: cargo-audit
 
       - name: Run cargo audit (root & desktop lockfiles)
+        # Only the 3 Architect-approved Linux-only transitive `unmaintained` notices are ignored.
+        # review by 2027-03-19 (see docs/design/phase-2-supply-chain-audit.md, finding F4)
         run: |
-          cargo audit
-          cargo audit --file apps/desktop/src-tauri/Cargo.lock
+          cargo audit --deny warnings
+          cargo audit --file apps/desktop/src-tauri/Cargo.lock --deny warnings \
+            --ignore RUSTSEC-2026-0370 \
+            --ignore RUSTSEC-2026-0371 \
+            --ignore RUSTSEC-2026-0372
 
-      - name: Assert zero ring/reqwest across all 6 Tier-1 targets (root & desktop)
+      - name: Assert zero ring/reqwest/openssl/openssl-sys/native-tls across all 6 Tier-1 targets (root & desktop)
         run: |
+          set -euo pipefail
           TARGETS="x86_64-pc-windows-msvc aarch64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin"
           for T in $TARGETS; do
             for DIR in "." "apps/desktop/src-tauri"; do
-              R="$(cargo tree --manifest-path "$DIR/Cargo.toml" --locked --target "$T" -i ring 2>/dev/null || true)"
-              Q="$(cargo tree --manifest-path "$DIR/Cargo.toml" --locked --target "$T" -i reqwest 2>/dev/null || true)"
-              if [ -n "$R" ] || [ -n "$Q" ]; then
-                echo "::error::Forbidden crate found in $DIR for $T"
-                echo "$R"
-                echo "$Q"
-                exit 1
-              fi
+              for CRATE in ring reqwest openssl openssl-sys native-tls; do
+                OUT="$(cargo tree --manifest-path "$DIR/Cargo.toml" --locked --target "$T" -e normal,build -i "$CRATE" 2>&1 || true)"
+                if echo "$OUT" | grep -qE "^${CRATE} v[0-9]"; then
+                  echo "::error::Forbidden crate '${CRATE}' found in $DIR for $T"
+                  echo "$OUT"
+                  exit 1
+                fi
+              done
             done
+            echo "OK: $T has 0 banned crates (root & desktop)"
           done
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -135,8 +141,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
+            libxdo-dev \
             patchelf \
             libssl-dev \
             libfuse2 \
@@ -166,14 +173,16 @@ jobs:
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $install = & $vswhere -latest -property installationPath
-          $clang = Get-ChildItem -Path "$install\VC\Tools\Llvm\ARM64\bin" -Filter clang-cl.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $clang) {
-            $clang = Get-ChildItem -Path "$install\VC\Tools\Llvm\bin" -Filter clang-cl.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          $llvm = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -find "VC\Tools\Llvm\ARM64\bin" | Select-Object -First 1
+          if (-not $llvm) {
+            $llvm = & $vswhere -latest -products * -find "VC\Tools\Llvm\**\bin" | Select-Object -First 1
           }
-          if ($clang) {
-            $clang.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            "CC_aarch64_pc_windows_msvc=$($clang.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          if ($llvm -and (Test-Path "$llvm\clang-cl.exe")) {
+            Write-Host "Using clang-cl from $llvm"
+            Add-Content -Path $env:GITHUB_PATH -Value $llvm
+            Add-Content -Path $env:GITHUB_ENV -Value "CC_aarch64_pc_windows_msvc=clang-cl.exe"
+          } else {
+            Write-Host "::warning::clang-cl not preinstalled on runner; relying on default toolchain"
           }
 
       - name: Build ezdl-daemon (dist) & ezdl CLI
@@ -208,15 +217,23 @@ jobs:
           mkdir -p "$OUT"
           shopt -s nullglob
           BUNDLE_DIR="apps/desktop/src-tauri/target/${TARGET}/release/bundle"
+          INSTALLER_COUNT=0
           for f in "$BUNDLE_DIR"/nsis/*.exe "$BUNDLE_DIR"/msi/*.msi "$BUNDLE_DIR"/dmg/*.dmg "$BUNDLE_DIR"/appimage/*.AppImage "$BUNDLE_DIR"/deb/*.deb "$BUNDLE_DIR"/rpm/*.rpm; do
             SZ=$(wc -c < "$f")
-            echo "Installer $(basename "$f"): ${SZ} bytes (limit ${MAX_BYTES})"
+            SAFE_NAME="$(basename "$f" | tr ' ' '-')"
+            echo "Installer ${SAFE_NAME}: ${SZ} bytes (limit ${MAX_BYTES})"
             if [ "$SZ" -ge "$MAX_BYTES" ]; then
-              echo "::error::Installer $(basename "$f") is ${SZ} bytes (>= ${MAX_BYTES} byte SLO limit)"
+              echo "::error::Installer ${SAFE_NAME} is ${SZ} bytes (>= ${MAX_BYTES} byte SLO limit)"
               exit 1
             fi
-            cp "$f" "$OUT/"
+            cp "$f" "$OUT/${SAFE_NAME}"
+            INSTALLER_COUNT=$((INSTALLER_COUNT + 1))
           done
+          if [ "$INSTALLER_COUNT" -eq 0 ]; then
+            echo "::error::No installers were produced for ${PLATFORM_KEY} in ${BUNDLE_DIR}"
+            exit 1
+          fi
+          echo "Verified ${INSTALLER_COUNT} installer(s) for ${PLATFORM_KEY}"
           # Portable bundle archive with .portable marker (Windows & Linux/macOS CLI+daemon)
           PORT_DIR="portable-stage/easy-download-${PLATFORM_KEY}"
           mkdir -p "$PORT_DIR"
@@ -260,7 +277,6 @@ jobs:
           set -euo pipefail
           mkdir -p dist-release
           find collected -type f -exec cp {} dist-release/ \;
-          (cd dist-release && sha256sum * > SHA256SUMS)
           VERSION="${REF_NAME#v}"
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
             VERSION="0.0.0-dryrun"
@@ -271,23 +287,34 @@ jobs:
           version, released_at = sys.argv[1], sys.argv[2]
           repo_prefix = f"https://github.com/MFayizE/easy-download/releases/download/v{version}/"
           platforms = {}
-          for p in sorted(pathlib.Path("dist-release").iterdir()):
-              if p.name in ("SHA256SUMS", "latest.json", "latest.json.minisig"):
+          for pdir in sorted(pathlib.Path("collected").glob("release-*")):
+              if not pdir.is_dir():
                   continue
-              key = None
-              if p.name.endswith(".exe"):
-                  key = "windows-aarch64" if "arm64" in p.name or "aarch64" in p.name else "windows-x86_64"
-              elif p.name.endswith(".dmg"):
-                  key = "macos-x86_64" if "x64" in p.name else "macos-aarch64"
-              elif p.name.endswith(".AppImage"):
-                  key = "linux-aarch64" if "aarch64" in p.name else "linux-x86_64"
-              if key and key not in platforms:
-                  data = p.read_bytes()
+              key = pdir.name.removeprefix("release-")
+              files = sorted(f for f in pdir.iterdir() if f.is_file())
+              chosen = None
+              if key.startswith("windows-"):
+                  chosen = next((f for f in files if f.name.endswith(".exe")), None)
+              elif key.startswith("macos-"):
+                  chosen = next((f for f in files if f.name.endswith(".dmg")), None)
+              elif key.startswith("linux-"):
+                  chosen = next((f for f in files if f.name.endswith(".AppImage")), None) or next(
+                      (f for f in files if f.name.endswith(".deb")), None
+                  )
+              if chosen is not None:
+                  if any(ch.isspace() for ch in chosen.name):
+                      raise SystemExit(f"ERROR: artifact filename contains whitespace: {chosen.name!r}")
+                  url = repo_prefix + chosen.name
+                  if not url.startswith("https://github.com/MFayizE/easy-download/releases/") or any(ch.isspace() for ch in url):
+                      raise SystemExit(f"ERROR: invalid manifest URL: {url!r}")
+                  data = chosen.read_bytes()
                   platforms[key] = {
-                      "url": repo_prefix + p.name,
+                      "url": url,
                       "sha256": hashlib.sha256(data).hexdigest(),
                       "size_bytes": len(data),
                   }
+          if not platforms:
+              raise SystemExit("ERROR: latest.json contains zero platform entries")
           manifest = {
               "version": version,
               "released_at": released_at,
@@ -296,6 +323,8 @@ jobs:
           }
           pathlib.Path("dist-release/latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
+          (cd dist-release && find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -printf '%f\n' | sort | xargs -r sha256sum > /tmp/SHA256SUMS)
+          mv /tmp/SHA256SUMS dist-release/SHA256SUMS
           cat dist-release/SHA256SUMS
           cat dist-release/latest.json
 
@@ -317,7 +346,8 @@ jobs:
           chmod 600 "$KEY_FILE"
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY_FILE"
           printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$KEY_FILE" -m dist-release/latest.json -x dist-release/latest.json.minisig
-          (cd dist-release && sha256sum * > SHA256SUMS)
+          (cd dist-release && find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -printf '%f\n' | sort | xargs -r sha256sum > /tmp/SHA256SUMS)
+          mv /tmp/SHA256SUMS dist-release/SHA256SUMS
 
       - name: Attest SLSA Build Provenance (Sigstore)
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

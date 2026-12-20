@@ -161,6 +161,36 @@ fn parse_semver(raw: &str) -> Result<SemVer, UpdaterError> {
     })
 }
 
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ia = a.split('.');
+    let mut ib = b.split('.');
+    loop {
+        match (ia.next(), ib.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            // Shorter prefix has lower precedence per SemVer 2.0.0 §11.4.4.
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(pa), Some(pb)) => {
+                if pa == pb {
+                    continue;
+                }
+                let na = pa.parse::<u128>().ok();
+                let nb = pb.parse::<u128>().ok();
+                let ord = match (na, nb) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    // Numeric identifiers always have lower precedence than alphanumeric.
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => pa.cmp(pb),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
 fn is_strictly_newer(current: &str, offered: &str) -> Result<bool, UpdaterError> {
     let cur = parse_semver(current)?;
     let off = parse_semver(offered)?;
@@ -171,7 +201,7 @@ fn is_strictly_newer(current: &str, offered: &str) -> Result<bool, UpdaterError>
             // Release > pre-release for the same core version.
             (Some(_), None) => Ok(true),
             (None, Some(_) | None) => Ok(false),
-            (Some(a), Some(b)) => Ok(b > a),
+            (Some(a), Some(b)) => Ok(compare_prerelease(b, a) == std::cmp::Ordering::Greater),
         },
     }
 }
@@ -297,6 +327,13 @@ mod tests {
         assert!(is_strictly_newer("0.2.0-beta.1", "0.2.0").expect("semver"));
         assert!(!is_strictly_newer("0.2.0", "0.2.0-beta.2").expect("semver"));
         assert!(is_strictly_newer("0.2.0-alpha.1", "0.2.0-beta.1").expect("semver"));
+        // SemVer 2.0.0 §11 numeric, alphanumeric, and prefix precedence rules.
+        assert!(!is_strictly_newer("0.2.0-beta.10", "0.2.0-beta.9").expect("semver"));
+        assert!(is_strictly_newer("0.2.0-beta.9", "0.2.0-beta.10").expect("semver"));
+        assert!(is_strictly_newer("0.2.0-1", "0.2.0-alpha").expect("semver"));
+        assert!(!is_strictly_newer("0.2.0-alpha", "0.2.0-1").expect("semver"));
+        assert!(is_strictly_newer("0.2.0-alpha", "0.2.0-alpha.1").expect("semver"));
+        assert!(!is_strictly_newer("0.2.0-alpha.1", "0.2.0-alpha").expect("semver"));
         assert!(parse_semver("not-a-version").is_err());
     }
 
