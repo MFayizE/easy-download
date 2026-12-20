@@ -337,7 +337,9 @@ pub fn to_discrete_view(evt: DownloadEvent) -> Option<DiscreteEventView> {
             rule_name,
             category,
         }),
-        DownloadEvent::ProgressBatch(_) | DownloadEvent::Lagged { .. } => None,
+        DownloadEvent::ProgressBatch(_)
+        | DownloadEvent::Lagged { .. }
+        | DownloadEvent::QueueDrainedPowerAction { .. } => None,
     }
 }
 
