@@ -379,7 +379,7 @@ async function main() {
 
     await groupSel.selectOption("regex");
     await lgPage.getByLabel("Package group regex").fill("^(season_\\d+)");
-    await lgPage.getByText("season_01").waitFor({ timeout: 3_000 });
+    await lgPage.locator(".pkg-toggle strong", { hasText: "season_01" }).waitFor({ timeout: 3_000 });
 
     // Zero automatic background fetches to ?page=2 or ?page=3.
     assert.equal(hits.length, 0, `expected zero background pagination fetches, got ${JSON.stringify(hits)}`);
