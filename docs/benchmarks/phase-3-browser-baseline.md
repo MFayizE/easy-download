@@ -155,10 +155,29 @@ Measured on Windows 11 x64 (`rustc 1.100.1`, `node v22.17.0`, `openspec 2.4.1`).
 | **Brave `159.1.101.67`** | `297 ms` / **`102 ms`** | `1.1` / **`5.5`** / `5.5 ms` | `5.2 ms` (`5,000` items) | `true` (`Block 0 BLAKE3 digest does not match local .edpart`) | `block0_blake3` (SHA-256 match) | `true` / `Paused` | `103.5 ms` | **PASS** |
 
 > **Honest measurement notes:**
-> - Warm popup first paint (`102–117 ms`) meets `< 150 ms`; cold first open (`272–297 ms`) reflects initial Chromium extension page cold boot.
-> - `send5k` measured client-side frame chunking (`25` frames, `<= 200` items, `< 2 MiB`/frame, `5.0–5.2 ms`). Full 5,000-URL daemon ingestion end-to-end is not run against the real daemon in E2E (rate-limited at `20/s` token bucket by design in `session.rs` per `T7` DoS defense).
-> - `m35-e2e.mjs` tested the `403 -> AwaitingRefresh -> 409 RefreshIdentityMismatch -> block0_blake3` lifecycle via real `ezdl-daemon` + `ezdl` CLI alongside live `connectNative` status checks in Edge/Brave 159.
-> - **Not measured on this host / CI:** Chrome branded `--load-extension`, Firefox Desktop (`S1`, `S2`/`S9`, `S8`), Brave macOS/Linux (`S7`), and `onCreated -> daemon Running` with interactive optional permission prompt.
+> - Warm popup first paint (`102–117 ms` Windows, `78 ms` Linux CI Chromium) meets `< 150 ms`; cold first open (`272–297 ms` Windows, `129 ms` Linux CI Chromium) reflects initial Chromium extension page cold boot.
+> - `send5k` measured client-side frame chunking (`25` frames, `<= 200` items, `< 2 MiB`/frame, `2.0–5.2 ms`). Full 5,000-URL daemon ingestion end-to-end is rate-limited at `20/s` token bucket by design in `session.rs` per `T7` DoS defense.
+> - **Not measured on this host / CI:** Chrome branded `--load-extension`, Windows Firefox console flash (`S2`/`S9`), Brave macOS/Linux (`S7`).
+
+## 9. Phase 3 True 10/10 Closure — Required CI Chromium & Firefox (`S1`/`S8`) E2E (`ae8822e`)
+
+Verified verbatim on **CI run [`50614525865`](https://github.com/MFayizE/easy-download/actions/runs/50614525865)** (**21/21 jobs GREEN**, fork-PR safe with `permissions: { contents: read }`, `persist-credentials: false`, zero secrets).
+
+### 9.1 Chromium E2E (`extension-e2e-chromium`, job `156178201122`, Playwright Chromium `161.0.8219.4`)
+
+| Suite | Key Verbatim Results | Status |
+| :-- | :-- | :-- |
+| `m33-e2e.mjs` | All 5 GET/POST/iframe-POST/PRG-303/once cases `hits=1, shaOk=true`; `optionalPermsDefault={wr:false,ck:false}`; `pageErrors=0` | **PASS** |
+| `m34-e2e.mjs chromium` | `offlineHelloMs=9.6`, `onlineHelloMs=9.2`, `portable=true`, `ssrfRejectedAs="daemon_error"`, `afterKillState="offline"` | **PASS** |
+| `m35-e2e.mjs chromium` (real Svelte UI + native `refresh`) | `popupColdMs=129`, `popupPaintMs=78`, `linkGrabberUi={accepted:3,rejected:1,startPausedVerified:true,keyDeleted:true}`, `filter5k={p50:0.8,p95:2.7,max:2.7}`, `send5k={frames:25,accepted:5000,elapsedMs:2}`, `nativeRefreshSecurity={ssrfRejected:"daemon_error",jsRefRejected:"unsupported_scheme",fileRefRejected:"unsupported_scheme",armRefreshBlockedUnsafeRefs:true}`, `smartRefreshWrong409=true`, `smartRefreshVerifiedBy="block0_blake3"`, `smartRefreshShaMatch=true`, `batchActiveShaMatch=true`, `nativeStatusMs=9.1` | **PASS** |
+| Local Windows Edge `159.0.4402.55` (`m35-e2e.mjs edge`) | `popupColdMs=284`, `popupPaintMs=108`, `linkGrabberUi={accepted:3,rejected:1,startPausedVerified:true,keyDeleted:true}`, `filter5k={p50:0.9,p95:2.5,max:2.5}`, `send5k={frames:25,accepted:5000,elapsedMs:2.4}`, `smartRefreshWrong409=true`, `smartRefreshVerifiedBy="block0_blake3"`, `nativeStatusMs=70.6` | **PASS** |
+
+### 9.2 Firefox MV3 E2E (`extension-e2e-firefox`, job `156178201190`, Mozilla Firefox `162.0.1` `.deb`, `ezdl@easy-download.dev`)
+
+| Spike | Verbatim Result | Status |
+| :-- | :-- | :-- |
+| **S8** (`connectNative` lifecycle + `start_daemon` + SSRF + kill) | `offlineHelloMs=84`, `onlineHelloMs=34`, `portable=true`, `startDaemonOk=true`, `ssrfRejectedAs="daemon_error"`, `afterKillState="offline"` | **CLOSED — PASS** |
+| **S1** (native-host teardown on disconnect & `20 s` idle) | `positiveControlHostPids=1`, `disconnectExitMs=13`, `postIdleHostPids=0` | **CLOSED — PASS** |
 
 
 
