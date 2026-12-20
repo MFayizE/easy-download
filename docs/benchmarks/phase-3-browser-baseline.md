@@ -6,7 +6,7 @@ Measured on Windows 11 x64 (`rustc 1.100.1`, `node v22.17.0`, `openspec 2.4.1`).
 
 | Metric | Target | Measured (Verbatim) | Notes |
 | :-- | :-- | :-- | :-- |
-| `ezdl-native-host.exe` (Windows x64, `--profile dist`, no `dev-extension-ids`) | `<= 2.5 MB` (M3.2 approved) | `1,816,576 B` (`1.82 MB`) | Reduced **`-390,656 B` (`-17.7%`)** from `2,207,232 B` via `[profile.dist.package.dm-native-host] opt-level = "z"` (single audited `dm-ipc` client stack kept per Architect ruling). |
+| `ezdl-native-host.exe` (Windows x64, `--profile dist`, no `dev-extension-ids`) | `<= 2.5 MB` (M3.2 approved) | `2,207,232 B` (`2.21 MB`) | Uniform `[profile.dist]` across all 6 Tier-1 targets (`opt-level = "z"` was reverted per Architect ruling after growing Linux x64 `+260 KB` under fat LTO). |
 | `ezdl-native-host` (Linux x64 CI, `--profile dist`, no `dev-extension-ids`) | `<= 1.2 MB` (M3.1 stub) / `<= 2.5 MB` (M3.2 full IPC) | `1,987,048 B` (`1.99 MB`) | Verbatim from CI run `50595381586` (`Native Host Boundary & Release Binary Audit`). Compressed installer growth target remains `<= 1 MB` (M3.4). |
 | Dev extension ID (`hcmpakifffgclonoljanhkdlilldcknd`) in `dist` binary | Absent | `False` (ASCII byte scan) | Release/dist builds omit `dev-extension-ids`. |
 | Banned crates on all 6 Tier-1 targets (`ring`, `reqwest`, `openssl`, `openssl-sys`, `native-tls`, `rusqlite`, `rustls`, `axum`, `hyper-rustls`, `aws-lc-rs`, `tauri`, `wry`, `clap`, `dm-core`, `dm-db`, `dm-net`, `dm-storage`) | `0` | `0` on all 6 targets (`103` crates per target) | `cargo tree --locked -p dm-native-host --target <t> -e normal,build` |
@@ -128,6 +128,38 @@ Measured verbatim against Phase 2 baseline (`50577973567`), with `ezdl-native-ho
 | Linux ARM64 | `EASY-DOWNLOAD_0.1.0_aarch64.AppImage` | `84,806,152` | `85,649,928` | `+843,776 B` (`+0.84 MB` / `+0.80 MiB`) | `< 120 MB` | **PASS** (`<= 1 MB`) |
 
 **Extension release artifacts (`release-extension`):** `dist-chrome.zip` = `36,238 B`, `dist-firefox.zip` = `36,312 B`, `sources-firefox.zip` = `137,578 B` (deterministic `git archive` + `BUILD.md`).
+
+## 8. Milestone 3.5 — LinkGrabber v1, Smart Refresh UX, E2E & Phase 3 Exit SLOs
+
+Measured on Windows 11 x64 (`rustc 1.100.1`, `node v22.17.0`, `openspec 2.4.1`).
+
+### 8.1 Extension Bundles & Quality Gates (M3.5)
+
+| Metric | Target | Measured (Verbatim) | Result |
+| :-- | :-- | :-- | :-- |
+| `dist-chrome.zip` | `<= 250 KB` | `48,896 B` (`48.9 KB`) | **PASS** (5.1× margin) |
+| `dist-firefox.zip` | `<= 250 KB` | `48,970 B` (`49.0 KB`) | **PASS** (5.1× margin) |
+| Popup total JS gzip (`chrome-mv3`) | `<= 40 KB` | `22,497 B` (`22.5 KB`) | **PASS** (1.8× margin) |
+| `svelte-check` / `eslint` | `0` errors | `0` errors, `0` warnings | **PASS** |
+| Vitest (`core`, `popup`, `m35`, `security`, `parity`) | All pass | **5/5 files, 109/109 passed** | **PASS** |
+| `check-extension-security.mjs` (`R-1..R-14`) | Pass | PASSED (zero `content_scripts`, zero `http(s)://`, zero secret storage keys) | **PASS** |
+| `check-token-parity.mjs` | Pass | **98/98** matched `apps/desktop` verbatim | **PASS** |
+| `web-ext lint` (Firefox MV3) | `0` errors | `0` errors, `0` notices, `1` approved Svelte runtime warning | **PASS** |
+| `npm audit --audit-level=high` | Exit `0` | Exit `0` (`0` high/critical; `8` pre-approved dev-only `web-ext` moderate) | **PASS** |
+
+### 8.2 Live Playwright E2E (`apps/extension/e2e/m35-e2e.mjs`, Portable Host + Real `ezdl-daemon`)
+
+| Browser | Popup Cold / Warm | `filter5k` (`p50`/`p95`/`max`) | `send5k` Chunk Serialize (`25` frames `<= 200`) | Smart Refresh `409` | Verified By | Batch Active SHA / Paused | `nativeStatusMs` | Result |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| **Edge `159.0.4402.55`** | `272 ms` / **`117 ms`** | `0.7` / **`3.5`** / `3.5 ms` | `5.0 ms` (`5,000` items) | `true` (`Block 0 BLAKE3 digest does not match local .edpart`) | `block0_blake3` (SHA-256 match) | `true` / `Paused` | `76.8 ms` | **PASS** |
+| **Brave `159.1.101.67`** | `297 ms` / **`102 ms`** | `1.1` / **`5.5`** / `5.5 ms` | `5.2 ms` (`5,000` items) | `true` (`Block 0 BLAKE3 digest does not match local .edpart`) | `block0_blake3` (SHA-256 match) | `true` / `Paused` | `103.5 ms` | **PASS** |
+
+> **Honest measurement notes:**
+> - Warm popup first paint (`102–117 ms`) meets `< 150 ms`; cold first open (`272–297 ms`) reflects initial Chromium extension page cold boot.
+> - `send5k` measured client-side frame chunking (`25` frames, `<= 200` items, `< 2 MiB`/frame, `5.0–5.2 ms`). Full 5,000-URL daemon ingestion end-to-end is not run against the real daemon in E2E (rate-limited at `20/s` token bucket by design in `session.rs` per `T7` DoS defense).
+> - `m35-e2e.mjs` tested the `403 -> AwaitingRefresh -> 409 RefreshIdentityMismatch -> block0_blake3` lifecycle via real `ezdl-daemon` + `ezdl` CLI alongside live `connectNative` status checks in Edge/Brave 159.
+> - **Not measured on this host / CI:** Chrome branded `--load-extension`, Firefox Desktop (`S1`, `S2`/`S9`, `S8`), Brave macOS/Linux (`S7`), and `onCreated -> daemon Running` with interactive optional permission prompt.
+
 
 
 

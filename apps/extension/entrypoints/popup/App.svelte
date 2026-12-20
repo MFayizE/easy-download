@@ -4,13 +4,17 @@
   import { parseHttpUrl } from "../../src/lib/classify";
   import { formatAge, formatSpeed } from "../../src/lib/format";
   import { isOneShotBypassActive } from "../../src/lib/settings";
-  import type { HostStatusSnapshot } from "../../src/lib/types";
+  import type { AttentionSummary, HostStatusSnapshot } from "../../src/lib/types";
 
   let snap = $state<HostStatusSnapshot | null>(null);
   let activeHost = $state<string>("");
+  let activeTabId = $state<number>(-1);
   let liveMessage = $state<string>("");
   let busy = $state<boolean>(false);
   let showAttention = $state<boolean>(false);
+  let refreshWithCreds = $state<boolean>(false);
+  let refreshStatus = $state<string>("");
+  let recentBrowserDls = $state<Array<{ id: number; url: string; filename: string }>>([]);
 
   const bypassActive = $derived(
     snap ? isOneShotBypassActive(snap.bypassNextUntil) : false,
@@ -145,6 +149,71 @@
     void browser.runtime.openOptionsPage();
   }
 
+  async function onCapturePage(): Promise<void> {
+    if (busy || activeTabId < 0) return;
+    busy = true;
+    try {
+      const res = (await browser.runtime.sendMessage({
+        type: "capture_active_tab",
+        tabId: activeTabId,
+        mode: "page",
+      })) as { ok?: boolean };
+      announce(res?.ok ? "Opened LinkGrabber." : "Could not capture links on this page.");
+    } catch {
+      announce("Could not capture links on this page.");
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function onArmRefresh(item: AttentionSummary): Promise<void> {
+    if (busy) return;
+    busy = true;
+    refreshStatus = "";
+    try {
+      const res = (await browser.runtime.sendMessage({
+        type: "arm_refresh",
+        id: item.id,
+        filename: item.filename,
+        host: item.host,
+        ...(item.referrer ? { referrer: item.referrer } : {}),
+        withCreds: refreshWithCreds,
+      })) as { ok?: boolean; referrerError?: string };
+      const recent = (await browser.runtime.sendMessage({
+        type: "get_recent_browser_downloads",
+      })) as Array<{ id: number; url: string; filename: string }>;
+      if (Array.isArray(recent)) recentBrowserDls = recent;
+      if (res?.referrerError) {
+        refreshStatus = res.referrerError;
+      } else {
+        refreshStatus = `Refresh armed for ${item.filename} (5 min). Re-download it or pick below.`;
+      }
+      announce(refreshStatus);
+    } catch {
+      refreshStatus = "Could not arm link refresh.";
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function onPickRefreshDownload(downloadId: number): Promise<void> {
+    if (busy) return;
+    busy = true;
+    try {
+      const res = (await browser.runtime.sendMessage({
+        type: "pick_refresh_download",
+        downloadId,
+      })) as { outcome?: string; message?: string };
+      refreshStatus = res?.message ?? "Refresh completed.";
+      announce(refreshStatus);
+      await refreshSnapshot();
+    } catch {
+      refreshStatus = "Refresh request failed — browser download kept.";
+    } finally {
+      busy = false;
+    }
+  }
+
   function connLabel(conn: HostStatusSnapshot["connection"]): { glyph: string; text: string; tone: string } {
     switch (conn) {
       case "connected":
@@ -167,6 +236,7 @@
     void (async () => {
       try {
         const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+        if (typeof tabs[0]?.id === "number") activeTabId = tabs[0].id;
         const parsed = tabs[0]?.url ? parseHttpUrl(tabs[0].url) : null;
         if (parsed) activeHost = parsed.hostname.toLowerCase();
       } catch {
@@ -334,14 +404,46 @@
         <span class="mono">{snap.status.awaitingRefresh}</span>
       </button>
       {#if showAttention}
+        <label class="refresh-opt">
+          <input type="checkbox" bind:checked={refreshWithCreds} />
+          <span>Include login cookies</span>
+        </label>
         <ul class="list">
           {#each snap.attention as item (item.id)}
-            <li class="list-row">
-              <span class="name">{item.filename}</span>
-              <span class="muted">{item.host} · {formatAge(item.age_secs)}</span>
+            <li class="list-row attn-row">
+              <div class="attn-meta">
+                <span class="name">{item.filename}</span>
+                <span class="muted">{item.host} · {formatAge(item.age_secs)}</span>
+              </div>
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={busy}
+                onclick={() => onArmRefresh(item)}
+              >
+                Refresh
+              </button>
             </li>
           {/each}
         </ul>
+        {#if refreshStatus}
+          <p class="note" role="status">{refreshStatus}</p>
+        {/if}
+        {#if recentBrowserDls.length > 0}
+          <div class="picker">
+            <div class="muted">Or match a recent browser download:</div>
+            {#each recentBrowserDls as dl (dl.id)}
+              <button
+                type="button"
+                class="picker-item"
+                disabled={busy}
+                onclick={() => onPickRefreshDownload(dl.id)}
+              >
+                {dl.filename || dl.url}
+              </button>
+            {/each}
+          </div>
+        {/if}
       {/if}
     </section>
   {/if}
@@ -368,7 +470,14 @@
 
   <footer class="row footer">
     <button type="button" class="link-btn" onclick={onOpenOptions}>Options</button>
-    <span class="muted">Manual mode safe</span>
+    <button
+      type="button"
+      class="link-btn"
+      disabled={busy || activeTabId < 0}
+      onclick={onCapturePage}
+    >
+      Capture links on this page…
+    </button>
   </footer>
 
   <p class="sr-only" role="status" aria-live="polite">{liveMessage}</p>
@@ -581,6 +690,41 @@
     height: 1px;
     overflow: hidden;
     clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .refresh-opt {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--fs-xs);
+    margin-top: var(--sp-1);
+    color: var(--text-secondary);
+  }
+  .attn-row {
+    align-items: center;
+  }
+  .attn-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .picker {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-top: var(--sp-1);
+  }
+  .picker-item {
+    text-align: left;
+    font-size: var(--fs-xs);
+    padding: 3px 6px;
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 </style>

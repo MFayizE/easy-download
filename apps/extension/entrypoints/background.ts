@@ -1,8 +1,10 @@
 import { defineBackground } from "wxt/utils/define-background";
 import { browser } from "wxt/browser";
-import { classify } from "../src/lib/classify";
+import { classify, parseHttpUrl } from "../src/lib/classify";
+import { collectLinksFromDocument, makeSessionCaptureKey } from "../src/lib/collector";
 import { readConsentedHeaders } from "../src/lib/credentials";
 import { executeHandoff } from "../src/lib/handoff";
+import { sendLinkGrabberBatches, type GrabberItem } from "../src/lib/linkgrabber";
 import {
   emptyMethodCache,
   METHOD_CACHE_KEY,
@@ -18,6 +20,15 @@ import {
   sanitizeSettings,
   SETTINGS_STORAGE_KEY,
 } from "../src/lib/settings";
+import {
+  ARMED_REFRESH_KEY,
+  armRefreshState,
+  executeSmartRefresh,
+  isArmedRefreshActive,
+  matchesArmedDownload,
+  validateRefreshReferrer,
+  type ArmedRefreshState,
+} from "../src/lib/smartRefresh";
 import type {
   AttentionSummary,
   ConnectionState,
@@ -36,6 +47,11 @@ const MAX_RECENT_ITEMS = 5;
 const HANDOFF_LOG_KEY = "ezdl_handoff_log_v1";
 const RECENT_KEY = "ezdl_recent_v1";
 const PENDING_TRUST_KEY = "ezdl_pending_trust_host";
+const MENU_DOWNLOAD = "ezdl_menu_download";
+const MENU_DOWNLOAD_CREDS = "ezdl_menu_download_creds";
+const MENU_CAPTURE_PAGE = "ezdl_menu_capture_page";
+const MENU_CAPTURE_SEL = "ezdl_menu_capture_selection";
+const MENU_REFRESH = "ezdl_menu_refresh";
 
 let inFlightHandoffs = 0;
 const openPopupPorts = new Set<{ postMessage(msg: unknown): void; disconnect(): void }>();
@@ -358,6 +374,164 @@ async function ensureOptionalListeners(): Promise<void> {
   }
 }
 
+async function loadArmedRefresh(): Promise<ArmedRefreshState | null> {
+  try {
+    const res = await browser.storage.session.get(ARMED_REFRESH_KEY);
+    const raw = res[ARMED_REFRESH_KEY] as ArmedRefreshState | undefined;
+    return isArmedRefreshActive(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readHeadersHelper(
+  effUrl: string,
+  host: string,
+  dlItem: DownloadLike,
+  tabId: number,
+  settings: ExtensionSettings,
+  forceConsent = false,
+) {
+  return readConsentedHeaders(
+    effUrl,
+    host,
+    dlItem,
+    tabId,
+    settings,
+    {
+      hasCookiesPermission: async (url) =>
+        browser.permissions.contains({ permissions: ["cookies"], origins: [url] }),
+      getAllCookies: async (details) => {
+        const out = await browser.cookies.getAll(details);
+        return out.map((c) => ({ name: c.name, value: c.value }));
+      },
+      getAllCookieStores: async () => {
+        const stores = await browser.cookies.getAllCookieStores();
+        return stores.map((s) => ({ id: s.id, tabIds: s.tabIds }));
+      },
+      getTabCookieStoreId: async (tid) => {
+        try {
+          const tabsApi = browser.tabs as
+            | { get?: (id: number) => Promise<{ cookieStoreId?: string }> }
+            | undefined;
+          const tab = await tabsApi?.get?.(tid);
+          return tab?.cookieStoreId;
+        } catch {
+          return undefined;
+        }
+      },
+    },
+    forceConsent,
+  );
+}
+
+async function registerContextMenus(): Promise<void> {
+  try {
+    await browser.contextMenus.removeAll();
+    browser.contextMenus.create({
+      id: MENU_DOWNLOAD,
+      title: "Download with EASY DOWNLOAD",
+      contexts: ["link", "video", "audio", "image"],
+    });
+    browser.contextMenus.create({
+      id: MENU_DOWNLOAD_CREDS,
+      title: "Download with EASY DOWNLOAD — including login cookies",
+      contexts: ["link"],
+    });
+    browser.contextMenus.create({
+      id: MENU_CAPTURE_PAGE,
+      title: "Capture all links on this page…",
+      contexts: ["page"],
+    });
+    browser.contextMenus.create({
+      id: MENU_CAPTURE_SEL,
+      title: "Capture selected links…",
+      contexts: ["selection"],
+    });
+    browser.contextMenus.create({
+      id: MENU_REFRESH,
+      title: "Refresh expired download…",
+      contexts: ["action"],
+    });
+  } catch {
+    // Context menus may be unavailable in stripped test environments.
+  }
+}
+
+async function captureTabToLinkGrabber(tabId: number, mode: "page" | "selection"): Promise<boolean> {
+  try {
+    const results = await browser.scripting.executeScript({
+      target: { tabId },
+      func: collectLinksFromDocument,
+      args: [mode],
+    });
+    const payload = results[0]?.result;
+    if (!payload) return false;
+    const key = makeSessionCaptureKey();
+    await browser.storage.session.set({ [key]: payload });
+    await browser.tabs.create({ url: browser.runtime.getURL(`/linkgrabber.html#${key}`) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function enqueueContextMenuUrl(
+  rawUrl: string,
+  referrer: string | undefined,
+  tabId: number,
+  forceCreds: boolean,
+): Promise<void> {
+  const parsed = parseHttpUrl(rawUrl);
+  if (!parsed) {
+    void updateBadge("error");
+    return;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const settings = await loadSettings();
+  const creds = await readHeadersHelper(
+    parsed.href,
+    host,
+    { id: -1, url: parsed.href },
+    tabId,
+    settings,
+    forceCreds,
+  );
+  const item: Record<string, unknown> = {
+    url: parsed.href,
+    consent: creds.consent,
+  };
+  const safeRef = validateRefreshReferrer(referrer);
+  if (safeRef) item.referrer = safeRef;
+  if (creds.headers && Object.keys(creds.headers).length > 0) {
+    item.headers = creds.headers;
+  }
+  try {
+    const reply = await nativeClient.request(
+      "enqueue",
+      { source: "context_menu", items: [item] },
+      3_000,
+    );
+    const accepted = Array.isArray(reply.accepted) ? reply.accepted : [];
+    if (accepted.length > 0) {
+      const first = accepted[0] as { id?: string; state?: string };
+      if (first.id) {
+        await appendRecent({
+          id: first.id,
+          filename: parsed.pathname.split("/").pop() || host,
+          state: first.state ?? "Running",
+          ts: Date.now(),
+        });
+      }
+      void updateBadge("ok");
+    } else {
+      void updateBadge("error");
+    }
+  } catch {
+    void updateBadge("error");
+  }
+}
+
 async function handleDownloadCreated(rawItem: DownloadLike): Promise<void> {
   if (nativeClient.hasVersionMismatch()) return;
   let current: DownloadLike;
@@ -366,6 +540,39 @@ async function handleDownloadCreated(rawItem: DownloadLike): Promise<void> {
     if (found.length === 0) return;
     current = found[0] as unknown as DownloadLike;
   } catch {
+    return;
+  }
+
+  // Smart Refresh intercept: if user armed an expired download within the last 5 minutes
+  // and this download matches by filename, route to `refresh` instead of a new enqueue.
+  const armed = await loadArmedRefresh();
+  if (armed && matchesArmedDownload(armed, current)) {
+    const [settings, cache] = await Promise.all([loadSettings(), loadMethodCache()]);
+    const entry = cache.entries[current.url];
+    const tabId = entry?.tabId ?? -1;
+    inFlightHandoffs += 1;
+    try {
+      const rr = await executeSmartRefresh(armed, current, {
+        request: (op, payload, timeoutMs) => nativeClient.request(op, payload, timeoutMs),
+        cancelBrowserDownload: (id) => browser.downloads.cancel(id),
+        eraseBrowserDownload: async (id) => {
+          await browser.downloads.erase({ id });
+        },
+        readHeaders: (effUrl, host, dlItem, withCreds) =>
+          readHeadersHelper(effUrl, host, dlItem, tabId, settings, withCreds),
+        onBadge: (kind) => void updateBadge(kind),
+      });
+      if (rr.outcome === "refreshed") {
+        await browser.storage.session.remove(ARMED_REFRESH_KEY).catch(() => {});
+      }
+      await appendLog({
+        ts: Date.now(),
+        outcome: rr.outcome === "refreshed" ? "committed" : "fail_open",
+        reason: rr.message,
+      });
+    } finally {
+      inFlightHandoffs = Math.max(0, inFlightHandoffs - 1);
+    }
     return;
   }
 
@@ -399,29 +606,7 @@ async function handleDownloadCreated(rawItem: DownloadLike): Promise<void> {
         await browser.downloads.erase({ id });
       },
       readHeaders: (effUrl, host, dlItem) =>
-        readConsentedHeaders(effUrl, host, dlItem, tabId, settings, {
-          hasCookiesPermission: async (url) =>
-            browser.permissions.contains({ permissions: ["cookies"], origins: [url] }),
-          getAllCookies: async (details) => {
-            const out = await browser.cookies.getAll(details);
-            return out.map((c) => ({ name: c.name, value: c.value }));
-          },
-          getAllCookieStores: async () => {
-            const stores = await browser.cookies.getAllCookieStores();
-            return stores.map((s) => ({ id: s.id, tabIds: s.tabIds }));
-          },
-          getTabCookieStoreId: async (tid) => {
-            try {
-              const tabsApi = browser.tabs as
-                | { get?: (id: number) => Promise<{ cookieStoreId?: string }> }
-                | undefined;
-              const tab = await tabsApi?.get?.(tid);
-              return tab?.cookieStoreId;
-            } catch {
-              return undefined;
-            }
-          },
-        }),
+        readHeadersHelper(effUrl, host, dlItem, tabId, settings, false),
       onBadge: (kind) => void updateBadge(kind),
     });
 
@@ -459,7 +644,24 @@ export default defineBackground(() => {
 
   browser.runtime.onInstalled.addListener(() => {
     void loadSettings().then((s) => saveSettings(s));
+    void registerContextMenus();
     void updateBadge();
+  });
+
+  browser.contextMenus?.onClicked.addListener((info, tab) => {
+    const tabId = tab?.id ?? -1;
+    if (info.menuItemId === MENU_DOWNLOAD) {
+      const target = info.linkUrl ?? info.srcUrl;
+      if (target) void enqueueContextMenuUrl(target, info.pageUrl, tabId, false);
+    } else if (info.menuItemId === MENU_DOWNLOAD_CREDS) {
+      if (info.linkUrl) void enqueueContextMenuUrl(info.linkUrl, info.pageUrl, tabId, true);
+    } else if (info.menuItemId === MENU_CAPTURE_PAGE && tabId >= 0) {
+      void captureTabToLinkGrabber(tabId, "page");
+    } else if (info.menuItemId === MENU_CAPTURE_SEL && tabId >= 0) {
+      void captureTabToLinkGrabber(tabId, "selection");
+    } else if (info.menuItemId === MENU_REFRESH) {
+      void browser.action.openPopup?.().catch(() => {});
+    }
   });
 
   browser.permissions.onAdded.addListener(() => {
@@ -575,6 +777,111 @@ export default defineBackground(() => {
           await nativeClient.request("start_daemon", {}, 5_000);
           await probeHostStatus(true);
           return await buildSnapshot();
+        }
+        case "capture_active_tab": {
+          const mode = req.mode === "selection" ? "selection" : "page";
+          const tabId = typeof req.tabId === "number" ? req.tabId : -1;
+          if (tabId < 0) return { ok: false };
+          const ok = await captureTabToLinkGrabber(tabId, mode);
+          return { ok };
+        }
+        case "linkgrabber_send": {
+          const rawItems = Array.isArray(req.items) ? (req.items as GrabberItem[]) : [];
+          const settings = await loadSettings();
+          const withCreds = Boolean(req.withCreds);
+          return await sendLinkGrabberBatches(
+            rawItems,
+            {
+              startPaused: Boolean(req.startPaused),
+              includeCookies: withCreds,
+            },
+            {
+              request: (op, payload, timeoutMs) => nativeClient.request(op, payload, timeoutMs),
+              readCookiesForUrl: async (url, host) => {
+                const creds = await readHeadersHelper(
+                  url,
+                  host,
+                  { id: -1, url },
+                  -1,
+                  settings,
+                  true,
+                );
+                return creds.headers?.Cookie;
+              },
+            },
+          );
+        }
+        case "arm_refresh": {
+          const id = typeof req.id === "string" ? req.id : "";
+          const filename = typeof req.filename === "string" ? req.filename : "";
+          const host = typeof req.host === "string" ? req.host : "";
+          const referrer = typeof req.referrer === "string" ? req.referrer : undefined;
+          const withCreds = Boolean(req.withCreds);
+          if (!id || !filename) return { ok: false, error: "invalid_item" };
+          const armed = armRefreshState({ id, filename, host, referrer }, withCreds);
+          await browser.storage.session.set({ [ARMED_REFRESH_KEY]: armed }).catch(() => {});
+          let openedTab = false;
+          let referrerError: string | undefined;
+          if (referrer) {
+            const safeRef = validateRefreshReferrer(referrer);
+            if (safeRef) {
+              await browser.tabs.create({ url: safeRef }).catch(() => {});
+              openedTab = true;
+            } else {
+              referrerError = "Blocked unsafe referrer URL (only http/https allowed).";
+            }
+          }
+          return { ok: true, armed, openedTab, referrerError };
+        }
+        case "disarm_refresh": {
+          await browser.storage.session.remove(ARMED_REFRESH_KEY).catch(() => {});
+          return { ok: true };
+        }
+        case "get_recent_browser_downloads": {
+          const found = await browser.downloads
+            .search({ limit: 5, orderBy: ["-startTime"] })
+            .catch(() => []);
+          return found.map((d) => ({
+            id: d.id,
+            url: d.url,
+            filename: d.filename,
+            state: d.state,
+          }));
+        }
+        case "pick_refresh_download": {
+          const armed = await loadArmedRefresh();
+          const dlId = typeof req.downloadId === "number" ? req.downloadId : -1;
+          if (!armed || dlId < 0) {
+            return {
+              outcome: "failed",
+              message: "No armed expired download found.",
+              browserCopyKept: true,
+            };
+          }
+          const found = await browser.downloads.search({ id: dlId }).catch(() => []);
+          if (found.length === 0) {
+            return {
+              outcome: "failed",
+              message: "Browser download no longer exists.",
+              browserCopyKept: true,
+            };
+          }
+          const item = found[0] as unknown as DownloadLike;
+          const settings = await loadSettings();
+          const rr = await executeSmartRefresh(armed, item, {
+            request: (op, payload, timeoutMs) => nativeClient.request(op, payload, timeoutMs),
+            cancelBrowserDownload: (id) => browser.downloads.cancel(id),
+            eraseBrowserDownload: async (id) => {
+              await browser.downloads.erase({ id });
+            },
+            readHeaders: (effUrl, host, dlItem, withCreds) =>
+              readHeadersHelper(effUrl, host, dlItem, -1, settings, withCreds),
+            onBadge: (kind) => void updateBadge(kind),
+          });
+          if (rr.outcome === "refreshed") {
+            await browser.storage.session.remove(ARMED_REFRESH_KEY).catch(() => {});
+          }
+          return rr;
         }
         default:
           return { error: "unknown_message" };

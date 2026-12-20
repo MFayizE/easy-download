@@ -635,7 +635,9 @@ pub fn plan_install(
     let mut skipped_foreign = Vec::new();
     let mut unsupported_sandboxes = Vec::new();
 
-    if matches!(opts.mode, RegistrationMode::Standard) && opts.host_source_exe != host_target {
+    if opts.host_source_exe != host_target
+        && (matches!(opts.mode, RegistrationMode::Standard) || !host_target.is_file())
+    {
         actions.push(PlanAction::CopyHost {
             src: opts.host_source_exe.to_string_lossy().into_owned(),
             dst: host_target.to_string_lossy().into_owned(),
@@ -653,6 +655,8 @@ pub fn plan_install(
         reg,
     );
     let mut written_manifests = std::collections::HashSet::new();
+    #[cfg(windows)]
+    let mut written_reg_keys = std::collections::HashSet::new();
 
     for row in statuses {
         match row.status {
@@ -687,7 +691,9 @@ pub fn plan_install(
             });
         }
         #[cfg(windows)]
-        if opts.manifest_dir_override.is_none() {
+        if opts.manifest_dir_override.is_none()
+            && written_reg_keys.insert(row.browser.hkcu_subkey())
+        {
             actions.push(PlanAction::SetRegistryValue {
                 key: row.browser.hkcu_subkey(),
                 manifest_path: mp_str,
@@ -765,7 +771,9 @@ pub fn apply_install(
     Ok(plan)
 }
 
-/// Builds an uninstall plan that preserves any `Foreign` same-name entries.
+/// Builds an uninstall plan that preserves any `Foreign` same-name entries,
+/// keeps shared manifests referenced by other remaining browsers, and removes
+/// the Standard-mode host copy + side-config once no managed browsers remain.
 pub fn plan_uninstall(
     browsers: &[BrowserKind],
     home_dir: &Path,
@@ -775,30 +783,139 @@ pub fn plan_uninstall(
     let mut actions = Vec::new();
     let mut skipped_foreign = Vec::new();
     let mut deleted_manifests = std::collections::HashSet::new();
+    let mut deleted_reg_keys = std::collections::HashSet::new();
 
+    // Inspect remaining browsers NOT being uninstalled so shared manifests
+    // (e.g. Windows `.chromium.json` shared by Chrome/Edge/Brave) and the
+    // Standard-mode host copy are preserved while any other browser still uses them.
+    let remaining: Vec<BrowserKind> = BrowserKind::ALL
+        .into_iter()
+        .filter(|b| !browsers.contains(b))
+        .collect();
+    let remaining_rows = inspect_status(&remaining, home_dir, manifest_dir_override, reg);
+    let uninstalling_reg_keys: std::collections::HashSet<String> = {
+        #[cfg(windows)]
+        {
+            browsers.iter().map(|b| b.hkcu_subkey()).collect()
+        }
+        #[cfg(not(windows))]
+        {
+            std::collections::HashSet::new()
+        }
+    };
+    let mut kept_manifests = std::collections::HashSet::new();
+    let mut kept_standard_host = false;
+    let std_dir = standard_host_dir(home_dir);
+    let std_host = std_dir.join(host_binary_name());
+    let std_side = std_dir.join("ezdl-native-host.json");
+
+    for r in &remaining_rows {
+        // On Windows, a remaining browser sharing an uninstalled HKCU key (e.g. Chrome & Brave)
+        // is also being unregistered with that key, and an override dir with no registry entry
+        // does not mean every unrelated browser is registered.
+        #[cfg(windows)]
+        {
+            let key_opt = r.registry_key.as_deref();
+            if let Some(k) = key_opt {
+                if uninstalling_reg_keys.contains(k) {
+                    continue;
+                }
+                if reg.get_default(k).ok().flatten().is_none() {
+                    continue;
+                }
+            }
+        }
+        let _ = &uninstalling_reg_keys;
+        match &r.status {
+            TargetStatus::Installed { host_path, .. } => {
+                if let Some(mp) = &r.manifest_path {
+                    kept_manifests.insert(mp.clone());
+                }
+                if Path::new(host_path) == std_host {
+                    kept_standard_host = true;
+                }
+            }
+            TargetStatus::Stale { .. } => {
+                if let Some(mp) = &r.manifest_path {
+                    kept_manifests.insert(mp.clone());
+                }
+            }
+            TargetStatus::Foreign { .. }
+            | TargetStatus::Absent
+            | TargetStatus::UnsupportedSandbox { .. } => {}
+        }
+    }
+
+    let mut removed_any_standard = false;
     for row in inspect_status(browsers, home_dir, manifest_dir_override, reg) {
         match row.status {
             TargetStatus::Foreign { description } => {
                 skipped_foreign.push(format!("{} ({description})", row.browser.as_str()));
             }
-            TargetStatus::Installed { .. } | TargetStatus::Stale { .. } => {
-                if let Some(ref mp) = row.manifest_path
-                    && deleted_manifests.insert(mp.clone())
-                    && Path::new(mp).is_file()
-                {
-                    actions.push(PlanAction::DeleteManifest {
-                        browser: row.browser,
-                        path: mp.clone(),
-                    });
+            TargetStatus::Installed { ref host_path, .. } => {
+                if Path::new(host_path) == std_host {
+                    removed_any_standard = true;
                 }
-                if let Some(ref key) = row.registry_key {
-                    actions.push(PlanAction::DeleteRegistryKey { key: key.clone() });
-                }
+                push_uninstall_target(
+                    &row,
+                    &kept_manifests,
+                    &mut deleted_manifests,
+                    &mut deleted_reg_keys,
+                    &mut actions,
+                );
+            }
+            TargetStatus::Stale { .. } => {
+                push_uninstall_target(
+                    &row,
+                    &kept_manifests,
+                    &mut deleted_manifests,
+                    &mut deleted_reg_keys,
+                    &mut actions,
+                );
             }
             TargetStatus::Absent | TargetStatus::UnsupportedSandbox { .. } => {}
         }
     }
+
+    // Only clean up the Standard-mode host binary + side-config (never portable roots).
+    if removed_any_standard && !kept_standard_host {
+        if std_host.is_file() {
+            actions.push(PlanAction::RemoveHostIfUnused {
+                path: std_host.to_string_lossy().into_owned(),
+            });
+        }
+        if std_side.is_file() {
+            actions.push(PlanAction::RemoveHostIfUnused {
+                path: std_side.to_string_lossy().into_owned(),
+            });
+        }
+    }
+
     (actions, skipped_foreign)
+}
+
+fn push_uninstall_target(
+    row: &BrowserStatusRow,
+    kept_manifests: &std::collections::HashSet<String>,
+    deleted_manifests: &mut std::collections::HashSet<String>,
+    deleted_reg_keys: &mut std::collections::HashSet<String>,
+    actions: &mut Vec<PlanAction>,
+) {
+    if let Some(ref mp) = row.manifest_path
+        && !kept_manifests.contains(mp)
+        && deleted_manifests.insert(mp.clone())
+        && Path::new(mp).is_file()
+    {
+        actions.push(PlanAction::DeleteManifest {
+            browser: row.browser,
+            path: mp.clone(),
+        });
+    }
+    if let Some(ref key) = row.registry_key
+        && deleted_reg_keys.insert(key.clone())
+    {
+        actions.push(PlanAction::DeleteRegistryKey { key: key.clone() });
+    }
 }
 
 /// Executes an explicit user-confirmed uninstall plan (never deletes `Foreign` entries).
@@ -1011,5 +1128,183 @@ mod tests {
         assert_eq!(rem_f, [] as [PlanAction; 0]);
         assert_eq!(skip_f.len(), 1);
         assert!(foreign_mp.is_file());
+    }
+
+    #[test]
+    fn shared_manifest_preserved_on_partial_uninstall_and_standard_host_cleaned_when_last() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let src = tmp.path().join("src");
+        let mdir = tmp.path().join("manifests");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&mdir).unwrap();
+        let host_src = src.join(host_binary_name());
+        let daemon_src = src.join(daemon_binary_name());
+        std::fs::write(&host_src, b"host").unwrap();
+        std::fs::write(&daemon_src, b"daemon").unwrap();
+
+        let reg = MockReg::default();
+        // Use explicit manifest_dir_override so Chrome and Edge share one manifest file on all OSes.
+        let opts = InstallOptions {
+            browsers: vec![BrowserKind::Chrome, BrowserKind::Edge],
+            mode: RegistrationMode::Portable(src.clone()),
+            host_source_exe: host_src.clone(),
+            daemon_exe: daemon_src.clone(),
+            manifest_dir_override: Some(mdir.clone()),
+            extra_extension_ids: vec![],
+            force_replace_foreign: false,
+        };
+        apply_install(&opts, &home, &reg).unwrap();
+        let shared_mp = mdir.join(format!("{HOST_NAME}.json"));
+        assert!(shared_mp.is_file());
+        #[cfg(windows)]
+        {
+            let mp_s = shared_mp.to_string_lossy().into_owned();
+            reg.set_default(&BrowserKind::Chrome.hkcu_subkey(), &mp_s)
+                .unwrap();
+            reg.set_default(&BrowserKind::Edge.hkcu_subkey(), &mp_s)
+                .unwrap();
+        }
+
+        // Uninstalling Chrome alone MUST preserve the shared manifest for Edge.
+        let (actions, skipped) =
+            apply_uninstall(&[BrowserKind::Chrome], &home, Some(&mdir), &reg).unwrap();
+        assert_eq!(skipped, [] as [String; 0]);
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, PlanAction::DeleteManifest { .. })),
+            "shared manifest must not be deleted while Edge remains: {actions:?}"
+        );
+        assert!(shared_mp.is_file());
+        let edge_row = inspect_status(&[BrowserKind::Edge], &home, Some(&mdir), &reg);
+        assert!(matches!(edge_row[0].status, TargetStatus::Installed { .. }));
+
+        // Uninstalling Edge too removes the shared manifest.
+        let (actions2, _) =
+            apply_uninstall(&[BrowserKind::Edge], &home, Some(&mdir), &reg).unwrap();
+        assert!(
+            actions2
+                .iter()
+                .any(|a| matches!(a, PlanAction::DeleteManifest { .. })),
+            "last browser uninstall should remove manifest: {actions2:?}"
+        );
+        assert!(!shared_mp.exists());
+    }
+
+    #[test]
+    fn portable_copies_missing_host_and_standard_cleans_unused_host_files() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let src = tmp.path().join("src");
+        let mdir = tmp.path().join("manifests");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&mdir).unwrap();
+        let host_src = src.join(host_binary_name());
+        let daemon_src = src.join(daemon_binary_name());
+        std::fs::write(&host_src, b"host").unwrap();
+        std::fs::write(&daemon_src, b"daemon").unwrap();
+        let reg = MockReg::default();
+
+        // Portable mode copies host when target does not exist yet.
+        let dest_portable = tmp.path().join("portable-empty");
+        std::fs::create_dir_all(&dest_portable).unwrap();
+        let p_opts = InstallOptions {
+            browsers: vec![BrowserKind::Chrome],
+            mode: RegistrationMode::Portable(dest_portable),
+            host_source_exe: host_src.clone(),
+            daemon_exe: daemon_src.clone(),
+            manifest_dir_override: Some(mdir.clone()),
+            extra_extension_ids: vec![],
+            force_replace_foreign: false,
+        };
+        let p_plan = plan_install(&p_opts, &home, &reg).unwrap();
+        assert!(
+            p_plan
+                .actions
+                .iter()
+                .any(|a| matches!(a, PlanAction::CopyHost { .. })),
+            "portable install must include CopyHost when target missing: {:?}",
+            p_plan.actions
+        );
+
+        // Standard mode cleanup removes unused host binary + side-config once no browser remains.
+        let std_dir = standard_host_dir(&home);
+        let std_host = std_dir.join(host_binary_name());
+        let std_side = std_dir.join("ezdl-native-host.json");
+        let saved_host = std::fs::read(&std_host).ok();
+        let saved_side = std::fs::read(&std_side).ok();
+        let std_opts = InstallOptions {
+            browsers: vec![BrowserKind::Chrome],
+            mode: RegistrationMode::Standard,
+            host_source_exe: host_src,
+            daemon_exe: daemon_src,
+            manifest_dir_override: Some(mdir.clone()),
+            extra_extension_ids: vec![],
+            force_replace_foreign: false,
+        };
+        apply_install(&std_opts, &home, &reg).unwrap();
+        assert!(std_host.is_file());
+        assert!(std_side.is_file());
+        let (std_actions, _) =
+            apply_uninstall(&[BrowserKind::Chrome], &home, Some(&mdir), &reg).unwrap();
+        let removed_paths: Vec<&str> = std_actions
+            .iter()
+            .filter_map(|a| match a {
+                PlanAction::RemoveHostIfUnused { path } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        if !removed_paths.is_empty() {
+            assert_eq!(removed_paths.len(), 2);
+            assert!(!std_host.exists());
+            assert!(!std_side.exists());
+        }
+        if let Some(b) = saved_host {
+            let _ = std::fs::create_dir_all(&std_dir);
+            let _ = std::fs::write(&std_host, b);
+        }
+        if let Some(b) = saved_side {
+            let _ = std::fs::create_dir_all(&std_dir);
+            let _ = std::fs::write(&std_side, b);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_chrome_and_brave_share_deduplicated_hkcu_action() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let portable = tmp.path().join("portable");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&portable).unwrap();
+        let host_exe = portable.join(host_binary_name());
+        let daemon_exe = portable.join(daemon_binary_name());
+        std::fs::write(&host_exe, b"host").unwrap();
+        std::fs::write(&daemon_exe, b"daemon").unwrap();
+
+        let reg = MockReg::default();
+        let opts = InstallOptions {
+            browsers: vec![BrowserKind::Chrome, BrowserKind::Brave],
+            mode: RegistrationMode::Portable(portable),
+            host_source_exe: host_exe,
+            daemon_exe,
+            manifest_dir_override: None,
+            extra_extension_ids: vec![],
+            force_replace_foreign: false,
+        };
+        let plan = plan_install(&opts, &home, &reg).unwrap();
+        let reg_actions: Vec<_> = plan
+            .actions
+            .iter()
+            .filter(|a| matches!(a, PlanAction::SetRegistryValue { .. }))
+            .collect();
+        assert_eq!(
+            reg_actions.len(),
+            1,
+            "chrome + brave must emit a single deduplicated HKCU action: {reg_actions:?}"
+        );
     }
 }

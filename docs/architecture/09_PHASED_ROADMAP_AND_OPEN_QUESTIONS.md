@@ -79,7 +79,8 @@ flowchart LR
 
 ---
 
-### Phase 3 — Browser Integration & 1-Click Smart Refresh *(Gate 2 complete — specification locked, implementation pending Milestone 3.1 approval)*
+### Phase 3 — Browser Integration & 1-Click Smart Refresh *(Milestones 3.1–3.5 implemented — pending final Architect sign-off & archive)*
+- **Status (M3.5, 2026-12-20):** All 10 crates + WXT MV3 extension (`apps/extension`) + LinkGrabber v1 + 1-click Smart Expired-Link Refresh + store-listing drafts (`docs/release/phase-3-store-listings.md`) implemented and verified. Empirical results recorded in [`docs/benchmarks/phase-3-browser-baseline.md`](../benchmarks/phase-3-browser-baseline.md). Deferred follow-ups carried forward: private-window opt-in, Snap/Flatpak portal bridge, nested LinkGrabber v2 packages (Phase 4), Firefox desktop manual/CI runner checks (`S1`/`S2`/`S8`/`S9`), and Brave macOS/Linux manifest path (`S7`).
 - **Entry Criteria:** Phase 2 desktop client & daemon Smart Refresh RPC verified (**met**: Phase 2 archived).
 - **JIT Gate & Skills Activated:** OpenSpec change `phase-3-browser-integration` authored (Gate 2); project-scope skills `extension-create`, `extension-dev`, `extension-manifest`, `extension-analyze`, `extension-test`, `extension-ui` from `quangpl/browser-extension-skills` (upstream is Chrome-centric — Firefox/Native Messaging facts come from MDN/Chromium/Edge docs and source) plus the already-installed OpenSpec, Trail of Bits and Rust skills. (`GoogleChrome/modern-web-guidance` was not used: the Chrome documentation was read directly.)
 - **Concrete Deliverables (locked — see ADR-009 addendum, ADR-010..016 in `03`, contract in `06 §5.1`, threats T1–T14 in `07 §2.5`):**

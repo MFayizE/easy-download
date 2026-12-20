@@ -2,7 +2,7 @@
 
 A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager written in Rust — engineered as a modern, high-reliability successor to Internet Download Manager (IDM).
 
-> **Current Status:** ✅ **Phase 1 MVP Complete & Archived** (`phase-1-core-engine-mvp`, [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md)) · ✅ **Phase 2 Desktop App Complete & Archived** (`phase-2-desktop-app`, Tauri v2.13.1 + Svelte 5.61.1; all 6 Tier-1 targets built & verified in CI with Sigstore SLSA provenance — native installers `5.31–9.16 MB`, tray-idle `39.16 MB`, 50k-row scroll `16.7 ms` p50 / `0%` > 33 ms / `38` live DOM rows — [`docs/benchmarks/phase-2-desktop-baseline.md`](docs/benchmarks/phase-2-desktop-baseline.md)). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–009) remains locked.
+> **Current Status:** ✅ **Phase 1 MVP Complete & Archived** (`phase-1-core-engine-mvp`, [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md)) · ✅ **Phase 2 Desktop App Complete & Archived** (`phase-2-desktop-app`, Tauri v2.13.1 + Svelte 5.61.1; all 6 Tier-1 targets built & verified in CI with Sigstore SLSA provenance — [`docs/benchmarks/phase-2-desktop-baseline.md`](docs/benchmarks/phase-2-desktop-baseline.md)) · ✅ **Phase 3 Browser Integration Implementation Complete** (`phase-3-browser-integration`, Milestones 3.1–3.5: `ezdl-native-host`, explicit opt-in registrar, WXT MV3 extension, LinkGrabber v1, 1-click Smart Refresh, all 6 Tier-1 installers `5.77–10.18 MB` with `<= 1 MiB` growth — [`docs/benchmarks/phase-3-browser-baseline.md`](docs/benchmarks/phase-3-browser-baseline.md); [`SECURITY.md`](SECURITY.md)). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–016) remains locked.
 
 ---
 
@@ -31,7 +31,7 @@ A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manag
 
 ---
 
-## Acyclic 9-Crate Rust Workspace (`edition = "2024"`, MSRV `1.95`)
+## Acyclic 10-Crate Rust Workspace (`edition = "2024"`, MSRV `1.95`)
 
 | Crate | Role |
 | :--- | :--- |
@@ -44,6 +44,7 @@ A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manag
 | `crates/dm-ipc` | Feature-gated (`server` / `client`) `axum` UDS/Named Pipe server and `hyper` + `tokio-tungstenite` client |
 | `crates/dm-daemon` | Composition root binary (`ezdl-daemon`) |
 | `crates/dm-cli` | Thin CLI binary (`ezdl`) with zero SQLite or server dependencies |
+| `crates/dm-native-host` | Native Messaging host (`ezdl-native-host`) & explicit opt-in per-user browser registrar (zero TLS/SQLite/GUI deps) |
 
 ---
 
@@ -76,6 +77,7 @@ npm run check && npm run lint && npm test && npm run build && npm run size && np
 
 - **Foundational Architecture & ADRs:** [`docs/architecture/`](docs/architecture/) (`01_PRODUCT_SCOPE_AND_SLOS.md` through `09_PHASED_ROADMAP_AND_OPEN_QUESTIONS.md`)
 - **Executable OpenSpec Specs & Archive:** [`openspec/specs/`](openspec/specs/) and [`openspec/changes/archive/`](openspec/changes/archive/)
+- **Security Policy & Reporting:** [`SECURITY.md`](SECURITY.md)
 
 ---
 
