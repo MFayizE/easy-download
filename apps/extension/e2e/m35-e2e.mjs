@@ -196,7 +196,9 @@ const regKey = IS_WIN
       : "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\dev.easydownload.native_host"
   : "";
 
-const manifestDirOverride = process.env.EZDL_NATIVE_MANIFEST_DIR || "";
+const manifestDirOverride =
+  process.env.EZDL_NATIVE_MANIFEST_DIR ||
+  (!IS_WIN ? join(profileDir, "NativeMessagingHosts") : "");
 const unixManifestPath = IS_WIN
   ? ""
   : manifestDirOverride

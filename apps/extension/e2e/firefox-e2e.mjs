@@ -278,14 +278,28 @@ try {
   const desc = listAddons.addons.find((a) => a.id === GECKO_ID);
   assert.ok(desc?.actor, `Missing addon descriptor for ${GECKO_ID}: ${JSON.stringify(listAddons.addons.map((a) => a.id))}`);
 
-  const targetMsg = await rdp.request(
-    { to: desc.actor, type: "getTarget" },
-    (m) => m.from === desc.actor && (m.frame || m.target || m.consoleActor || m.error),
+  const watcherMsg = await rdp.request(
+    { to: desc.actor, type: "getWatcher", isServerTargetSwitchingEnabled: true },
+    (m) => m.from === desc.actor && (m.actor || m.watcher || m.error),
   );
-  assert.ok(!targetMsg.error, `getTarget failed: ${JSON.stringify(targetMsg)}`);
-  const consoleActor =
-    targetMsg.frame?.consoleActor ?? targetMsg.target?.consoleActor ?? targetMsg.consoleActor;
-  assert.ok(consoleActor, `Missing consoleActor in getTarget reply: ${JSON.stringify(targetMsg)}`);
+  assert.ok(!watcherMsg.error, `getWatcher failed: ${JSON.stringify(watcherMsg)}`);
+  const watcherActor = watcherMsg.actor ?? watcherMsg.watcher?.actor;
+  assert.ok(watcherActor, `Missing watcherActor in getWatcher reply: ${JSON.stringify(watcherMsg)}`);
+
+  rdp.sendRaw({ to: watcherActor, type: "watchTargets", targetType: "frame" });
+  let consoleActor = null;
+  const targetDeadline = Date.now() + 15_000;
+  while (Date.now() < targetDeadline) {
+    const msg = await rdp.nextMessage(Math.max(500, targetDeadline - Date.now()));
+    if (msg.from === watcherActor && msg.type === "target-available-form") {
+      consoleActor = msg.target?.consoleActor;
+      if (consoleActor) break;
+    }
+    if (msg.from === watcherActor && msg.error) {
+      throw new Error(`watchTargets failed: ${JSON.stringify(msg)}`);
+    }
+  }
+  assert.ok(consoleActor, `Did not receive target-available-form consoleActor for ${GECKO_ID}`);
 
   // 3. S8: Run hello (offline) -> start_daemon -> hello (online, portable) -> status -> SSRF rejected.
   const s8Raw = await evalInActor(

@@ -551,10 +551,6 @@ jobs:
           set -euo pipefail
           PW_EXE="$(node -e "import('@playwright/test').then(p => console.log(p.chromium.executablePath()))")"
           echo "Playwright Chromium executable: $PW_EXE"
-          if echo "$PW_EXE" | grep -qi "chrome-linux64"; then
-            export EZDL_NATIVE_MANIFEST_DIR="$HOME/.config/google-chrome-for-testing/NativeMessagingHosts"
-            echo "Using Chrome for Testing manifest dir: $EZDL_NATIVE_MANIFEST_DIR"
-          fi
           node e2e/m33-e2e.mjs
           node e2e/m34-e2e.mjs chromium
           node e2e/m35-e2e.mjs chromium
