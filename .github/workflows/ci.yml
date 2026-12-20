@@ -393,7 +393,9 @@ jobs:
             for must in ezdl-desktop dm-native-host dm-ipc dm-protocol dm-platform; do
               grep -qx "$must" <<<"$names" || { echo "::error::expected ${must} in ezdl-desktop tree on ${target} (vacuous or missing)"; exit 1; }
             done
-            for forbidden in dm-core dm-db dm-net dm-storage dm-postproc zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core tauri-plugin-http tauri-plugin-updater; do
+            # Note: `flate2` is reached solely through `tauri-macros -> tauri-codegen -> png/ico`
+            # (compile-time icon embedding, NOT via dm-postproc).
+            for forbidden in dm-core dm-db dm-net dm-storage dm-postproc zip sevenz-rust2 tar bzip2 ruzstd lzma-rust2 keyring-core tauri-plugin-http tauri-plugin-updater; do
               if grep -qx "$forbidden" <<<"$names"; then
                 echo "::error::Forbidden dependency '${forbidden}' leaked into ezdl-desktop on ${target}"
                 exit 1

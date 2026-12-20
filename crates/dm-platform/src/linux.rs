@@ -74,9 +74,9 @@ pub fn prepare_partial_file(
     Ok(())
 }
 
-pub fn read_xdg_origin_xattr(
-    path: &Path,
-) -> Result<Option<(Vec<u8>, Option<Vec<u8>>)>, PlatformError> {
+type XdgOriginAttrs = (Vec<u8>, Option<Vec<u8>>);
+
+pub fn read_xdg_origin_xattr(path: &Path) -> Result<Option<XdgOriginAttrs>, PlatformError> {
     let c_path = path_to_cstring(path)?;
     let Some(origin) = get_xattr_best_effort(&c_path, c"user.xdg.origin.url")? else {
         return Ok(None);
@@ -106,10 +106,7 @@ fn get_xattr_best_effort(
     let len = unsafe { libc::getxattr(c_path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
     if len < 0 {
         let err = io::Error::last_os_error();
-        if matches!(
-            err.raw_os_error(),
-            Some(libc::ENODATA | libc::EOPNOTSUPP | libc::ENOTSUP)
-        ) {
+        if matches!(err.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)) {
             return Ok(None);
         }
         return Err(PlatformError::Io(err));
@@ -132,10 +129,7 @@ fn get_xattr_best_effort(
     };
     if read < 0 {
         let err = io::Error::last_os_error();
-        if matches!(
-            err.raw_os_error(),
-            Some(libc::ENODATA | libc::EOPNOTSUPP | libc::ENOTSUP)
-        ) {
+        if matches!(err.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)) {
             return Ok(None);
         }
         return Err(PlatformError::Io(err));
