@@ -856,6 +856,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dm-native-host"
+version = "0.1.0"
+dependencies = [
+ "dm-ipc",
+ "dm-platform",
+ "dm-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "dm-platform"
 version = "0.1.0"
 dependencies = [
@@ -1025,6 +1039,7 @@ name = "ezdl-desktop"
 version = "0.1.0"
 dependencies = [
  "dm-ipc",
+ "dm-native-host",
  "dm-platform",
  "dm-protocol",
  "minisign-verify",

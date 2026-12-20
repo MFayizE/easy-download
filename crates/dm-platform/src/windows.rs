@@ -712,6 +712,162 @@ pub fn local_weekday_hour() -> (u8, u8) {
     (dow, hour)
 }
 
+/// RAII guard closing a Win32 registry `HKEY` handle on drop.
+struct HKeyGuard(windows_sys::Win32::System::Registry::HKEY);
+
+impl Drop for HKeyGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is an open handle returned by `RegCreateKeyExW` and
+            // is closed exactly once on drop.
+            unsafe {
+                let _ = windows_sys::Win32::System::Registry::RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+/// Reads the default (`""`) `REG_SZ` string value of `HKEY_CURRENT_USER\<subkey>`.
+/// Returns `Ok(None)` when the key or default value does not exist.
+pub fn hkcu_get_default_string(subkey: &str) -> Result<Option<String>, PlatformError> {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+
+    let subkey_w = to_wide_null(OsStr::new(subkey))?;
+    let mut byte_len: u32 = 0;
+    // SAFETY: `subkey_w` is NUL-terminated UTF-16; null value name queries the
+    // default value; null data pointer queries required buffer size in bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            ptr::null(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut byte_len,
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if status != ERROR_SUCCESS {
+        return Err(PlatformError::Win32 {
+            code: status,
+            context: "RegGetValueW(size)",
+        });
+    }
+    if byte_len == 0 {
+        return Ok(Some(String::new()));
+    }
+    let u16_cap = (byte_len as usize).div_ceil(2) + 1;
+    let mut buf = vec![0u16; u16_cap];
+    let mut actual_bytes = u32::try_from(buf.len() * 2).unwrap_or(u32::MAX);
+    // SAFETY: `buf` is allocated with `actual_bytes` writable bytes; `subkey_w` is NUL-terminated.
+    let status2 = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            ptr::null(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &raw mut actual_bytes,
+        )
+    };
+    if status2 == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if status2 != ERROR_SUCCESS {
+        return Err(PlatformError::Win32 {
+            code: status2,
+            context: "RegGetValueW(read)",
+        });
+    }
+    let u16_len = (actual_bytes as usize) / 2;
+    let slice = &buf[..u16_len.min(buf.len())];
+    let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    Ok(Some(String::from_utf16_lossy(&slice[..nul_pos])))
+}
+
+/// Creates `HKEY_CURRENT_USER\<subkey>` (if missing) and sets its default (`""`)
+/// value to `REG_SZ` `value`. Strictly HKCU-only (never HKLM).
+pub fn hkcu_set_default_string(subkey: &str, value: &str) -> Result<(), PlatformError> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCreateKeyExW,
+        RegSetValueExW,
+    };
+
+    let subkey_w = to_wide_null(OsStr::new(subkey))?;
+    let val_w = to_wide_null(OsStr::new(value))?;
+    let mut hkey: HKEY = ptr::null_mut();
+    // SAFETY: `subkey_w` is NUL-terminated UTF-16; `HKEY_CURRENT_USER` is per-user root;
+    // `hkey` receives the opened handle guarded by `HKeyGuard`.
+    let create_rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            0,
+            ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            ptr::null(),
+            &raw mut hkey,
+            ptr::null_mut(),
+        )
+    };
+    if create_rc != ERROR_SUCCESS {
+        return Err(PlatformError::Win32 {
+            code: create_rc,
+            context: "RegCreateKeyExW",
+        });
+    }
+    let guard = HKeyGuard(hkey);
+    let byte_len = u32::try_from(val_w.len() * 2).map_err(|_| {
+        PlatformError::InvalidInput("registry value exceeds u32 byte length".to_owned())
+    })?;
+    // SAFETY: `guard.0` is valid for `KEY_SET_VALUE`; `val_w` is NUL-terminated UTF-16
+    // with exact byte length `val_w.len() * 2`.
+    let set_rc = unsafe {
+        RegSetValueExW(
+            guard.0,
+            ptr::null(),
+            0,
+            REG_SZ,
+            val_w.as_ptr().cast(),
+            byte_len,
+        )
+    };
+    if set_rc != ERROR_SUCCESS {
+        return Err(PlatformError::Win32 {
+            code: set_rc,
+            context: "RegSetValueExW",
+        });
+    }
+    Ok(())
+}
+
+/// Deletes `HKEY_CURRENT_USER\<subkey>`. Returns `Ok(false)` when absent.
+pub fn hkcu_delete_subkey(subkey: &str) -> Result<bool, PlatformError> {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyW};
+
+    let subkey_w = to_wide_null(OsStr::new(subkey))?;
+    // SAFETY: `subkey_w` is NUL-terminated UTF-16; strictly deletes under `HKEY_CURRENT_USER`.
+    let rc = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, subkey_w.as_ptr()) };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(false);
+    }
+    if rc != ERROR_SUCCESS {
+        return Err(PlatformError::Win32 {
+            code: rc,
+            context: "RegDeleteKeyW",
+        });
+    }
+    Ok(true)
+}
+
 fn to_wide_null(s: &OsStr) -> Result<Vec<u16>, PlatformError> {
     let mut wide: Vec<u16> = Vec::with_capacity(s.len() + 1);
     for unit in s.encode_wide() {
@@ -776,5 +932,32 @@ mod tests {
         assert!(content.contains("HostUrl=https://cdn.example.com/installer.exe\r\n"));
         assert!(!content.contains("secret"));
         assert!(!content.contains("pass"));
+    }
+
+    #[test]
+    fn hkcu_registry_round_trip_and_cleanup() {
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = hkcu_delete_subkey(&self.0);
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let subkey = format!(
+            "Software\\Google\\Chrome\\NativeMessagingHosts\\dev.easydownload.native_host.test.{}.{nanos}",
+            std::process::id()
+        );
+        let _cleanup = Cleanup(subkey.clone());
+
+        assert_eq!(hkcu_get_default_string(&subkey).expect("absent"), None);
+        hkcu_set_default_string(&subkey, "C:\\test\\manifest.json").expect("set");
+        assert_eq!(
+            hkcu_get_default_string(&subkey).expect("get"),
+            Some("C:\\test\\manifest.json".to_owned())
+        );
+        assert!(hkcu_delete_subkey(&subkey).expect("delete"));
+        assert_eq!(hkcu_get_default_string(&subkey).expect("deleted"), None);
     }
 }

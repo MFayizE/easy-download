@@ -223,13 +223,20 @@
   </section>
 
   <section class="panel">
-    <h2>Power User: Opt-in HTTP Auth Hosts</h2>
+    <h2>Power User: Opt-in HTTP Auth Hosts (Planned — not yet active)</h2>
     <p class="muted">
-      Off by default. Listed hosts still require explicit confirmation per download.
+      Off by default and inactive in this release. When enabled in a future milestone, listed hosts
+      will still require explicit confirmation per download.
     </p>
     <div class="inline">
-      <input type="text" placeholder="intranet.example.com" bind:value={newAuthHost} aria-label="HTTP auth hostname" />
-      <button class="btn" onclick={addAuthHost}>Add</button>
+      <input
+        type="text"
+        placeholder="intranet.example.com"
+        bind:value={newAuthHost}
+        aria-label="HTTP auth hostname"
+        disabled
+      />
+      <button class="btn" disabled onclick={addAuthHost}>Add</button>
     </div>
     <ul class="list">
       {#each settings.authCaptureHosts as host (host)}

@@ -79,3 +79,38 @@ Tested on **Microsoft Edge `159.0.4402.55`** and **Brave `159.1.101.67`** agains
 | `onCreated -> daemon Running` latency | `< 400 ms` | `NOT MEASURED (deferred to M3.4)` | Requires browser Native Messaging host registration (`ezdl native-host install` lands in M3.4) |
 | `60 s` idle native-port & worker termination | 0 open ports | `NOT MEASURED (deferred to M3.4)` | `NativePortClient` disconnects after `20 s` idle (unit-tested with fake timers); live browser verification in M3.4 |
 
+## 7. Milestone 3.4 — Registration, Portable Isolation & Live `connectNative` Matrix
+
+### 7.1 Live Cross-Browser `connectNative` E2E (`apps/extension/e2e/m34-e2e.mjs`)
+
+Tested on Windows 11 x64 against a temporary portable root (`ezdl native-host install --portable <tmp> --browser <edge|brave> --yes`, always uninstalled inside `finally` leaving zero HKCU residue):
+
+| Browser | `offlineHelloMs` | `onlineHelloMs` | `portable` | SSRF (`127.0.0.1:9`) | After Daemon Kill | Idle `ezdl-native-host` | Status |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| **Microsoft Edge `159.0.4402.55`** | `598.3 ms` | **`154.3 ms`** | `true` | `daemon_error` (rejected, fail-open) | `offline` | `0` | **PASS** |
+| **Brave `159.1.101.67`** | `956.7 ms` | **`131.5 ms`** | `true` | `daemon_error` (rejected, fail-open) | `offline` | `0` | **PASS** |
+| **Google Chrome `159.0.8154.110`** | — | — | — | — | — | — | `NOT MEASURED (branded Chrome disables --load-extension CLI flag; manual developer-mode check pending)` |
+| **Firefox (Desktop)** | — | — | — | — | — | — | `NOT MEASURED ON THIS HOST (Firefox not installed locally)` |
+
+### 7.2 Portable Invariant & Unit/Gate Summary
+
+- **Portable Invariant (`HKCU\Software\*\NativeMessagingHosts` before/after snapshot):** **PASS** — `0` registry writes when running `ezdl --portable <tmp> native-host status --browser all` and starting/stopping `ezdl-daemon --portable <tmp>`.
+- **HKCU Registry Round-Trip (`dm_platform::windows::tests::hkcu_registry_round_trip_and_cleanup`):** **PASS** — unique subkey created, read, deleted, confirmed absent.
+- **Registrar Tests (`dm_native_host::register::tests`):** **PASS** (`golden_manifest_schema_split_chromium_vs_firefox`, `sandbox_detection_identifies_snap_and_flatpak`, `install_status_uninstall_idempotent_and_preserves_foreign_entries`).
+- **Desktop Security Gate (`check-tauri-security.mjs`):** **PASS** (`35/35` negative fixtures, including P7c `externalBin` pair and `drop-basket.json` exclusion of all 4 `native_host_*` commands).
+- **Root/Desktop Lockfiles:** Zero new third-party crates (`Cargo.lock` `+1` line, `apps/desktop/src-tauri/Cargo.lock` `+15` lines — internal `dm-native-host` crate only).
+
+### 7.3 Spikes `S1`, `S2`, `S7`, `S8`, `S9`
+
+| Spike | Description | Status | Notes |
+| :-- | :-- | :-- | :-- |
+| **S1** | Firefox MV3 event-page keep-alive with open native port | `NOT MEASURED` | Firefox is not installed on this Windows host |
+| **S2 / S9** | Windows Firefox console flash for console-subsystem host | `NOT MEASURED` | Firefox is not installed on this Windows host |
+| **S7** | Brave macOS/Linux manifest location | `NOT MEASURED` | Brave on Windows verified via `HKCU\Software\Google\Chrome\NativeMessagingHosts` (**PASS**); Linux/macOS Brave `.deb`/`.dmg` not present on CI runners |
+| **S8** | Firefox E2E harness choice (`web-ext run` vs geckodriver) | `NOT MEASURED` | Firefox is not installed on this Windows host |
+
+### 7.4 Installer Growth (Live `release.yml` Dry Run — Pending Run)
+
+*(Updated verbatim immediately after pushing Milestone 3.4 and completing the live 6-target `release.yml` `dry_run=true` workflow dispatch.)*
+
+

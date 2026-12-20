@@ -284,6 +284,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
           mkdir -p binaries ../dist
           : > "binaries/ezdl-daemon-${triple}${ext}"
+          : > "binaries/ezdl-native-host-${triple}${ext}"
           echo '<!doctype html><title>ci</title>' > ../dist/index.html
       - name: Format
         run: cargo fmt --check
@@ -346,6 +347,7 @@ jobs:
         run: |
           set -euo pipefail
           tree="$(cargo tree --locked -p ezdl-desktop)"
+          echo "$tree" | grep -qE "\bdm-native-host v[0-9]" || { echo "::error::expected dm-native-host in ezdl-desktop tree"; exit 1; }
           for forbidden in dm-core dm-db dm-net dm-storage tauri-plugin-http tauri-plugin-updater; do
             if echo "$tree" | grep -qE "\b${forbidden} v[0-9]"; then
               echo "::error::Forbidden dependency '${forbidden}' leaked into ezdl-desktop"

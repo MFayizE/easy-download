@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { browser } from "wxt/browser";
+  import { parseHttpUrl } from "../../src/lib/classify";
   import { formatAge, formatSpeed } from "../../src/lib/format";
   import { isOneShotBypassActive } from "../../src/lib/settings";
   import type { HostStatusSnapshot } from "../../src/lib/types";
@@ -163,6 +164,51 @@
 
   onMount(() => {
     void refreshSnapshot();
+    void (async () => {
+      try {
+        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+        const parsed = tabs[0]?.url ? parseHttpUrl(tabs[0].url) : null;
+        if (parsed) activeHost = parsed.hostname.toLowerCase();
+      } catch {
+        activeHost = "";
+      }
+    })();
+
+    let port: ReturnType<typeof browser.runtime.connect> | null = null;
+    try {
+      port = browser.runtime.connect({ name: "popup" });
+      port.onMessage.addListener((msg: unknown) => {
+        if (!snap || !msg || typeof msg !== "object") return;
+        const evt = msg as Record<string, unknown>;
+        if (evt.type === "daemon_state" && typeof evt.connection === "string") {
+          snap = { ...snap, connection: evt.connection as HostStatusSnapshot["connection"] };
+        } else if (evt.type === "summary" && evt.status && typeof evt.status === "object") {
+          snap = { ...snap, status: evt.status as HostStatusSnapshot["status"] };
+        } else if (evt.type === "attention" && Array.isArray(evt.attention)) {
+          snap = {
+            ...snap,
+            attention: evt.attention as HostStatusSnapshot["attention"],
+            status: {
+              ...snap.status,
+              awaitingRefresh:
+                typeof evt.awaitingRefresh === "number"
+                  ? evt.awaitingRefresh
+                  : evt.attention.length,
+            },
+          };
+        }
+      });
+    } catch {
+      port = null;
+    }
+
+    return () => {
+      try {
+        port?.disconnect();
+      } catch {
+        // Ignore port close races.
+      }
+    };
   });
 </script>
 

@@ -384,6 +384,21 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
             .unwrap(),
         ),
     ];
+    // Pure read-only native host status check (temp home dir, never mock.dir) must leak no secrets.
+    let nh_home = tempfile::TempDir::new().unwrap();
+    outputs.push((
+        "native_host_status",
+        serde_json::to_string(
+            &ezdl_desktop_lib::commands::native_host_status_impl(
+                Some(vec!["chrome".into()]),
+                nh_home.path(),
+                Some(nh_home.path()),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    ));
+
     // Error paths too (daemon 404, validation).
     let not_found = pause_impl(
         &sup,

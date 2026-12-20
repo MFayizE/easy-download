@@ -38,8 +38,10 @@ const mockSnapshot: HostStatusSnapshot = {
   settings: defaultSettings(),
 };
 
-const { sendMessage } = vi.hoisted(() => ({
+const { sendMessage, tabsQuery, portDisconnect } = vi.hoisted(() => ({
   sendMessage: vi.fn(),
+  tabsQuery: vi.fn(async () => [{ url: "https://example.com/downloads" }]),
+  portDisconnect: vi.fn(),
 }));
 
 vi.mock("wxt/browser", () => ({
@@ -47,6 +49,14 @@ vi.mock("wxt/browser", () => ({
     runtime: {
       sendMessage,
       openOptionsPage: vi.fn(),
+      connect: vi.fn(() => ({
+        onMessage: { addListener: vi.fn() },
+        onDisconnect: { addListener: vi.fn() },
+        disconnect: portDisconnect,
+      })),
+    },
+    tabs: {
+      query: tabsQuery,
     },
     permissions: {
       request: vi.fn(async () => true),
@@ -95,5 +105,11 @@ describe("Popup accessibility & controls", () => {
     const bypassBtn = screen.getByRole("button", { name: /bypass 10s/i });
     await fireEvent.click(bypassBtn);
     expect(sendMessage).toHaveBeenCalledWith({ type: "arm_bypass_next" });
+
+    // Per-site bypass switch renders for active tab host and toggles cleanly
+    const siteSwitch = await screen.findByRole("switch", { name: /bypass example\.com/i });
+    expect(siteSwitch.getAttribute("aria-checked")).toBe("false");
+    await fireEvent.click(siteSwitch);
+    expect(sendMessage).toHaveBeenCalledWith({ type: "toggle_site_bypass", host: "example.com" });
   });
 });

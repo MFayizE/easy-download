@@ -12,6 +12,8 @@ import type {
   FilePresence,
   HealthView,
   InspectedSegmentsPayload,
+  NativeHostPlanView,
+  NativeHostStatusRowView,
   PortableStatus,
   ProgressPayload,
   RefreshView,
@@ -99,6 +101,21 @@ export const api = {
   checkForUpdates: () => invoke<UpdateCheckView>("check_for_updates"),
   downloadUpdate: () => invoke<AddUrlResult>("download_update"),
   openDownloadedUpdate: () => invoke<void>("open_downloaded_update"),
+  nativeHostStatus: (browsers?: string[]) =>
+    invoke<NativeHostStatusRowView[]>("native_host_status", {
+      args: browsers ? { browsers } : null,
+    }),
+  nativeHostInstallPlan: (browsers?: string[]) =>
+    invoke<NativeHostPlanView>("native_host_install_plan", {
+      args: browsers ? { browsers } : null,
+    }),
+  nativeHostInstall: (args: {
+    browsers?: string[];
+    forceReplaceForeign?: boolean;
+    confirmed: boolean;
+  }) => invoke<NativeHostPlanView>("native_host_install", { args }),
+  nativeHostUninstall: (args: { browsers?: string[]; confirmed: boolean }) =>
+    invoke<NativeHostPlanView>("native_host_uninstall", { args }),
 
   onProgress: (cb: (payload: ProgressPayload) => void): Promise<UnlistenFn> =>
     listen<ProgressPayload>("progress", (e) => cb(e.payload)),

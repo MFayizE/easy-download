@@ -1815,3 +1815,322 @@ pub async fn bulk_from_tray<R: Runtime>(app: &AppHandle<R>, pause: bool) {
         resume_all_impl(&state.supervisor).await
     };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Browser Integration — explicit opt-in Native Messaging host registrar (ADR-012 M3.4)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NativeHostBrowsersArgs {
+    #[serde(default)]
+    pub browsers: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NativeHostInstallArgs {
+    #[serde(default)]
+    pub browsers: Option<Vec<String>>,
+    #[serde(default)]
+    pub force_replace_foreign: Option<bool>,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NativeHostUninstallArgs {
+    #[serde(default)]
+    pub browsers: Option<Vec<String>>,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeHostStatusRowView {
+    pub browser: String,
+    pub state: String,
+    pub detail: String,
+    pub host_path: Option<String>,
+    pub mode: Option<String>,
+    pub manifest_path: Option<String>,
+    pub registry_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeHostPlanView {
+    pub mode: String,
+    pub host_target_path: String,
+    pub actions: Vec<String>,
+    pub replaces_existing: Vec<String>,
+    pub skipped_foreign: Vec<String>,
+    pub unsupported_sandboxes: Vec<String>,
+    pub applied: bool,
+}
+
+fn parse_browsers_opt(
+    raw: Option<Vec<String>>,
+) -> Result<Vec<dm_native_host::register::BrowserKind>, CommandError> {
+    use dm_native_host::register::BrowserKind;
+    let Some(list) = raw else {
+        return Ok(BrowserKind::ALL.to_vec());
+    };
+    if list.is_empty() {
+        return Err(CommandError::Validation {
+            message: "Select at least one browser.".to_owned(),
+        });
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        let parsed = BrowserKind::parse(&item).map_err(|e| CommandError::Validation {
+            message: e.to_string(),
+        })?;
+        if !out.contains(&parsed) {
+            out.push(parsed);
+        }
+    }
+    Ok(out)
+}
+
+fn format_plan_action(action: &dm_native_host::register::PlanAction) -> String {
+    use dm_native_host::register::PlanAction;
+    match action {
+        PlanAction::CopyHost { src, dst } => format!("Copy host {src} → {dst}"),
+        PlanAction::WriteSideConfig { path, daemon_exe } => {
+            format!("Write side-config {path} (daemon: {daemon_exe})")
+        }
+        PlanAction::WriteManifest { browser, path } => {
+            format!("Write {} manifest {path}", browser.as_str())
+        }
+        PlanAction::SetRegistryValue { key, manifest_path } => {
+            format!("Set HKCU\\{key} = {manifest_path}")
+        }
+        PlanAction::DeleteManifest { browser, path } => {
+            format!("Delete {} manifest {path}", browser.as_str())
+        }
+        PlanAction::DeleteRegistryKey { key } => format!("Delete HKCU\\{key}"),
+        PlanAction::RemoveHostIfUnused { path } => format!("Remove unused host {path}"),
+    }
+}
+
+fn registration_mode_from_app(
+    mode: &dm_platform::AppMode,
+) -> dm_native_host::register::RegistrationMode {
+    match mode {
+        dm_platform::AppMode::Portable(root) => {
+            dm_native_host::register::RegistrationMode::Portable(root.clone())
+        }
+        dm_platform::AppMode::Standard => dm_native_host::register::RegistrationMode::Standard,
+    }
+}
+
+fn build_install_opts(
+    browsers: Vec<dm_native_host::register::BrowserKind>,
+    mode: dm_native_host::register::RegistrationMode,
+    force_replace_foreign: bool,
+) -> Result<dm_native_host::register::InstallOptions, CommandError> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::PathBuf::from))
+        .ok_or_else(|| CommandError::Internal {
+            message: "Could not locate application directory.".to_owned(),
+        })?;
+    Ok(dm_native_host::register::InstallOptions {
+        browsers,
+        mode,
+        host_source_exe: exe_dir.join(dm_native_host::register::host_binary_name()),
+        daemon_exe: exe_dir.join(dm_native_host::register::daemon_binary_name()),
+        manifest_dir_override: None,
+        extra_extension_ids: Vec::new(),
+        force_replace_foreign,
+    })
+}
+
+fn map_status_row(row: dm_native_host::register::BrowserStatusRow) -> NativeHostStatusRowView {
+    use dm_native_host::register::TargetStatus;
+    let (state, detail, host_path, mode) = match row.status {
+        TargetStatus::Absent => ("absent", "Not registered".to_owned(), None, None),
+        TargetStatus::Installed {
+            host_path,
+            mode,
+            version_ok: _,
+        } => (
+            "installed",
+            format!("Registered ({mode})"),
+            Some(host_path),
+            Some(mode),
+        ),
+        TargetStatus::Stale { reason } => ("stale", reason, None, None),
+        TargetStatus::Foreign { description } => (
+            "foreign",
+            format!("Managed by another application: {description}"),
+            None,
+            None,
+        ),
+        TargetStatus::UnsupportedSandbox { kind, guidance } => (
+            "unsupported_sandbox",
+            format!("{kind}: {guidance}"),
+            None,
+            None,
+        ),
+    };
+    NativeHostStatusRowView {
+        browser: row.browser.as_str().to_owned(),
+        state: state.to_owned(),
+        detail,
+        host_path,
+        mode,
+        manifest_path: row.manifest_path,
+        registry_key: row.registry_key,
+    }
+}
+
+fn map_plan_view(
+    plan: dm_native_host::register::RegistrationPlan,
+    applied: bool,
+) -> NativeHostPlanView {
+    let mode = match plan.mode {
+        dm_native_host::register::RegistrationMode::Standard => "standard".to_owned(),
+        dm_native_host::register::RegistrationMode::Portable(_) => "portable".to_owned(),
+    };
+    NativeHostPlanView {
+        mode,
+        host_target_path: plan.host_target_path,
+        actions: plan.actions.iter().map(format_plan_action).collect(),
+        replaces_existing: plan.replaces_existing,
+        skipped_foreign: plan.skipped_foreign,
+        unsupported_sandboxes: plan.unsupported_sandboxes,
+        applied,
+    }
+}
+
+/// Pure testable status helper (never touches secrets or daemon tokens).
+pub fn native_host_status_impl(
+    browsers: Option<Vec<String>>,
+    home: &std::path::Path,
+    manifest_dir_override: Option<&std::path::Path>,
+) -> Result<Vec<NativeHostStatusRowView>, CommandError> {
+    let parsed = parse_browsers_opt(browsers)?;
+    let reg = dm_native_host::register::SystemRegistry;
+    Ok(
+        dm_native_host::register::inspect_status(&parsed, home, manifest_dir_override, &reg)
+            .into_iter()
+            .map(map_status_row)
+            .collect(),
+    )
+}
+
+#[tauri::command]
+pub async fn native_host_status(
+    args: Option<NativeHostBrowsersArgs>,
+) -> Result<Vec<NativeHostStatusRowView>, CommandError> {
+    let browsers = args.and_then(|a| a.browsers);
+    let home =
+        dm_native_host::register::current_home_dir().ok_or_else(|| CommandError::Internal {
+            message: "Could not resolve user home directory.".to_owned(),
+        })?;
+    tauri::async_runtime::spawn_blocking(move || native_host_status_impl(browsers, &home, None))
+        .await
+        .map_err(|_| CommandError::Internal {
+            message: "Could not inspect browser integration status.".to_owned(),
+        })?
+}
+
+#[tauri::command]
+pub async fn native_host_install_plan(
+    state: State<'_, AppState>,
+    args: Option<NativeHostBrowsersArgs>,
+) -> Result<NativeHostPlanView, CommandError> {
+    let browsers = parse_browsers_opt(args.and_then(|a| a.browsers))?;
+    let mode = registration_mode_from_app(state.supervisor.app_mode());
+    let opts = build_install_opts(browsers, mode, false)?;
+    let home =
+        dm_native_host::register::current_home_dir().ok_or_else(|| CommandError::Internal {
+            message: "Could not resolve user home directory.".to_owned(),
+        })?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let reg = dm_native_host::register::SystemRegistry;
+        dm_native_host::register::plan_install(&opts, &home, &reg)
+            .map(|p| map_plan_view(p, false))
+            .map_err(|e| CommandError::Validation {
+                message: e.to_string(),
+            })
+    })
+    .await
+    .map_err(|_| CommandError::Internal {
+        message: "Could not build browser integration plan.".to_owned(),
+    })?
+}
+
+#[tauri::command]
+pub async fn native_host_install(
+    state: State<'_, AppState>,
+    args: NativeHostInstallArgs,
+) -> Result<NativeHostPlanView, CommandError> {
+    if !args.confirmed {
+        return Err(CommandError::Validation {
+            message: "Browser integration requires explicit confirmation.".to_owned(),
+        });
+    }
+    let browsers = parse_browsers_opt(args.browsers)?;
+    let mode = registration_mode_from_app(state.supervisor.app_mode());
+    let opts = build_install_opts(browsers, mode, args.force_replace_foreign.unwrap_or(false))?;
+    let home =
+        dm_native_host::register::current_home_dir().ok_or_else(|| CommandError::Internal {
+            message: "Could not resolve user home directory.".to_owned(),
+        })?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let reg = dm_native_host::register::SystemRegistry;
+        dm_native_host::register::apply_install(&opts, &home, &reg)
+            .map(|p| map_plan_view(p, true))
+            .map_err(|e| CommandError::Validation {
+                message: e.to_string(),
+            })
+    })
+    .await
+    .map_err(|_| CommandError::Internal {
+        message: "Could not install browser integration.".to_owned(),
+    })?
+}
+
+#[tauri::command]
+pub async fn native_host_uninstall(
+    state: State<'_, AppState>,
+    args: NativeHostUninstallArgs,
+) -> Result<NativeHostPlanView, CommandError> {
+    if !args.confirmed {
+        return Err(CommandError::Validation {
+            message: "Removing browser integration requires explicit confirmation.".to_owned(),
+        });
+    }
+    let browsers = parse_browsers_opt(args.browsers)?;
+    let mode = match state.supervisor.app_mode() {
+        dm_platform::AppMode::Portable(_) => "portable".to_owned(),
+        dm_platform::AppMode::Standard => "standard".to_owned(),
+    };
+    let home =
+        dm_native_host::register::current_home_dir().ok_or_else(|| CommandError::Internal {
+            message: "Could not resolve user home directory.".to_owned(),
+        })?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let reg = dm_native_host::register::SystemRegistry;
+        dm_native_host::register::apply_uninstall(&browsers, &home, None, &reg)
+            .map(|(actions, skipped)| NativeHostPlanView {
+                mode,
+                host_target_path: String::new(),
+                actions: actions.iter().map(format_plan_action).collect(),
+                replaces_existing: Vec::new(),
+                skipped_foreign: skipped,
+                unsupported_sandboxes: Vec::new(),
+                applied: true,
+            })
+            .map_err(|e| CommandError::Validation {
+                message: e.to_string(),
+            })
+    })
+    .await
+    .map_err(|_| CommandError::Internal {
+        message: "Could not uninstall browser integration.".to_owned(),
+    })?
+}

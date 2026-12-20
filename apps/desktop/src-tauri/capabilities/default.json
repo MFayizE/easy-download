@@ -49,6 +49,10 @@
     "allow-check-for-updates",
     "allow-download-update",
     "allow-open-downloaded-update",
+    "allow-native-host-status",
+    "allow-native-host-install-plan",
+    "allow-native-host-install",
+    "allow-native-host-uninstall",
     "allow-quit-app",
     "allow-quit-and-stop-daemon"
   ]

@@ -1387,6 +1387,18 @@
   onOpenUpdate={async () => {
     await api.openDownloadedUpdate();
   }}
+  onNativeHostStatus={(browsers) => api.nativeHostStatus(browsers)}
+  onNativeHostInstallPlan={(browsers) => api.nativeHostInstallPlan(browsers)}
+  onNativeHostInstall={async (args) => {
+    const plan = await api.nativeHostInstall(args);
+    showNotice("Browser integration registered.");
+    return plan;
+  }}
+  onNativeHostUninstall={async (args) => {
+    const plan = await api.nativeHostUninstall(args);
+    showNotice("Browser integration removed.");
+    return plan;
+  }}
 />
 
 {#if deleteConfirm}

@@ -66,6 +66,17 @@ describe("tauri.conf.json negative fixtures", () => {
     failsWith((i) => { i.conf.app.windows.push({ label: "evil" }); }, "only the \"main\" window");
     failsWith((i) => { i.conf.build.devUrl = "http://0.0.0.0:1420"; }, "devUrl");
     failsWith((i) => { i.conf.bundle.externalBin = ["binaries/other"]; }, "externalBin");
+    failsWith((i) => { i.conf.bundle.externalBin = ["binaries/ezdl-daemon"]; }, "externalBin");
+    failsWith(
+      (i) => {
+        i.conf.bundle.externalBin = [
+          "binaries/ezdl-daemon",
+          "binaries/ezdl-native-host",
+          "binaries/extra",
+        ];
+      },
+      "externalBin",
+    );
   });
 });
 
@@ -106,11 +117,18 @@ describe("capability negative fixtures", () => {
     failsWith((i) => { basketCap(i).permissions.push("allow-update-schedule"); }, "not on the allow-list");
     failsWith((i) => { basketCap(i).permissions.push("allow-check-for-updates"); }, "not on the allow-list");
     failsWith((i) => { basketCap(i).permissions.push("allow-open-downloaded-update"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("allow-native-host-install"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("allow-native-host-uninstall"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("allow-native-host-status"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("allow-native-host-install-plan"); }, "not on the allow-list");
     failsWith((i) => { basketCap(i).permissions.push("opener:allow-open-path"); }, "banned permission");
     failsWith((i) => { i.capabilities["extra.json"] = { windows: ["main"], permissions: [] }; }, "unexpected capability file");
   });
-  it("rejects a handler/build.rs command mismatch", () =>
-    failsWith((i) => { i.sources["src/lib.rs"] = i.sources["src/lib.rs"].replace("commands::quit_app,", ""); }, "differ from build.rs"));
+  it("rejects a handler/build.rs command mismatch or missing P7c native_host command", () => {
+    failsWith((i) => { i.sources["src/lib.rs"] = i.sources["src/lib.rs"].replace("commands::quit_app,", ""); }, "differ from build.rs");
+    failsWith((i) => { i.buildRs = i.buildRs.replace('"native_host_install",', ""); }, "P7c command native_host_install");
+    failsWith((i) => { i.buildRs = i.buildRs.replace('"native_host_uninstall",', ""); }, "P7c command native_host_uninstall");
+  });
 });
 
 describe("npm / manifest / lockfile / source negative fixtures", () => {

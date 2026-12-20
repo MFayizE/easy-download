@@ -201,15 +201,35 @@ jobs:
             Write-Host "::warning::clang-cl not preinstalled on runner; relying on default toolchain"
           }
 
-      - name: Build ezdl-daemon (dist) & ezdl CLI
+      - name: Build ezdl-daemon (dist), ezdl CLI & ezdl-native-host (dist, no dev IDs)
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
           BIN_EXT: ${{ matrix.ext }}
         run: |
-          cargo build --locked --profile dist -p dm-daemon -p dm-cli --target "$TARGET"
+          set -euo pipefail
+          dev_id="$(grep -E '^pub const DEV_EXTENSION_IDS' crates/dm-native-host/src/ids.rs | grep -oE '"[a-p]{32}"' | tr -d '"' | head -n1)"
+          [ -n "$dev_id" ] || { echo "::error::could not read DEV_EXTENSION_IDS from ids.rs"; exit 1; }
+          cargo build --locked --profile dist -p dm-daemon -p dm-cli -p dm-native-host --target "$TARGET"
+          host_bin="target/$TARGET/dist/ezdl-native-host${BIN_EXT}"
+          if grep -c -F -- "$dev_id" "$host_bin" >/dev/null; then
+            echo "::error::dev extension ID leaked into release ezdl-native-host for $TARGET"
+            exit 1
+          fi
+          echo "OK: dev ID ${dev_id} absent from ${host_bin}"
+          # Verify dev origin exits 3 with 0 stdout bytes on the native runner.
+          set +e
+          out="$("$host_bin" "chrome-extension://${dev_id}/" </dev/null 2>/dev/null)"
+          rc=$?
+          set -e
+          if [ "$rc" -ne 3 ] || [ -n "$out" ]; then
+            echo "::error::expected exit 3 with 0 stdout bytes for dev origin, got rc=${rc} stdout_len=${#out}"
+            exit 1
+          fi
+          echo "OK: dev origin refused (rc=3, 0 stdout bytes) on $TARGET"
           mkdir -p apps/desktop/src-tauri/binaries
           cp "target/$TARGET/dist/ezdl-daemon${BIN_EXT}" "apps/desktop/src-tauri/binaries/ezdl-daemon-${TARGET}${BIN_EXT}"
+          cp "$host_bin" "apps/desktop/src-tauri/binaries/ezdl-native-host-${TARGET}${BIN_EXT}"
 
       - name: Install frontend dependencies & build Tauri desktop installers
         working-directory: apps/desktop
@@ -267,6 +287,7 @@ jobs:
           touch "$PORT_DIR/.portable"
           cp "target/${TARGET}/dist/ezdl-daemon${BIN_EXT}" "$PORT_DIR/"
           cp "target/${TARGET}/dist/ezdl${BIN_EXT}" "$PORT_DIR/"
+          cp "target/${TARGET}/dist/ezdl-native-host${BIN_EXT}" "$PORT_DIR/"
           if [ -f "apps/desktop/src-tauri/target/${TARGET}/release/ezdl-desktop${BIN_EXT}" ]; then
             cp "apps/desktop/src-tauri/target/${TARGET}/release/ezdl-desktop${BIN_EXT}" "$PORT_DIR/"
           fi
@@ -283,9 +304,82 @@ jobs:
           path: release-artifacts/${{ matrix.platform_key }}/*
           if-no-files-found: error
 
+  build-extension:
+    name: Build Extension Zips & Deterministic Firefox Source Archive
+    needs: security-gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/extension/package-lock.json
+      - name: Install, verify, build & zip extension
+        working-directory: apps/extension
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run check
+          npm run lint
+          npm test
+          npm run zip:all
+          npm run build:chrome:dev
+          npm run security
+          npm run tokens:parity
+      - name: Stage extension zips & deterministic sources-firefox.zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts/extension
+          cp apps/extension/.output/dist-chrome.zip release-artifacts/extension/
+          cp apps/extension/.output/dist-firefox.zip release-artifacts/extension/
+          # Deterministic source archive for AMO review (git archive HEAD + BUILD.md, zero node_modules/.output).
+          git archive --format=zip --prefix=easy-download-extension/ HEAD apps/extension -o /tmp/sources-base.zip
+          mkdir -p /tmp/src-build-md/easy-download-extension
+          cat > /tmp/src-build-md/easy-download-extension/BUILD.md <<'MD'
+          # Reproducing the EASY DOWNLOAD Firefox MV3 Extension
+
+          Environment: Node.js 22.x, npm 10.x.
+
+          ```bash
+          cd apps/extension
+          npm ci --ignore-scripts
+          npm run zip:firefox
+          ```
+
+          Output: `.output/dist-firefox.zip` (byte-reproducible across builds).
+          MD
+          python3 - <<'PY'
+          import zipfile, pathlib
+          with zipfile.ZipFile("/tmp/sources-base.zip", "r") as zin, zipfile.ZipFile(
+              "release-artifacts/extension/sources-firefox.zip", "w", compression=zipfile.ZIP_DEFLATED
+          ) as zout:
+              for info in sorted(zin.infolist(), key=lambda i: i.filename):
+                  zi = zipfile.ZipInfo(info.filename, date_time=(1980, 1, 1, 0, 0, 0))
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  zi.external_attr = info.external_attr
+                  zout.writestr(zi, zin.read(info.filename))
+              md = pathlib.Path("/tmp/src-build-md/easy-download-extension/BUILD.md").read_bytes()
+              zi = zipfile.ZipInfo("easy-download-extension/BUILD.md", date_time=(1980, 1, 1, 0, 0, 0))
+              zi.compress_type = zipfile.ZIP_DEFLATED
+              zi.external_attr = 0o644 << 16
+              zout.writestr(zi, md)
+          PY
+          ls -la release-artifacts/extension
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-extension
+          path: release-artifacts/extension/*
+          if-no-files-found: error
+
   attest-and-package:
     name: Checksums, Signed Manifest & SLSA Provenance
-    needs: build-matrix
+    needs: [build-matrix, build-extension]
     runs-on: ubuntu-latest
     permissions:
       contents: read

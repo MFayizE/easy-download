@@ -563,6 +563,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dm-ipc",
+ "dm-native-host",
  "dm-platform",
  "dm-protocol",
  "serde",

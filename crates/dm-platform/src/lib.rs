@@ -65,6 +65,8 @@ pub const fn is_fullscreen_or_meeting_active() -> bool {
 }
 #[cfg(unix)]
 pub use unix_common::current_euid;
+#[cfg(windows)]
+pub use windows::{hkcu_delete_subkey, hkcu_get_default_string, hkcu_set_default_string};
 
 /// Detected filesystem family for allocation and limit decisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

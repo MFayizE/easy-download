@@ -18,6 +18,7 @@ workspace = true
 [dependencies]
 clap.workspace = true
 dm-ipc = { workspace = true, default-features = false, features = ["client"] }
+dm-native-host.workspace = true
 dm-platform.workspace = true
 dm-protocol.workspace = true
 serde.workspace = true

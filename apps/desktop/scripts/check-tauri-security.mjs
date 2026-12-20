@@ -67,7 +67,13 @@ export const FORBIDDEN_LOCK_CRATES = [
   "native-tls",
 ];
 
-const CORE_PERMISSIONS = ["core:event:allow-listen", "core:event:allow-unlisten"];
+/** P7c: explicit opt-in native host commands required in main window only (never drop-basket). */
+export const NATIVE_HOST_COMMANDS = [
+  "native_host_status",
+  "native_host_install_plan",
+  "native_host_install",
+  "native_host_uninstall",
+];
 
 /** Exact least-privilege permission allow-list for the secondary on-demand drop-basket window. */
 export const DROP_BASKET_PERMISSIONS = [
@@ -146,8 +152,11 @@ function checkConf(conf, fail) {
   if (windows.some((w) => w.label !== "main")) fail('only the "main" window may be declared');
   if (conf.build?.devUrl && !/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(conf.build.devUrl))
     fail("build.devUrl must be loopback http://127.0.0.1:<port>");
-  if (JSON.stringify(conf.bundle?.externalBin) !== JSON.stringify(["binaries/ezdl-daemon"]))
-    fail('bundle.externalBin must be ["binaries/ezdl-daemon"]');
+  if (
+    JSON.stringify(conf.bundle?.externalBin) !==
+    JSON.stringify(["binaries/ezdl-daemon", "binaries/ezdl-native-host"])
+  )
+    fail('bundle.externalBin must be ["binaries/ezdl-daemon", "binaries/ezdl-native-host"]');
 
   const csp = typeof sec.csp === "string" ? sec.csp : null;
   if (!csp) return fail("app.security.csp must be a string");
@@ -172,6 +181,8 @@ function checkConf(conf, fail) {
   if (d["connect-src"]?.join(" ") !== "ipc: http://ipc.localhost")
     fail("CSP connect-src must be exactly `ipc: http://ipc.localhost`");
 }
+
+const CORE_PERMISSIONS = ["core:event:allow-listen", "core:event:allow-unlisten"];
 
 function checkCapabilities(capabilities, buildCommands, fail) {
   const allowedPlain = new Set(buildCommands.map((c) => `allow-${c.replaceAll("_", "-")}`));
@@ -232,6 +243,10 @@ export function checkAll(inputs) {
     fail("build.rs: APP_COMMANDS list not found");
   } else {
     checkCapabilities(capabilities, buildCommands, fail);
+    for (const cmd of NATIVE_HOST_COMMANDS) {
+      if (!buildCommands.includes(cmd))
+        fail(`build.rs: APP_COMMANDS missing required P7c command ${cmd}`);
+    }
     const libRs = sources["src/lib.rs"] ?? "";
     const handler = parseHandlerCommands(libRs);
     if (!handler) fail("src/lib.rs: generate_handler! not found");

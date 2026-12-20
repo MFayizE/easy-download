@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-host-install-plan"
+description = "Enables the native_host_install_plan command without any pre-configured scope."
+commands.allow = ["native_host_install_plan"]
+
+[[permission]]
+identifier = "deny-native-host-install-plan"
+description = "Denies the native_host_install_plan command without any pre-configured scope."
+commands.deny = ["native_host_install_plan"]

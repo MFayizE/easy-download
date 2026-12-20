@@ -15,6 +15,7 @@ pub mod caller;
 pub mod frame;
 pub mod ids;
 pub mod protocol;
+pub mod register;
 pub mod sanitize;
 pub mod serve;
 pub mod session;

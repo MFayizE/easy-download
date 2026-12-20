@@ -248,6 +248,61 @@ enum Commands {
         #[command(subcommand)]
         action: DaemonAction,
     },
+
+    /// Explicitly register, inspect, or remove the browser Native Messaging host.
+    NativeHost {
+        #[command(subcommand)]
+        action: NativeHostAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum NativeHostAction {
+    /// Inspect per-browser native messaging registration status (read-only).
+    Status {
+        /// Comma-separated browser list (`chrome,edge,firefox,brave,chromium`) or `all`.
+        #[arg(long, default_value = "all")]
+        browser: String,
+        /// Override browser manifest directory (Tier C / test profiles).
+        #[arg(long, value_name = "DIR")]
+        manifest_dir: Option<PathBuf>,
+    },
+    /// Install native messaging manifests (prints exact plan; requires `--yes` to write).
+    Install {
+        /// Comma-separated browser list (`chrome,edge,firefox,brave,chromium`) or `all`.
+        #[arg(long, default_value = "all")]
+        browser: String,
+        /// Override browser manifest directory (Tier C / test profiles).
+        #[arg(long, value_name = "DIR")]
+        manifest_dir: Option<PathBuf>,
+        /// Extra Chromium extension ID (accepted only in dev builds).
+        #[arg(long = "extension-id", value_name = "ID")]
+        extension_ids: Vec<String>,
+        /// Print the exact plan without making any changes.
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm and apply the planned writes.
+        #[arg(long)]
+        yes: bool,
+        /// Replace foreign same-name entries (off by default).
+        #[arg(long)]
+        force_replace: bool,
+    },
+    /// Remove EASY DOWNLOAD native messaging manifests (preserves foreign entries).
+    Uninstall {
+        /// Comma-separated browser list (`chrome,edge,firefox,brave,chromium`) or `all`.
+        #[arg(long, default_value = "all")]
+        browser: String,
+        /// Override browser manifest directory (Tier C / test profiles).
+        #[arg(long, value_name = "DIR")]
+        manifest_dir: Option<PathBuf>,
+        /// Print the exact plan without making any changes.
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm and apply the planned removals.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -273,10 +328,9 @@ async fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(PathBuf::from));
-    let dirs = match resolve_app_dirs(cli.portable.as_deref(), exe_dir.as_deref()) {
+    // `resolve_app_dirs` expects the full executable path (it calls `.parent()` internally).
+    let exe_path = std::env::current_exe().ok();
+    let dirs = match resolve_app_dirs(cli.portable.as_deref(), exe_path.as_deref()) {
         Ok(d) => d,
         Err(err) => {
             eprintln!("error: failed resolving app dirs: {err}");
@@ -297,6 +351,9 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli, dirs: AppDirs) -> Result<(), String> {
     if let Commands::Daemon { action } = cli.command {
         return handle_daemon_cmd(action, &dirs, cli.json, cli.quiet).await;
+    }
+    if let Commands::NativeHost { action } = cli.command {
+        return handle_native_host_cmd(action, &dirs, cli.json);
     }
 
     let client = connect_or_autostart(&dirs, !cli.no_autostart).await?;
@@ -680,7 +737,155 @@ async fn run(cli: Cli, dirs: AppDirs) -> Result<(), String> {
             }
             Ok(())
         }
-        Commands::Daemon { .. } => unreachable!(),
+        Commands::Daemon { .. } | Commands::NativeHost { .. } => unreachable!(),
+    }
+}
+
+fn print_install_plan(
+    plan: &dm_native_host::register::RegistrationPlan,
+    yes: bool,
+    dry_run: bool,
+    json_out: bool,
+) -> Result<(), String> {
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(plan).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    println!("Plan mode: {:?}", plan.mode);
+    println!("Host target: {}", plan.host_target_path);
+    for a in &plan.actions {
+        println!("  - {a:?}");
+    }
+    for w in &plan.replaces_existing {
+        println!("  ! Replaces existing: {w}");
+    }
+    for f in &plan.skipped_foreign {
+        println!("  ! Skipped foreign: {f}");
+    }
+    for s in &plan.unsupported_sandboxes {
+        println!("  ! Unsupported sandbox: {s}");
+    }
+    if !yes || dry_run {
+        println!("(No changes made. Re-run with `--yes` to apply this plan.)");
+    }
+    Ok(())
+}
+
+fn print_uninstall_plan(
+    actions: &[dm_native_host::register::PlanAction],
+    skipped: &[String],
+    yes: bool,
+    dry_run: bool,
+    json_out: bool,
+) -> Result<(), String> {
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "applied": yes && !dry_run,
+                "actions": actions,
+                "skipped_foreign": skipped,
+            }))
+            .map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    for a in actions {
+        println!("  - {a:?}");
+    }
+    for f in skipped {
+        println!("  ! Preserved foreign: {f}");
+    }
+    if !yes || dry_run {
+        println!("(No changes made. Re-run with `--yes` to remove these entries.)");
+    }
+    Ok(())
+}
+
+fn handle_native_host_cmd(
+    action: NativeHostAction,
+    dirs: &AppDirs,
+    json_out: bool,
+) -> Result<(), String> {
+    use dm_native_host::register::{
+        BrowserKind, InstallOptions, RegistrationMode, SystemRegistry, apply_install,
+        apply_uninstall, current_home_dir, daemon_binary_name, host_binary_name, inspect_status,
+        plan_install, plan_uninstall,
+    };
+
+    let home = current_home_dir().ok_or_else(|| "cannot resolve user home directory".to_owned())?;
+    let reg = SystemRegistry;
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mode = match &dirs.mode {
+        AppMode::Portable(root) => RegistrationMode::Portable(root.clone()),
+        AppMode::Standard => RegistrationMode::Standard,
+    };
+
+    match action {
+        NativeHostAction::Status {
+            browser,
+            manifest_dir,
+        } => {
+            let browsers = BrowserKind::parse_list(&browser).map_err(|e| e.to_string())?;
+            let rows = inspect_status(&browsers, &home, manifest_dir.as_deref(), &reg);
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?
+                );
+            } else {
+                for r in rows {
+                    println!("{}: {:?}", r.browser.as_str(), r.status);
+                }
+            }
+            Ok(())
+        }
+        NativeHostAction::Install {
+            browser,
+            manifest_dir,
+            extension_ids,
+            dry_run,
+            yes,
+            force_replace,
+        } => {
+            let browsers = BrowserKind::parse_list(&browser).map_err(|e| e.to_string())?;
+            let opts = InstallOptions {
+                browsers,
+                mode,
+                host_source_exe: exe_dir.join(host_binary_name()),
+                daemon_exe: exe_dir.join(daemon_binary_name()),
+                manifest_dir_override: manifest_dir,
+                extra_extension_ids: extension_ids,
+                force_replace_foreign: force_replace,
+            };
+            let plan = if dry_run || !yes {
+                plan_install(&opts, &home, &reg).map_err(|e| e.to_string())?
+            } else {
+                apply_install(&opts, &home, &reg).map_err(|e| e.to_string())?
+            };
+            print_install_plan(&plan, yes, dry_run, json_out)
+        }
+        NativeHostAction::Uninstall {
+            browser,
+            manifest_dir,
+            dry_run,
+            yes,
+        } => {
+            let browsers = BrowserKind::parse_list(&browser).map_err(|e| e.to_string())?;
+            let (actions, skipped) = if dry_run || !yes {
+                plan_uninstall(&browsers, &home, manifest_dir.as_deref(), &reg)
+            } else {
+                apply_uninstall(&browsers, &home, manifest_dir.as_deref(), &reg)
+                    .map_err(|e| e.to_string())?
+            };
+            print_uninstall_plan(&actions, &skipped, yes, dry_run, json_out)
+        }
     }
 }
 

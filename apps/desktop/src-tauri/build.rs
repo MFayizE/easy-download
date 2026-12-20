@@ -44,6 +44,10 @@ const APP_COMMANDS: &[&str] = &[
     "check_for_updates",
     "download_update",
     "open_downloaded_update",
+    "native_host_status",
+    "native_host_install_plan",
+    "native_host_install",
+    "native_host_uninstall",
     "quit_app",
     "quit_and_stop_daemon",
 ];

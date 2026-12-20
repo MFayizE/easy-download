@@ -36,6 +36,8 @@ dm-ipc = { path = "../../../crates/dm-ipc", version = "0.1.0", default-features 
 dm-protocol = { path = "../../../crates/dm-protocol", version = "0.1.0" }
 # Shared portable-mode / runtime-dir resolution (already a dependency of dm-ipc: zero new crates).
 dm-platform = { path = "../../../crates/dm-platform", version = "0.1.0" }
+# Explicit opt-in Native Messaging host registrar (ADR-012 M3.4; zero new third-party crates).
+dm-native-host = { path = "../../../crates/dm-native-host", version = "0.1.0", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Already in the tree via tauri/dm-ipc; features limited to what the supervisor needs.

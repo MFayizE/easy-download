@@ -1,6 +1,8 @@
 <script lang="ts">
   import type {
     Http3Mode,
+    NativeHostPlanView,
+    NativeHostStatusRowView,
     PortableStatus,
     RoutingRuleDto,
     RuleTestView,
@@ -12,7 +14,7 @@
   import RulesEditor from "./RulesEditor.svelte";
   import ScheduleEditor from "./ScheduleEditor.svelte";
 
-  export type SettingsTab = "general" | "rules" | "schedule" | "about";
+  export type SettingsTab = "general" | "rules" | "schedule" | "browsers" | "about";
 
   let {
     open,
@@ -34,6 +36,10 @@
     onCheckUpdates,
     onDownloadUpdate,
     onOpenUpdate,
+    onNativeHostStatus,
+    onNativeHostInstallPlan,
+    onNativeHostInstall,
+    onNativeHostUninstall,
   }: {
     open: boolean;
     initialTab?: SettingsTab;
@@ -60,6 +66,16 @@
     onCheckUpdates?: () => Promise<UpdateCheckView>;
     onDownloadUpdate?: () => Promise<void>;
     onOpenUpdate?: () => Promise<void>;
+    onNativeHostStatus?: (browsers?: string[]) => Promise<NativeHostStatusRowView[]>;
+    onNativeHostInstallPlan?: (browsers?: string[]) => Promise<NativeHostPlanView>;
+    onNativeHostInstall?: (args: {
+      browsers?: string[];
+      confirmed: boolean;
+    }) => Promise<NativeHostPlanView>;
+    onNativeHostUninstall?: (args: {
+      browsers?: string[];
+      confirmed: boolean;
+    }) => Promise<NativeHostPlanView>;
   } = $props();
 
   let activeTab = $state<SettingsTab>("general");
@@ -78,13 +94,41 @@
   let downloadingUpdate = $state(false);
   let updateDownloaded = $state(false);
   let updateError = $state<string | null>(null);
+  let browserRows = $state<NativeHostStatusRowView[]>([]);
+  let browserBusy = $state(false);
+  let browserError = $state<string | null>(null);
+  let pendingPlan = $state<NativeHostPlanView | null>(null);
+  let pendingAction = $state<"install" | "uninstall" | null>(null);
+  let pendingBrowsers = $state<string[] | undefined>(undefined);
+
+  async function refreshBrowserStatus() {
+    if (!onNativeHostStatus) return;
+    browserBusy = true;
+    browserError = null;
+    try {
+      browserRows = await onNativeHostStatus();
+    } catch (err) {
+      browserError =
+        (err as { message?: string } | null)?.message ??
+        "Could not inspect browser integration status.";
+    } finally {
+      browserBusy = false;
+    }
+  }
 
   $effect(() => {
     if (open) {
       updateError = null;
       downloadingUpdate = false;
       updateDownloaded = false;
+      browserError = null;
+      pendingPlan = null;
+      pendingAction = null;
+      pendingBrowsers = undefined;
       activeTab = initialTab;
+      if (initialTab === "browsers" && onNativeHostStatus) {
+        void refreshBrowserStatus();
+      }
       destDir = settings.defaultDestDir;
       maxConcurrent = settings.maxConcurrentDownloads;
       maxConns = settings.defaultMaxConnsPerDownload;
@@ -148,6 +192,7 @@
           { id: "general", label: "General & Network" },
           { id: "rules", label: "Routing Rules" },
           { id: "schedule", label: "Scheduler & Throttling" },
+          { id: "browsers", label: "Browser Integration" },
           { id: "about", label: "Portable & About" },
         ] as tab (tab.id)}
           <button
@@ -156,7 +201,12 @@
             class="tab"
             class:active={activeTab === tab.id}
             aria-selected={activeTab === tab.id}
-            onclick={() => (activeTab = tab.id as SettingsTab)}
+            onclick={() => {
+              activeTab = tab.id as SettingsTab;
+              if (tab.id === "browsers" && onNativeHostStatus) {
+                void refreshBrowserStatus();
+              }
+            }}
           >
             {tab.label}
           </button>
@@ -245,6 +295,167 @@
           />
         {:else if activeTab === "schedule"}
           <ScheduleEditor {schedule} onSave={onSaveSchedule} />
+        {:else if activeTab === "browsers"}
+          <div class="form">
+            <p class="caveat" style="margin-top: 0">
+              Native Messaging host registration is strictly opt-in and per-user (HKCU / XDG /
+              ~/Library). Nothing is modified until you review the plan and confirm below.
+            </p>
+            <div class="inline">
+              <button
+                type="button"
+                class="btn secondary"
+                disabled={browserBusy || !onNativeHostStatus}
+                onclick={() => void refreshBrowserStatus()}
+              >
+                {browserBusy ? "Checking…" : "Refresh status"}
+              </button>
+              <button
+                type="button"
+                class="btn primary"
+                disabled={browserBusy || !onNativeHostInstallPlan}
+                onclick={async () => {
+                  if (!onNativeHostInstallPlan) return;
+                  browserBusy = true;
+                  browserError = null;
+                  try {
+                    pendingPlan = await onNativeHostInstallPlan();
+                    pendingAction = "install";
+                    pendingBrowsers = undefined;
+                  } catch (err) {
+                    browserError =
+                      (err as { message?: string } | null)?.message ??
+                      "Could not build install plan.";
+                  } finally {
+                    browserBusy = false;
+                  }
+                }}
+              >
+                Preview install plan (all)
+              </button>
+            </div>
+            {#if browserError}
+              <p class="caveat update-error" role="alert">{browserError}</p>
+            {/if}
+            {#if pendingPlan && pendingAction === "install"}
+              <div class="plan-box" role="region" aria-label="Pending browser integration plan">
+                <strong>Confirm install ({pendingPlan.mode} mode)</strong>
+                <div class="mono">Host target: {pendingPlan.hostTargetPath}</div>
+                <ul class="plan-list">
+                  {#each pendingPlan.actions as act (act)}
+                    <li class="mono">{act}</li>
+                  {/each}
+                </ul>
+                {#if pendingPlan.skippedForeign.length > 0}
+                  <div class="caveat">
+                    Preserved foreign entries: {pendingPlan.skippedForeign.join(", ")}
+                  </div>
+                {/if}
+                <div class="actions">
+                  <button
+                    type="button"
+                    class="btn secondary"
+                    onclick={() => {
+                      pendingPlan = null;
+                      pendingAction = null;
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    class="btn primary"
+                    disabled={browserBusy || !onNativeHostInstall}
+                    onclick={async () => {
+                      if (!onNativeHostInstall) return;
+                      browserBusy = true;
+                      browserError = null;
+                      try {
+                        await onNativeHostInstall({
+                          ...(pendingBrowsers ? { browsers: pendingBrowsers } : {}),
+                          confirmed: true,
+                        });
+                        pendingPlan = null;
+                        pendingAction = null;
+                        await refreshBrowserStatus();
+                      } catch (err) {
+                        browserError =
+                          (err as { message?: string } | null)?.message ??
+                          "Could not register native host.";
+                      } finally {
+                        browserBusy = false;
+                      }
+                    }}
+                  >
+                    Confirm &amp; install
+                  </button>
+                </div>
+              </div>
+            {/if}
+            <div class="browser-list">
+              {#each browserRows as row (row.browser)}
+                <div class="browser-row">
+                  <div class="browser-meta">
+                    <strong style="text-transform: capitalize">{row.browser}</strong>
+                    <span class="badge" data-state={row.state}>{row.state}</span>
+                    <span class="muted">{row.detail}</span>
+                  </div>
+                  <div class="inline">
+                    {#if row.state === "stale" && onNativeHostInstallPlan}
+                      <button
+                        type="button"
+                        class="btn secondary"
+                        disabled={browserBusy}
+                        onclick={async () => {
+                          browserBusy = true;
+                          browserError = null;
+                          try {
+                            pendingPlan = await onNativeHostInstallPlan([row.browser]);
+                            pendingAction = "install";
+                            pendingBrowsers = [row.browser];
+                          } catch (err) {
+                            browserError =
+                              (err as { message?: string } | null)?.message ??
+                              "Could not build repair plan.";
+                          } finally {
+                            browserBusy = false;
+                          }
+                        }}
+                      >
+                        Repair
+                      </button>
+                    {/if}
+                    {#if (row.state === "installed" || row.state === "stale") && onNativeHostUninstall}
+                      <button
+                        type="button"
+                        class="btn secondary"
+                        disabled={browserBusy}
+                        onclick={async () => {
+                          browserBusy = true;
+                          browserError = null;
+                          try {
+                            await onNativeHostUninstall({
+                              browsers: [row.browser],
+                              confirmed: true,
+                            });
+                            await refreshBrowserStatus();
+                          } catch (err) {
+                            browserError =
+                              (err as { message?: string } | null)?.message ??
+                              "Could not remove native host registration.";
+                          } finally {
+                            browserBusy = false;
+                          }
+                        }}
+                      >
+                        Uninstall
+                      </button>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          </div>
         {:else}
           <dl class="kv">
             <dt>Mode</dt>
@@ -506,5 +717,66 @@
   }
   .mono {
     font-family: var(--font-mono);
+  }
+  .browser-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .browser-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 6px var(--sp-2);
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-sm);
+    background: var(--bg-app);
+  }
+  .browser-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .muted {
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .badge {
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    border: var(--hairline) solid var(--line-strong);
+    font-size: 11px;
+    font-weight: var(--fw-semibold);
+  }
+  .badge[data-state="installed"] {
+    border-color: var(--status-success);
+    color: var(--status-success);
+  }
+  .badge[data-state="stale"] {
+    border-color: var(--status-warning);
+    color: var(--status-warning);
+  }
+  .badge[data-state="foreign"],
+  .badge[data-state="unsupported_sandbox"] {
+    border-color: var(--status-danger);
+    color: var(--status-danger);
+  }
+  .plan-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: var(--sp-2);
+    border: var(--hairline) solid var(--accent);
+    border-radius: var(--radius-sm);
+    background: var(--bg-app);
+  }
+  .plan-list {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 11px;
   }
 </style>

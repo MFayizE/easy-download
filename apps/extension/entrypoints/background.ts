@@ -38,6 +38,7 @@ const RECENT_KEY = "ezdl_recent_v1";
 const PENDING_TRUST_KEY = "ezdl_pending_trust_host";
 
 let inFlightHandoffs = 0;
+const openPopupPorts = new Set<{ postMessage(msg: unknown): void; disconnect(): void }>();
 let badgeResetTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedConnection: ConnectionState = "unknown";
 let cachedDaemonVersion: string | undefined;
@@ -200,9 +201,27 @@ async function updateBadge(override?: "ok" | "error"): Promise<void> {
   await browser.action.setBadgeText({ text: "" }).catch(() => {});
 }
 
+function broadcastToPopups(msg: Record<string, unknown>): void {
+  for (const port of openPopupPorts) {
+    try {
+      port.postMessage(msg);
+    } catch {
+      openPopupPorts.delete(port);
+    }
+  }
+}
+
+function detectClientKind(): "firefox" | "chrome" {
+  const manifest = browser.runtime.getManifest() as {
+    browser_specific_settings?: { gecko?: unknown };
+  };
+  return manifest.browser_specific_settings?.gecko ? "firefox" : "chrome";
+}
+
 function handleNativeEvent(evt: NativeEventMessage): void {
   if (evt.event === "daemon_state") {
     cachedConnection = evt.state === "online" ? "connected" : "daemon_offline";
+    broadcastToPopups({ type: "daemon_state", connection: cachedConnection });
     void updateBadge();
   } else if (evt.event === "summary") {
     cachedStatus = {
@@ -210,12 +229,18 @@ function handleNativeEvent(evt: NativeEventMessage): void {
       activeDownloads: typeof evt.active === "number" ? evt.active : cachedStatus.activeDownloads,
       globalBps: typeof evt.global_bps === "number" ? evt.global_bps : cachedStatus.globalBps,
     };
+    broadcastToPopups({ type: "summary", status: cachedStatus });
   } else if (evt.event === "attention") {
     cachedAttention = Array.isArray(evt.items) ? (evt.items as AttentionSummary[]) : [];
     cachedStatus = {
       ...cachedStatus,
       awaitingRefresh: typeof evt.count === "number" ? evt.count : cachedAttention.length,
     };
+    broadcastToPopups({
+      type: "attention",
+      attention: cachedAttention,
+      awaitingRefresh: cachedStatus.awaitingRefresh,
+    });
     void updateBadge();
   }
 }
@@ -224,7 +249,7 @@ async function probeHostStatus(withSubscribe = false): Promise<void> {
   try {
     const hello = await nativeClient.request(
       "hello",
-      { client: { kind: "chrome", ext_version: browser.runtime.getManifest().version } },
+      { client: { kind: detectClientKind(), ext_version: browser.runtime.getManifest().version } },
       2_000,
     );
     cachedHostVersion = typeof hello.host_version === "string" ? hello.host_version : undefined;
@@ -385,6 +410,17 @@ async function handleDownloadCreated(rawItem: DownloadLike): Promise<void> {
             const stores = await browser.cookies.getAllCookieStores();
             return stores.map((s) => ({ id: s.id, tabIds: s.tabIds }));
           },
+          getTabCookieStoreId: async (tid) => {
+            try {
+              const tabsApi = browser.tabs as
+                | { get?: (id: number) => Promise<{ cookieStoreId?: string }> }
+                | undefined;
+              const tab = await tabsApi?.get?.(tid);
+              return tab?.cookieStoreId;
+            } catch {
+              return undefined;
+            }
+          },
         }),
       onBadge: (kind) => void updateBadge(kind),
     });
@@ -436,7 +472,27 @@ export default defineBackground(() => {
 
   browser.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name !== ALARM_NAME) return;
-    void probeHostStatus(false).finally(() => nativeClient.disconnect());
+    // Never disconnect mid-handoff or while a popup is subscribed to live events.
+    if (inFlightHandoffs > 0 || openPopupPorts.size > 0) return;
+    void probeHostStatus(false).finally(() => {
+      if (inFlightHandoffs === 0 && openPopupPorts.size === 0) {
+        nativeClient.disconnect();
+      }
+    });
+  });
+
+  browser.runtime.onConnect.addListener((port) => {
+    if (port.name !== "popup" || !isTrustedSender(port.sender ?? {})) {
+      port.disconnect();
+      return;
+    }
+    openPopupPorts.add(port);
+    port.onDisconnect.addListener(() => {
+      openPopupPorts.delete(port);
+      if (openPopupPorts.size === 0 && inFlightHandoffs === 0) {
+        void nativeClient.request("unsubscribe", {}, 1_500).catch(() => {});
+      }
+    });
   });
 
   browser.commands.onCommand.addListener((command) => {

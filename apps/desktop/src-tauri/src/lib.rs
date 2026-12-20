@@ -155,6 +155,10 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::check_for_updates,
             commands::download_update,
             commands::open_downloaded_update,
+            commands::native_host_status,
+            commands::native_host_install_plan,
+            commands::native_host_install,
+            commands::native_host_uninstall,
             commands::quit_app,
             commands::quit_and_stop_daemon,
         ])

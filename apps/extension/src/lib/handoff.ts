@@ -1,4 +1,4 @@
-import { effectiveUrl } from "./classify";
+import { effectiveUrl, parseHttpUrl } from "./classify";
 import { isAuthLikeError } from "./credentials";
 import { NativeClientError, type NativeReply } from "./nativePort";
 import type { DownloadLike } from "./types";
@@ -121,7 +121,9 @@ export async function executeHandoff(
     url: eff,
     consent: creds.consent,
   };
-  if (item.referrer) itemPayload.referrer = item.referrer;
+  if (item.referrer && parseHttpUrl(item.referrer) !== null) {
+    itemPayload.referrer = item.referrer;
+  }
   if (filenameHint) itemPayload.filename_hint = filenameHint;
   if (typeof item.totalBytes === "number" && item.totalBytes >= 0) {
     itemPayload.size_hint = item.totalBytes;

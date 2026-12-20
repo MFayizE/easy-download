@@ -265,6 +265,23 @@ describe("handoff commit-after-confirm & exhaustive fail-open table", () => {
     expect(badges).toEqual(["ok"]);
   });
 
+  it("omits non-HTTP referrers (about:blank, data:, chrome-extension:) so valid downloads succeed", async () => {
+    for (const badRef of ["about:blank", "data:text/plain,hi", "chrome-extension://abc/page.html"]) {
+      let sentItem: Record<string, unknown> | undefined;
+      const { deps } = mockDeps(async (op, payload) => {
+        if (op === "enqueue") {
+          const items = payload.items as Array<Record<string, unknown>>;
+          sentItem = items[0];
+          return { v: 1, ok: true, accepted: [{ id: "id-ref", state: "Running", committable: true }], rejected: [] };
+        }
+        return { v: 1, ok: true, state: "Running", downloaded_bytes: 1024, committable: true, committed: true };
+      });
+      const r = await executeHandoff(makeItem({ referrer: badRef }), "cdn.example.com", deps);
+      expect(r.outcome).toBe("committed");
+      expect(sentItem?.referrer).toBeUndefined();
+    }
+  });
+
   it("fails open cleanly across every §6.6 failure case", async () => {
     // 1. Host missing / daemon offline / queue_full / timeout before enqueue id
     for (const code of ["host_missing", "daemon_offline", "queue_full", "timeout", "host_disconnected"]) {

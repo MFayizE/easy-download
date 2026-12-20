@@ -31,6 +31,7 @@ dm-net = { path = "crates/dm-net", version = "0.1.0" }
 dm-storage = { path = "crates/dm-storage", version = "0.1.0" }
 dm-db = { path = "crates/dm-db", version = "0.1.0" }
 dm-ipc = { path = "crates/dm-ipc", version = "0.1.0", default-features = false }
+dm-native-host = { path = "crates/dm-native-host", version = "0.1.0" }
 
 # Serialization, Parsing, Hashing, Database & Async Runtime (Milestones 1.1–1.4)
 blake3 = "1.8.9"
@@ -84,6 +85,7 @@ windows-sys = { version = "0.101.0", default-features = false, features = [
     "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_Memory",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
@@ -115,6 +117,3 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-
-[profile.dist.package.dm-native-host]
-opt-level = "z"

@@ -300,6 +300,26 @@ export interface UpdateCheckView {
   message: string;
 }
 
+export interface NativeHostStatusRowView {
+  browser: string;
+  state: "absent" | "installed" | "stale" | "foreign" | "unsupported_sandbox";
+  detail: string;
+  hostPath: string | null;
+  mode: string | null;
+  manifestPath: string | null;
+  registryKey: string | null;
+}
+
+export interface NativeHostPlanView {
+  mode: string;
+  hostTargetPath: string;
+  actions: string[];
+  replacesExisting: string[];
+  skippedForeign: string[];
+  unsupportedSandboxes: string[];
+  applied: boolean;
+}
+
 export type ConnectionState =
   | { state: "starting" }
   | { state: "connected"; daemonVersion: string; portable: boolean }

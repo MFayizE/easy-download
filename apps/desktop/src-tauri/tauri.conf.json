@@ -43,7 +43,8 @@
       "icons/icon.ico"
     ],
     "externalBin": [
-      "binaries/ezdl-daemon"
+      "binaries/ezdl-daemon",
+      "binaries/ezdl-native-host"
     ]
   }
 }

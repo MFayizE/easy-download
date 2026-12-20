@@ -237,6 +237,12 @@ impl Supervisor {
         self.set(&ConnectionState::Disconnected { reason }, None);
     }
 
+    /// Returns the resolved operating mode (Standard or Portable root).
+    #[must_use]
+    pub fn app_mode(&self) -> &dm_platform::AppMode {
+        &self.dirs.mode
+    }
+
     async fn probe(&self) -> Result<(IpcClient, HealthResponse), IpcError> {
         let client = IpcClient::from_app_dirs(&self.dirs)?;
         let health = tokio::time::timeout(PROBE_TIMEOUT, client.health())
