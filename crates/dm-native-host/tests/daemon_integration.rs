@@ -238,6 +238,51 @@ fn real_host_and_real_daemon_lifecycle_ssrf_and_kill_recovery() {
 }
 
 #[test]
+fn direct_launch_daemon_next_to_portable_marker_activates_portable_mode() {
+    let Some(daemon_src) = daemon_binary_path() else {
+        panic!("missing ezdl-daemon binary next to ezdl-native-host");
+    };
+    let root = TempDir::new().expect("tempdir");
+    let daemon_name = if cfg!(windows) {
+        "ezdl-daemon.exe"
+    } else {
+        "ezdl-daemon"
+    };
+    let daemon_dst = root.path().join(daemon_name);
+    std::fs::copy(&daemon_src, &daemon_dst).expect("copy daemon");
+    std::fs::write(root.path().join(".portable"), b"").expect("portable marker");
+    let mut child = Command::new(&daemon_dst)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn direct portable daemon");
+    let dirs = resolve_app_dirs(Some(root.path()), None).expect("dirs");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut portable_ok = false;
+    while Instant::now() < deadline {
+        if let Ok(client) = dm_ipc::IpcClient::from_app_dirs(&dirs)
+            && let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+            && let Ok(h) = rt.block_on(client.health())
+        {
+            portable_ok = h.portable;
+            let _ = rt
+                .block_on(client.shutdown(dm_protocol::v1::ShutdownRequest { timeout_ms: 2_000 }));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(75));
+    }
+    let _ = child.wait();
+    assert!(
+        portable_ok,
+        "ezdl-daemon launched directly next to .portable must enter portable mode"
+    );
+}
+
+#[test]
 fn oversize_frame_with_open_stdin_exits_4_without_hanging() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ezdl-native-host"))
         .arg(dev_origin())

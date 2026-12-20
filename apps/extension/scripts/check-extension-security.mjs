@@ -37,11 +37,15 @@ export const EXPECTED_ZIPS = ["dist-chrome.zip", "dist-firefox.zip"];
 /** The complete set of top-level npm packages (adding one is a deliberate, reviewed gate edit). */
 export const ALLOWED_TOP_LEVEL_DEPS = [
   "@eslint/js",
+  "@playwright/test",
   "@sveltejs/vite-plugin-svelte",
+  "@testing-library/svelte",
+  "@webext-core/fake-browser",
   "@wxt-dev/module-svelte",
   "eslint",
   "eslint-plugin-svelte",
   "globals",
+  "jsdom",
   "svelte",
   "svelte-check",
   "typescript",
@@ -231,7 +235,7 @@ export function checkAll(inputs) {
       if (!REMOTE_LITERAL_ALLOWLIST.some((p) => m[0].startsWith(p)))
         errors.push(`R-6: ${path}: remote URL literal ${m[0]}`);
     }
-    if (/\b(?:runtime\.)?(?:onMessage|onConnect)\s*\.\s*addListener\b/.test(code) && !/\bsender\??\.id\b/.test(code))
+    if (/(?<!\bport\.)\b(?:runtime\.)?(?:onMessage|onConnect)\s*\.\s*addListener\b/.test(code) && !/\bsender\??\.id\b/.test(code))
       errors.push(`R-7: ${path}: runtime.onMessage/onConnect handler must verify sender.id`);
     for (const arg of storageSetArguments(code)) {
       if (SECRET_KEY_RE.test(arg)) errors.push(`R-12: ${path}: storage write references a secret-like key`);

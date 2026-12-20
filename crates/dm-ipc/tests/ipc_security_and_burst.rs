@@ -518,6 +518,25 @@ async fn g_p3_1_header_validation_blocks_dangerous_headers_and_allows_normal_hea
         .expect("big headers");
     assert_eq!(status_big, StatusCode::BAD_REQUEST);
 
+    // Case-insensitive duplicate headers rejected (`400 Bad Request`).
+    let (status_dup, _) = client
+        .send_raw(
+            Method::POST,
+            "/v1/downloads",
+            Bytes::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "url": "https://cdn.example.com/file.bin",
+                    "headers": { "Cookie": "a=1", "cookie": "b=2" }
+                }))
+                .expect("json"),
+            ),
+            &[("content-type", "application/json")],
+            true,
+        )
+        .await
+        .expect("dup headers");
+    assert_eq!(status_dup, StatusCode::BAD_REQUEST);
+
     // Positive regression: CLI / Desktop normal headers still accepted (`201 Created`).
     let (status_ok, _) = client
         .send_raw(

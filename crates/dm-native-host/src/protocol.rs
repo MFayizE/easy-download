@@ -184,7 +184,8 @@ impl Request {
                 if items.len() > MAX_ITEMS {
                     return Err(ErrorCode::TooManyItems);
                 }
-                if *source == Source::Intercept && *start_paused == Some(true) {
+                if *source == Source::Intercept && (*start_paused == Some(true) || items.len() != 1)
+                {
                     return Err(ErrorCode::InvalidRequest);
                 }
             }
@@ -787,6 +788,12 @@ mod tests {
         assert!(parse(&mk("intercept", "false")).is_ok());
         assert_eq!(
             parse(&mk("intercept", "true")).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+        // Intercept batches MUST contain exactly 1 item (prevents bypassing queue_full check).
+        let two_intercept = r#"{"v":1,"rid":1,"op":"enqueue","source":"intercept","items":[{"url":"https://a.test/1","consent":{"cookies":false,"authorization":false}},{"url":"https://a.test/2","consent":{"cookies":false,"authorization":false}}]}"#;
+        assert_eq!(
+            parse(two_intercept).unwrap_err().code,
             ErrorCode::InvalidRequest
         );
     }

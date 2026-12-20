@@ -42,8 +42,8 @@ pub const MAX_IN_FLIGHT: usize = 8;
 pub const ENQUEUE_RATE_PER_SEC: f64 = 20.0;
 /// Maximum burst size for the `enqueue` token bucket.
 pub const ENQUEUE_BURST: f64 = 20.0;
-/// Maximum items per `list_attention` page (further capped to fit [`MAX_OUT`]).
-pub const MAX_ATTENTION_PAGE: u32 = 50;
+/// Maximum items per `list_attention` page (mathematically bounded `<= 360 KiB << 512 KiB MAX_OUT`).
+pub const MAX_ATTENTION_PAGE: u32 = 40;
 /// Maximum attention items inside unsolicited `attention` events.
 pub const MAX_ATTENTION_EVENT_ITEMS: usize = 5;
 /// Maximum serialized byte size of unsolicited `summary` / `attention` event frames.
@@ -717,9 +717,22 @@ impl SessionState {
             return self.send_err(Some(rid), ErrorCode::NotAbortable).await;
         }
         if let Err(err) = self.api.cancel(id, true).await {
-            return self.send_daemon_err(rid, &err).await;
+            // `409 Conflict` means already terminal; still proceed to delete history row & partial.
+            if !matches!(err, IpcError::Api { status: 409, .. }) {
+                if is_transient_ipc_err(&err)
+                    && let Ok(mut set) = self.uncommitted_handoffs.lock()
+                {
+                    set.insert(id.to_owned());
+                }
+                return self.send_daemon_err(rid, &err).await;
+            }
         }
         if let Err(err) = self.api.delete_download(id, true).await {
+            if is_transient_ipc_err(&err)
+                && let Ok(mut set) = self.uncommitted_handoffs.lock()
+            {
+                set.insert(id.to_owned());
+            }
             return self.send_daemon_err(rid, &err).await;
         }
         self.send_json(&AbortOk {
@@ -745,29 +758,22 @@ impl SessionState {
         for s in page.items {
             items.push(resolve_attention_item(&self.api, s, now).await);
         }
-        let mut next_cursor = page.next_cursor;
-        // Dynamically shrink page so the outbound frame never exceeds MAX_OUT.
-        loop {
-            let resp = ListAttentionOk {
-                v: NATIVE_PROTOCOL_VERSION,
-                rid,
-                ok: true,
-                items: items.clone_for_wire(),
-                next_cursor: next_cursor.clone(),
-            };
-            let bytes = to_frame_bytes(&resp).map_err(|_| FrameError::InvalidJson)?;
-            if bytes.len() <= MAX_OUT {
-                return self
-                    .out_tx
-                    .send(bytes)
-                    .await
-                    .map_err(|_| FrameError::Io(io::ErrorKind::BrokenPipe));
-            }
-            let Some(dropped) = items.pop() else {
-                return self.send_err(Some(rid), ErrorCode::FrameTooLarge).await;
-            };
-            next_cursor = Some(dropped.id);
+        let resp = ListAttentionOk {
+            v: NATIVE_PROTOCOL_VERSION,
+            rid,
+            ok: true,
+            items,
+            // Preserve the daemon's opaque `next_cursor` verbatim (never substitute an item id).
+            next_cursor: page.next_cursor,
+        };
+        let bytes = to_frame_bytes(&resp).map_err(|_| FrameError::InvalidJson)?;
+        if bytes.len() > MAX_OUT {
+            return self.send_err(Some(rid), ErrorCode::FrameTooLarge).await;
         }
+        self.out_tx
+            .send(bytes)
+            .await
+            .map_err(|_| FrameError::Io(io::ErrorKind::BrokenPipe))
     }
 
     async fn handle_refresh(
@@ -871,6 +877,12 @@ impl SessionState {
                     Ok(Some(DownloadEvent::SmartRefreshRequired { .. })) => {
                         emit_attention_snapshot(&api, &out_tx).await;
                     }
+                    Ok(Some(DownloadEvent::StateChanged { from, to, .. }))
+                        if from == DownloadState::AwaitingRefresh
+                            || to == DownloadState::AwaitingRefresh =>
+                    {
+                        emit_attention_snapshot(&api, &out_tx).await;
+                    }
                     Ok(Some(DownloadEvent::Lagged { .. })) => {
                         if let Ok(s) = api.stats().await {
                             emit_event(
@@ -939,22 +951,15 @@ impl SessionState {
     }
 }
 
-trait CloneForWire {
-    fn clone_for_wire(&self) -> Self;
-}
-
-impl CloneForWire for Vec<AttentionItem> {
-    fn clone_for_wire(&self) -> Self {
-        self.iter()
-            .map(|i| AttentionItem {
-                id: i.id.clone(),
-                filename: i.filename.clone(),
-                host: i.host.clone(),
-                referrer: i.referrer.clone(),
-                age_secs: i.age_secs,
-            })
-            .collect()
-    }
+fn is_transient_ipc_err(err: &IpcError) -> bool {
+    matches!(
+        err,
+        IpcError::DaemonUnavailable(_)
+            | IpcError::Unauthorized(_)
+            | IpcError::Protocol(_)
+            | IpcError::Io(_)
+            | IpcError::Platform(_)
+    )
 }
 
 fn build_enqueue_request(
@@ -1792,6 +1797,176 @@ mod tests {
 
         tx.shutdown().await.unwrap();
         let _ = task.await.unwrap();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines, clippy::items_after_statements)]
+    async fn state_changed_awaiting_refresh_emits_attention_and_abort_handles_409_and_transient() {
+        struct ScriptedAbortDaemon {
+            inner: MockDaemon,
+            cancel_err: Mutex<Option<IpcError>>,
+        }
+        impl DaemonApi for ScriptedAbortDaemon {
+            fn health(&self) -> BoxFut<'_, Result<HealthResponse, IpcError>> {
+                self.inner.health()
+            }
+            fn stats(&self) -> BoxFut<'_, Result<DownloadStatsResponse, IpcError>> {
+                self.inner.stats()
+            }
+            fn get_settings(&self) -> BoxFut<'_, Result<SettingsView, IpcError>> {
+                self.inner.get_settings()
+            }
+            fn enqueue(
+                &self,
+                req: &EnqueueRequest,
+            ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>> {
+                self.inner.enqueue(req)
+            }
+            fn get_download(&self, id: &str) -> BoxFut<'_, Result<DownloadDetail, IpcError>> {
+                self.inner.get_download(id)
+            }
+            fn list_attention(
+                &self,
+                limit: u32,
+                cursor: Option<&str>,
+            ) -> BoxFut<'_, Result<ListDownloadsResponse, IpcError>> {
+                self.inner.list_attention(limit, cursor)
+            }
+            fn cancel(&self, id: &str, delete_partial: bool) -> BoxFut<'_, Result<(), IpcError>> {
+                if let Some(err) = self.cancel_err.lock().unwrap().take() {
+                    return Box::pin(async move { Err(err) });
+                }
+                self.inner.cancel(id, delete_partial)
+            }
+            fn delete_download(
+                &self,
+                id: &str,
+                delete_file: bool,
+            ) -> BoxFut<'_, Result<(), IpcError>> {
+                self.inner.delete_download(id, delete_file)
+            }
+            fn refresh(
+                &self,
+                id: &str,
+                req: &RefreshRequest,
+            ) -> BoxFut<'_, Result<RefreshResponse, IpcError>> {
+                self.inner.refresh(id, req)
+            }
+            fn pause_all(&self) -> BoxFut<'_, Result<u32, IpcError>> {
+                self.inner.pause_all()
+            }
+            fn resume_all(&self, r: bool) -> BoxFut<'_, Result<u32, IpcError>> {
+                self.inner.resume_all(r)
+            }
+            fn subscribe_events(
+                &self,
+                ms: u64,
+            ) -> BoxFut<'_, Result<Box<dyn EventFeed>, IpcError>> {
+                self.inner.subscribe_events(ms)
+            }
+            fn start_daemon(&self) -> BoxFut<'_, Result<DaemonState, ErrorCode>> {
+                self.inner.start_daemon()
+            }
+        }
+        async fn write_msg(tx: &mut tokio::io::DuplexStream, s: String) {
+            let mut v = u32::try_from(s.len()).unwrap().to_le_bytes().to_vec();
+            v.extend_from_slice(s.as_bytes());
+            tx.write_all(&v).await.unwrap();
+        }
+
+        // 1. StateChanged leaving AwaitingRefresh emits attention snapshot.
+        let api = Arc::new(MockDaemon::new());
+        {
+            let mut feed = api.feed_events.lock().unwrap();
+            feed.push_back(Ok(Some(DownloadEvent::StateChanged {
+                id: "0190a3f2-7b1c-7d2e-9a4b-000000000001".to_owned(),
+                from: DownloadState::AwaitingRefresh,
+                to: DownloadState::Paused,
+                ts_ms: 1,
+            })));
+            feed.push_back(Ok(None));
+        }
+        let (mut tx, mut rx) = tokio::io::duplex(64 * 1024);
+        let (out_tx, mut out_rx) = mpsc::channel(64);
+        let api_c = Arc::clone(&api);
+        let task = tokio::spawn(async move {
+            run_session(&mut rx, out_tx, api_c, Duration::from_secs(5)).await
+        });
+        write_msg(&mut tx, r#"{"v":1,"rid":1,"op":"subscribe"}"#.to_owned()).await;
+        let mut saw_attn = false;
+        for _ in 0..4 {
+            let raw = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+            if v["event"] == "attention" {
+                saw_attn = true;
+            }
+        }
+        assert!(
+            saw_attn,
+            "StateChanged from AwaitingRefresh must emit attention"
+        );
+        tx.shutdown().await.unwrap();
+        let _ = task.await.unwrap();
+
+        // 2. AbortHandoff: 409 on cancel still deletes; transient error keeps id uncommitted.
+        let s_api = Arc::new(ScriptedAbortDaemon {
+            inner: MockDaemon::new(),
+            cancel_err: Mutex::new(Some(IpcError::Api {
+                status: 409,
+                code: DaemonErrCode::Conflict,
+                message: "already terminal".to_owned(),
+                retryable: false,
+            })),
+        });
+        let (mut tx2, mut rx2) = tokio::io::duplex(64 * 1024);
+        let (reply_tx, mut reply_rx) = mpsc::channel(64);
+        let s_c = Arc::clone(&s_api);
+        let task2 = tokio::spawn(async move {
+            run_session(&mut rx2, reply_tx, s_c, Duration::from_secs(5)).await
+        });
+        write_msg(&mut tx2, r#"{"v":1,"rid":1,"op":"enqueue","source":"intercept","items":[{"url":"https://cdn.example.com/409.bin","consent":{"cookies":false,"authorization":false}}]}"#.to_owned()).await;
+        let r1: serde_json::Value =
+            serde_json::from_slice(&reply_rx.recv().await.unwrap()).unwrap();
+        let id_409 = r1["accepted"][0]["id"].as_str().unwrap().to_owned();
+        write_msg(
+            &mut tx2,
+            format!(r#"{{"v":1,"rid":2,"op":"abort_handoff","id":"{id_409}"}}"#),
+        )
+        .await;
+        let r2: serde_json::Value =
+            serde_json::from_slice(&reply_rx.recv().await.unwrap()).unwrap();
+        assert_eq!(r2["aborted"], true);
+        assert_eq!(s_api.inner.deleted.lock().unwrap().len(), 1);
+
+        // Transient error on cancel re-inserts id so EOF cleanup retries it.
+        write_msg(&mut tx2, r#"{"v":1,"rid":3,"op":"enqueue","source":"intercept","items":[{"url":"https://cdn.example.com/tmp.bin","consent":{"cookies":false,"authorization":false}}]}"#.to_owned()).await;
+        let r3: serde_json::Value =
+            serde_json::from_slice(&reply_rx.recv().await.unwrap()).unwrap();
+        let id_tmp = r3["accepted"][0]["id"].as_str().unwrap().to_owned();
+        *s_api.cancel_err.lock().unwrap() = Some(IpcError::DaemonUnavailable("flap".to_owned()));
+        write_msg(
+            &mut tx2,
+            format!(r#"{{"v":1,"rid":4,"op":"abort_handoff","id":"{id_tmp}"}}"#),
+        )
+        .await;
+        let r4: serde_json::Value =
+            serde_json::from_slice(&reply_rx.recv().await.unwrap()).unwrap();
+        assert_eq!(r4["error"]["code"], "daemon_offline");
+        tx2.shutdown().await.unwrap();
+        let _ = task2.await.unwrap();
+        assert!(
+            s_api
+                .inner
+                .cancelled
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, _)| id == &id_tmp),
+            "EOF cleanup must retry transient abort_handoff id"
+        );
     }
 
     #[test]

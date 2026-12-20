@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::path::Path;
@@ -62,6 +62,7 @@ pub fn validate_request_headers(
             format!("too many request headers (max {MAX_REQUEST_HEADERS})"),
         ));
     }
+    let mut seen_names: HashSet<String> = HashSet::with_capacity(headers.len());
     let mut total_bytes = 0usize;
     for (name, redacted_val) in headers {
         if name.is_empty()
@@ -75,6 +76,12 @@ pub fn validate_request_headers(
             ));
         }
         let lower = name.to_ascii_lowercase();
+        if !seen_names.insert(lower.clone()) {
+            return Err(ApiError::bad_request(
+                ErrorCode::InvalidUrl,
+                format!("duplicate request header `{name}` (case-insensitive)"),
+            ));
+        }
         let forbidden = matches!(
             lower.as_str(),
             "host"

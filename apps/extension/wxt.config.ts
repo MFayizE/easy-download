@@ -36,6 +36,14 @@ export default defineConfig({
     permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms"],
     optional_permissions: ["webRequest", "cookies"],
     optional_host_permissions: ["<all_urls>"],
+    commands: {
+      "toggle-capture": {
+        description: "Toggle automatic download capture",
+      },
+      "bypass-next": {
+        description: "Bypass automatic capture for the next download (10 seconds)",
+      },
+    },
     incognito: "not_allowed",
     content_security_policy: { extension_pages: CSP },
     ...(browser === "firefox"

@@ -54,10 +54,9 @@ async fn async_main() {
         .with_target(false)
         .init();
 
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(PathBuf::from));
-    let app_dirs = match resolve_app_dirs(args.portable.as_deref(), exe_dir.as_deref()) {
+    // `resolve_app_dirs` expects the full executable path (it calls `.parent()` internally).
+    let exe_path = std::env::current_exe().ok();
+    let app_dirs = match resolve_app_dirs(args.portable.as_deref(), exe_path.as_deref()) {
         Ok(d) => d,
         Err(err) => {
             error!(error = %err, "failed resolving application directories");

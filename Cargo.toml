@@ -115,3 +115,6 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+[profile.dist.package.dm-native-host]
+opt-level = "z"

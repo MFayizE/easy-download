@@ -248,3 +248,21 @@ exit=0
 ```
 
 After the install `node_modules/fsevents` does not exist (optional, platform-gated) and no lifecycle script ran. The full pipeline that follows (`check → lint → test → build:all → zip:all → security → tokens:parity → web-ext lint → double-build SHA-256`) is recorded in the Milestone 3.1 review bundle and is re-run on every PR by CI job `extension-ci`.
+
+## 6. Milestone 3.3 Lockfile Delta (`devDependencies` for Testing & E2E)
+
+Added four exact-pinned **development-only** dependencies (none ship inside `dist-chrome.zip` or `dist-firefox.zip`), installed with `npm install --save-dev --save-exact --ignore-scripts`:
+
+| Package | Version | License | Role |
+| :--- | :--- | :--- | :--- |
+| `@playwright/test` | `1.66.1` | `Apache-2.0` | Chromium E2E test runner against real local unpacked extension + `ezdl-native-host` + `ezdl-daemon` |
+| `@webext-core/fake-browser` | `2.0.2` | `MIT` | In-memory WebExtensions API mock for Vitest unit tests |
+| `jsdom` | `29.1.1` | `MIT` | DOM environment for Svelte 5 popup/options accessibility unit tests |
+| `@testing-library/svelte` | `5.4.2` | `MIT` | Component testing utilities for Svelte 5 |
+
+**Verification:**
+- Packages audited: **569** (`+49` transitive packages).
+- Install scripts across the entire lockfile: **`["node_modules/fsevents@2.3.3"]`** only (optional macOS watcher; zero new install scripts).
+- `npm audit --audit-level=high`: **exit `0`** (`0` high/critical vulnerabilities; the same `8` moderate transitive notices in `web-ext` dev tooling: `css-what` and `minimatch`).
+- Local `EBADENGINE` notice: `hashery@3.0.6` and `hookified@3.3.0` declare `node >= 22.18` (local host is `v22.17.0`; CI runs Node `>= 22.20`).
+- `ALLOWED_TOP_LEVEL_DEPS` in `apps/extension/scripts/check-extension-security.mjs` updated explicitly for these four packages.
