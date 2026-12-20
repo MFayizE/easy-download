@@ -17,10 +17,10 @@
 
 ## M5.3 — Pure-Rust SFTP, FTPS & Zero-SDK Cloud / AI Resolvers
 
-- [ ] `3.1` Implement `dm-protocols::sftp` using `russh 0.66.2` (`default-features = false`, `["flate2", "aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-encryption", "key-rsa"]`) + `russh-sftp 4.0.0`, app-owned `known_hosts` (read-only `~/.ssh/known_hosts` in Standard; zero host `~/.ssh` in Portable), explicit TOFU SHA-256 fingerprint pin (`0600` Unix), and fail-hard changed-key MITM error.
-- [ ] `3.2` Implement `dm-protocols::ftps` using `suppaftp 13.1.0` (`default-features = false, features = ["tokio-rustls-aws-lc-rs"]`), enforcing implicit/explicit TLS by default (plaintext `ftp://` refused unless `allow_plaintext_ftp: true`) and rejecting `\r`, `\n`, `\0` in all FTP command arguments.
-- [ ] `3.3` Implement zero-SDK `dm-protocols::cloud`: AWS SigV4 (`hmac 0.13.0` + `sha2 0.11.3` over `dm-net`, `allow_private_network = false` default, cross-origin auth/`x-amz-security-token` stripping), Hugging Face Hub (`hf://` non-redirecting resolve, `X-Linked-Etag` SHA-256, `X-Xet-Hash`, unauthenticated CDN 302), and GitHub Releases (`digest: "sha256:..."`) + Git LFS Batch API.
-- [ ] `3.4` Add unit/mock-server tests covering AWS SigV4 official test vectors, cross-origin redirect stripping, HF token isolation, GitHub digest verification, SFTP unknown/changed host key & Portable `known_hosts` isolation, plaintext FTP refusal, and CRLF rejection.
+- [x] `3.1` Implement `dm-protocols::sftp` using `russh 0.66.2` (`default-features = false`, `["flate2", "aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-encryption", "key-rsa"]`) + `russh-sftp 4.0.0`, app-owned `known_hosts` (read-only `~/.ssh/known_hosts` in Standard; zero host `~/.ssh` in Portable), explicit TOFU SHA-256 fingerprint pin (`0600` Unix), and fail-hard changed-key MITM error.
+- [x] `3.2` Implement `dm-protocols::ftps` using `suppaftp 13.1.0` (`default-features = false, features = ["tokio-rustls-aws-lc-rs"]`), enforcing implicit/explicit TLS by default (plaintext `ftp://` refused unless `allow_plaintext_ftp: true`) and rejecting `\r`, `\n`, `\0` in all FTP command arguments.
+- [x] `3.3` Implement zero-SDK `dm-protocols::cloud`: AWS SigV4 (`hmac 0.13.0` + `sha2 0.11.3` over `dm-net`, `allow_private_network = false` default, cross-origin auth/`x-amz-security-token` stripping), Hugging Face Hub (`hf://` non-redirecting resolve, `X-Linked-Etag` SHA-256, `X-Xet-Hash`, unauthenticated CDN 302), and GitHub Releases (`digest: "sha256:..."`) + Git LFS Batch API.
+- [x] `3.4` Add unit/mock-server tests covering AWS SigV4 official test vectors, cross-origin redirect stripping, HF token isolation, GitHub digest verification, SFTP unknown/changed host key & Portable `known_hosts` isolation, plaintext FTP refusal, and CRLF rejection.
 
 ## M5.4 — DoH (`hickory-resolver`), NIC Binding, VPN Kill-Switch, IPC & UI
 

@@ -206,17 +206,26 @@ enum PieceResult {
     },
     PoisonedWebSeed {
         piece: PieceSpan,
+        attempts: u32,
         ws_idx: usize,
         url: String,
     },
+    PoisonedPeer {
+        piece: PieceSpan,
+        attempts: u32,
+        peer: SocketAddr,
+    },
     SsrfBlocked {
         piece: PieceSpan,
+        attempts: u32,
         ws_idx: Option<usize>,
+        peer: Option<SocketAddr>,
         source_label: String,
         reason: String,
     },
     Failed {
         piece: PieceSpan,
+        attempts: u32,
         reason: String,
     },
     Cancelled,
@@ -308,6 +317,7 @@ impl TorrentEngine {
         let mut bytes_from_webseeds = 0u64;
         let mut bytes_from_peers = 0u64;
         let mut evicted_webseeds: HashSet<usize> = HashSet::new();
+        let mut evicted_peers: HashSet<SocketAddr> = HashSet::new();
         let mut pad_guard: Option<StagingPadGuard> = None;
 
         let max_eff_conc = cfg.max_concurrency.clamp(1, HARD_MAX_CONCURRENCY).min(
@@ -345,9 +355,13 @@ impl TorrentEngine {
                         last_error,
                     });
                 }
-                let Some(src) =
-                    pick_source(&meta.webseeds, &evicted_webseeds, &peers, &mut rr_cursor)
-                else {
+                let Some(src) = pick_source(
+                    &meta.webseeds,
+                    &evicted_webseeds,
+                    &peers,
+                    &evicted_peers,
+                    &mut rr_cursor,
+                ) else {
                     in_flight.abort_all();
                     return Err(TorrentEngineError::SourcesExhausted {
                         piece_index: piece.index,
@@ -362,7 +376,8 @@ impl TorrentEngine {
                     meta.clone(),
                     peer_id,
                     piece,
-                    attempts + 1,
+                    attempts.saturating_add(1),
+                    cfg.network.allow_lan_peers,
                     cfg.peer_timeout,
                     cancel.clone(),
                 );
@@ -390,29 +405,53 @@ impl TorrentEngine {
                     }
                     verified_count = verified_count.saturating_add(1);
                 }
-                PieceResult::PoisonedWebSeed { piece, ws_idx, url } => {
+                PieceResult::PoisonedWebSeed {
+                    piece,
+                    attempts,
+                    ws_idx,
+                    url,
+                } => {
                     tracing::warn!(piece_index = piece.index, webseed = %url, "evicting poisoned BEP-19 webseed");
                     evicted_webseeds.insert(ws_idx);
                     push_unique(&mut poisoned_webseeds, url);
                     "webseed piece hash mismatch".clone_into(&mut last_error);
-                    queue.push_front((piece, 0));
+                    queue.push_front((piece, attempts));
+                }
+                PieceResult::PoisonedPeer {
+                    piece,
+                    attempts,
+                    peer,
+                } => {
+                    tracing::warn!(piece_index = piece.index, %peer, "evicting poisoned BitTorrent peer");
+                    evicted_peers.insert(peer);
+                    last_error = format!("peer {peer} piece SHA-1 mismatch (evicted)");
+                    queue.push_front((piece, attempts));
                 }
                 PieceResult::SsrfBlocked {
                     piece,
+                    attempts,
                     ws_idx,
+                    peer,
                     source_label,
                     reason,
                 } => {
                     if let Some(idx) = ws_idx {
                         evicted_webseeds.insert(idx);
                     }
+                    if let Some(addr) = peer {
+                        evicted_peers.insert(addr);
+                    }
                     push_unique(&mut ssrf_blocked_sources, source_label);
                     last_error = format!("SSRF blocked: {reason}");
-                    queue.push_front((piece, 0));
+                    queue.push_front((piece, attempts));
                 }
-                PieceResult::Failed { piece, reason } => {
+                PieceResult::Failed {
+                    piece,
+                    attempts,
+                    reason,
+                } => {
                     last_error = reason;
-                    queue.push_back((piece, 1));
+                    queue.push_back((piece, attempts));
                 }
                 PieceResult::Cancelled => {
                     in_flight.abort_all();
@@ -458,6 +497,7 @@ fn pick_source(
     webseeds: &[String],
     evicted_ws: &HashSet<usize>,
     peers: &[SocketAddr],
+    evicted_peers: &HashSet<SocketAddr>,
     cursor: &mut usize,
 ) -> Option<Source> {
     let mut active = Vec::with_capacity(webseeds.len() + peers.len());
@@ -470,7 +510,9 @@ fn pick_source(
         }
     }
     for &sa in peers {
-        active.push(Source::Peer(sa));
+        if !evicted_peers.contains(&sa) {
+            active.push(Source::Peer(sa));
+        }
     }
     if active.is_empty() {
         return None;
@@ -488,7 +530,8 @@ fn spawn_source_worker(
     meta: TorrentMetadata,
     peer_id: [u8; 20],
     piece: PieceSpan,
-    _attempt: u32,
+    attempts: u32,
+    allow_lan_peers: bool,
     peer_timeout: Duration,
     cancel: CancellationToken,
 ) {
@@ -496,6 +539,7 @@ fn spawn_source_worker(
         let Ok(piece_len) = usize::try_from(piece.length) else {
             return PieceResult::Failed {
                 piece,
+                attempts,
                 reason: "piece length exceeds addressable memory".to_owned(),
             };
         };
@@ -521,18 +565,22 @@ fn spawn_source_worker(
                     },
                     Err(WebSeedError::HashMismatch { .. }) => PieceResult::PoisonedWebSeed {
                         piece,
+                        attempts,
                         ws_idx: idx,
                         url: base_url,
                     },
                     Err(WebSeedError::SsrfBlocked(reason)) => PieceResult::SsrfBlocked {
                         piece,
+                        attempts,
                         ws_idx: Some(idx),
+                        peer: None,
                         source_label: base_url,
                         reason,
                     },
                     Err(WebSeedError::Cancelled) => PieceResult::Cancelled,
                     Err(err) => PieceResult::Failed {
                         piece,
+                        attempts,
                         reason: err.to_string(),
                     },
                 }
@@ -547,6 +595,7 @@ fn spawn_source_worker(
                         piece.index,
                         piece_len,
                         piece.expected_sha1,
+                        allow_lan_peers,
                         cancel,
                     ),
                 )
@@ -558,9 +607,27 @@ fn spawn_source_worker(
                         from_webseed: false,
                     },
                     Ok(Err(PeerFetchErr::Cancelled)) => PieceResult::Cancelled,
-                    Ok(Err(PeerFetchErr::Other(reason))) => PieceResult::Failed { piece, reason },
+                    Ok(Err(PeerFetchErr::HashMismatch)) => PieceResult::PoisonedPeer {
+                        piece,
+                        attempts,
+                        peer: addr,
+                    },
+                    Ok(Err(PeerFetchErr::SsrfBlocked(reason))) => PieceResult::SsrfBlocked {
+                        piece,
+                        attempts,
+                        ws_idx: None,
+                        peer: Some(addr),
+                        source_label: addr.to_string(),
+                        reason,
+                    },
+                    Ok(Err(PeerFetchErr::Other(reason))) => PieceResult::Failed {
+                        piece,
+                        attempts,
+                        reason,
+                    },
                     Err(_) => PieceResult::Failed {
                         piece,
+                        attempts,
                         reason: format!("peer {addr} timed out"),
                     },
                 }
@@ -571,10 +638,12 @@ fn spawn_source_worker(
 
 enum PeerFetchErr {
     Cancelled,
+    HashMismatch,
+    SsrfBlocked(String),
     Other(String),
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn fetch_piece_from_peer(
     addr: SocketAddr,
     info_hash: [u8; 20],
@@ -582,8 +651,15 @@ async fn fetch_piece_from_peer(
     piece_index: u32,
     piece_len: usize,
     expected_sha1: [u8; 20],
+    allow_lan_peers: bool,
     cancel: CancellationToken,
 ) -> Result<Vec<u8>, PeerFetchErr> {
+    if !is_peer_ip_allowed(addr.ip(), allow_lan_peers) {
+        return Err(PeerFetchErr::SsrfBlocked(format!(
+            "peer IP {} disallowed by SSRF/LAN policy",
+            addr.ip()
+        )));
+    }
     let mut stream = tokio::select! {
         () = cancel.cancelled() => return Err(PeerFetchErr::Cancelled),
         res = TcpStream::connect(addr) => res.map_err(|e| PeerFetchErr::Other(e.to_string()))?,
@@ -621,6 +697,9 @@ async fn fetch_piece_from_peer(
         .map_err(|e| PeerFetchErr::Other(e.to_string()))?;
 
     let mut piece_data = vec![0u8; piece_len];
+    let mut expected_blocks: std::collections::HashMap<u32, usize> =
+        std::collections::HashMap::new();
+    let mut fulfilled_blocks: HashSet<u32> = HashSet::new();
     let mut received_bytes = 0usize;
     let mut requests_sent = false;
     let mut frame_buf = Vec::new();
@@ -665,6 +744,7 @@ async fn fetch_piece_from_peer(
                             begin,
                             length: req_len,
                         });
+                        expected_blocks.insert(begin, req_len as usize);
                         let rn = req
                             .serialize(&mut out_buf, &ext_none)
                             .map_err(|e| PeerFetchErr::Other(e.to_string()))?;
@@ -677,17 +757,24 @@ async fn fetch_piece_from_peer(
                 }
             }
             Message::Piece(p) if p.index == piece_index => {
+                let Some(&expected_len) = expected_blocks.get(&p.begin) else {
+                    return Err(PeerFetchErr::Other(
+                        "peer sent unexpected block offset".to_owned(),
+                    ));
+                };
                 let start = p.begin as usize;
                 let plen = p.len();
-                if start.saturating_add(plen) > piece_len {
+                if plen != expected_len || start.saturating_add(plen) > piece_len {
                     return Err(PeerFetchErr::Other(
-                        "peer piece block out of bounds".to_owned(),
+                        "peer piece block length mismatch or out of bounds".to_owned(),
                     ));
                 }
-                let mut tmp = vec![0u8; 8 + plen];
-                p.serialize_unchecked_len(&mut tmp);
-                piece_data[start..start + plen].copy_from_slice(&tmp[8..]);
-                received_bytes = received_bytes.saturating_add(plen);
+                if fulfilled_blocks.insert(p.begin) {
+                    let mut tmp = vec![0u8; 8 + plen];
+                    p.serialize_unchecked_len(&mut tmp);
+                    piece_data[start..start + plen].copy_from_slice(&tmp[8..]);
+                    received_bytes = received_bytes.saturating_add(plen);
+                }
             }
             _ => {}
         }
@@ -695,7 +782,7 @@ async fn fetch_piece_from_peer(
 
     let actual = sha1_bytes(&piece_data);
     if actual != expected_sha1 {
-        return Err(PeerFetchErr::Other("peer piece SHA-1 mismatch".to_owned()));
+        return Err(PeerFetchErr::HashMismatch);
     }
     Ok(piece_data)
 }

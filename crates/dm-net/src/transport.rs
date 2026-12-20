@@ -50,6 +50,17 @@ pub struct SimpleHttpResponse {
     pub body: Vec<u8>,
 }
 
+/// Bounded single-hop (zero automatic redirect) HTTP response used by cloud/AI
+/// resolvers (`hf://`, GitHub Releases, S3) to inspect `302 Location` and custom
+/// metadata headers without ever leaking bearer tokens to redirect hosts.
+#[derive(Debug, Clone)]
+pub struct SingleHopHttpResponse {
+    pub status: u16,
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+    pub body: Vec<u8>,
+}
+
 /// Configuration for [`SecureHttpTransport`].
 #[derive(Debug, Clone)]
 pub struct TransportConfig {
@@ -198,6 +209,53 @@ impl SecureHttpTransport {
                 body,
             });
         }
+    }
+
+    /// Executes a single HTTP(S) `GET` hop (**zero automatic redirects**) through
+    /// `dm-net`'s SSRF/TLS/proxy/NIC stack and reads up to `max_bytes` of body.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn get_single_hop_bounded(
+        &self,
+        raw_url: &str,
+        headers: BTreeMap<String, Redacted<String>>,
+        proxy: Option<&ProxySpec>,
+        allow_private_network: bool,
+        max_bytes: usize,
+        cancel: CancellationToken,
+    ) -> Result<SingleHopHttpResponse, NetError> {
+        let url = validate_request_url(raw_url, allow_private_network)?;
+        let resp = self
+            .h1_h2
+            .send_once(
+                Method::GET,
+                &url,
+                &headers,
+                None,
+                None,
+                None,
+                proxy,
+                allow_private_network,
+                cancel,
+            )
+            .await?;
+        let status = resp.status.as_u16();
+        let mut hdrs = BTreeMap::new();
+        for (name, val) in &resp.headers {
+            if let Ok(v) = val.to_str() {
+                hdrs.insert(name.as_str().to_ascii_lowercase(), v.to_owned());
+            }
+        }
+        let body = if RedirectState::is_redirect_status(status) {
+            Vec::new()
+        } else {
+            read_bounded_body(resp.body, max_bytes).await?
+        };
+        Ok(SingleHopHttpResponse {
+            status,
+            url: url.as_str().to_owned(),
+            headers: hdrs,
+            body,
+        })
     }
 
     /// Sends a JSON `POST` request through [`SecureRawConnector`] with connect-time

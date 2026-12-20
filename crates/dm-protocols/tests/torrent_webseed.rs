@@ -734,6 +734,82 @@ async fn tracker_and_webseed_refuse_loopback_ssrf_with_zero_hits() {
     assert_eq!(tr_hits.load(Ordering::SeqCst), 0);
 }
 
+#[tokio::test]
+async fn poisoned_or_failing_peer_terminates_cleanly_with_sources_exhausted() {
+    let piece_len = 16 * 1024;
+    let body = make_pattern(piece_len, 42);
+    let mut poisoned = body.clone();
+    poisoned[0] ^= 0xAA;
+
+    let (raw, _, info_hash) =
+        make_single_file_torrent("poison.bin", &body, piece_len, false, &[], &[]);
+    let meta = parse_torrent_bytes(&raw).expect("parse");
+
+    // 1. Poisoned peer serving corrupt SHA-1 piece is evicted cleanly.
+    let (bad_peer, _bp) = spawn_mock_peer(info_hash, poisoned, piece_len).await;
+    let dir = TempDir::new().expect("tempdir");
+    let transport = SecureHttpTransport::new(TransportConfig::default()).expect("transport");
+    let engine = TorrentEngine::new(transport.clone());
+    let err = engine
+        .download(
+            &meta,
+            dir.path(),
+            TorrentDownloadConfig {
+                network: TorrentNetworkPolicy {
+                    allow_private_network: true,
+                    allow_lan_peers: true,
+                    http3_mode: Http3Mode::Disabled,
+                    ..TorrentNetworkPolicy::default()
+                },
+                extra_peers: vec![bad_peer],
+                peer_timeout: std::time::Duration::from_secs(2),
+                ..TorrentDownloadConfig::default()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("poisoned peer must fail cleanly");
+    assert!(
+        err.to_string().contains("exhausted"),
+        "expected SourcesExhausted, got: {err}"
+    );
+    assert!(
+        !dir.path().join("poison.bin").exists(),
+        "poisoned bytes must never land on disk"
+    );
+
+    // 2. Unreachable/failing peer increments retries and exits with SourcesExhausted (no infinite loop).
+    let dead_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let dead_addr = dead_listener.local_addr().expect("addr");
+    drop(dead_listener);
+    let err2 = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        engine.download(
+            &meta,
+            dir.path(),
+            TorrentDownloadConfig {
+                network: TorrentNetworkPolicy {
+                    allow_private_network: true,
+                    allow_lan_peers: true,
+                    http3_mode: Http3Mode::Disabled,
+                    ..TorrentNetworkPolicy::default()
+                },
+                extra_peers: vec![dead_addr],
+                peer_timeout: std::time::Duration::from_millis(500),
+                ..TorrentDownloadConfig::default()
+            },
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("must not hang in infinite retry loop")
+    .expect_err("dead peer must fail with SourcesExhausted");
+    assert!(
+        err2.to_string().contains("exhausted"),
+        "expected SourcesExhausted, got: {err2}"
+    );
+}
+
 proptest! {
     #[test]
     fn arbitrary_torrent_bytes_never_panic(data in proptest::collection::vec(any::<u8>(), 0..2048)) {

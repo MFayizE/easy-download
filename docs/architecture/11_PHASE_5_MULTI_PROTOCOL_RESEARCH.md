@@ -31,9 +31,9 @@
 | `librqbit-core` | `9.1.0` | Edition 2024 | `Apache-2.0` | `ikatson/rqbit` | None found | **PASS** with `default-features = false, features = ["sha1-ring"]` (`sha1-ring` → `aws-lc-rs`!) | **ADOPT** (verify lockfile in M5.1) |
 | `librqbit-sha1-wrapper` | `9.1.0` | Edition 2024 | `Apache-2.0` | `ikatson/rqbit` | None found | **PASS** with `default-features = false, features = ["sha1-ring"]` → `aws-lc-rs:^1.12` | **ADOPT** |
 | `librqbit-peer-protocol` | `9.1.0` | Edition 2024 | `Apache-2.0` | `ikatson/rqbit` | None found | **PASS** — pure peer wire state/framing | **ADOPT** |
-| `librqbit-dht` | `9.1.0` | Edition 2024 | `Apache-2.0` | `ikatson/rqbit` | None found | **PASS** — BEP-5 DHT (`librqbit-dualstack-sockets`, `dashmap`, `backon`) | **ADOPT** (opt-in/configurable) |
-| `librqbit-utp` | `0.7.0` | Edition 2024 | `Apache-2.0` | `ikatson/rqbit` | None found | **PASS** — pure Rust uTP (`socket2 0.6`, `libc`, `ringbuf`) | **ADOPT** (verify in M5.1) |
-| `librqbit-dualstack-sockets` | `0.7.0` | Edition 2024 | `Apache-2.0` | `ikatson/librqbit-dualstack-sockets` | None found | **PASS** — `axum` is `opt=True` (stays OFF) | **ADOPT** |
+| `librqbit-dht` | `9.1.0` | Edition 2024 | `Apache-2.0` | `ikatson/rqbit` | **`RUSTSEC-2026-0543`** (unmaintained `chrono 0.4.46`) | Deferred in M5.2 to preserve zero-ignore `cargo audit --deny warnings` | **DEFERRED** (fail-closed OFF) |
+| `librqbit-utp` | `0.7.0` | Edition 2024 | `Apache-2.0` | `ikatson/rqbit` | **`RUSTSEC-2026-0293`** (`ringbuf 0.4.8` double-free / CWE-415) | Deferred in M5.2 until upstream upgrades `ringbuf >= 0.5.2` | **DEFERRED** (fail-closed OFF) |
+| `librqbit-dualstack-sockets` | `0.7.0` | Edition 2024 | `Apache-2.0` | `ikatson/librqbit-dualstack-sockets` | None found | Pruned in M5.3 Part A (only needed by deferred `dht`/`utp`) | **DEFERRED** |
 | `librqbit-tracker-comms` | `9.1.0` | Edition 2024 | `Apache-2.0` | `ikatson/rqbit` | None found | **FAIL** — unconditional `reqwest:^0.13` | **REJECT** (replace via `dm-net` + BEP-15 UDP) |
 | `roxmltree` | `0.21.3` | `1.60` | `MIT OR Apache-2.0` | `RazrFalcon/roxmltree` | None found | **PASS** — zero network/C deps, inherent XXE + Billion Laughs caps | **ADOPT** (Metalink XML) |
 | `quick-xml` | `0.42.0` | `1.86` | `MIT` | `tafia/quick-xml` | `RUSTSEC-2026-0194/0195` patched `>= 0.41.0` | **PASS** — `default = []`, zero network/C deps | **BACKUP** (streaming option) |

@@ -279,7 +279,7 @@ pub fn verify_bep9_info_dict(
     if raw_info_bytes.len() > MAX_TORRENT_BYTES {
         return Err(TorrentError::TooLarge(raw_info_bytes.len()));
     }
-    match expected {
+    let v2_hash = match expected {
         InfoHash::V1(exp) => {
             let actual = sha1_bytes(raw_info_bytes);
             if actual != *exp {
@@ -288,6 +288,7 @@ pub fn verify_bep9_info_dict(
                     computed: dm_storage::encode_hex_lower(&actual),
                 });
             }
+            None
         }
         InfoHash::V2(exp) => {
             let actual = sha256_bytes(raw_info_bytes);
@@ -297,12 +298,15 @@ pub fn verify_bep9_info_dict(
                     computed: dm_storage::encode_hex_lower(&actual),
                 });
             }
+            Some(actual)
         }
-    }
+    };
 
     let info: RawInfo<'_> =
         from_bytes(raw_info_bytes).map_err(|e| TorrentError::InvalidBencode(e.to_string()))?;
-    parse_info_struct(&info, raw_info_bytes, Vec::new(), Vec::new())
+    let mut meta = parse_info_struct(&info, raw_info_bytes, Vec::new(), Vec::new())?;
+    meta.info_hash_v2 = v2_hash;
+    Ok(meta)
 }
 
 /// Parses and validates a `magnet:?` URI (`xt=urn:btih:...` hex/base32,
