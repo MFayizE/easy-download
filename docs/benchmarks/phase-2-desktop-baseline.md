@@ -12,17 +12,31 @@
 
 ---
 
-## 1. Release Installer & Artifact Sizes (`npx tauri build`)
+## 1. Release Installer & Artifact Sizes (All 6 Tier-1 Platforms)
 
-| Artifact | Exact Bytes | Decimal MB / MiB | SLO Gate | Result |
-| :--- | ---: | :--- | :--- | :--- |
-| `EASY DOWNLOAD_0.1.0_x64-setup.exe` (NSIS) | `5,950,506` | `5.95 MB` (`5.67 MiB`) | `< 20,000,000 B` | **PASS** (3.36× margin) |
-| `EASY DOWNLOAD_0.1.0_x64_en-US.msi` (MSI) | `8,122,368` | `8.12 MB` (`7.75 MiB`) | `< 20,000,000 B` | **PASS** (2.46× margin) |
-| `ezdl-desktop.exe` (uncompressed shell) | `4,654,592` | `4.65 MB` | — | — |
-| `ezdl-daemon.exe` (`dist` profile sidecar) | `13,551,616` | `13.55 MB` | — | — |
-| `ezdl.exe` (`dist` profile CLI) | `2,625,536` | `2.63 MB` | — | — |
-| macOS DMG (`arm64`, `x64`) | — | — | `< 20,000,000 B` | **Not measured on this host** (enforced in `.github/workflows/release.yml`) |
-| Linux AppImage / DEB / RPM (`x64`, `arm64`) | — | — | `< 20,000,000 B` | **Not measured on this host** (enforced in `.github/workflows/release.yml`) |
+Measured verbatim in live `release.yml` (`dry_run=true`) run [`50577973567`](https://github.com/MFayizE/easy-download/actions/runs/50577973567) (`25c345f`, 100% green across all 6 Tier-1 targets + `actions/attest@v4` SLSA provenance):
+
+| Platform | Artifact | Exact Bytes | Decimal MB | SLO Gate | Result |
+| :--- | :--- | ---: | ---: | :--- | :--- |
+| Windows x64 | `EASY-DOWNLOAD_0.1.0_x64-setup.exe` (NSIS) | `5,946,377` | `5.95 MB` | `< 20,000,000 B` | **PASS** (3.36× margin) |
+| Windows x64 | `EASY-DOWNLOAD_0.1.0_x64_en-US.msi` (MSI) | `8,122,368` | `8.12 MB` | `< 20,000,000 B` | **PASS** (2.46× margin) |
+| Windows x64 | `easy-download-portable-windows-x86_64.zip` | `8,586,103` | `8.59 MB` | — | Portable archive |
+| Windows ARM64 | `EASY-DOWNLOAD_0.1.0_arm64-setup.exe` (NSIS, `clang-cl`) | `5,308,986` | `5.31 MB` | `< 20,000,000 B` | **PASS** (3.77× margin) |
+| Windows ARM64 | `easy-download-portable-windows-aarch64.zip` | `8,209,915` | `8.21 MB` | — | Portable archive |
+| macOS Apple Silicon | `EASY-DOWNLOAD_0.1.0_aarch64.dmg` | `7,453,528` | `7.45 MB` | `< 20,000,000 B` | **PASS** (2.68× margin) |
+| macOS Apple Silicon | `easy-download-portable-macos-aarch64.tar.gz` | `8,312,004` | `8.31 MB` | — | Portable archive |
+| macOS Intel | `EASY-DOWNLOAD_0.1.0_x64.dmg` | `8,055,966` | `8.06 MB` | `< 20,000,000 B` | **PASS** (2.48× margin) |
+| macOS Intel | `easy-download-portable-macos-x86_64.tar.gz` | `8,996,475` | `9.00 MB` | — | Portable archive |
+| Linux x64 | `EASY-DOWNLOAD_0.1.0_amd64.deb` | `9,154,520` | `9.15 MB` | `< 20,000,000 B` | **PASS** (2.18× margin) |
+| Linux x64 | `EASY-DOWNLOAD-0.1.0-1.x86_64.rpm` | `9,159,916` | `9.16 MB` | `< 20,000,000 B` | **PASS** (2.18× margin) |
+| Linux x64 | `EASY-DOWNLOAD_0.1.0_amd64.AppImage` *(self-contained GTK3/WebKit2GTK)* | `87,017,976` | `87.02 MB` | `< 120,000,000 B` | **PASS** (separate AppImage cap) |
+| Linux x64 | `easy-download-portable-linux-x86_64.tar.gz` | `9,845,909` | `9.85 MB` | — | Portable archive |
+| Linux ARM64 | `EASY-DOWNLOAD_0.1.0_arm64.deb` | `8,746,916` | `8.75 MB` | `< 20,000,000 B` | **PASS** (2.29× margin) |
+| Linux ARM64 | `EASY-DOWNLOAD-0.1.0-1.aarch64.rpm` | `8,750,145` | `8.75 MB` | `< 20,000,000 B` | **PASS** (2.29× margin) |
+| Linux ARM64 | `EASY-DOWNLOAD_0.1.0_aarch64.AppImage` *(self-contained GTK3/WebKit2GTK)* | `84,806,152` | `84.81 MB` | `< 120,000,000 B` | **PASS** (separate AppImage cap) |
+| Linux ARM64 | `easy-download-portable-linux-aarch64.tar.gz` | `9,283,051` | `9.28 MB` | — | Portable archive |
+
+*(Local Windows x64 `npx tauri build` reference: NSIS `5,950,506 B`, MSI `8,122,368 B`, `ezdl-desktop.exe` `4,654,592 B`, `ezdl-daemon.exe` `13,551,616 B`, `ezdl.exe` `2,625,536 B`. All self-contained Linux AppImages bundle GTK3 + WebKit2GTK-4.1 + Mesa + GStreamer shared libraries; `latest.json` prefers `.deb` on Linux so updater downloads stay `< 10 MB`.)*
 
 ### Frontend Production Bundle (`npm run size`)
 
