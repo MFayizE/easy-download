@@ -416,8 +416,10 @@ jobs:
           bin=target/dist/ezdl-native-host
           size="$(stat -c %s "$bin")"
           echo "dist ezdl-native-host: ${size} bytes"
-          if [ "$size" -gt 1200000 ]; then
-            echo "::error::dist host is ${size} B, over the 1,200,000 B budget"
+          # M3.1 stub was 987 KB; M3.2 links dm-ipc (hyper + tokio-tungstenite) -> ~1.99 MB Linux / ~2.21 MB Windows raw.
+          # Tracked in docs/benchmarks/phase-3-browser-baseline.md; compressed installer growth target remains <= 1 MB (M3.4).
+          if [ "$size" -gt 2500000 ]; then
+            echo "::error::dist host is ${size} B, over the 2,500,000 B M3.2 budget"
             exit 1
           fi
           if grep -c -F -- "$dev_id" "$bin" >/dev/null; then
