@@ -42,7 +42,8 @@ flowchart TB
     subgraph Clients["L14 — Clients"]
         CLI["dm-cli (P1)"]
         DESKTOP["apps/desktop — Tauri v2 (P2)"]
-        EXT["apps/extension — WXT + Native Msg (P3)"]
+        EXT["apps/extension — WXT MV3 extension (P3)"]
+        NATIVE["dm-native-host → ezdl-native-host — Native Messaging shim (P3)"]
         WEB["apps/web — Remote Web UI (P6)"]
     end
 
@@ -70,7 +71,8 @@ flowchart TB
 
     CLI --> CLIENTSDK
     DESKTOP --> CLIENTSDK
-    EXT --> CLIENTSDK
+    EXT -- "Native Messaging (stdio, browser-mediated origin check)" --> NATIVE
+    NATIVE --> CLIENTSDK
     WEB --> SERVERIPC
     CLIENTSDK --> SERVERIPC
 
@@ -120,10 +122,11 @@ EASY DOWNLOAD/
 │   ├── dm-db/                    # SQLite WAL single-writer actor, read pool, FTS5, migrations, relocation checker
 │   ├── dm-ipc/                   # Feature-gated (`server` / `client`) axum UDS/NamedPipe server & hyper/WS client
 │   ├── dm-daemon/                # Binary (`ezdl-daemon`) + library wiring dm-core, dm-net, dm-storage, dm-db, dm-ipc
-│   └── dm-cli/                   # Thin CLI binary (`ezdl`) depending ONLY on dm-protocol + dm-ipc(client) + clap
+│   ├── dm-cli/                   # Thin CLI binary (`ezdl`) depending ONLY on dm-protocol + dm-ipc(client) + clap (+ dm-native-host lib for `ezdl native-host`)
+│   └── dm-native-host/           # (Phase 3, 10th crate) lib + `ezdl-native-host` bin: Native Messaging framing/protocol/sanitizer/registrar
 ├── benches/                      # Reproducible local mock-server benchmark suite (Phase 1)
 ├── fuzz/                         # cargo-fuzz targets (URL, Content-Disposition, Range, templates, Metalink)
-└── apps/                         # Future clients (Phase 2+: desktop/, extension/, web/)
+└── apps/                         # Clients: desktop/ (Phase 2, own Cargo workspace + npm), extension/ (Phase 3, own npm lockfile, NO Rust), web/ (Phase 6)
 ```
 
 ### 3.2 Crate Boundary & Acyclicity Invariants (Enforced in CI)
@@ -138,7 +141,8 @@ EASY DOWNLOAD/
 | `dm-db` | `dm-protocol`, `dm-core`, `dm-platform` | `hyper`, `quinn`, `axum`, `dm-net` | Independent SQLite WAL/FTS5 persistence layer; fast incremental rebuilds. |
 | `dm-ipc` | `dm-protocol`, `dm-platform` | `rusqlite`, `quinn`, `dm-storage`, `dm-db` | Separates transport/auth/framing from daemon business logic; `client` feature omits `axum`. |
 | `dm-daemon` | All `dm-*` crates | UI crates (`tauri`) | Composition root wiring adapters to `dm-core`; keeps headless daemon idle RSS `< 25 MB`. |
-| `dm-cli` | `dm-protocol`, `dm-ipc` (`client`), `dm-platform` (paths) | `rusqlite`, `axum`, `quinn`, `dm-core`, `dm-db` | Tiny, fast-starting CLI binary (`< 5 MB`) with zero database or server bloat. |
+| `dm-cli` | `dm-protocol`, `dm-ipc` (`client`), `dm-platform` (paths), `dm-native-host` (registrar lib, Phase 3) | `rusqlite`, `axum`, `quinn`, `dm-core`, `dm-db` | Tiny, fast-starting CLI binary (`< 5 MB`) with zero database or server bloat.
+| `dm-native-host` *(Phase 3)* | `dm-protocol`, `dm-ipc` (`client`), `dm-platform` | `ring`, `reqwest`, `openssl`, `openssl-sys`, `native-tls`, `rusqlite`, `rustls`, `axum`, `clap`, `tauri`, `dm-core`, `dm-db`, `dm-net`, `dm-storage` | Native Messaging shim (`ezdl-native-host`, `~1 MB`): strict length-prefixed JSON framing, closed typed protocol, header/URL sanitizer, caller verification, and the opt-in browser registrar. Measured prototype: `987,136 B`, 139 crates, 0 forbidden crates on all 6 Tier-1 targets. Also an *allowed* dependency of `dm-cli` and `apps/desktop` (registrar), never of `dm-daemon`. |
 
 ---
 

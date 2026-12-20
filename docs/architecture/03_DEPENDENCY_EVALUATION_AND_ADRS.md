@@ -250,6 +250,49 @@
 - **Trade-offs:** Slightly more `Cargo.toml` boilerplate than a single monolith crate; dramatically faster incremental compilation, cleaner unit/property tests, and tiny `dm-cli` / Tauri client binaries.
 - **Verification:** `cargo tree` acyclicity & boundary audit (asserting `dm-core` depends on zero OS/SQLite/Hyper crates; `dm-cli` depends on zero SQLite/Axum-server crates).
 
+### ADR-009 Addendum (Phase 3): 10th Workspace Crate `dm-native-host`
+- **Status:** `ACCEPTED` (Phase 3 Gate 1 approved 2026-12-20; Gate 2)
+- **Change:** the acyclic workspace grows from 9 to **10 crates** with `crates/dm-native-host` (library + `ezdl-native-host` binary). Allowed internal dependencies: `dm-protocol`, `dm-ipc` (`client`), `dm-platform`. It is an additional *client-side* leaf (like `dm-cli`); `dm-daemon` never depends on it. `dm-cli` and `apps/desktop` may depend on its **library** (registrar/plan renderer) so there is exactly one implementation of the registration logic.
+- **Forbidden in its graph (CI-asserted on all 6 Tier-1 targets):** `ring`, `reqwest`, `openssl`, `openssl-sys`, `native-tls`, `rusqlite`, `rustls`, `axum`, `clap`, `tauri`, `dm-core`, `dm-db`, `dm-net`, `dm-storage`. Measured prototype: `987,136 B` raw / `333,940 B` LZMA, 139 crates, 0 forbidden crates.
+- **Verification:** `native-host-boundary` CI job; `cargo tree -p dm-native-host`; existing workspace jobs cover it automatically.
+
+### ADR-010: Native Messaging Host = Dedicated Tiny Crate/Binary (`dm-native-host` → `ezdl-native-host`)
+- **Status:** `ACCEPTED`
+- **Problem:** Native Messaging manifests carry only `path` (no arguments); Chrome passes `argv[1] = chrome-extension://<id>/` (+ `--parent-window=<hwnd>` on Windows), Firefox passes `argv[1] = manifest path`, `argv[2] = add-on id`. Framing is a 32-bit native-order length + UTF-8 JSON; host→browser is capped at 1 MB (Chrome).
+- **Decision:** a dedicated binary (not a `ezdl` subcommand, not a wrapper script, not the daemon). `u32` little-endian frames; inbound cap `2 MiB` checked before allocation; outbound cap `512 KiB`; explicit duplicate-key rejection; closed typed protocol `native_protocol_version: 1` with `deny_unknown_fields`; caller verification before any I/O; session-scoped `abort_handoff`; `start_paused` allowed, `dest_dir`/`proxy`/`allow_private_network`/`max_bps`/`max_conns`/`priority_mode`/`expected_checksum` never forwarded; the host never spawns the daemon except on an explicit user-gesture `start_daemon`.
+- **Rejected:** `ezdl native-host` subcommand (cannot receive a subcommand argument; `clap` + help text on stdout would corrupt the stream), `.bat`/`.sh` wrappers (Chrome routes non-`.exe` through `cmd.exe`; cannot select portable mode), host-in-daemon (browser lifetime must not own the daemon).
+- **Verification:** real-process integration tests against a real daemon; `fuzz_native_frame`/`fuzz_native_sanitize`; stdout-purity test; 6-target boundary job. Detail: `openspec/changes/phase-3-browser-integration/design.md` §3.
+
+### ADR-011: Extension Stack = WXT 0.21.5 + Svelte 5 + Vite 8, Own Lockfile, Strict CSP, Reproducible Zips
+- **Status:** `ACCEPTED`
+- **Decision:** `apps/extension` (WXT `0.21.5`, `@wxt-dev/module-svelte 2.0.5`, Svelte `5.61.1`, Vite `8.4.4`, TypeScript `~6.0.3`), exact pins, `npm ci --ignore-scripts`, no coupling to `apps/desktop` (a CI `check-token-parity.mjs` compares the design tokens instead of sharing a package). Firefox **must** be built with `--mv3` (WXT defaults to MV2 and drops `optional_host_permissions`) and must not carry `minimum_chrome_version`. Extension-page CSP: `default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. `webextension-polyfill` (MPL-2.0) and `@types/chrome` are not used; `web-ext` (MPL-2.0) is a CI-only lint tool.
+- **Verified `[EMP]`:** candidate tree 184 packages, `npm audit` 0, only install script = optional `fsevents`, Firefox extension zip byte-identical across two clean builds (WXT's `-sources.zip` is not; AMO sources use `git archive`).
+- **Verification:** security gate R-1..R-14, `extension-reproducibility` job, `web-ext lint`.
+
+### ADR-012: Native Messaging Registration — Explicit, Per-User, Marker-Safe, Portable-Isolated
+- **Status:** `ACCEPTED`
+- **Decision:** one host name `dev.easydownload.native_host`; only `ezdl native-host install|uninstall|status` (and four Desktop commands) write registrations, always after a printed plan. Per-user targets only (Chrome/Brave-on-Windows `HKCU\Software\Google\Chrome\NativeMessagingHosts`, Edge `HKCU\Software\Microsoft\Edge\…`, Firefox `HKCU\SOFTWARE\Mozilla\…`, Chromium `HKCU\Software\Chromium\…`, plus the documented macOS/Linux directories); Chromium manifests use `allowed_origins`, Firefox manifests use `allowed_extensions`. Standard mode registers a stable per-user host copy; Portable mode registers `<root>/ezdl-native-host` beside `.portable` (Windows manifests stay inside the root; the registry value is the only outside write). Marker description enables safe `uninstall`; `foreign` entries are never touched. Snap/Flatpak are reported `unsupported-sandbox`. Brave macOS/Linux placement is unresolved by evidence (brave-core vs KeePassXC disagree) and is settled empirically in M3.4.
+- **Verification:** golden manifests, HKCU round trip, 0-write portable invariant test, manual matrix on Chrome/Edge/Brave (+ Firefox in CI).
+
+### ADR-013: Safe Interception — Positive-GET Evidence, Commit-After-Confirm, Fail-Open
+- **Status:** `ACCEPTED`
+- **Decision:** `DownloadItem` has no HTTP method; auto-capture therefore requires opt-in `webRequest` + host access to keep a `120 s`/`256`-entry method cache with redirect-chain taint, and **no cache entry means no interception**. Effective URL is `(finalUrl && finalUrl.length > 0) ? finalUrl : url`. The browser copy is cancelled only after `confirm{commit:true}`; every failure after `enqueue` sends `abort_handoff` first; saturated queues fail open at once (`queue_full`). The service worker is stateless (`storage.local`/`session`), the native port is on-demand with a `20 s` idle close and a `60 s` alarm, never always-open.
+- **Verification:** spikes S3–S6; Playwright corpus (POST/PRG/one-time URL, daemon killed mid-handoff, queue full); fail-open table tests.
+
+### ADR-014: Default-Deny Credential Handoff, Host-Side Sanitization, No Private Windows
+- **Status:** `ACCEPTED`
+- **Decision:** cookies read per exact URL + store (`item.cookieStoreId` first on Firefox) via the optional `cookies` permission only after consent (trusted host list or per-action); never persisted; `Authorization` off by default (per-host opt-in + per-download confirmation); the host rebuilds headers from a 5-name allowlist, rejects CR/LF/NUL/non-ASCII/duplicates, drops everything else; daemon backstop (denylist, `32` headers/`16 KiB`) and cross-origin `Referer` trimming added additively; `incognito: "not_allowed"`.
+- **Verification:** sanitizer property tests/fuzz; cross-origin redirect test; secret-persistence scan; no-cookie-without-consent unit tests.
+
+### ADR-015: Zero-Persistent-Injection LinkGrabber v1 and 1-Click Smart Refresh
+- **Status:** `ACCEPTED`
+- **Decision:** no content scripts; `scripting.executeScript` of a bundled static collector only on a user gesture under `activeTab` (context-menu clicks grant it on both browsers); `linkgrabber.html` extension page with presets, time-sliced regex, dedup, bounded sequence generator, chunked batch send; Smart Refresh arms a 5-minute state, validates `referrer` as `http(s)` before `tabs.create`, and relies on the daemon's identity verification (`409 RefreshIdentityMismatch` ⇒ fail open). Phase 4 keeps nested packages/clipboard/gallery.
+- **Verification:** LinkGrabber stress/limit tests; Refresh E2E incl. wrong-file `409`.
+
+### ADR-016: Phase 3 Threat Model, Test Matrix, CI/Release Gates
+- **Status:** `ACCEPTED`
+- **Decision:** threats T1–T14 (see `07`); layered tests (Rust unit/property/fuzz, real-process integration, extension Vitest, static gate R-1..R-14, Playwright E2E, manual matrix); CI jobs `native-host-boundary`, `extension-ci`, `extension-reproducibility`, `native-host-release-ids`, extension E2E; `release.yml` ships the host as a Tauri `externalBin` and in portable archives plus `dist-chrome.zip`, `dist-firefox.zip`, deterministic `sources-firefox.zip`, provenance; installer gate unchanged (`< 20 MB`, AppImage `< 120 MB`).
+
 ---
 
 ## 3. Security Advisory & Supply-Chain Baseline (Verified & Expanded)

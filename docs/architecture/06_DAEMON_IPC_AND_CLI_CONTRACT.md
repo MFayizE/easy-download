@@ -158,11 +158,48 @@ sequenceDiagram
 
 ## 5. Forward-Compatibility Mapping (Phases 3 & 6)
 
-### 5.1 Phase 3 — Browser Extension Native Messaging Shim (`ezdl-native-host`)
-- Registered per-browser via standard Native Messaging JSON manifests (Chrome/Edge/Brave/Firefox/Zen—**zero** browser policy registry hacks).
-- Implemented as an ultra-thin Rust binary (~1–2 MB) depending ONLY on `dm-protocol` + `dm-ipc` (`client`):
-  - Reads 4-byte little-endian length-prefixed JSON frames from `stdin` (browser extension), translates them into authenticated `/v1/...` local IPC calls (e.g., `POST /v1/downloads`, `POST /v1/downloads/{id}/refresh`), and streams subscribed `SmartRefreshRequired` / status events back to `stdout`.
-  - Auto-starts `ezdl-daemon` if not running.
+### 5.1 Phase 3 — Browser Extension Native Messaging Host (`ezdl-native-host`) — Contract v1
+**Status:** specified (Phase 3 Gate 2); implemented in Milestones 3.1–3.5. Normative detail lives in `openspec/changes/phase-3-browser-integration/{design.md,specs/}`; this section is the contract summary every client must honour.
+
+**Process & boundaries.** `ezdl-native-host` (crate `dm-native-host`, 10th workspace crate) is launched **by the browser**; the manifest `path` carries no arguments. It depends only on `dm-protocol`, `dm-ipc` (`client`), `dm-platform`, `serde`, `serde_json`, `tokio`, `url`, `thiserror` and contains none of `ring`, `reqwest`, `openssl`, `native-tls`, SQLite, GUI, `clap`, `dm-core/db/net/storage`. It resolves Standard vs Portable from **its own executable directory** (`.portable`) via `dm_platform::resolve_app_dirs`, adopts a running daemon through `GET /v1/health`, and **never starts the daemon** except on an explicit user-gesture `start_daemon` request (path from a validated side-config `ezdl-native-host.json`). The extension never receives `daemon.token`, pipe/socket names, or arbitrary filesystem paths.
+
+**Caller verification (before reading stdin).** Chromium: exactly one non-flag argument equal to `chrome-extension://<id>/` with `<id>` in the compiled-in allowlist; `--parent-window=<digits>` tolerated in any position; anything else ⇒ exit `3`. Firefox: `argv[1]` an existing `.json` path and `argv[2]` the compiled-in gecko ID. Dev extension IDs exist only in builds with `debug_assertions` or feature `dev-extension-ids` and are absent from release binaries.
+
+**Framing.** 4-byte **little-endian `u32`** length + UTF-8 JSON. Inbound max `2 MiB` (checked before allocation); outbound max `512 KiB` (Chrome caps host→browser at 1 MB); zero-length frame, invalid UTF-8, and a stalled partial frame (`10 s`) terminate the session. **Duplicate object keys at any depth are rejected before typed decoding** (`frame.rs::reject_duplicate_keys`); requests decode only into `deny_unknown_fields` structs/tagged enums.
+
+**Messages.** Every message has `"v": 1`. Requests `{v, rid:u32, op, …}`; success `{v, rid, ok:true, …}`; failure `{v, rid, ok:false, error:{code, message}}`; events `{v, event, …}`.
+
+| `op` | Request | Result (summary) |
+| :-- | :-- | :-- |
+| `hello` | `client{kind, ext_version}` | `host_version`, `native_protocol_version`, `api_version`, `daemon{state, version?, portable?}` |
+| `status` | — | `active_downloads`, `queued`, `global_bps`, `awaiting_refresh`, `max_concurrent?` |
+| `enqueue` | `source` (`intercept`\|`context_menu`\|`linkgrabber`), `start_paused?` (never with `intercept`), `items[1..500]` (`url`, `referrer?`, `title?`, `filename_hint?`, `size_hint?`, `mime_hint?`, `headers?`, `consent{cookies,authorization}`) | `accepted[{index,id,state,committable,dedup?}]`, `rejected[{index,code}]`, `dropped_headers` |
+| `confirm` | `id`, `commit?` | `state`, `downloaded_bytes`, `committable`, `committed` (**`commit:true` is the single commit point**) |
+| `abort_handoff` | `id` | `aborted:true` — only for ids created by this session and not committed (`not_abortable` otherwise); cancels with `delete_partial` and removes the history row |
+| `list_attention` | `cursor?` | `items[{id, filename, host, referrer?, age_secs}]`, `next_cursor?` (`state=AwaitingRefresh`) |
+| `refresh` | `id`, `new_url`, `referrer?`, `headers?`, `consent` | `verified_by`, `state` (identity check stays in `dm-core`; `409 RefreshIdentityMismatch` surfaces as `daemon_error`) |
+| `pause_all` / `resume_all` | — | `affected` |
+| `subscribe` / `unsubscribe` | — | host opens one `/v1/events?interval_ms=1000` socket; events `daemon_state`, `attention`, `summary` |
+| `start_daemon` | — | `state` |
+
+Closed error codes: `invalid_request`, `invalid_url`, `unsupported_scheme`, `too_many_items`, `header_rejected`, `queue_full`, `not_abortable`, `daemon_offline`, `daemon_error{http,daemon_code}`, `frame_too_large`, `empty_frame`, `unsupported_version{supported:[1]}`, `rate_limited`, `internal`. Messages are fixed strings (no echoed input, paths, pipe names, or tokens).
+
+**Forwarding rules.** The host builds `EnqueueRequest` itself and may set only `url`, `referrer_url`, `source_title`, sanitized `headers`, a sanitized `filename` hint, `tags:["browser:<kind>"]`, and `start_paused`. It **never** forwards `dest_dir`, `proxy`, `allow_private_network`, `max_bps`, `max_conns`, `priority_mode`, `expected_checksum`. Header allowlist: `Cookie` (consent), `Authorization` (consent), `User-Agent`, `Accept`, `Accept-Language`; all else dropped; CR/LF/NUL/non-ASCII/duplicate (case-insensitive) names reject the item; `<= 5` headers, `Cookie <= 8 KiB`, `<= 16 KiB` total. Limits: `500` items/frame, `20` `enqueue`/s, `8` in flight.
+
+**Hand-off semantics (client side contract).** Browser downloads are cancelled only after `confirm{commit:true}`; every failure after `enqueue` calls `abort_handoff` first; `queue_full` or a `Queued` result fails open immediately; every other error leaves the browser download untouched.
+
+**Daemon backstop (Phase 3 M3.2, additive, approved).** `POST /v1/downloads` and `POST /v1/downloads/{id}/refresh` additionally reject request `headers` that contain CR/LF/NUL, name `Host`, `Range`, `If-Range`, `Content-Length`, `Transfer-Encoding`, `Accept-Encoding`, `Connection`, `Upgrade`, `TE`, `Expect`, or `Proxy-*`, exceed `32` entries, or exceed `16 KiB` total (`400` + standard error envelope; existing valid clients unaffected). On cross-origin redirect hops `dm-net` sends only an **origin-trimmed `Referer`** (in addition to the existing `CVE-2026-64684` credential stripping).
+
+### 5.1.1 `ezdl native-host` — registration CLI contract (Phase 3, M3.4)
+Registration is **explicit and opt-in**: nothing is written at install time, first run, or by the extension.
+
+| Command | Behaviour |
+| :--- | :--- |
+| `ezdl native-host status [--json]` | Per browser × OS target: `absent` / `installed` / `stale` / `foreign` / `unsupported-sandbox`; shows the active registration (Standard or Portable root). Read-only. |
+| `ezdl native-host install [--browser chrome,edge,firefox,brave,chromium\|all] [--portable <DIR>] [--manifest-dir <DIR>] [--extension-id <ID>…] [--yes\|--dry-run] [--json]` | Prints the **exact plan** (files + registry values), requires `--yes`; copies the host to a stable per-user dir (Standard) or registers `<root>/ezdl-native-host` (Portable); writes per-user manifests/registry values only; writes `ezdl-native-host.json`. `--extension-id` is honoured only in builds with `dev-extension-ids`. |
+| `ezdl native-host uninstall [--browser …] [--yes]` | Removes only entries bearing the marker description; leaves `foreign` entries; deletes the host copy only if unreferenced. |
+
+Per-user targets: Windows `HKCU\Software\Google\Chrome\NativeMessagingHosts\dev.easydownload.native_host` (Chrome and Brave), `…\Microsoft\Edge\…`, `…\Mozilla\…`, `…\Chromium\…`; macOS `~/Library/Application Support/{Google/Chrome,Microsoft Edge,Mozilla,Chromium}/NativeMessagingHosts/`; Linux `~/.config/{google-chrome,microsoft-edge,chromium}/NativeMessagingHosts/` and `~/.mozilla/native-messaging-hosts/`; Brave on macOS/Linux per the M3.4 empirical result. Chromium manifests carry `allowed_origins`, Firefox manifests `allowed_extensions` (separate documents). Desktop exposes the same operations through four ACL'd commands `native_host_status`, `native_host_install_plan`, `native_host_install`, `native_host_uninstall`.
 
 ### 5.2 Phase 6 — Authenticated Remote Daemon Mode (Docker / NAS / Headless)
 - The **exact same** `axum::Router` from `dm-ipc` optionally binds a TLS TCP listener (`--listen-remote 0.0.0.0:8443 --tls-cert ... --tls-key ...`) when explicitly configured by the user.
@@ -176,7 +213,7 @@ sequenceDiagram
 Canonical binary names (locked in Stage 0B review to avoid POSIX `/bin/ed` collision):
 - **CLI Binary:** `ezdl`
 - **Daemon Binary:** `ezdl-daemon`
-- **Phase 3 Native Messaging Host:** `ezdl-native-host`
+- **Phase 3 Native Messaging Host:** `ezdl-native-host` (contract: §5.1; registration CLI: §5.1.1)
 
 ### Global Flags
 - `--portable <DIR>` — Force portable mode rooted at `<DIR>` (auto-detected if `.portable` exists next to executable, or via the `EZDL_PORTABLE` environment variable — see doc 05 §portable mode)
@@ -199,4 +236,5 @@ Canonical binary names (locked in Stage 0B review to avoid POSIX `/bin/ed` colli
 | `ezdl search <QUERY>` | Run `< 50 ms` FTS5 full-text search across permanent download history (`--presence <present\|missing\|relocated>`). |
 | `ezdl inspect <ID>` | Display full metadata, headers summary (redacted), checksums, MOTW status, and segment map. |
 | `ezdl verify <ID>` | Re-compute and verify file integrity (`--expected <ALGO:HEX>`). |
+| `ezdl native-host <install\|uninstall\|status>` *(Phase 3)* | Explicit, opt-in Native Messaging registration (see §5.1.1); never runs implicitly. |
 | `ezdl daemon <start\|stop\|status>` | Explicitly manage background daemon (`start --foreground` for systemd/Docker/debugging). |

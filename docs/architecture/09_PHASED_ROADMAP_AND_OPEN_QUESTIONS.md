@@ -14,7 +14,7 @@ Each phase is strictly gated by measurable exit criteria tied back to [01_PRODUC
 flowchart LR
     P0["Phase 0: Architecture & OpenSpec Setup (Complete)"] --> P1["Phase 1: Core Engine + ezdl-daemon + ezdl CLI (MVP) (Complete)"]
     P1 --> P2["Phase 2: Cross-Platform Tauri v2 Desktop App"]
-    P2 --> P3["Phase 3: Browser Extension (WXT) & Smart Refresh"]
+    P2 --> P3["Phase 3: Browser Extension (WXT), Native Host, LinkGrabber v1 & Smart Refresh"]
     P3 --> P4["Phase 4: Media Sidecars, LinkGrabber & Safe Auto-Extract"]
     P4 --> P5["Phase 5: Multi-Protocol (BT, Metalink, SFTP, S3, HF, DoH)"]
     P5 --> P6["Phase 6: Remote NAS/Docker Web UI, TUI & WASM Plugins"]
@@ -79,17 +79,19 @@ flowchart LR
 
 ---
 
-### Phase 3 — Browser Integration & 1-Click Smart Refresh
-- **Entry Criteria:** Phase 2 desktop client & daemon Smart Refresh RPC verified.
-- **JIT Gate & Skills Activated:** Author Phase 3 OpenSpec proposal (`browser-extension`); activate `GoogleChrome/modern-web-guidance` (`chrome-extensions`) and `quangpl/browser-extension-skills` (`extension-create`, `extension-dev`, `extension-manifest`, `extension-analyze`, `extension-test`, `extension-ui`).
-- **Concrete Deliverables:**
-  - `ezdl-native-host` thin Rust Native Messaging binary (~1–2 MB, depending only on `dm-protocol` + `dm-ipc` client) + per-browser Native Messaging manifest installer (zero enterprise policy hacks).
-  - `apps/extension/` built with `WXT 0.21.5` (`MIT`) targeting Chromium MV3 (Chrome, Edge, Brave) + Firefox/Zen.
-  - Blacklist + whitelist + regex interception rules (case-insensitive), modifier bypass/force keys (`Alt` / `Ctrl+Alt`), consented cookie/`Referer`/`User-Agent` handoff, and **1-Click Expired Signed-URL Smart Refresh** UX flow.
-- **Top Risks & Mitigations:** MV3 Service Worker idle sleep dropping event state -> keep Native Messaging port reconnectable on-demand and store extension rules in `chrome.storage.local`.
-- **Exit Criteria:** Automated E2E interception & Smart Refresh tests passing on Chromium + Firefox without triggering browser policy banners.
-
----
+### Phase 3 — Browser Integration & 1-Click Smart Refresh *(Gate 2 complete — specification locked, implementation pending Milestone 3.1 approval)*
+- **Entry Criteria:** Phase 2 desktop client & daemon Smart Refresh RPC verified (**met**: Phase 2 archived).
+- **JIT Gate & Skills Activated:** OpenSpec change `phase-3-browser-integration` authored (Gate 2); project-scope skills `extension-create`, `extension-dev`, `extension-manifest`, `extension-analyze`, `extension-test`, `extension-ui` from `quangpl/browser-extension-skills` (upstream is Chrome-centric — Firefox/Native Messaging facts come from MDN/Chromium/Edge docs and source) plus the already-installed OpenSpec, Trail of Bits and Rust skills. (`GoogleChrome/modern-web-guidance` was not used: the Chrome documentation was read directly.)
+- **Concrete Deliverables (locked — see ADR-009 addendum, ADR-010..016 in `03`, contract in `06 §5.1`, threats T1–T14 in `07 §2.5`):**
+  - **`ezdl-native-host`** (crate `dm-native-host`, 10th workspace crate; measured prototype `987,136 B`): strict `u32`-LE framing with `2 MiB`/`512 KiB` limits and duplicate-key rejection, closed typed protocol v1, caller verification, `abort_handoff`, header/URL sanitizer; depends only on `dm-protocol` + `dm-ipc` (`client`) + `dm-platform` (+ `serde`, `serde_json`, `tokio`, `url`, `thiserror`).
+  - **Explicit, opt-in registration:** `ezdl native-host install|uninstall|status` + four Desktop commands; per-user Chrome/Edge/Brave/Firefox/Chromium targets; Standard mode copies the host to a stable dir, Portable mode registers beside `.portable`; nothing written implicitly.
+  - **`apps/extension/`** (WXT `0.21.5` + Svelte 5 + Vite 8.4.4, own lockfile, MV3 on **both** Chromium and Firefox): manual mode by default; opt-in auto-capture through optional `webRequest`/`cookies`/`<all_urls>`; positive-GET method cache; **commit-after-confirm** with `abort_handoff`; fail-open on every failure; default-deny cookie handoff via trusted hosts or per-action consent; `incognito: "not_allowed"`.
+  - **LinkGrabber v1** (single-page capture under `activeTab`, presets/regex/time-sliced filters, dedup, numeric sequence generator `<= 5,000`, chunked batch send) and **1-Click Expired Signed-URL Smart Refresh**.
+  - Additive daemon hardening: header denylist + limits (`G-P3-1`) and origin-trimmed cross-origin `Referer` (`G-P3-2`).
+  - **Replaced roadmap item:** the earlier "modifier bypass/force keys (`Alt` / `Ctrl+Alt`)" is **replaced** by a global toggle, a per-site toggle, and a `10 s` one-shot "Bypass next download" (modifier keys would require a persistent all-sites content script).
+- **Browser matrix (Q5):** Tier A Chrome, Edge, Firefox; Tier B Brave (Windows verified locally, macOS/Linux resolved empirically in M3.4); Tier C best-effort via `--manifest-dir` — Chromium, Vivaldi, Opera, **Zen (demoted from "supported" — no verified manifest location)**, LibreWolf, Waterfox; Unsupported with diagnostics — Snap, Flatpak, Safari, mobile.
+- **Top Risks & Mitigations:** MV3 service-worker idle termination -> stateless worker, on-demand native port, `60 s` alarm; `POST`/one-time URLs -> positive-GET evidence + commit-after-confirm; duplicate downloads -> `abort_handoff`; credential leakage -> default-deny consent, host allowlist, memory-only daemon headers; WXT defaults (Firefox MV2, `minimum_chrome_version` leak) -> gates R-1/R-14; Brave macOS/Linux path contradiction -> M3.4 empirical test.
+- **Exit Criteria:** all Phase 3 exit criteria in the OpenSpec `tasks.md` M3.5 (zero banned crates in the host on 6 targets, fail-open with SHA-256 equality and no orphan jobs, POST/one-time corpus 0 mishandled, no registration writes without explicit install, installers `< 20 MB`, manual matrix complete, `openspec validate --strict` clean).
 
 ### Phase 4 — Media Streams, Visual LinkGrabber & Safe Post-Download Automation
 - **Entry Criteria:** Phase 3 extension + `HeadTailPreview` scheduler primitive proven.
@@ -98,7 +100,7 @@ flowchart LR
   - Non-intrusive browser toolbar HLS (`.m3u8`) / DASH (`.mpd`) / progressive stream detector.
   - Managed optional external sidecar bridge for **`yt-dlp`** + **`FFmpeg`** (strict `argv` execution, zero shell interpolation, explicit GPL/LGPL license consent, SHA-256 binary verification) supporting lossless MP4/MKV/WebM remuxing, chapters, subtitles, thumbnails, and live DVR capture.
   - Instant media preview workflow (trigger VLC/mpv once `MediaPreviewReady` Head+Tail zones complete).
-  - Visual LinkGrabber with nested packages, clipboard monitor, URL sequence expansion (`data_[001-500].zip`), gallery pagination, and deduplication.
+  - Visual LinkGrabber **v2**: nested packages, clipboard monitor, and gallery pagination. *(LinkGrabber v1 — single-page capture, presets/regex filters, deduplication, and a bounded numeric URL sequence generator `<= 5,000` — moved to **Phase 3** by decision Q4.)*
   - Safe auto-extraction (`.zip`, `.7z`, `.tar.zst`, optional external `.rar` helper) enforcing zip-slip containment, symlink rejection, decompression bomb caps, **`CVE-2026-58052` NTFS ADS stream rejection** (`:Zone.Identifier:$DATA` / `::$DATA`), and mandatory MOTW propagation to all extracted files.
   - Post-download `argv`-only hooks/webhooks, sibling `.sha256`/`SHA256SUMS` auto-fetch, and opt-in local AV CLI / hash-only VirusTotal lookup.
 - **Exit Criteria:** Security test suite (zip-slip, zip-bomb, `CVE-2026-58052`, command-injection metacharacters) 100% green; core installer remains `< 20 MB` and `MIT OR Apache-2.0`.
@@ -138,6 +140,7 @@ flowchart LR
 | **OQ-04** | **Dependencies (Phase 1)** | `fast-socks5 1.0.0` transitive duplicates (`socket2 0.5.10`, `thiserror 1.0.69`). | **APPROVED:** Allowlist those 2 duplicates in Phase 1 `deny.toml`. | **Resolved** |
 | **OQ-05** | **Desktop UX (Phase 2)** | Frontend framework inside Tauri v2 (`Svelte 5` vs `SolidJS` vs `React 19` + TanStack Virtual). | Defer final pick to Phase 2 JIT proposal (`Svelte 5` or `SolidJS` favored for tiny bundle & low WebView RAM). | **Phase 2 JIT Gate** |
 | **OQ-06** | **Distribution (Phase 2)** | Code signing certificate strategy for Windows Authenticode & macOS Developer ID (open-source org vs personal). | Ship unsigned dev/beta builds with SLSA provenance + `SHA256SUMS` first; add Azure Trusted Signing / SignPath.io (free for OSS) & Apple Developer ID before `v1.0.0`. | **Resolved (Phase 2 Gate 0.5):** unsigned pre-release builds with `SHA256SUMS` + `actions/attest` SLSA provenance until certificates exist (pre-v1.0); maintainer `MFayizE` owns the release minisign key (dev/test pubkey during Phase 2 dev). |
+| **OQ-07** | **Browser Integration (Phase 3)** | Q1–Q12 from the Gate 1 audit. | **Resolved (Gate 1 approval 2026-12-20):** Q1 dev key for unpacked/CI only (absent from store zips, gate R-13), gecko ID `ezdl@easy-download.dev`, dev IDs gated by `cfg(any(debug_assertions, feature = "dev-extension-ids"))`; Q2 `incognito: "not_allowed"`; Q3 manual mode by default, auto-capture via optional `webRequest`/`cookies`/`<all_urls>`; Q4 LinkGrabber v1 in Phase 3, v2 in Phase 4; Q5 browser tiers (Zen best-effort); Q6 default-deny cookies, `Authorization` opt-in per host + per download; Q7 host never sets `allow_private_network`; Q8 10th crate `dm-native-host`; Q9 stable host copy / portable beside `.portable`; Q10 AMO `required: ["none"]` + reviewer disclosure, confirm with AMO before listing; Q11 daemon header backstop + `Referer` trimming (M3.2); Q12 `minimum_chrome_version: "120"` (Chromium only) / Firefox `140.0`. | **Phase 3** |
 
 ---
 
@@ -146,8 +149,8 @@ flowchart LR
 | Document | Status | Role |
 | :--- | :---: | :--- |
 | [01_PRODUCT_SCOPE_AND_SLOS.md](01_PRODUCT_SCOPE_AND_SLOS.md) | **Locked** | Product scope, SLO budgets, platform matrix, non-goals, phased matrix |
-| [02_SYSTEM_ARCHITECTURE_AND_WORKSPACE.md](02_SYSTEM_ARCHITECTURE_AND_WORKSPACE.md) | **Locked** | 14-layer architecture, 9-crate acyclic workspace, 10 trait contracts, `dm-platform` matrix |
-| [03_DEPENDENCY_EVALUATION_AND_ADRS.md](03_DEPENDENCY_EVALUATION_AND_ADRS.md) | **Locked (ADRs 001–009 ACCEPTED)** | Verified crate/tech evaluations, 2026 CVE/RustSec ledger, formal ADRs |
+| [02_SYSTEM_ARCHITECTURE_AND_WORKSPACE.md](02_SYSTEM_ARCHITECTURE_AND_WORKSPACE.md) | **Locked** | 14-layer architecture, 9-crate (10 with Phase 3 `dm-native-host`) acyclic workspace, 10 trait contracts, `dm-platform` matrix |
+| [03_DEPENDENCY_EVALUATION_AND_ADRS.md](03_DEPENDENCY_EVALUATION_AND_ADRS.md) | **Locked (ADRs 001–016 ACCEPTED)** | Verified crate/tech evaluations, 2026 CVE/RustSec ledger, formal ADRs |
 | [04_CORE_ENGINE_DESIGN.md](04_CORE_ENGINE_DESIGN.md) | **Locked** | `dm-net` transport, AIMD scheduler, `16 MiB` coalesced disk I/O, `blake3::hazmat`, Smart Refresh |
 | [05_DATA_PERSISTENCE_AND_HISTORY.md](05_DATA_PERSISTENCE_AND_HISTORY.md) | **Locked** | SQLite WAL schema, FTS5 sanitizer, single-writer actor, `W1–W6` crash proof, portable mode |
 | [06_DAEMON_IPC_AND_CLI_CONTRACT.md](06_DAEMON_IPC_AND_CLI_CONTRACT.md) | **Locked** | UDS / Windows `NamedPipeListener`, bearer token, `/v1/...` HTTP+WS API, `ezdl` CLI |
