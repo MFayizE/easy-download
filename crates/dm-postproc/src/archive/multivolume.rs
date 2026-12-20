@@ -1,5 +1,7 @@
 //! Multi-volume archive completeness detection (`.7z.001..NNN` and `.part1.rar`).
 
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// Detected multi-volume archive set.
@@ -101,4 +103,96 @@ pub fn inspect_multivolume(path: &Path) -> Option<MultiVolumeSet> {
     }
 
     None
+}
+
+/// Concatenating `Read + Seek` view across ordered sibling archive volumes
+/// (e.g. `.7z.001`, `.7z.002`, `.7z.003`), enabling 100% pure-Rust multi-volume
+/// `.7z` extraction without temporary disk concatenation copies.
+pub struct ChainedVolumeReader {
+    volumes: Vec<(File, u64)>,
+    total_len: u64,
+    pos: u64,
+}
+
+impl ChainedVolumeReader {
+    /// Opens all volume paths in order and validates their lengths.
+    pub fn open(paths: &[PathBuf]) -> io::Result<Self> {
+        if paths.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "volume list must not be empty",
+            ));
+        }
+        let mut volumes = Vec::with_capacity(paths.len());
+        let mut total_len = 0u64;
+        for p in paths {
+            let f = File::open(p)?;
+            let len = f.metadata()?.len();
+            total_len = total_len.checked_add(len).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "total volume size overflow")
+            })?;
+            volumes.push((f, len));
+        }
+        Ok(Self {
+            volumes,
+            total_len,
+            pos: 0,
+        })
+    }
+
+    pub const fn total_len(&self) -> u64 {
+        self.total_len
+    }
+
+    fn locate(&self, offset: u64) -> Option<(usize, u64)> {
+        let mut cursor = 0u64;
+        for (idx, &(_, len)) in self.volumes.iter().enumerate() {
+            let end = cursor.saturating_add(len);
+            if offset < end {
+                return Some((idx, offset - cursor));
+            }
+            cursor = end;
+        }
+        None
+    }
+}
+
+impl Read for ChainedVolumeReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || self.pos >= self.total_len {
+            return Ok(0);
+        }
+        let Some((idx, inner_off)) = self.locate(self.pos) else {
+            return Ok(0);
+        };
+        let (file, len) = &mut self.volumes[idx];
+        file.seek(SeekFrom::Start(inner_off))?;
+        let remaining = len.saturating_sub(inner_off);
+        let to_read = usize::try_from(remaining)
+            .unwrap_or(buf.len())
+            .min(buf.len());
+        let n = file.read(&mut buf[..to_read])?;
+        self.pos = self.pos.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for ChainedVolumeReader {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let next = match style {
+            SeekFrom::Start(n) => i128::from(n),
+            SeekFrom::End(delta) => i128::from(self.total_len) + i128::from(delta),
+            SeekFrom::Current(delta) => i128::from(self.pos) + i128::from(delta),
+        };
+        if next < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid seek to a negative position",
+            ));
+        }
+        let clamped = u64::try_from(next)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "seek position overflow"))?;
+        self.pos = clamped;
+        Ok(self.pos)
+    }
 }

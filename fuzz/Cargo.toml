@@ -87,3 +87,10 @@ path = "fuzz_targets/fuzz_archive_member_paths.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_hls_dash_manifest"
+path = "fuzz_targets/fuzz_hls_dash_manifest.rs"
+test = false
+doc = false
+bench = false

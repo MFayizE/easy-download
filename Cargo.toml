@@ -34,7 +34,7 @@ dm-db = { path = "crates/dm-db", version = "0.1.0" }
 dm-ipc = { path = "crates/dm-ipc", version = "0.1.0", default-features = false }
 dm-native-host = { path = "crates/dm-native-host", version = "0.1.0" }
 
-# Pure-Rust Archive Extraction (Phase 4 Milestone 4.1 — OD-4.2, zero C -sys archive builds)
+# Pure-Rust Archive Extraction & M4.2 Sidecar/Vault Stack (OD-4.2, OD-4.3 — zero C -sys archive builds, zero ring/openssl)
 bzip2 = "0.6.1"
 flate2 = "1.1.11"
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "optimization"] }
@@ -42,6 +42,10 @@ ruzstd = "0.9.1"
 sevenz-rust2 = "0.28.0"
 tar = "0.4.47"
 zip = { version = "9.10.0", default-features = false, features = ["aes-crypto", "deflate-flate2", "bzip2", "lzma", "xz"] }
+keyring-core = "1.1.0"
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["keychain"] }
+secret-service = { version = "6.0.0", default-features = false, features = ["rt-tokio", "crypto-rust"] }
 
 # Serialization, Parsing, Hashing, Database & Async Runtime (Milestones 1.1–1.4)
 blake3 = "1.8.9"
@@ -94,6 +98,7 @@ windows-sys = { version = "0.101.0", default-features = false, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",

@@ -199,7 +199,7 @@ pub(crate) fn extract_sevenz(
         Some(p) => sevenz_rust2::Password::from(p),
         None => sevenz_rust2::Password::empty(),
     };
-    let mut reader = sevenz_rust2::ArchiveReader::open(archive_path, pw).map_err(|e| {
+    let reader = sevenz_rust2::ArchiveReader::open(archive_path, pw).map_err(|e| {
         let msg = e.to_string();
         if msg.to_ascii_lowercase().contains("password") {
             ArchiveError::InvalidPassword
@@ -207,7 +207,41 @@ pub(crate) fn extract_sevenz(
             ArchiveError::Corrupt(format!("invalid 7z archive: {msg}"))
         }
     })?;
+    drive_sevenz_reader(reader, staging_root, canonical_staging, budget, seen, motw)
+}
 
+pub(crate) fn extract_sevenz_reader<R: Read + io::Seek>(
+    source: R,
+    staging_root: &Path,
+    canonical_staging: &Path,
+    password: Option<&str>,
+    budget: &mut ExtractBudget,
+    seen: &mut SeenPaths,
+    motw: Option<&RawMotw>,
+) -> Result<FormatStats, ArchiveError> {
+    let pw = match password {
+        Some(p) => sevenz_rust2::Password::from(p),
+        None => sevenz_rust2::Password::empty(),
+    };
+    let reader = sevenz_rust2::ArchiveReader::new(source, pw).map_err(|e| {
+        let msg = e.to_string();
+        if msg.to_ascii_lowercase().contains("password") {
+            ArchiveError::InvalidPassword
+        } else {
+            ArchiveError::Corrupt(format!("invalid multi-volume 7z archive: {msg}"))
+        }
+    })?;
+    drive_sevenz_reader(reader, staging_root, canonical_staging, budget, seen, motw)
+}
+
+fn drive_sevenz_reader<R: Read + io::Seek>(
+    mut reader: sevenz_rust2::ArchiveReader<R>,
+    staging_root: &Path,
+    canonical_staging: &Path,
+    budget: &mut ExtractBudget,
+    seen: &mut SeenPaths,
+    motw: Option<&RawMotw>,
+) -> Result<FormatStats, ArchiveError> {
     let mut stats = FormatStats::default();
     let mut inner_err: Option<ArchiveError> = None;
 

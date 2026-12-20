@@ -1,0 +1,381 @@
+//! Hardened `argv`-only media subprocess runner (`yt-dlp` & `FFmpeg`, `ADR-019`, `OD-4.1`, `T18`).
+//!
+//! - Zero shell invocation (`Command::new(exe).args(&argv)` only).
+//! - `yt-dlp` ALWAYS passes `--no-config`, `--no-exec`, `--newline`, `--progress`,
+//!   `--no-playlist` (unless explicitly opted in), and `--` before the validated URL.
+//! - SponsorBlock (`--sponsorblock-remove`) defaults strictly **OFF**.
+//! - Bounded line reader (`<= 16 KiB/line`) prevents stdout/stderr OOM.
+//! - Process-tree termination via `dm_platform::ProcessTreeGuard` achieves `< 1 s` cancel.
+
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+
+use dm_platform::{ProcessTreeGuard, configure_command_process_group};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+use crate::sidecars::{SidecarKind, VerifiedSidecar};
+
+/// Hard maximum line length retained by the subprocess progress reader (`16 KiB`).
+pub const MAX_PROGRESS_LINE_BYTES: usize = 16 * 1024;
+
+/// Structured progress emitted by `yt-dlp` or `FFmpeg`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MediaProgress {
+    Percent { percent: f32, raw_line: String },
+    OutTimeUs { microseconds: u64 },
+    Line(String),
+}
+
+/// Options controlling `yt-dlp` argument construction.
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct YtDlpOptions {
+    pub url: String,
+    pub output_template: PathBuf,
+    pub format_selector: Option<String>,
+    pub allow_playlist: bool,
+    pub sponsorblock_remove: Option<String>,
+    pub embed_subtitles: bool,
+    pub embed_chapters: bool,
+    pub embed_thumbnail: bool,
+    pub verified_ffmpeg: Option<PathBuf>,
+}
+
+/// Options controlling lossless `FFmpeg` remux recipes (`OD-4.1`).
+#[derive(Debug, Clone)]
+pub enum FfmpegRecipe {
+    /// Lossless stream copy to MP4 with web-friendly faststart moov atom.
+    RemuxFaststart { src: PathBuf, dst: PathBuf },
+    /// Lossless mux of video + subtitle track (`-c:s mov_text`).
+    MuxSubtitles {
+        video: PathBuf,
+        subtitles: PathBuf,
+        dst: PathBuf,
+    },
+    /// Lossless embed of cover thumbnail (`-disposition:v:1 attached_pic`).
+    EmbedThumbnail {
+        video: PathBuf,
+        thumbnail: PathBuf,
+        dst: PathBuf,
+    },
+}
+
+/// Errors produced by the hardened media subprocess runner.
+#[derive(Debug, thiserror::Error)]
+pub enum RunnerError {
+    #[error("invalid media URL (only http/https allowed): {0}")]
+    InvalidUrl(String),
+    #[error("wrong sidecar kind `{0:?}` for requested operation")]
+    WrongSidecar(SidecarKind),
+    #[error("media job cancelled")]
+    Cancelled,
+    #[error("subprocess exited with {0}")]
+    NonZeroExit(String),
+    #[error("platform error: {0}")]
+    Platform(#[from] dm_platform::PlatformError),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+fn validate_http_url(raw: &str) -> Result<(), RunnerError> {
+    if raw.is_empty() || raw.bytes().any(|b| b <= 0x1F || b == 0x7F) {
+        return Err(RunnerError::InvalidUrl("empty or control char".to_owned()));
+    }
+    let parsed = Url::parse(raw).map_err(|e| RunnerError::InvalidUrl(e.to_string()))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(RunnerError::InvalidUrl(format!(
+            "disallowed scheme `{}`",
+            parsed.scheme()
+        )));
+    }
+    Ok(())
+}
+
+/// Builds discrete hardened `argv` elements for `yt-dlp`.
+pub fn build_ytdlp_args(opts: &YtDlpOptions) -> Result<Vec<OsString>, RunnerError> {
+    validate_http_url(&opts.url)?;
+    let mut args = vec![
+        OsString::from("--no-config"),
+        OsString::from("--no-exec"),
+        OsString::from("--newline"),
+        OsString::from("--progress"),
+    ];
+    if opts.allow_playlist {
+        args.push(OsString::from("--yes-playlist"));
+    } else {
+        args.push(OsString::from("--no-playlist"));
+    }
+    if let Some(ref fmt) = opts.format_selector
+        && !fmt.is_empty()
+    {
+        args.push(OsString::from("-f"));
+        args.push(OsString::from(fmt));
+    }
+    if let Some(ref ffmpeg_exe) = opts.verified_ffmpeg {
+        args.push(OsString::from("--ffmpeg-location"));
+        args.push(ffmpeg_exe.as_os_str().to_os_string());
+    }
+    if opts.embed_subtitles {
+        args.push(OsString::from("--embed-subs"));
+    }
+    if opts.embed_chapters {
+        args.push(OsString::from("--embed-chapters"));
+    }
+    if opts.embed_thumbnail {
+        args.push(OsString::from("--embed-thumbnail"));
+    }
+    // Strictly opt-in: NEVER added unless user explicitly configured SponsorBlock.
+    if let Some(ref sb) = opts.sponsorblock_remove
+        && !sb.trim().is_empty()
+    {
+        args.push(OsString::from("--sponsorblock-remove"));
+        args.push(OsString::from(sb.trim()));
+    }
+    args.push(OsString::from("-o"));
+    args.push(opts.output_template.as_os_str().to_os_string());
+    // Hard `--` option terminator before the untrusted URL.
+    args.push(OsString::from("--"));
+    args.push(OsString::from(&opts.url));
+    Ok(args)
+}
+
+/// Builds discrete hardened `argv` elements for locked lossless `FFmpeg` recipes (`OD-4.1`).
+pub fn build_ffmpeg_remux_args(recipe: &FfmpegRecipe) -> Vec<OsString> {
+    match recipe {
+        FfmpegRecipe::RemuxFaststart { src, dst } => vec![
+            OsString::from("-nostdin"),
+            OsString::from("-y"),
+            OsString::from("-progress"),
+            OsString::from("pipe:1"),
+            OsString::from("-i"),
+            src.as_os_str().to_os_string(),
+            OsString::from("-c"),
+            OsString::from("copy"),
+            OsString::from("-movflags"),
+            OsString::from("+faststart"),
+            OsString::from("--"),
+            dst.as_os_str().to_os_string(),
+        ],
+        FfmpegRecipe::MuxSubtitles {
+            video,
+            subtitles,
+            dst,
+        } => vec![
+            OsString::from("-nostdin"),
+            OsString::from("-y"),
+            OsString::from("-progress"),
+            OsString::from("pipe:1"),
+            OsString::from("-i"),
+            video.as_os_str().to_os_string(),
+            OsString::from("-i"),
+            subtitles.as_os_str().to_os_string(),
+            OsString::from("-map"),
+            OsString::from("0"),
+            OsString::from("-map"),
+            OsString::from("1"),
+            OsString::from("-c"),
+            OsString::from("copy"),
+            OsString::from("-c:s"),
+            OsString::from("mov_text"),
+            OsString::from("-movflags"),
+            OsString::from("+faststart"),
+            OsString::from("--"),
+            dst.as_os_str().to_os_string(),
+        ],
+        FfmpegRecipe::EmbedThumbnail {
+            video,
+            thumbnail,
+            dst,
+        } => vec![
+            OsString::from("-nostdin"),
+            OsString::from("-y"),
+            OsString::from("-progress"),
+            OsString::from("pipe:1"),
+            OsString::from("-i"),
+            video.as_os_str().to_os_string(),
+            OsString::from("-i"),
+            thumbnail.as_os_str().to_os_string(),
+            OsString::from("-map"),
+            OsString::from("0"),
+            OsString::from("-map"),
+            OsString::from("1"),
+            OsString::from("-c"),
+            OsString::from("copy"),
+            OsString::from("-disposition:v:1"),
+            OsString::from("attached_pic"),
+            OsString::from("--"),
+            dst.as_os_str().to_os_string(),
+        ],
+    }
+}
+
+/// Parses a single `yt-dlp` `--newline --progress` line into structured progress.
+pub fn parse_ytdlp_progress(line: &str) -> Option<MediaProgress> {
+    let rest = line.trim().strip_prefix("[download]")?.trim();
+    let pct_token = rest.split_whitespace().next()?;
+    let num = pct_token.strip_suffix('%')?;
+    let percent = num.parse::<f32>().ok()?;
+    if percent.is_finite() && (0.0..=100.0).contains(&percent) {
+        Some(MediaProgress::Percent {
+            percent,
+            raw_line: line.chars().take(256).collect(),
+        })
+    } else {
+        None
+    }
+}
+
+/// Parses a single `FFmpeg` `-progress pipe:1` line (`out_time_us=...`).
+pub fn parse_ffmpeg_progress(line: &str) -> Option<MediaProgress> {
+    let val = line.trim().strip_prefix("out_time_us=")?;
+    let microseconds = val.parse::<u64>().ok()?;
+    Some(MediaProgress::OutTimeUs { microseconds })
+}
+
+/// Reads lines from `reader`, capping each retained line at `max_bytes` bytes
+/// (discarding excess bytes until `\n`) so noisy subprocesses cannot cause OOM.
+pub fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut kept = Vec::new();
+    let mut total_read = 0usize;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return if total_read == 0 {
+                Ok(None)
+            } else {
+                Ok(Some(String::from_utf8_lossy(&kept).into_owned()))
+            };
+        }
+        if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+            let chunk = &buf[..nl];
+            let space = max_bytes.saturating_sub(kept.len());
+            if space > 0 {
+                let take = chunk.len().min(space);
+                kept.extend_from_slice(&chunk[..take]);
+            }
+            reader.consume(nl + 1);
+            if kept.last() == Some(&b'\r') {
+                kept.pop();
+            }
+            return Ok(Some(String::from_utf8_lossy(&kept).into_owned()));
+        }
+        let len = buf.len();
+        let space = max_bytes.saturating_sub(kept.len());
+        if space > 0 {
+            let take = len.min(space);
+            kept.extend_from_slice(&buf[..take]);
+        }
+        total_read = total_read.saturating_add(len);
+        reader.consume(len);
+    }
+}
+
+/// Spawns `exe` with discrete `args`, wraps the full process tree in
+/// [`ProcessTreeGuard`], streams bounded stdout lines (`<= 16 KiB`), and kills
+/// the entire tree promptly when `cancel` fires (`< 1 s` SLO).
+pub async fn run_process_tree_with_cancel(
+    exe: &Path,
+    args: &[OsString],
+    cancel: CancellationToken,
+    on_line: mpsc::Sender<String>,
+) -> Result<ExitStatus, RunnerError> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure_command_process_group(&mut cmd);
+
+    let mut child = cmd.spawn()?;
+    let guard = ProcessTreeGuard::attach(&child)?;
+    let stdout = child.stdout.take();
+
+    let reader_task = stdout.map(|out| {
+        tokio::task::spawn_blocking(move || {
+            let mut br = BufReader::new(out);
+            while let Ok(Some(line)) = read_bounded_line(&mut br, MAX_PROGRESS_LINE_BYTES) {
+                if on_line.blocking_send(line).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+
+    let wait_task = tokio::task::spawn_blocking(move || {
+        // Keep guard alive alongside child handle via poll loop?
+        // Actually we pass guard out via Arc below.
+        let _ = &guard;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok((status, guard)),
+                Ok(None) => {
+                    if cancel.is_cancelled() {
+                        let _ = guard.terminate_tree();
+                        let _ = child.wait();
+                        return Err(RunnerError::Cancelled);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => return Err(RunnerError::Io(e)),
+            }
+        }
+    });
+
+    let result = wait_task
+        .await
+        .map_err(|e| RunnerError::Io(std::io::Error::other(e.to_string())))?;
+
+    if let Some(rt) = reader_task {
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(250), rt).await;
+    }
+
+    match result {
+        Ok((status, _guard)) => {
+            if status.success() {
+                Ok(status)
+            } else {
+                Err(RunnerError::NonZeroExit(status.to_string()))
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Convenience helper invoking a verified `yt-dlp` sidecar with hardened flags.
+pub async fn run_ytdlp(
+    verified: &VerifiedSidecar,
+    opts: &YtDlpOptions,
+    cancel: CancellationToken,
+    on_line: mpsc::Sender<String>,
+) -> Result<ExitStatus, RunnerError> {
+    if verified.kind != SidecarKind::YtDlp {
+        return Err(RunnerError::WrongSidecar(verified.kind));
+    }
+    let args = build_ytdlp_args(opts)?;
+    run_process_tree_with_cancel(&verified.exe_path, &args, cancel, on_line).await
+}
+
+/// Convenience helper invoking a verified `FFmpeg` sidecar with lossless recipes.
+pub async fn run_ffmpeg_remux(
+    verified: &VerifiedSidecar,
+    recipe: &FfmpegRecipe,
+    cancel: CancellationToken,
+    on_line: mpsc::Sender<String>,
+) -> Result<ExitStatus, RunnerError> {
+    if verified.kind != SidecarKind::Ffmpeg {
+        return Err(RunnerError::WrongSidecar(verified.kind));
+    }
+    let args = build_ffmpeg_remux_args(recipe);
+    run_process_tree_with_cancel(&verified.exe_path, &args, cancel, on_line).await
+}
+
+// Keep Read imported strictly where needed.
+#[allow(dead_code)]
+fn _assert_read_trait<R: Read>() {}

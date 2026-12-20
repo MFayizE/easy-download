@@ -12,11 +12,11 @@
 
 ## M4.2 — Secret Vault, External `.rar`, Media Sidecar Manager & `fuzz_hls_dash_manifest`
 
-- [ ] `2.1` Implement `SecretVault` in `crates/dm-postproc/src/vault.rs` using `keyring-core 1.1.0` + native OS stores (`windows-native-keyring-store 1.1.0`, `apple-native-keyring-store 1.0.3`, `zbus-secret-service-keyring-store 1.0.1` `rt-tokio-crypto-rust` — checking Linux `zbus 6` / `secret-service 6.0.0` vs approved Phase 2 `RUSTSEC-2026-0370/0371/0372` notices) and **fail-closed in-memory session-only Portable Mode** (`OD-4.3`).
-- [ ] `2.2` Implement external `.rar` / `.part1.rar` sidecar bridge (`argv`-only `-y`, `-o<staging>`, `--`, zero bundled UnRAR) running identical post-extraction ADS/symlink/MOTW audit over staging.
-- [ ] `2.3` Implement `dm-postproc::sidecars` (`yt-dlp`, `FFmpeg` LGPL-default / GPL-opt-in with explicit license consent, `sidecars.json` SHA-256 pinning, non-symlink + `0700` check before every run, suggestion-only `PATH` requiring explicit canonical path approval).
-- [ ] `2.4` Implement `argv`-only media subprocess runner (`--no-config`, `--no-exec`, `--no-playlist` default, SponsorBlock OFF default, lossless `-c copy` + `-movflags +faststart` + chapters/subs/thumb recipes, `<= 16 KiB/line` parser, `< 1 s` process-tree cancel via Windows Job Object / Unix PGID).
-- [ ] `2.5` Implement linear bounded (`<= 2 MiB`) HLS/DASH manifest parser & DRM classifier (FairPlay / Widevine / PlayReady) in `dm-postproc::media::manifest` + `fuzz/fuzz_targets/fuzz_hls_dash_manifest.rs`.
+- [x] `2.1` Implement `SecretVault` in `crates/dm-postproc/src/vault.rs` using `keyring-core 1.1.0` + native OS stores (`windows-native-keyring-store 1.1.0`, `apple-native-keyring-store 1.0.3`, `zbus-secret-service-keyring-store 1.0.1` `rt-tokio-crypto-rust` — checking Linux `zbus 6` / `secret-service 6.0.0` vs approved Phase 2 `RUSTSEC-2026-0370/0371/0372` notices) and **fail-closed in-memory session-only Portable Mode** (`OD-4.3`).
+- [x] `2.2` Implement external `.rar` / `.part1.rar` sidecar bridge (`argv`-only `-y`, `-o<staging>`, `--`, zero bundled UnRAR) running identical post-extraction ADS/symlink/MOTW audit over staging.
+- [x] `2.3` Implement `dm-postproc::sidecars` (`yt-dlp`, `FFmpeg` LGPL-default / GPL-opt-in with explicit license consent, `sidecars.json` SHA-256 pinning, non-symlink + `0700` check before every run, suggestion-only `PATH` requiring explicit canonical path approval).
+- [x] `2.4` Implement `argv`-only media subprocess runner (`--no-config`, `--no-exec`, `--no-playlist` default, SponsorBlock OFF default, lossless `-c copy` + `-movflags +faststart` + chapters/subs/thumb recipes, `<= 16 KiB/line` parser, `< 1 s` process-tree cancel via Windows Job Object / Unix PGID).
+- [x] `2.5` Implement linear bounded (`<= 2 MiB`) HLS/DASH manifest parser & DRM classifier (FairPlay / Widevine / PlayReady) in `dm-postproc::media::manifest` + `fuzz/fuzz_targets/fuzz_hls_dash_manifest.rs`.
 
 ## M4.3 — Post-Download Automation, `fuzz_checksum_file` & Additive `/v1` IPC
 

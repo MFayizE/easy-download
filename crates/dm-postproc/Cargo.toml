@@ -12,17 +12,37 @@ description = "Safe pure-Rust archive extraction, sidecar management, and post-d
 workspace = true
 
 [dependencies]
+dm-protocol = { workspace = true }
 dm-platform = { workspace = true }
+dm-core = { workspace = true }
+dm-net = { workspace = true }
 
 bzip2 = { workspace = true }
 flate2 = { workspace = true }
 lzma-rust2 = { workspace = true }
 ruzstd = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 sevenz-rust2 = { workspace = true }
+sha2 = { workspace = true }
 tar = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
 zip = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring-core = { workspace = true }
+windows-native-keyring-store = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring-core = { workspace = true }
+apple-native-keyring-store = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

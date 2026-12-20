@@ -15,6 +15,7 @@
 pub mod budget;
 pub mod formats;
 pub mod multivolume;
+pub mod rar;
 pub mod sanitize;
 
 use std::ffi::OsString;
@@ -134,13 +135,13 @@ pub struct ExtractReport {
 }
 
 /// RAII staging-directory guard guaranteeing full cleanup on ANY error/panic/abort.
-struct StagingGuard {
+pub(crate) struct StagingGuard {
     path: PathBuf,
     active: bool,
 }
 
 impl StagingGuard {
-    fn create_sibling(dest_dir: &Path) -> Result<Self, ArchiveError> {
+    pub(crate) fn create_sibling(dest_dir: &Path) -> Result<Self, ArchiveError> {
         fs::create_dir_all(dest_dir)?;
         let staging = dest_dir.join(format!(".ezdl-extract-{}", Uuid::now_v7()));
         fs::create_dir(&staging)?;
@@ -150,7 +151,7 @@ impl StagingGuard {
         })
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -197,17 +198,57 @@ fn move_file_no_clobber(src: &Path, dst: &Path) -> Result<PathBuf, ArchiveError>
     )))
 }
 
-fn move_tree_no_clobber(
+fn resolve_safe_dest_dir(
+    canonical_dest_root: &Path,
+    dst_root: &Path,
+    dir_name: &std::ffi::OsStr,
+) -> Result<PathBuf, ArchiveError> {
+    let base = dst_root.join(dir_name);
+    for attempt in 0..10_000u32 {
+        let candidate = next_non_clobber_path(&base, attempt);
+        match fs::symlink_metadata(&candidate) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&candidate)?;
+                let canon = candidate.canonicalize()?;
+                if !canon.starts_with(canonical_dest_root) {
+                    let _ = fs::remove_dir(&candidate);
+                    return Err(ArchiveError::InvalidPath(MemberPathError::EscapesStaging));
+                }
+                return Ok(candidate);
+            }
+            Ok(meta) => {
+                let ft = meta.file_type();
+                if ft.is_symlink() || !ft.is_dir() {
+                    // Never follow pre-existing symlinks or collide with regular files.
+                    continue;
+                }
+                let canon = candidate.canonicalize()?;
+                if !canon.starts_with(canonical_dest_root) {
+                    // Existing directory resolves outside dest_dir; pick a fresh sibling name.
+                    continue;
+                }
+                return Ok(candidate);
+            }
+            Err(err) => return Err(ArchiveError::Io(err)),
+        }
+    }
+    Err(ArchiveError::Io(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "exhausted collision suffixes creating extracted directory",
+    )))
+}
+
+pub(crate) fn move_tree_no_clobber(
+    canonical_dest_root: &Path,
     src_root: &Path,
     dst_root: &Path,
     out_paths: &mut Vec<PathBuf>,
 ) -> Result<(), ArchiveError> {
-    fs::create_dir_all(dst_root)?;
     for entry in fs::read_dir(src_root)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
         let src_path = entry.path();
-        let dst_path = dst_root.join(entry.file_name());
+        let name = entry.file_name();
         if file_type.is_symlink() {
             return Err(ArchiveError::ForbiddenEntryType(
                 src_path.to_string_lossy().into_owned(),
@@ -215,8 +256,10 @@ fn move_tree_no_clobber(
             ));
         }
         if file_type.is_dir() {
-            move_tree_no_clobber(&src_path, &dst_path, out_paths)?;
+            let safe_dir = resolve_safe_dest_dir(canonical_dest_root, dst_root, &name)?;
+            move_tree_no_clobber(canonical_dest_root, &src_path, &safe_dir, out_paths)?;
         } else {
+            let dst_path = dst_root.join(&name);
             let final_path = move_file_no_clobber(&src_path, &dst_path)?;
             out_paths.push(final_path);
         }
@@ -225,7 +268,9 @@ fn move_tree_no_clobber(
 }
 
 /// Detects whether `staging_root` contains exactly one top-level directory and zero loose files.
-fn detect_single_top_dir(staging_root: &Path) -> Result<Option<(PathBuf, String)>, ArchiveError> {
+pub(crate) fn detect_single_top_dir(
+    staging_root: &Path,
+) -> Result<Option<(PathBuf, String)>, ArchiveError> {
     let mut entries = fs::read_dir(staging_root)?;
     let Some(first) = entries.next() else {
         return Ok(None);
@@ -245,34 +290,12 @@ fn detect_single_top_dir(staging_root: &Path) -> Result<Option<(PathBuf, String)
 
 /// Extracts an archive safely into `req.dest_dir` through a sibling staging directory.
 pub fn extract_archive(req: &ExtractRequest) -> Result<ExtractReport, ArchiveError> {
-    // 1. Multi-volume completeness check before doing any I/O into staging.
-    if let Some(mv) = inspect_multivolume(&req.archive_path) {
-        if let Some(missing_part) = mv.missing_part {
-            return Err(ArchiveError::IncompleteMultiVolume { missing_part });
-        }
-        return Err(ArchiveError::UnsupportedFormat(
-            "complete multi-volume extraction joins in M4.2 sidecar bridge".to_owned(),
-        ));
-    }
-
-    // 2. Detect format cleanly.
-    let format = req
-        .format_override
-        .or_else(|| ArchiveFormat::detect(&req.archive_path))
-        .ok_or_else(|| {
-            ArchiveError::UnsupportedFormat(req.archive_path.to_string_lossy().into_owned())
-        })?;
-
-    let archive_meta = fs::metadata(&req.archive_path)?;
-    let archive_size = archive_meta.len();
+    let (format, archive_size, chained_7z) = resolve_archive_source(req)?;
     let limits = req
         .limits
         .unwrap_or_else(|| ExtractLimits::for_archive_size(archive_size));
 
-    // 3. Capture parent OS MOTW (falling back to caller metadata when present).
     let motw = read_origin_or_raw_motw(&req.archive_path, req.origin_fallback.as_ref())?;
-
-    // 4. Create same-volume staging dir guarded by RAII cleanup.
     let staging = StagingGuard::create_sibling(&req.dest_dir)?;
     let canonical_staging = staging.path().canonicalize()?;
 
@@ -290,15 +313,29 @@ pub fn extract_archive(req: &ExtractRequest) -> Result<ExtractReport, ArchiveErr
             &mut seen,
             motw.as_ref(),
         )?,
-        ArchiveFormat::SevenZ => formats::extract_sevenz(
-            &req.archive_path,
-            staging.path(),
-            &canonical_staging,
-            req.password.as_deref(),
-            &mut budget,
-            &mut seen,
-            motw.as_ref(),
-        )?,
+        ArchiveFormat::SevenZ => {
+            if let Some(chained) = chained_7z {
+                formats::extract_sevenz_reader(
+                    chained,
+                    staging.path(),
+                    &canonical_staging,
+                    req.password.as_deref(),
+                    &mut budget,
+                    &mut seen,
+                    motw.as_ref(),
+                )?
+            } else {
+                formats::extract_sevenz(
+                    &req.archive_path,
+                    staging.path(),
+                    &canonical_staging,
+                    req.password.as_deref(),
+                    &mut budget,
+                    &mut seen,
+                    motw.as_ref(),
+                )?
+            }
+        }
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz
         | ArchiveFormat::TarBz2
@@ -320,9 +357,15 @@ pub fn extract_archive(req: &ExtractRequest) -> Result<ExtractReport, ArchiveErr
         None => (staging.path().to_path_buf(), None),
     };
 
-    // 7. Expose atomically via non-clobbering renames.
+    // 7. Expose atomically via non-clobbering renames with canonical dest containment.
+    let canonical_dest_root = req.dest_dir.canonicalize()?;
     let mut extracted_paths = Vec::new();
-    move_tree_no_clobber(&move_src, &req.dest_dir, &mut extracted_paths)?;
+    move_tree_no_clobber(
+        &canonical_dest_root,
+        &move_src,
+        &req.dest_dir,
+        &mut extracted_paths,
+    )?;
 
     // Staging guard removes the empty staging directory when dropped cleanly.
     let mut archive_deleted = false;
@@ -342,4 +385,45 @@ pub fn extract_archive(req: &ExtractRequest) -> Result<ExtractReport, ArchiveErr
         archive_deleted,
         extracted_paths,
     })
+}
+
+fn resolve_archive_source(
+    req: &ExtractRequest,
+) -> Result<(ArchiveFormat, u64, Option<multivolume::ChainedVolumeReader>), ArchiveError> {
+    let mv_set = inspect_multivolume(&req.archive_path);
+    if let Some(ref mv) = mv_set
+        && let Some(ref missing_part) = mv.missing_part
+    {
+        return Err(ArchiveError::IncompleteMultiVolume {
+            missing_part: missing_part.clone(),
+        });
+    }
+
+    let is_multivolume_7z = mv_set.as_ref().is_some_and(|mv| {
+        mv.parts.first().is_some_and(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|s| s.to_ascii_lowercase().contains(".7z."))
+        })
+    });
+    let format = req
+        .format_override
+        .or_else(|| {
+            if is_multivolume_7z {
+                Some(ArchiveFormat::SevenZ)
+            } else {
+                ArchiveFormat::detect(&req.archive_path)
+            }
+        })
+        .ok_or_else(|| {
+            ArchiveError::UnsupportedFormat(req.archive_path.to_string_lossy().into_owned())
+        })?;
+
+    if is_multivolume_7z && let Some(ref mv) = mv_set {
+        let reader = multivolume::ChainedVolumeReader::open(&mv.parts)?;
+        let total = reader.total_len();
+        Ok((format, total, Some(reader)))
+    } else {
+        Ok((format, fs::metadata(&req.archive_path)?.len(), None))
+    }
 }

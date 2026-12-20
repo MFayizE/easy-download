@@ -596,6 +596,60 @@ fn propagates_real_os_motw_to_every_extracted_file() {
     }
 }
 
+#[test]
+fn move_tree_never_follows_preexisting_dir_symlink_or_clobbers_file() {
+    let tmp = TempDir::new().expect("tempdir");
+    let outside = tmp.path().join("outside");
+    let dest = tmp.path().join("dest");
+    fs::create_dir_all(&outside).expect("outside");
+    fs::create_dir_all(&dest).expect("dest");
+
+    let archive = tmp.path().join("nested.zip");
+    write_zip(
+        &archive,
+        &[
+            ("top.txt", b"top", None, None),
+            ("sub/payload.txt", b"inside", None, None),
+        ],
+    );
+
+    // Case 1: Pre-existing regular file at `dest/sub` must NOT be clobbered.
+    fs::write(dest.join("sub"), b"do-not-clobber").expect("write colliding file");
+    let rep = extract_archive(&ExtractRequest::new(&archive, &dest)).expect("extract with file");
+    assert_eq!(fs::read(dest.join("sub")).expect("read"), b"do-not-clobber");
+    assert_eq!(
+        fs::read(dest.join("sub (1)/payload.txt")).expect("read"),
+        b"inside"
+    );
+    assert_eq!(rep.files_extracted, 2);
+
+    // Case 2: Pre-existing symlink directory `dest2/sub -> outside` must NEVER be followed.
+    let dest2 = tmp.path().join("dest2");
+    fs::create_dir_all(&dest2).expect("dest2");
+    #[cfg(unix)]
+    let sym_res = std::os::unix::fs::symlink(&outside, dest2.join("sub"));
+    #[cfg(windows)]
+    let sym_res = std::os::windows::fs::symlink_dir(&outside, dest2.join("sub"));
+
+    if let Err(err) = sym_res {
+        #[cfg(windows)]
+        if err.raw_os_error() == Some(1314) {
+            return; // Unprivileged Windows without Developer Mode.
+        }
+        panic!("symlink_dir failed: {err}");
+    }
+
+    extract_archive(&ExtractRequest::new(&archive, &dest2)).expect("extract with dir symlink");
+    assert!(
+        !outside.join("payload.txt").exists(),
+        "extractor MUST NOT follow pre-existing symlink directory outside dest"
+    );
+    assert_eq!(
+        fs::read(dest2.join("sub (1)/payload.txt")).expect("read"),
+        b"inside"
+    );
+}
+
 proptest! {
     #[test]
     fn sanitize_member_path_never_panics_or_leaks_unsafe_segments(raw in "\\PC{0,160}") {

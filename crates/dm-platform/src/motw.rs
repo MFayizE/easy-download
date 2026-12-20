@@ -133,6 +133,66 @@ pub fn strip_macos_user_approved_bit(raw: &[u8]) -> Vec<u8> {
     rebuilt.into_bytes()
 }
 
+/// Ensures a Windows `:Zone.Identifier` payload carries the `[ZoneTransfer]`
+/// header and enforces `ZoneId >= 3` (never propagating weakened `ZoneId=0/1/2`
+/// or missing `ZoneId`), while stripping non-CRLF ASCII control characters and
+/// any injected duplicate `ZoneId=` directives.
+pub fn ensure_windows_internet_zone(raw: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(raw);
+    let mut zone_id: u8 = 3;
+    let mut extra_lines: Vec<String> = Vec::new();
+    let mut has_zone_line = false;
+
+    for raw_line in text.lines() {
+        let raw_trimmed = raw_line.trim_matches(|c| c == '\r' || c == ' ' || c == '\t');
+        if raw_trimmed.is_empty() || raw_trimmed.eq_ignore_ascii_case("[ZoneTransfer]") {
+            continue;
+        }
+        if let Some((k, v)) = raw_trimmed.split_once('=') {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("ZoneId") {
+                has_zone_line = true;
+                let cleaned_v: String = v
+                    .chars()
+                    .filter(|&c| {
+                        let cp = u32::from(c);
+                        cp >= 0x20 && cp != 0x7F
+                    })
+                    .collect();
+                if let Ok(parsed) = cleaned_v.trim().parse::<u8>()
+                    && parsed >= 3
+                {
+                    zone_id = parsed;
+                } else {
+                    zone_id = 3;
+                }
+                continue;
+            }
+            // Reject any line value containing NUL/ASCII control chars before URL parsing.
+            if key.eq_ignore_ascii_case("ReferrerUrl")
+                && let Some(clean) = sanitize_origin_url(v.trim())
+            {
+                extra_lines.push(format!("ReferrerUrl={clean}"));
+            } else if key.eq_ignore_ascii_case("HostUrl")
+                && let Some(clean) = sanitize_origin_url(v.trim())
+            {
+                extra_lines.push(format!("HostUrl={clean}"));
+            }
+        }
+    }
+
+    if !has_zone_line {
+        zone_id = 3;
+    }
+
+    let mut out = format!("[ZoneTransfer]\r\nZoneId={zone_id}\r\n");
+    for line in extra_lines {
+        out.push_str(&line);
+        out.push_str("\r\n");
+    }
+    out.into_bytes()
+}
+
 /// Reads raw OS Mark-of-the-Web metadata from `archive_path`, falling back to
 /// caller-supplied `fallback` origin metadata when the archive carries no OS tag.
 pub fn read_origin_or_raw_motw(
@@ -142,7 +202,9 @@ pub fn read_origin_or_raw_motw(
     #[cfg(windows)]
     {
         if let Some(bytes) = crate::windows::read_zone_identifier_ads(archive_path)? {
-            return Ok(Some(RawMotw::WindowsZoneIdentifier(bytes)));
+            return Ok(Some(RawMotw::WindowsZoneIdentifier(
+                ensure_windows_internet_zone(&bytes),
+            )));
         }
         Ok(fallback.map(|m| {
             RawMotw::WindowsZoneIdentifier(format_windows_zone_identifier(m).into_bytes())
@@ -195,7 +257,8 @@ pub fn apply_raw_motw(path: &Path, motw: &RawMotw) -> Result<(), PlatformError> 
         RawMotw::WindowsZoneIdentifier(bytes) => {
             #[cfg(windows)]
             {
-                crate::windows::write_raw_zone_identifier_ads(path, bytes)
+                let safe = ensure_windows_internet_zone(bytes);
+                crate::windows::write_raw_zone_identifier_ads(path, &safe)
             }
             #[cfg(not(windows))]
             {
@@ -316,6 +379,35 @@ mod tests {
             parsed_flags & 0x0040,
             0,
             "0x0040 user-approved bit MUST NOT be set"
+        );
+    }
+
+    #[test]
+    fn ensure_windows_internet_zone_upgrades_weak_zone_and_strips_control_chars() {
+        let weak =
+            b"[ZoneTransfer]\r\nZoneId=0\r\nHostUrl=https://example.com/a.zip?sig=secret\r\n";
+        let fixed = String::from_utf8(ensure_windows_internet_zone(weak)).expect("utf8");
+        assert!(fixed.starts_with("[ZoneTransfer]\r\nZoneId=3\r\n"));
+        assert!(fixed.contains("HostUrl=https://example.com/a.zip\r\n"));
+        assert!(!fixed.contains("ZoneId=0"));
+        assert!(!fixed.contains("secret"));
+
+        let missing = b"HostUrl=https://example.com/file.zip\r\n";
+        assert_eq!(
+            String::from_utf8(ensure_windows_internet_zone(missing)).expect("utf8"),
+            "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/file.zip\r\n"
+        );
+
+        let restricted = b"[ZoneTransfer]\r\nZoneId=4\r\nHostUrl=https://example.com/x\0bad\r\n";
+        let fixed_r = String::from_utf8(ensure_windows_internet_zone(restricted)).expect("utf8");
+        assert_eq!(fixed_r, "[ZoneTransfer]\r\nZoneId=4\r\n");
+
+        let crlf_override =
+            b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://ok.test/f\r\nZoneId=0\r\n";
+        let fixed_c = String::from_utf8(ensure_windows_internet_zone(crlf_override)).expect("utf8");
+        assert_eq!(
+            fixed_c,
+            "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://ok.test/f\r\n"
         );
     }
 }
