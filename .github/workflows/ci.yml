@@ -346,15 +346,17 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: |
           set -euo pipefail
-          tree="$(cargo tree --locked -p ezdl-desktop)"
-          echo "$tree" | grep -qE "\bdm-native-host v[0-9]" || { echo "::error::expected dm-native-host in ezdl-desktop tree"; exit 1; }
+          names="$(cargo tree --locked -p ezdl-desktop --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
+          for must in ezdl-desktop dm-native-host dm-ipc dm-protocol dm-platform; do
+            grep -qx "$must" <<<"$names" || { echo "::error::expected ${must} in ezdl-desktop tree (vacuous or missing)"; exit 1; }
+          done
           for forbidden in dm-core dm-db dm-net dm-storage tauri-plugin-http tauri-plugin-updater; do
-            if echo "$tree" | grep -qE "\b${forbidden} v[0-9]"; then
+            if grep -qx "$forbidden" <<<"$names"; then
               echo "::error::Forbidden dependency '${forbidden}' leaked into ezdl-desktop"
               exit 1
             fi
           done
-          echo "OK: desktop thin-client boundary verified"
+          echo "OK: desktop thin-client boundary verified (positive & negative checks)"
       - name: Assert root workspace stays free of the desktop GUI stack
         run: |
           set -euo pipefail

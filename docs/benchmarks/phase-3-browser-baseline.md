@@ -109,8 +109,25 @@ Tested on Windows 11 x64 against a temporary portable root (`ezdl native-host in
 | **S7** | Brave macOS/Linux manifest location | `NOT MEASURED` | Brave on Windows verified via `HKCU\Software\Google\Chrome\NativeMessagingHosts` (**PASS**); Linux/macOS Brave `.deb`/`.dmg` not present on CI runners |
 | **S8** | Firefox E2E harness choice (`web-ext run` vs geckodriver) | `NOT MEASURED` | Firefox is not installed on this Windows host |
 
-### 7.4 Installer Growth (Live `release.yml` Dry Run — Pending Run)
+### 7.4 Installer Growth (Live `release.yml` Dry Run [`50604956592`](https://github.com/MFayizE/easy-download/actions/runs/50604956592), All 6 Tier-1 Targets)
 
-*(Updated verbatim immediately after pushing Milestone 3.4 and completing the live 6-target `release.yml` `dry_run=true` workflow dispatch.)*
+Measured verbatim against Phase 2 baseline (`50577973567`), with `ezdl-native-host` (`--profile dist`, **no** `dev-extension-ids`) verified on every target for both **dev-ID byte absence** and **dev-origin exit `3` with `0` stdout bytes**, plus `build-extension` and `actions/attest` SLSA provenance **100% GREEN**:
+
+| Platform | Artifact | Phase 2 (`50577973567`) | M3.4 (`50604956592`) | Delta (bytes / MB / MiB) | Cap | Result |
+| :-- | :-- | ---: | ---: | ---: | :-- | :-- |
+| Windows x64 | `EASY-DOWNLOAD_0.1.0_x64-setup.exe` (NSIS) | `5,946,377` | `6,489,663` | `+543,286 B` (`+0.54 MB` / `+0.52 MiB`) | `< 20 MB` | **PASS** (`<= 1 MB`) |
+| Windows x64 | `EASY-DOWNLOAD_0.1.0_x64_en-US.msi` (MSI) | `8,122,368` | `9,048,064` | `+925,696 B` (`+0.93 MB` / `+0.88 MiB`) | `< 20 MB` | **PASS** (`<= 1 MB`) |
+| Windows ARM64 | `EASY-DOWNLOAD_0.1.0_arm64-setup.exe` (NSIS) | `5,308,986` | `5,772,211` | `+463,225 B` (`+0.46 MB` / `+0.44 MiB`) | `< 20 MB` | **PASS** (`<= 1 MB`) |
+| macOS ARM64 | `EASY-DOWNLOAD_0.1.0_aarch64.dmg` | `7,453,528` | `8,332,873` | `+879,345 B` (`+0.88 MB` / `+0.84 MiB`) | `< 20 MB` | **PASS** (`<= 1 MB`) |
+| macOS x64 | `EASY-DOWNLOAD_0.1.0_x64.dmg` | `8,055,966` | `9,000,056` | `+944,090 B` (`+0.94 MB` / `+0.90 MiB`) | `< 20 MB` | **PASS** (`<= 1 MB`) |
+| Linux x64 | `EASY-DOWNLOAD_0.1.0_amd64.deb` | `9,154,520` | `10,171,818` | `+1,017,298 B` (`+1.02 MB` / `+0.97 MiB`) | `< 20 MB` | **PASS** (`<= 1 MiB`; `+17 KB` vs `1e6 B` decimal) |
+| Linux x64 | `EASY-DOWNLOAD-0.1.0-1.x86_64.rpm` | `9,159,916` | `10,176,383` | `+1,016,467 B` (`+1.02 MB` / `+0.97 MiB`) | `< 20 MB` | **PASS** (`<= 1 MiB`; `+16 KB` vs `1e6 B` decimal) |
+| Linux x64 | `EASY-DOWNLOAD_0.1.0_amd64.AppImage` | `87,017,976` | `87,935,480` | `+917,504 B` (`+0.92 MB` / `+0.88 MiB`) | `< 120 MB` | **PASS** (`<= 1 MB`) |
+| Linux ARM64 | `EASY-DOWNLOAD_0.1.0_arm64.deb` | `8,746,916` | `9,706,556` | `+959,640 B` (`+0.96 MB` / `+0.92 MiB`) | `< 20 MB` | **PASS** (`<= 1 MB`) |
+| Linux ARM64 | `EASY-DOWNLOAD-0.1.0-1.aarch64.rpm` | `8,750,145` | `9,711,493` | `+961,348 B` (`+0.96 MB` / `+0.92 MiB`) | `< 20 MB` | **PASS** (`<= 1 MB`) |
+| Linux ARM64 | `EASY-DOWNLOAD_0.1.0_aarch64.AppImage` | `84,806,152` | `85,649,928` | `+843,776 B` (`+0.84 MB` / `+0.80 MiB`) | `< 120 MB` | **PASS** (`<= 1 MB`) |
+
+**Extension release artifacts (`release-extension`):** `dist-chrome.zip` = `36,238 B`, `dist-firefox.zip` = `36,312 B`, `sources-firefox.zip` = `137,578 B` (deterministic `git archive` + `BUILD.md`).
+
 
 
