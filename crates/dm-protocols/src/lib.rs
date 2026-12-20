@@ -6,3 +6,4 @@
 //! parsing plus concurrent multi-mirror swarming over `dm-net`.
 
 pub mod metalink;
+pub mod torrent;

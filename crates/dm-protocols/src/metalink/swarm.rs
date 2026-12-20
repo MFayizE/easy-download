@@ -24,6 +24,7 @@ use crate::metalink::parser::{
 
 const DEFAULT_MAX_CONCURRENCY: usize = 4;
 const HARD_MAX_CONCURRENCY: usize = 8;
+const MAX_SWARM_INFLIGHT_BYTES: u64 = 32 * 1024 * 1024;
 const DEFAULT_MAX_PIECE_ATTEMPTS: u32 = 8;
 const MAX_TRANSIENT_FAILURES_PER_MIRROR: u32 = 2;
 
@@ -193,6 +194,7 @@ impl MultiMirrorSwarm {
     /// Downloads `file` into `dest_dir`, verifying piece and full-file digests,
     /// applying OS MOTW before rename, and exposing the file atomically via
     /// non-clobbering rename (unless `overwrite_existing == true`).
+    #[allow(clippy::too_many_lines)]
     pub async fn download(
         &self,
         file: &MetalinkFile,
@@ -213,41 +215,55 @@ impl MultiMirrorSwarm {
         }
         let part_path = make_partial_path(&final_path);
         let volume = probe_volume(final_path.parent().unwrap_or(dest_dir))?;
+        if let (Some(max_fs), Some(expected)) = (volume.max_file_size, file.size)
+            && expected > max_fs
+        {
+            return Err(SwarmError::Platform(PlatformError::Unsupported(format!(
+                "file size {expected} bytes exceeds volume maximum {max_fs} bytes (e.g. FAT32 4 GiB limit)"
+            ))));
+        }
 
         let mut guard = PartialFileGuard::new(part_path.clone());
         let mut poisoned_mirrors: Vec<String> = Vec::new();
         let mut ssrf_blocked_mirrors: Vec<String> = Vec::new();
         let mut bytes_per_mirror: BTreeMap<String, u64> = BTreeMap::new();
 
-        let (total_bytes, piece_count, origin_mirror) = match (&file.pieces, file.size) {
-            (Some(pieces), Some(expected_total)) if expected_total > 0 => {
-                self.download_piece_swarm(
-                    file,
-                    pieces,
-                    expected_total,
-                    &part_path,
-                    &volume,
-                    &cancel,
-                    &mut poisoned_mirrors,
-                    &mut ssrf_blocked_mirrors,
-                    &mut bytes_per_mirror,
-                )
-                .await?
-            }
-            _ => {
-                self.download_mirror_failover(
-                    file,
-                    &part_path,
-                    &cancel,
-                    &mut poisoned_mirrors,
-                    &mut ssrf_blocked_mirrors,
-                    &mut bytes_per_mirror,
-                )
-                .await?
-            }
-        };
+        let (total_bytes, piece_count, origin_mirror, full_hash_already_verified) =
+            match (&file.pieces, file.size) {
+                (Some(pieces), Some(expected_total)) if expected_total > 0 => {
+                    let (tb, pc, om) = self
+                        .download_piece_swarm(
+                            file,
+                            pieces,
+                            expected_total,
+                            &part_path,
+                            &volume,
+                            &cancel,
+                            &mut poisoned_mirrors,
+                            &mut ssrf_blocked_mirrors,
+                            &mut bytes_per_mirror,
+                        )
+                        .await?;
+                    (tb, pc, om, false)
+                }
+                _ => {
+                    let (tb, pc, om) = self
+                        .download_mirror_failover(
+                            file,
+                            &part_path,
+                            &cancel,
+                            &mut poisoned_mirrors,
+                            &mut ssrf_blocked_mirrors,
+                            &mut bytes_per_mirror,
+                        )
+                        .await?;
+                    (tb, pc, om, file.preferred_hash.is_some())
+                }
+            };
 
-        let verified_full_hash = if let Some(ref full_hash) = file.preferred_hash {
+        let verified_full_hash = if full_hash_already_verified {
+            file.preferred_hash.clone()
+        } else if let Some(ref full_hash) = file.preferred_hash {
             let p_clone = part_path.clone();
             let algo = full_hash.algo;
             let computed = tokio::task::spawn_blocking(move || algo.compute_file_hex(&p_clone))
@@ -367,13 +383,18 @@ impl MultiMirrorSwarm {
         let mut last_error = String::from("no healthy mirrors available");
         let mut in_flight: JoinSet<PieceOutcome> = JoinSet::new();
 
+        let effective_concurrency = self.config.max_concurrency.min(
+            usize::try_from((MAX_SWARM_INFLIGHT_BYTES / pieces.piece_length.max(1)).max(1))
+                .unwrap_or(1),
+        );
+
         while completed_pieces < total_pieces {
             if cancel.is_cancelled() {
                 in_flight.abort_all();
                 return Err(SwarmError::Cancelled);
             }
 
-            while in_flight.len() < self.config.max_concurrency && !queue.is_empty() {
+            while in_flight.len() < effective_concurrency && !queue.is_empty() {
                 let Some(mut piece) = queue.pop_front() else {
                     break;
                 };

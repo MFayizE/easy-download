@@ -1,0 +1,743 @@
+//! Hybrid piece-verified BitTorrent engine combining:
+//! - BEP-3 peer wire (via `librqbit-peer-protocol`)
+//! - `dm-net` HTTP/HTTPS tracker & BEP-15 UDP tracker discovery
+//! - Native BEP-19 WebSeed racing with poisoned-mirror eviction
+//! - Strict BEP-27 private-torrent isolation (`OD-5.4`)
+//! - Default stop-seeding (`seed_ratio = 0.0`, `OD-5.4`)
+//! - Fail-closed VPN kill-switch UDP policy (`T28`)
+//! - Partial `selected_files` boundary pad isolation + unconditional OS MOTW (`T24`)
+
+use std::collections::{HashSet, VecDeque};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use dm_net::SecureHttpTransport;
+use dm_platform::OriginMetadata;
+use dm_protocol::v1::{Http3Mode, ProxySpec};
+use librqbit_core::hash_id::Id20;
+use librqbit_dht::DhtConfig;
+use librqbit_peer_protocol::extended::PeerExtendedMessageIds;
+use librqbit_peer_protocol::{Handshake, MAX_MSG_LEN, Message, Request as PeerRequest};
+use librqbit_utp::SocketOpts as UtpSocketOpts;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::torrent::layout::{PieceSpan, StagingPadGuard, build_layout, finalize_selected_files};
+use crate::torrent::metadata::{TorrentError, TorrentMetadata, sha1_bytes};
+use crate::torrent::tracker::{
+    TrackerAnnounceRequest, TrackerError, announce_http_tracker, announce_udp_tracker,
+    is_peer_ip_allowed,
+};
+use crate::torrent::webseed::{WebSeedClient, WebSeedError};
+
+const DEFAULT_MAX_CONCURRENCY: usize = 4;
+const HARD_MAX_CONCURRENCY: usize = 8;
+const MAX_INFLIGHT_PIECE_BYTES: u64 = 32 * 1024 * 1024;
+const PEER_BLOCK_SIZE: u32 = 16 * 1024;
+const DEFAULT_PEER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Network and privacy controls for a BitTorrent download.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone)]
+pub struct TorrentNetworkPolicy {
+    pub bind_interface: Option<String>,
+    pub vpn_kill_switch: bool,
+    pub allow_private_network: bool,
+    pub allow_lan_peers: bool,
+    pub enable_dht: bool,
+    pub enable_utp: bool,
+    pub proxy: Option<ProxySpec>,
+    pub http3_mode: Http3Mode,
+}
+
+impl Default for TorrentNetworkPolicy {
+    fn default() -> Self {
+        Self {
+            bind_interface: None,
+            vpn_kill_switch: false,
+            allow_private_network: false,
+            allow_lan_peers: false,
+            enable_dht: true,
+            enable_utp: true,
+            proxy: None,
+            http3_mode: Http3Mode::Auto,
+        }
+    }
+}
+
+/// Effective discovery flags after enforcing BEP-27 and VPN kill-switch rules.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveDiscoveryPolicy {
+    pub dht_enabled: bool,
+    pub pex_enabled: bool,
+    pub lsd_enabled: bool,
+    pub utp_enabled: bool,
+    pub dht_disabled_reason: Option<&'static str>,
+    pub utp_disabled_reason: Option<&'static str>,
+}
+
+/// Computes effective discovery & UDP transport permissions fail-closed.
+///
+/// - **BEP-27 (`OD-5.4`):** Private torrents (`info.private == Some(1)`)
+///   unconditionally disable DHT, PEX, and LSD regardless of user config.
+/// - **VPN kill-switch (`T28`):** When `vpn_kill_switch == true && bind_interface.is_some()`
+///   and `prebound_udp_supported == false`, DHT and uTP are forced OFF so zero
+///   unbound UDP packets ever leak onto the default route.
+pub const fn compute_effective_discovery(
+    is_private: bool,
+    policy: &TorrentNetworkPolicy,
+    prebound_udp_supported: bool,
+) -> EffectiveDiscoveryPolicy {
+    let mut dht_enabled = policy.enable_dht;
+    let mut pex_enabled = true;
+    let mut lsd_enabled = true;
+    let mut utp_enabled = policy.enable_utp;
+    let mut dht_disabled_reason = None;
+    let mut utp_disabled_reason = None;
+
+    if is_private {
+        dht_enabled = false;
+        pex_enabled = false;
+        lsd_enabled = false;
+        dht_disabled_reason = Some("disabled by BEP-27 (private torrent)");
+    }
+
+    if policy.vpn_kill_switch && policy.bind_interface.is_some() && !prebound_udp_supported {
+        if dht_enabled {
+            dht_enabled = false;
+            dht_disabled_reason = Some(
+                "disabled fail-closed: VPN kill-switch active and pre-bound NIC UDP hook unavailable",
+            );
+        }
+        if utp_enabled {
+            utp_enabled = false;
+            utp_disabled_reason = Some(
+                "disabled fail-closed: VPN kill-switch active and pre-bound NIC UDP hook unavailable",
+            );
+        }
+    }
+
+    EffectiveDiscoveryPolicy {
+        dht_enabled,
+        pex_enabled,
+        lsd_enabled,
+        utp_enabled,
+        dht_disabled_reason,
+        utp_disabled_reason,
+    }
+}
+
+/// Builds default `librqbit-dht` configuration only when discovery policy allows
+/// DHT (returns `None` fail-closed on private torrents or unbound kill-switch).
+pub fn build_dht_config<'a>(
+    effective: &EffectiveDiscoveryPolicy,
+    peer_id: Id20,
+    cancel: CancellationToken,
+) -> Option<DhtConfig<'a>> {
+    if !effective.dht_enabled {
+        return None;
+    }
+    Some(DhtConfig {
+        peer_id: Some(peer_id),
+        cancellation_token: Some(cancel),
+        ..DhtConfig::default()
+    })
+}
+
+/// Builds default `librqbit-utp` socket options only when effective discovery
+/// policy permits uTP (returns `None` fail-closed under VPN kill-switch).
+pub fn build_utp_socket_opts(effective: &EffectiveDiscoveryPolicy) -> Option<UtpSocketOpts> {
+    if !effective.utp_enabled {
+        return None;
+    }
+    Some(UtpSocketOpts::default())
+}
+
+/// Execution parameters for [`TorrentEngine::download`].
+#[derive(Debug, Clone)]
+pub struct TorrentDownloadConfig {
+    pub network: TorrentNetworkPolicy,
+    /// Optional subset of file indices to expose in `dest_dir`. Unselected neighbor
+    /// bytes sharing a boundary piece go strictly into `.ezdl-bt-pad-<hash>.edpart`.
+    pub selected_files: Option<Vec<usize>>,
+    /// Stop uploading immediately at `0.0` (default per `OD-5.4`).
+    pub seed_ratio: f64,
+    pub overwrite_existing: bool,
+    pub max_concurrency: usize,
+    pub origin_timestamp_secs: u64,
+    /// Optional extra peer endpoints (still filtered by `allow_lan_peers`).
+    pub extra_peers: Vec<SocketAddr>,
+    pub peer_timeout: Duration,
+}
+
+impl Default for TorrentDownloadConfig {
+    fn default() -> Self {
+        Self {
+            network: TorrentNetworkPolicy::default(),
+            selected_files: None,
+            seed_ratio: 0.0,
+            overwrite_existing: false,
+            max_concurrency: DEFAULT_MAX_CONCURRENCY,
+            origin_timestamp_secs: 0,
+            extra_peers: Vec::new(),
+            peer_timeout: DEFAULT_PEER_TIMEOUT,
+        }
+    }
+}
+
+/// Completion telemetry returned by [`TorrentEngine::download`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorrentDownloadReport {
+    pub landed_files: Vec<PathBuf>,
+    pub pieces_verified: u64,
+    pub bytes_from_webseeds: u64,
+    pub bytes_from_peers: u64,
+    pub poisoned_webseeds: Vec<String>,
+    pub ssrf_blocked_sources: Vec<String>,
+    pub discovered_peers: usize,
+    pub discovery_policy: EffectiveDiscoveryPolicy,
+    pub stopped_seeding_immediately: bool,
+}
+
+/// Errors produced by [`TorrentEngine::download`].
+#[derive(Debug, thiserror::Error)]
+pub enum TorrentEngineError {
+    #[error(transparent)]
+    Metadata(#[from] TorrentError),
+    #[error("all peers and webseeds exhausted for piece {piece_index}: {last_error}")]
+    SourcesExhausted {
+        piece_index: u32,
+        last_error: String,
+    },
+    #[error("cancelled")]
+    Cancelled,
+    #[error("platform error: {0}")]
+    Platform(#[from] dm_platform::PlatformError),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Clone)]
+enum Source {
+    WebSeed { idx: usize, base_url: String },
+    Peer(SocketAddr),
+}
+
+enum PieceResult {
+    Verified {
+        start: u64,
+        bytes: Vec<u8>,
+        from_webseed: bool,
+    },
+    PoisonedWebSeed {
+        piece: PieceSpan,
+        ws_idx: usize,
+        url: String,
+    },
+    SsrfBlocked {
+        piece: PieceSpan,
+        ws_idx: Option<usize>,
+        source_label: String,
+        reason: String,
+    },
+    Failed {
+        piece: PieceSpan,
+        reason: String,
+    },
+    Cancelled,
+}
+
+/// Hybrid BitTorrent + native BEP-19 WebSeed coordinator.
+pub struct TorrentEngine {
+    transport: SecureHttpTransport,
+}
+
+impl TorrentEngine {
+    pub const fn new(transport: SecureHttpTransport) -> Self {
+        Self { transport }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub async fn download(
+        &self,
+        meta: &TorrentMetadata,
+        dest_dir: &Path,
+        cfg: TorrentDownloadConfig,
+        cancel: CancellationToken,
+    ) -> Result<TorrentDownloadReport, TorrentEngineError> {
+        let layout = build_layout(meta, dest_dir, cfg.selected_files.as_deref())?;
+        let discovery_policy = compute_effective_discovery(meta.is_private, &cfg.network, false);
+        let peer_id = generate_peer_id();
+
+        let mut ssrf_blocked_sources = Vec::new();
+        let mut poisoned_webseeds = Vec::new();
+        let mut peers: Vec<SocketAddr> = Vec::new();
+        let mut seen_peers: HashSet<SocketAddr> = HashSet::new();
+
+        for &sa in &cfg.extra_peers {
+            if is_peer_ip_allowed(sa.ip(), cfg.network.allow_lan_peers) && seen_peers.insert(sa) {
+                peers.push(sa);
+            }
+        }
+
+        // Tracker discovery (HTTP/HTTPS via dm-net; UDP BEP-15 skipped under kill-switch without pre-bound socket).
+        let skip_udp_tracker = cfg.network.vpn_kill_switch && cfg.network.bind_interface.is_some();
+        for tr_url in &meta.trackers {
+            if cancel.is_cancelled() {
+                return Err(TorrentEngineError::Cancelled);
+            }
+            let req = TrackerAnnounceRequest {
+                url: tr_url.clone(),
+                info_hash: meta.info_hash_v1,
+                peer_id,
+                port: 0,
+                uploaded: 0,
+                downloaded: 0,
+                left: meta.total_length,
+                event: Some("started"),
+                allow_private_network: cfg.network.allow_private_network,
+                allow_lan_peers: cfg.network.allow_lan_peers,
+                proxy: cfg.network.proxy.clone(),
+                http3_mode: cfg.network.http3_mode,
+            };
+            let res = if tr_url.starts_with("udp://") {
+                if skip_udp_tracker {
+                    continue;
+                }
+                announce_udp_tracker(&req, cancel.clone()).await
+            } else {
+                announce_http_tracker(&self.transport, &req, cancel.clone()).await
+            };
+            match res {
+                Ok((found, _interval)) => {
+                    for sa in found {
+                        if seen_peers.insert(sa) {
+                            peers.push(sa);
+                        }
+                    }
+                }
+                Err(TrackerError::SsrfBlocked(_)) => {
+                    push_unique(&mut ssrf_blocked_sources, tr_url.clone());
+                }
+                Err(TrackerError::Cancelled) => return Err(TorrentEngineError::Cancelled),
+                Err(err) => {
+                    tracing::debug!(tracker = %tr_url, error = %err, "tracker announce failed");
+                }
+            }
+        }
+
+        let needed: Vec<PieceSpan> = layout.pieces.iter().filter(|p| p.needed).cloned().collect();
+        let mut queue: VecDeque<(PieceSpan, u32)> = needed.into_iter().map(|p| (p, 0)).collect();
+        let total_needed = queue.len() as u64;
+        let mut verified_count = 0u64;
+        let mut bytes_from_webseeds = 0u64;
+        let mut bytes_from_peers = 0u64;
+        let mut evicted_webseeds: HashSet<usize> = HashSet::new();
+        let mut pad_guard: Option<StagingPadGuard> = None;
+
+        let max_eff_conc = cfg.max_concurrency.clamp(1, HARD_MAX_CONCURRENCY).min(
+            usize::try_from((MAX_INFLIGHT_PIECE_BYTES / meta.piece_length.max(1)).max(1))
+                .unwrap_or(1),
+        );
+        let max_attempts =
+            u32::try_from((meta.webseeds.len() + peers.len()).saturating_mul(2).max(4))
+                .unwrap_or(u32::MAX);
+        let mut rr_cursor = 0usize;
+        let mut last_error = String::from("no reachable peers or webseeds");
+        let mut in_flight: JoinSet<PieceResult> = JoinSet::new();
+
+        let ws_client = WebSeedClient::new(
+            self.transport.clone(),
+            cfg.network.allow_private_network,
+            cfg.network.proxy.clone(),
+            cfg.network.http3_mode,
+        );
+
+        while verified_count < total_needed {
+            if cancel.is_cancelled() {
+                in_flight.abort_all();
+                return Err(TorrentEngineError::Cancelled);
+            }
+
+            while in_flight.len() < max_eff_conc && !queue.is_empty() {
+                let Some((piece, attempts)) = queue.pop_front() else {
+                    break;
+                };
+                if attempts >= max_attempts {
+                    in_flight.abort_all();
+                    return Err(TorrentEngineError::SourcesExhausted {
+                        piece_index: piece.index,
+                        last_error,
+                    });
+                }
+                let Some(src) =
+                    pick_source(&meta.webseeds, &evicted_webseeds, &peers, &mut rr_cursor)
+                else {
+                    in_flight.abort_all();
+                    return Err(TorrentEngineError::SourcesExhausted {
+                        piece_index: piece.index,
+                        last_error,
+                    });
+                };
+
+                spawn_source_worker(
+                    &mut in_flight,
+                    src,
+                    ws_client.clone(),
+                    meta.clone(),
+                    peer_id,
+                    piece,
+                    attempts + 1,
+                    cfg.peer_timeout,
+                    cancel.clone(),
+                );
+            }
+
+            let Some(join_res) = in_flight.join_next().await else {
+                break;
+            };
+            let result = join_res.map_err(|e| {
+                TorrentEngineError::Io(std::io::Error::other(format!("worker: {e}")))
+            })?;
+
+            match result {
+                PieceResult::Verified {
+                    start,
+                    bytes,
+                    from_webseed,
+                } => {
+                    layout.write_verified_piece(start, &bytes, &mut pad_guard)?;
+                    if from_webseed {
+                        bytes_from_webseeds =
+                            bytes_from_webseeds.saturating_add(bytes.len() as u64);
+                    } else {
+                        bytes_from_peers = bytes_from_peers.saturating_add(bytes.len() as u64);
+                    }
+                    verified_count = verified_count.saturating_add(1);
+                }
+                PieceResult::PoisonedWebSeed { piece, ws_idx, url } => {
+                    tracing::warn!(piece_index = piece.index, webseed = %url, "evicting poisoned BEP-19 webseed");
+                    evicted_webseeds.insert(ws_idx);
+                    push_unique(&mut poisoned_webseeds, url);
+                    "webseed piece hash mismatch".clone_into(&mut last_error);
+                    queue.push_front((piece, 0));
+                }
+                PieceResult::SsrfBlocked {
+                    piece,
+                    ws_idx,
+                    source_label,
+                    reason,
+                } => {
+                    if let Some(idx) = ws_idx {
+                        evicted_webseeds.insert(idx);
+                    }
+                    push_unique(&mut ssrf_blocked_sources, source_label);
+                    last_error = format!("SSRF blocked: {reason}");
+                    queue.push_front((piece, 0));
+                }
+                PieceResult::Failed { piece, reason } => {
+                    last_error = reason;
+                    queue.push_back((piece, 1));
+                }
+                PieceResult::Cancelled => {
+                    in_flight.abort_all();
+                    return Err(TorrentEngineError::Cancelled);
+                }
+            }
+        }
+
+        // OD-5.4: default seed_ratio == 0.0 stops immediately at 100% without seeding.
+        let stopped_seeding_immediately = cfg.seed_ratio <= 0.0;
+
+        let ts = if cfg.origin_timestamp_secs == 0 {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        } else {
+            cfg.origin_timestamp_secs
+        };
+        let origin = OriginMetadata {
+            host_url: meta.sanitized_origin_uri(),
+            referrer_url: None,
+            timestamp_secs: ts,
+        };
+        let landed_files =
+            finalize_selected_files(&layout, &origin, cfg.overwrite_existing, &mut pad_guard)?;
+
+        Ok(TorrentDownloadReport {
+            landed_files,
+            pieces_verified: verified_count,
+            bytes_from_webseeds,
+            bytes_from_peers,
+            poisoned_webseeds,
+            ssrf_blocked_sources,
+            discovered_peers: peers.len(),
+            discovery_policy,
+            stopped_seeding_immediately,
+        })
+    }
+}
+
+fn pick_source(
+    webseeds: &[String],
+    evicted_ws: &HashSet<usize>,
+    peers: &[SocketAddr],
+    cursor: &mut usize,
+) -> Option<Source> {
+    let mut active = Vec::with_capacity(webseeds.len() + peers.len());
+    for (idx, url) in webseeds.iter().enumerate() {
+        if !evicted_ws.contains(&idx) {
+            active.push(Source::WebSeed {
+                idx,
+                base_url: url.clone(),
+            });
+        }
+    }
+    for &sa in peers {
+        active.push(Source::Peer(sa));
+    }
+    if active.is_empty() {
+        return None;
+    }
+    let choice = active[*cursor % active.len()].clone();
+    *cursor = (*cursor).wrapping_add(1);
+    Some(choice)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_source_worker(
+    in_flight: &mut JoinSet<PieceResult>,
+    source: Source,
+    ws_client: WebSeedClient,
+    meta: TorrentMetadata,
+    peer_id: [u8; 20],
+    piece: PieceSpan,
+    _attempt: u32,
+    peer_timeout: Duration,
+    cancel: CancellationToken,
+) {
+    in_flight.spawn(async move {
+        let Ok(piece_len) = usize::try_from(piece.length) else {
+            return PieceResult::Failed {
+                piece,
+                reason: "piece length exceeds addressable memory".to_owned(),
+            };
+        };
+
+        match source {
+            Source::WebSeed { idx, base_url } => {
+                match ws_client
+                    .fetch_piece(
+                        &base_url,
+                        &meta,
+                        piece.index,
+                        piece.start,
+                        piece_len,
+                        piece.expected_sha1,
+                        cancel,
+                    )
+                    .await
+                {
+                    Ok(bytes) => PieceResult::Verified {
+                        start: piece.start,
+                        bytes,
+                        from_webseed: true,
+                    },
+                    Err(WebSeedError::HashMismatch { .. }) => PieceResult::PoisonedWebSeed {
+                        piece,
+                        ws_idx: idx,
+                        url: base_url,
+                    },
+                    Err(WebSeedError::SsrfBlocked(reason)) => PieceResult::SsrfBlocked {
+                        piece,
+                        ws_idx: Some(idx),
+                        source_label: base_url,
+                        reason,
+                    },
+                    Err(WebSeedError::Cancelled) => PieceResult::Cancelled,
+                    Err(err) => PieceResult::Failed {
+                        piece,
+                        reason: err.to_string(),
+                    },
+                }
+            }
+            Source::Peer(addr) => {
+                match tokio::time::timeout(
+                    peer_timeout,
+                    fetch_piece_from_peer(
+                        addr,
+                        meta.info_hash_v1,
+                        peer_id,
+                        piece.index,
+                        piece_len,
+                        piece.expected_sha1,
+                        cancel,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(bytes)) => PieceResult::Verified {
+                        start: piece.start,
+                        bytes,
+                        from_webseed: false,
+                    },
+                    Ok(Err(PeerFetchErr::Cancelled)) => PieceResult::Cancelled,
+                    Ok(Err(PeerFetchErr::Other(reason))) => PieceResult::Failed { piece, reason },
+                    Err(_) => PieceResult::Failed {
+                        piece,
+                        reason: format!("peer {addr} timed out"),
+                    },
+                }
+            }
+        }
+    });
+}
+
+enum PeerFetchErr {
+    Cancelled,
+    Other(String),
+}
+
+#[allow(clippy::too_many_lines)]
+async fn fetch_piece_from_peer(
+    addr: SocketAddr,
+    info_hash: [u8; 20],
+    peer_id: [u8; 20],
+    piece_index: u32,
+    piece_len: usize,
+    expected_sha1: [u8; 20],
+    cancel: CancellationToken,
+) -> Result<Vec<u8>, PeerFetchErr> {
+    let mut stream = tokio::select! {
+        () = cancel.cancelled() => return Err(PeerFetchErr::Cancelled),
+        res = TcpStream::connect(addr) => res.map_err(|e| PeerFetchErr::Other(e.to_string()))?,
+    };
+
+    // BEP-3 handshake via librqbit-peer-protocol
+    let hs = Handshake::new(Id20::new(info_hash), Id20::new(peer_id));
+    let mut hs_buf = [0u8; 68];
+    let hs_len = hs.serialize_unchecked_len(&mut hs_buf);
+    stream
+        .write_all(&hs_buf[..hs_len])
+        .await
+        .map_err(|e| PeerFetchErr::Other(e.to_string()))?;
+
+    let mut reply_buf = [0u8; 68];
+    stream
+        .read_exact(&mut reply_buf)
+        .await
+        .map_err(|e| PeerFetchErr::Other(e.to_string()))?;
+    let (remote_hs, _) =
+        Handshake::deserialize(&reply_buf).map_err(|e| PeerFetchErr::Other(e.to_string()))?;
+    if remote_hs.info_hash.0 != info_hash {
+        return Err(PeerFetchErr::Other("peer info_hash mismatch".to_owned()));
+    }
+
+    // Send Interested
+    let mut out_buf = [0u8; 64];
+    let ext_none = PeerExtendedMessageIds::default;
+    let n = Message::Interested
+        .serialize(&mut out_buf, &ext_none)
+        .map_err(|e| PeerFetchErr::Other(e.to_string()))?;
+    stream
+        .write_all(&out_buf[..n])
+        .await
+        .map_err(|e| PeerFetchErr::Other(e.to_string()))?;
+
+    let mut piece_data = vec![0u8; piece_len];
+    let mut received_bytes = 0usize;
+    let mut requests_sent = false;
+    let mut frame_buf = Vec::new();
+    let mut len_hdr = [0u8; 4];
+
+    while received_bytes < piece_len {
+        tokio::select! {
+            () = cancel.cancelled() => return Err(PeerFetchErr::Cancelled),
+            res = stream.read_exact(&mut len_hdr) => {
+                res.map_err(|e| PeerFetchErr::Other(e.to_string()))?;
+            }
+        }
+        let msg_len = u32::from_be_bytes(len_hdr) as usize;
+        if msg_len == 0 {
+            continue; // keep-alive
+        }
+        if msg_len > MAX_MSG_LEN + 64 {
+            return Err(PeerFetchErr::Other(
+                "peer frame exceeds MAX_MSG_LEN".to_owned(),
+            ));
+        }
+        frame_buf.resize(4 + msg_len, 0);
+        frame_buf[0..4].copy_from_slice(&len_hdr);
+        stream
+            .read_exact(&mut frame_buf[4..])
+            .await
+            .map_err(|e| PeerFetchErr::Other(e.to_string()))?;
+
+        let (msg, _) = Message::deserialize(&frame_buf, &[])
+            .map_err(|e| PeerFetchErr::Other(e.to_string()))?;
+        match msg {
+            Message::Unchoke => {
+                if !requests_sent {
+                    requests_sent = true;
+                    let mut begin = 0u32;
+                    let total_u32 = u32::try_from(piece_len)
+                        .map_err(|_| PeerFetchErr::Other("piece exceeds u32".to_owned()))?;
+                    while begin < total_u32 {
+                        let req_len = total_u32.saturating_sub(begin).min(PEER_BLOCK_SIZE);
+                        let req = Message::Request(PeerRequest {
+                            index: piece_index,
+                            begin,
+                            length: req_len,
+                        });
+                        let rn = req
+                            .serialize(&mut out_buf, &ext_none)
+                            .map_err(|e| PeerFetchErr::Other(e.to_string()))?;
+                        stream
+                            .write_all(&out_buf[..rn])
+                            .await
+                            .map_err(|e| PeerFetchErr::Other(e.to_string()))?;
+                        begin = begin.saturating_add(req_len);
+                    }
+                }
+            }
+            Message::Piece(p) if p.index == piece_index => {
+                let start = p.begin as usize;
+                let plen = p.len();
+                if start.saturating_add(plen) > piece_len {
+                    return Err(PeerFetchErr::Other(
+                        "peer piece block out of bounds".to_owned(),
+                    ));
+                }
+                let mut tmp = vec![0u8; 8 + plen];
+                p.serialize_unchecked_len(&mut tmp);
+                piece_data[start..start + plen].copy_from_slice(&tmp[8..]);
+                received_bytes = received_bytes.saturating_add(plen);
+            }
+            _ => {}
+        }
+    }
+
+    let actual = sha1_bytes(&piece_data);
+    if actual != expected_sha1 {
+        return Err(PeerFetchErr::Other("peer piece SHA-1 mismatch".to_owned()));
+    }
+    Ok(piece_data)
+}
+
+fn generate_peer_id() -> [u8; 20] {
+    let mut id = [0u8; 20];
+    id[0..8].copy_from_slice(b"-EZ0100-");
+    let _ = aws_lc_rs::rand::fill(&mut id[8..]);
+    id
+}
+
+fn push_unique(list: &mut Vec<String>, item: String) {
+    if !list.iter().any(|existing| existing == &item) {
+        list.push(item);
+    }
+}

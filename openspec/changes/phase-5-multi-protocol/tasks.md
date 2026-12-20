@@ -10,10 +10,10 @@
 
 ## M5.2 — Modular BitTorrent, Native BEP-19 WebSeed, Pad Isolation & BEP-27
 
-- [ ] `2.1` Add modular `librqbit-*` sub-crates (`librqbit-bencode`, `librqbit-buffers`, `librqbit-core`, `librqbit-peer-protocol`, `librqbit-dht`, `librqbit-utp`, `librqbit-dualstack-sockets`, `librqbit-sha1-wrapper` with `default-features = false, features = ["sha1-ring"]` → `aws-lc-rs`); verify immediately with `cargo tree --target <tier1> -i ring` and `-i reqwest` across all 6 Tier-1 targets (`0` matches).
-- [ ] `2.2` Implement `dm-protocols::torrent` metadata & security guards: `.torrent` / BEP-9 `ut_metadata` `<= 16 MiB`, max `<= 50,000` files, raw `info` hash match against magnet `xt=`, `SafeDestPath` + ADS (`:`) / reserved-name / `..` sanitization, partial `selected_files` boundary pad file inside `.edpart` staging (deleted on completion), and unconditional OS MOTW on every completed selected file.
-- [ ] `2.3` Implement `dm-net` HTTP/HTTPS tracker client, BEP-15 UDP tracker client, native **BEP-19 WebSeed** (percent-encoded path segments, piece-aligned `Range` requests via `dm-net` SSRF + manual redirects), BEP-27 (`info.private == Some(1)` disables DHT/PEX/LSD), and default `seed_ratio = 0.0` stop-seeding.
-- [ ] `2.4` Add local mock tracker/peer/WebSeed tests (incl. SSRF refusal, hostile multi-file `.torrent`, partial-selection pad isolation, MOTW check, BEP-27) + `fuzz/fuzz_targets/fuzz_torrent_bencode.rs` compiling in CI (13 total targets).
+- [x] `2.1` Add modular `librqbit-*` sub-crates (`librqbit-bencode`, `librqbit-buffers`, `librqbit-core`, `librqbit-peer-protocol`, `librqbit-dht`, `librqbit-utp`, `librqbit-dualstack-sockets`, `librqbit-sha1-wrapper` with `default-features = false, features = ["sha1-ring"]` → `aws-lc-rs`); verify immediately with `cargo tree --target <tier1> -i ring` and `-i reqwest` across all 6 Tier-1 targets (`0` matches).
+- [x] `2.2` Implement `dm-protocols::torrent` metadata & security guards: `.torrent` / BEP-9 `ut_metadata` `<= 16 MiB`, max `<= 50,000` files, raw `info` hash match against magnet `xt=`, `SafeDestPath` + ADS (`:`) / reserved-name / `..` sanitization, partial `selected_files` boundary pad file inside `.edpart` staging (deleted on completion), and unconditional OS MOTW on every completed selected file.
+- [x] `2.3` Implement `dm-net` HTTP/HTTPS tracker client, BEP-15 UDP tracker client, native **BEP-19 WebSeed** (percent-encoded path segments, piece-aligned `Range` requests via `dm-net` SSRF + manual redirects), BEP-27 (`info.private == Some(1)` disables DHT/PEX/LSD), and default `seed_ratio = 0.0` stop-seeding.
+- [x] `2.4` Add local mock tracker/peer/WebSeed tests (incl. SSRF refusal, hostile multi-file `.torrent`, partial-selection pad isolation, MOTW check, BEP-27) + `fuzz/fuzz_targets/fuzz_torrent_bencode.rs` compiling in CI (13 total targets).
 
 ## M5.3 — Pure-Rust SFTP, FTPS & Zero-SDK Cloud / AI Resolvers
 

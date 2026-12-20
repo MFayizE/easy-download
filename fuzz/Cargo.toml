@@ -109,3 +109,10 @@ path = "fuzz_targets/fuzz_metalink_xml.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_torrent_bencode"
+path = "fuzz_targets/fuzz_torrent_bencode.rs"
+test = false
+doc = false
+bench = false

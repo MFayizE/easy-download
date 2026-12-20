@@ -22,8 +22,8 @@ pub const MAX_MIRRORS_PER_FILE: usize = 64;
 pub const MAX_PIECES_PER_FILE: usize = 100_000;
 /// Minimum allowed piece length (`16 KiB`) when `<pieces>` is declared.
 pub const MIN_PIECE_LENGTH_BYTES: u64 = 16 * 1024;
-/// Maximum allowed piece length (`64 MiB`) to keep per-piece verification RAM bounded.
-pub const MAX_PIECE_LENGTH_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum allowed piece length (`32 MiB`) to keep per-piece verification RAM bounded.
+pub const MAX_PIECE_LENGTH_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum allowed mirror URL byte length (`8 KiB`).
 pub const MAX_MIRROR_URL_BYTES: usize = 8 * 1024;
 /// Maximum allowed single-component filename length (`<= 242` bytes for `.edpart` + ` (999)` headroom).

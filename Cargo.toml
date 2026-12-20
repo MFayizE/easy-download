@@ -55,6 +55,15 @@ bytes = "1.12.2"
 md-5 = "0.11.0"
 regex = "1.13.2"
 roxmltree = "0.21.3"
+# Modular BitTorrent sub-crates (M5.2 / OD-5.1 Option A — zero librqbit top-level, zero tracker-comms, zero reqwest/ring/openssl)
+librqbit-bencode = "9.1.0"
+librqbit-buffers = "9.1.0"
+librqbit-core = { version = "9.1.0", default-features = false, features = ["sha1-ring"] }
+librqbit-dht = "9.1.0"
+librqbit-dualstack-sockets = "0.7.0"
+librqbit-peer-protocol = "9.1.0"
+librqbit-sha1-wrapper = { version = "9.1.0", default-features = false, features = ["sha1-ring"] }
+librqbit-utp = "0.7.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -76,6 +85,7 @@ subtle = "2.6.1"
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 
 # Networking, TLS & HTTP/3 (Milestone 1.5 — strictly zero `ring` / zero `reqwest`)
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
 fast-socks5 = "1.0.0"
 h3 = "0.0.9"
 h3-quinn = "0.0.12"
