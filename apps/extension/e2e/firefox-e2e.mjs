@@ -153,6 +153,8 @@ async function connectRdp(port, timeoutMs = 15_000) {
   throw new Error(`Could not connect to Firefox RDP on 127.0.0.1:${port}`);
 }
 
+let evalSeq = 0;
+
 async function evalInActor(rdp, consoleActor, expr, timeoutMs = 30_000) {
   const started = await rdp.request(
     { to: consoleActor, type: "evaluateJSAsync", text: expr },
@@ -182,6 +184,38 @@ async function evalInActor(rdp, consoleActor, expr, timeoutMs = 30_000) {
     return full.substring;
   }
   return ev.result;
+}
+
+async function evalAsyncInActor(rdp, consoleActor, asyncFnExpr, timeoutMs = 30_000) {
+  const slot = `__ezdlEval_${++evalSeq}`;
+  await evalInActor(
+    rdp,
+    consoleActor,
+    `(() => {
+      globalThis.${slot} = { done: false };
+      (${asyncFnExpr})()
+        .then((v) => { globalThis.${slot} = { done: true, ok: true, value: typeof v === "string" ? v : JSON.stringify(v) }; })
+        .catch((e) => { globalThis.${slot} = { done: true, ok: false, error: String(e?.stack || e?.message || e) }; });
+      return "started";
+    })()`,
+    10_000,
+  );
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const raw = await evalInActor(
+      rdp,
+      consoleActor,
+      `(() => { const s = globalThis.${slot}; if (!s?.done) return ""; delete globalThis.${slot}; return JSON.stringify(s); })()`,
+      10_000,
+    );
+    if (typeof raw === "string" && raw.length > 0) {
+      const parsed = JSON.parse(raw);
+      if (!parsed.ok) throw new Error(`Extension async error: ${parsed.error}`);
+      return parsed.value;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`evalAsyncInActor timed out after ${timeoutMs} ms`);
 }
 
 function listPidsMatching(needle) {
@@ -302,10 +336,10 @@ try {
   assert.ok(consoleActor, `Did not receive target-available-form consoleActor for ${GECKO_ID}`);
 
   // 3. S8: Run hello (offline) -> start_daemon -> hello (online, portable) -> status -> SSRF rejected.
-  const s8Raw = await evalInActor(
+  const s8Raw = await evalAsyncInActor(
     rdp,
     consoleActor,
-    `(async () => {
+    `async () => {
       const api = globalThis.browser ?? globalThis.chrome;
       const call = (rid, op, extra = {}) =>
         new Promise((res, rej) => {
@@ -334,7 +368,7 @@ try {
         items: [{ url: "http://127.0.0.1:9/secret.bin", filename_hint: "secret.bin", consent: { cookies: false, authorization: false } }],
       });
       return JSON.stringify({ offline, offlineHelloMs, startedOk: started.ok, online, onlineHelloMs, status, ssrf });
-    })()`,
+    }`,
     30_000,
   );
   const s8 = JSON.parse(s8Raw);
@@ -358,10 +392,10 @@ try {
   }
   await new Promise((r) => setTimeout(r, 400));
 
-  const afterKillRaw = await evalInActor(
+  const afterKillRaw = await evalAsyncInActor(
     rdp,
     consoleActor,
-    `(async () => {
+    `async () => {
       const api = globalThis.browser ?? globalThis.chrome;
       const reply = await new Promise((res, rej) => {
         const p = api.runtime.connectNative("dev.easydownload.native_host");
@@ -371,7 +405,7 @@ try {
         p.postMessage({ v: 1, rid: 200, op: "hello", client: { kind: "firefox", ext_version: "0.1.0" } });
       });
       return JSON.stringify(reply);
-    })()`,
+    }`,
   );
   const afterKill = JSON.parse(afterKillRaw);
   assert.equal(afterKill.daemon?.state, "offline", `expected offline after kill, got: ${JSON.stringify(afterKill)}`);
@@ -408,16 +442,16 @@ try {
   assert.ok(disconnectExitMs >= 0, `S1 FAIL: ezdl-native-host still alive after disconnect: ${listPidsMatching(hostBin)}`);
 
   // Also prove real background.ts 20 s idle disconnect drops the host to 0 PIDs.
-  await evalInActor(
+  await evalAsyncInActor(
     rdp,
     consoleActor,
-    `(async () => {
+    `async () => {
       const api = globalThis.browser ?? globalThis.chrome;
       const p = api.runtime.connect({ name: "popup" });
       await new Promise((r) => setTimeout(r, 600));
       p.disconnect();
       return "popup_closed";
-    })()`,
+    }`,
   );
   await new Promise((r) => setTimeout(r, 22_000));
   const postIdlePids = listPidsMatching(hostBin);
