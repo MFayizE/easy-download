@@ -2134,3 +2134,337 @@ pub async fn native_host_uninstall(
         message: "Could not uninstall browser integration.".to_owned(),
     })?
 }
+
+// ============================================================================
+// Phase 4 M4.4 — Sidecars, Automation Settings, Vault, Extract, Preview, Power, Clipboard
+// ============================================================================
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SidecarNameArgs {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct InstallSidecarArgs {
+    pub name: String,
+    pub variant: String,
+    pub license_accepted: bool,
+    pub binary_url: Option<String>,
+    pub checksums_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ApproveSidecarPathArgs {
+    pub name: String,
+    pub path: String,
+    pub variant: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct VaultSetArgs {
+    pub kind: String,
+    #[serde(with = "dm_protocol::redacted::wire_secret")]
+    pub secret: dm_protocol::Redacted<String>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct VaultDeleteArgs {
+    pub kind: String,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ExtractArgs {
+    pub id: String,
+    #[serde(default, with = "dm_protocol::redacted::wire_secret_opt")]
+    pub password: Option<dm_protocol::Redacted<String>>,
+    pub delete_archive: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PowerActionArgs {
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ClipboardMonitorArgs {
+    pub enabled: bool,
+}
+
+#[tauri::command]
+pub async fn list_sidecars(
+    state: State<'_, AppState>,
+) -> Result<Vec<dm_protocol::v1::SidecarStatusDto>, CommandError> {
+    with_client(
+        &state.supervisor,
+        |c| async move { c.list_sidecars().await },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn install_sidecar(
+    state: State<'_, AppState>,
+    args: InstallSidecarArgs,
+) -> Result<dm_protocol::v1::SidecarStatusDto, CommandError> {
+    if !args.license_accepted {
+        return Err(CommandError::Validation {
+            message: "Please accept the sidecar license disclosure before installing.".to_owned(),
+        });
+    }
+    let name = args.name;
+    let req = dm_protocol::v1::SidecarInstallRequest {
+        variant: args.variant,
+        license_accepted: args.license_accepted,
+        binary_url: args.binary_url,
+        checksums_url: args.checksums_url,
+        asset_name: args.asset_name,
+        version: args.version,
+    };
+    with_client(&state.supervisor, move |c| async move {
+        c.install_sidecar(&name, &req).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn approve_sidecar_path(
+    state: State<'_, AppState>,
+    args: ApproveSidecarPathArgs,
+) -> Result<dm_protocol::v1::SidecarStatusDto, CommandError> {
+    let candidate = std::path::PathBuf::from(&args.path);
+    let meta = std::fs::symlink_metadata(&candidate).map_err(|_| CommandError::Validation {
+        message: "Selected sidecar path does not exist or is unreadable.".to_owned(),
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(CommandError::Validation {
+            message: "Selected sidecar path must be a regular non-symlink file.".to_owned(),
+        });
+    }
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|_| CommandError::Validation {
+            message: "Could not canonicalize selected sidecar path.".to_owned(),
+        })?;
+    let name = args.name;
+    let req = dm_protocol::v1::SidecarApprovePathRequest {
+        path: canonical.to_string_lossy().into_owned(),
+        variant: args.variant,
+    };
+    with_client(&state.supervisor, move |c| async move {
+        c.approve_sidecar_path(&name, &req).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_sidecar(
+    state: State<'_, AppState>,
+    args: SidecarNameArgs,
+) -> Result<(), CommandError> {
+    let name = args.name;
+    with_client(&state.supervisor, move |c| async move {
+        c.remove_sidecar(&name).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_postproc_settings(
+    state: State<'_, AppState>,
+) -> Result<dm_protocol::v1::PostProcSettingsView, CommandError> {
+    with_client(&state.supervisor, |c| async move {
+        c.get_postproc_settings().await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_postproc_settings(
+    state: State<'_, AppState>,
+    settings: dm_protocol::v1::PostProcSettingsDto,
+) -> Result<dm_protocol::v1::PostProcSettingsView, CommandError> {
+    with_client(&state.supervisor, move |c| async move {
+        c.update_postproc_settings(&settings).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vault_set_secret(
+    state: State<'_, AppState>,
+    args: VaultSetArgs,
+) -> Result<(), CommandError> {
+    if args.secret.expose_secret().is_empty() {
+        return Err(CommandError::Validation {
+            message: "Secret value must not be empty.".to_owned(),
+        });
+    }
+    let kind = args.kind;
+    let req = dm_protocol::v1::VaultWriteRequest {
+        secret: args.secret,
+        label: args.label,
+    };
+    with_client(&state.supervisor, move |c| async move {
+        c.vault_set(&kind, &req).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vault_delete_secret(
+    state: State<'_, AppState>,
+    args: VaultDeleteArgs,
+) -> Result<(), CommandError> {
+    let kind = args.kind;
+    let label = args.label;
+    with_client(&state.supervisor, move |c| async move {
+        c.vault_delete(&kind, label.as_deref()).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn extract_download(
+    state: State<'_, AppState>,
+    args: ExtractArgs,
+) -> Result<dm_protocol::v1::ExtractDownloadResponse, CommandError> {
+    let id = args.id;
+    let req = dm_protocol::v1::ExtractDownloadRequest {
+        password: args.password,
+        delete_archive: args.delete_archive.unwrap_or(false),
+    };
+    with_client(&state.supervisor, move |c| async move {
+        c.extract_download(&id, &req).await
+    })
+    .await
+}
+
+/// Strictly ID-only media preview command: NEVER accepts a file path or player path from WebView.
+#[tauri::command]
+pub async fn preview_media<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: IdArgs,
+) -> Result<(), CommandError> {
+    let id = args.id;
+    let preview = with_client(&state.supervisor, move |c| async move {
+        c.preview_download(&id).await
+    })
+    .await?;
+
+    let media_path = std::path::PathBuf::from(&preview.path);
+    if !media_path.is_file() {
+        return Err(CommandError::Validation {
+            message: "Media file is not available on disk yet.".to_owned(),
+        });
+    }
+
+    if let Some(configured) = state.ui.media_player_path() {
+        let player = std::path::PathBuf::from(&configured);
+        let meta = std::fs::symlink_metadata(&player).map_err(|_| CommandError::Validation {
+            message: "Configured media player path does not exist.".to_owned(),
+        })?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(CommandError::Validation {
+                message: "Configured media player must be a regular non-symlink file.".to_owned(),
+            });
+        }
+        std::process::Command::new(&player)
+            .arg("--")
+            .arg(&media_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|_| CommandError::Internal {
+                message: "Could not launch configured media player.".to_owned(),
+            })?;
+        return Ok(());
+    }
+
+    tauri_plugin_opener::OpenerExt::opener(&app)
+        .open_path(media_path.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|_| CommandError::Internal {
+            message: "Could not open media file with default player.".to_owned(),
+        })
+}
+
+fn parse_power_action_dto(
+    raw: &str,
+) -> Result<dm_protocol::v1::SessionPowerActionDto, CommandError> {
+    match raw.to_ascii_lowercase().as_str() {
+        "none" => Ok(dm_protocol::v1::SessionPowerActionDto::None),
+        "sleep" => Ok(dm_protocol::v1::SessionPowerActionDto::Sleep),
+        "shutdown" => Ok(dm_protocol::v1::SessionPowerActionDto::Shutdown),
+        _ => Err(CommandError::Validation {
+            message: "Invalid power action (expected none, sleep, or shutdown).".to_owned(),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn set_power_action(
+    state: State<'_, AppState>,
+    args: PowerActionArgs,
+) -> Result<dm_protocol::v1::PowerActionResponse, CommandError> {
+    let action = parse_power_action_dto(&args.action)?;
+    let req = dm_protocol::v1::PowerActionRequest { action };
+    with_client(&state.supervisor, move |c| async move {
+        c.set_power_action(&req).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn trigger_power_action_now(args: PowerActionArgs) -> Result<(), CommandError> {
+    let action = match args.action.to_ascii_lowercase().as_str() {
+        "sleep" => dm_platform::SystemPowerAction::Sleep,
+        "shutdown" => dm_platform::SystemPowerAction::Shutdown,
+        _ => {
+            return Err(CommandError::Validation {
+                message: "Expected sleep or shutdown.".to_owned(),
+            });
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || dm_platform::trigger_system_power_action(action))
+        .await
+        .map_err(|_| CommandError::Internal {
+            message: "Power action task panicked.".to_owned(),
+        })?
+        .map_err(|e| CommandError::Internal {
+            message: e.to_string(),
+        })
+}
+
+#[tauri::command]
+pub fn get_clipboard_monitor(state: State<'_, AppState>) -> bool {
+    state.clipboard.is_enabled()
+}
+
+#[tauri::command]
+pub fn set_clipboard_monitor<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: ClipboardMonitorArgs,
+) -> Result<bool, CommandError> {
+    state
+        .ui
+        .set_clipboard_monitor(args.enabled)
+        .map_err(|_| CommandError::Internal {
+            message: "Could not save clipboard monitor preference.".to_owned(),
+        })?;
+    state.clipboard.set_enabled(&app, args.enabled);
+    Ok(args.enabled)
+}

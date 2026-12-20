@@ -12,12 +12,15 @@
 //! **Hard invariant:** A failure in ANY post-processing step is recorded honestly
 //! in [`PostProcReport`] and **NEVER** deletes the completed download file.
 
+use std::fs::File;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use dm_net::SecureHttpTransport;
 use dm_protocol::v1::ChecksumAlgo;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256, Sha512};
 use tokio_util::sync::CancellationToken;
 
 use crate::archive::{
@@ -172,6 +175,8 @@ impl PostProcessor {
         };
         let mut had_warning_or_error = false;
 
+        let mut effective_sha256 = ctx.sha256_hex.clone();
+
         // 1. Same-origin sibling checksum auto-fetch (`<= 64 KiB`).
         if settings.sibling_checksum_autofetch
             && let Some(found) = fetch_sibling_checksum(
@@ -183,9 +188,48 @@ impl PostProcessor {
             )
             .await
         {
-            apply_sibling_checksum(&mut report, &found, ctx);
-            if report.sibling_checksum_verified == Some(false) {
-                had_warning_or_error = true;
+            report.sibling_checksum_algo = Some(found.algo);
+            report.sibling_checksum_hex = Some(found.expected_hex.clone());
+            match found.algo {
+                ChecksumAlgo::Sha256 => {
+                    if effective_sha256.is_none()
+                        && let Ok(computed) = compute_file_sha256_async(&ctx.file_path).await
+                    {
+                        effective_sha256 = Some(computed);
+                    }
+                    if let Some(ref actual) = effective_sha256 {
+                        let matched = actual.eq_ignore_ascii_case(&found.expected_hex);
+                        report.sibling_checksum_verified = Some(matched);
+                        if !matched {
+                            had_warning_or_error = true;
+                        }
+                    } else {
+                        report.sibling_checksum_verified = Some(false);
+                        had_warning_or_error = true;
+                    }
+                }
+                ChecksumAlgo::Sha512 => {
+                    if let Ok(actual) = compute_file_sha512_async(&ctx.file_path).await {
+                        let matched = actual.eq_ignore_ascii_case(&found.expected_hex);
+                        report.sibling_checksum_verified = Some(matched);
+                        if !matched {
+                            had_warning_or_error = true;
+                        }
+                    } else {
+                        report.sibling_checksum_verified = Some(false);
+                        had_warning_or_error = true;
+                    }
+                }
+                ChecksumAlgo::Blake3 => {
+                    if let Some(ref actual) = ctx.blake3_hex {
+                        let matched = actual.eq_ignore_ascii_case(&found.expected_hex);
+                        report.sibling_checksum_verified = Some(matched);
+                        if !matched {
+                            had_warning_or_error = true;
+                        }
+                    }
+                }
+                ChecksumAlgo::Md5 => {}
             }
         }
 
@@ -199,22 +243,32 @@ impl PostProcessor {
         }
 
         // 3. Opt-in hash-only VirusTotal v3 lookup (zero uploads!).
-        if settings.virustotal_enabled
-            && let Some(ref sha256) = ctx.sha256_hex
-        {
-            let vt = lookup_sha256(
-                &self.transport,
-                self.vault.as_ref(),
-                &self.vt_limiter,
-                sha256,
-                ctx.vt_base_url_override_for_test.as_deref(),
-                cancel.clone(),
-            )
-            .await;
-            if !matches!(vt, VtLookupResult::Found { summary, .. } if summary.malicious == 0) {
-                had_warning_or_error = true;
+        if settings.virustotal_enabled {
+            if effective_sha256.is_none()
+                && let Ok(computed) = compute_file_sha256_async(&ctx.file_path).await
+            {
+                effective_sha256 = Some(computed);
             }
-            report.vt_result = Some(vt);
+            if let Some(ref sha256) = effective_sha256 {
+                let vt = lookup_sha256(
+                    &self.transport,
+                    self.vault.as_ref(),
+                    &self.vt_limiter,
+                    sha256,
+                    ctx.vt_base_url_override_for_test.as_deref(),
+                    cancel.clone(),
+                )
+                .await;
+                if !matches!(vt, VtLookupResult::Found { summary, .. } if summary.malicious == 0) {
+                    had_warning_or_error = true;
+                }
+                report.vt_result = Some(vt);
+            } else {
+                had_warning_or_error = true;
+                report.vt_result = Some(VtLookupResult::Error {
+                    detail: "could not compute SHA-256 for VirusTotal lookup".to_owned(),
+                });
+            }
         }
 
         // 4. Opt-in safe auto-extraction.
@@ -239,7 +293,9 @@ impl PostProcessor {
             let mut req = ExtractRequest::new(&ctx.file_path, &dest_dir);
             req.password = password;
             req.delete_archive_after_extract = settings.delete_archive_after_extract;
-            req.require_checksum_verified = settings.delete_archive_after_extract;
+            // Only require verified checksum when an external sibling checksum was actually found;
+            // if a checksum was found and failed verification, deletion is strictly blocked.
+            req.require_checksum_verified = report.sibling_checksum_hex.is_some();
             req.checksum_verified = report.sibling_checksum_verified == Some(true);
 
             let res = if format == ArchiveFormat::Rar {
@@ -281,7 +337,7 @@ impl PostProcessor {
                 file: &ctx.file_path,
                 dir: parent,
                 filename: &ctx.filename,
-                sha256: ctx.sha256_hex.as_deref(),
+                sha256: effective_sha256.as_deref(),
                 blake3: ctx.blake3_hex.as_deref(),
             };
             let hr = run_hook(&settings.hook, &hctx, cancel.clone()).await;
@@ -303,7 +359,7 @@ impl PostProcessor {
                 download_id: ctx.download_id.clone(),
                 filename: ctx.filename.clone(),
                 total_bytes: ctx.total_bytes,
-                sha256: ctx.sha256_hex.clone(),
+                sha256: effective_sha256.clone(),
                 blake3: ctx.blake3_hex.clone(),
                 postproc_status: report.status.clone(),
             };
@@ -334,16 +390,53 @@ impl PostProcessor {
     }
 }
 
-fn apply_sibling_checksum(
-    report: &mut PostProcReport,
-    found: &SiblingChecksum,
-    ctx: &CompletedDownloadCtx,
-) {
-    report.sibling_checksum_algo = Some(found.algo);
-    report.sibling_checksum_hex = Some(found.expected_hex.clone());
-    if found.algo == ChecksumAlgo::Sha256
-        && let Some(ref actual) = ctx.sha256_hex
-    {
-        report.sibling_checksum_verified = Some(actual.eq_ignore_ascii_case(&found.expected_hex));
-    }
+async fn compute_file_sha256_async(path: &Path) -> Result<String, std::io::Error> {
+    let owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut f = File::open(&owned)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(hex_lower(&hasher.finalize()))
+    })
+    .await
+    .map_err(|e| std::io::Error::other(e.to_string()))?
 }
+
+async fn compute_file_sha512_async(path: &Path) -> Result<String, std::io::Error> {
+    let owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut f = File::open(&owned)?;
+        let mut hasher = Sha512::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(hex_lower(&hasher.finalize()))
+    })
+    .await
+    .map_err(|e| std::io::Error::other(e.to_string()))?
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(char::from(HEX[(b >> 4) as usize]));
+        out.push(char::from(HEX[(b & 0x0f) as usize]));
+    }
+    out
+}
+
+#[allow(dead_code)]
+fn _keep_sibling_checksum_import(_: &SiblingChecksum) {}

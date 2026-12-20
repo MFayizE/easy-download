@@ -29,6 +29,19 @@ import {
   validateRefreshReferrer,
   type ArmedRefreshState,
 } from "../src/lib/smartRefresh";
+import {
+  attachStreamInspection,
+  canSendStream,
+  classifyStreamResponse,
+  emptyStreamStore,
+  evictTabStreams,
+  getTabStreams,
+  recordStreamEntry,
+  STREAM_CACHE_KEY,
+  type DetectedStream,
+  type StreamInspectionInfo,
+  type StreamStoreState,
+} from "../src/lib/streamSniffer";
 import type {
   AttentionSummary,
   ConnectionState,
@@ -69,6 +82,8 @@ let cachedStatus: StatusSummary = {
 let webRequestRegistered = false;
 let cacheWriteChain: Promise<void> = Promise.resolve();
 let memoryMethodCache: MethodCacheState = emptyMethodCache();
+let memoryStreamStore: StreamStoreState = emptyStreamStore();
+let streamStoreSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 const nativeClient = new NativePortClient({
   connect: (hostName) => browser.runtime.connectNative(hostName),
@@ -365,6 +380,48 @@ function registerWebRequestListeners(): void {
     });
     persistMethodCache();
   }, filter);
+  // Network-free tab-scoped stream sniffer (reuses existing optional webRequest + <all_urls>).
+  browser.webRequest.onHeadersReceived?.addListener(
+    (details) => {
+      const detected = classifyStreamResponse({
+        tabId: details.tabId,
+        url: details.url,
+        statusCode: details.statusCode,
+        responseHeaders: details.responseHeaders,
+        documentUrl: (details as { documentUrl?: string }).documentUrl,
+        initiator: (details as { initiator?: string }).initiator,
+      });
+      if (!detected) return;
+      memoryStreamStore = recordStreamEntry(memoryStreamStore, detected);
+      persistStreamStore();
+    },
+    {
+      urls: ["<all_urls>"],
+      types: ["xmlhttprequest", "media", "other", "sub_frame"],
+    },
+    ["responseHeaders"],
+  );
+}
+
+function persistStreamStore(): void {
+  if (streamStoreSaveTimer) return;
+  streamStoreSaveTimer = setTimeout(() => {
+    streamStoreSaveTimer = null;
+    void browser.storage.session.set({ [STREAM_CACHE_KEY]: memoryStreamStore }).catch(() => {});
+  }, 200);
+}
+
+async function loadStreamStore(): Promise<StreamStoreState> {
+  try {
+    const res = await browser.storage.session.get(STREAM_CACHE_KEY);
+    const raw = res[STREAM_CACHE_KEY] as StreamStoreState | undefined;
+    if (raw && Array.isArray(raw.entries)) {
+      memoryStreamStore = raw;
+    }
+  } catch {
+    // Keep in-memory state on session read errors.
+  }
+  return memoryStreamStore;
 }
 
 async function ensureOptionalListeners(): Promise<void> {
@@ -656,7 +713,19 @@ function isTrustedSender(sender: { id?: string; url?: string }): boolean {
 export default defineBackground(() => {
   void ensureOptionalListeners();
   void loadMethodCache();
+  void loadStreamStore();
   void loadSettings().then((s) => syncAlarm(s.alarmPeriodSecs));
+
+  browser.tabs?.onRemoved?.addListener((tabId) => {
+    memoryStreamStore = evictTabStreams(memoryStreamStore, tabId);
+    persistStreamStore();
+  });
+  browser.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
+    if (changeInfo.url) {
+      memoryStreamStore = evictTabStreams(memoryStreamStore, tabId);
+      persistStreamStore();
+    }
+  });
 
   browser.runtime.onInstalled.addListener(() => {
     void loadSettings().then((s) => saveSettings(s));
@@ -908,6 +977,109 @@ export default defineBackground(() => {
             await browser.storage.session.remove(ARMED_REFRESH_KEY).catch(() => {});
           }
           return rr;
+        }
+        case "get_tab_streams": {
+          const tabId = typeof req.tabId === "number" ? req.tabId : -1;
+          if (tabId < 0) return [];
+          const store = await loadStreamStore();
+          return getTabStreams(store, tabId);
+        }
+        case "inspect_stream": {
+          const tabId = typeof req.tabId === "number" ? req.tabId : -1;
+          const url = typeof req.url === "string" ? req.url : "";
+          const referrer = typeof req.referrer === "string" ? req.referrer : undefined;
+          const withCreds = Boolean(req.withCreds);
+          const parsed = parseHttpUrl(url);
+          if (!parsed || tabId < 0) return { ok: false, error: "invalid_url" };
+          const settings = await loadSettings();
+          let headers: Record<string, string> | undefined;
+          let consent = { cookies: false, authorization: false };
+          if (withCreds) {
+            const creds = await readHeadersHelper(
+              parsed.href,
+              parsed.hostname.toLowerCase(),
+              { id: -1, url: parsed.href },
+              tabId,
+              settings,
+              true,
+            );
+            if (creds.headers?.Cookie) {
+              headers = { Cookie: creds.headers.Cookie };
+              consent = { cookies: true, authorization: false };
+            }
+          }
+          const safeRef = referrer && parseHttpUrl(referrer) ? referrer : undefined;
+          const reply = await nativeClient.request(
+            "inspect_stream",
+            {
+              url: parsed.href,
+              referrer: safeRef ?? null,
+              headers: headers ?? null,
+              consent,
+            },
+            10_000,
+          );
+          const drmRaw = typeof reply.drm_status === "string" ? reply.drm_status : "clear";
+          const drmStatus: StreamInspectionInfo["drmStatus"] =
+            drmRaw === "drm_unsupported"
+              ? "drm_unsupported"
+              : drmRaw === "clear_key_aes128"
+                ? "clear_key_aes128"
+                : "clear";
+          const inspection: StreamInspectionInfo = {
+            kind: typeof reply.kind === "string" ? reply.kind : "unknown",
+            isLive: Boolean(reply.is_live),
+            drmStatus,
+            drmSystems: Array.isArray(reply.drm_systems)
+              ? reply.drm_systems.filter((x): x is string => typeof x === "string")
+              : [],
+            variants: Array.isArray(reply.variants)
+              ? (reply.variants as StreamInspectionInfo["variants"])
+              : [],
+          };
+          memoryStreamStore = attachStreamInspection(
+            await loadStreamStore(),
+            tabId,
+            parsed.href,
+            inspection,
+          );
+          persistStreamStore();
+          return { ok: true, inspection };
+        }
+        case "send_stream": {
+          const tabId = typeof req.tabId === "number" ? req.tabId : -1;
+          const url = typeof req.url === "string" ? req.url : "";
+          const variantUrl = typeof req.variantUrl === "string" ? req.variantUrl : undefined;
+          const label = typeof req.label === "string" ? req.label : undefined;
+          const store = await loadStreamStore();
+          const entry: DetectedStream | undefined = getTabStreams(store, tabId).find(
+            (s) => s.url === url,
+          );
+          if (entry && !canSendStream(entry)) {
+            return { ok: false, error: "drm_unsupported" };
+          }
+          const chosen = variantUrl && parseHttpUrl(variantUrl) ? variantUrl : url;
+          const parsed = parseHttpUrl(chosen);
+          if (!parsed) return { ok: false, error: "invalid_url" };
+          const ref =
+            entry?.referrer && parseHttpUrl(entry.referrer) ? entry.referrer : undefined;
+          const itemPayload: Record<string, unknown> = {
+            url: parsed.href,
+            consent: { cookies: false, authorization: false },
+          };
+          if (ref) itemPayload.referrer = ref;
+          if (label) itemPayload.filename_hint = label.slice(0, 255);
+          const reply = await nativeClient.request(
+            "enqueue",
+            {
+              source: "stream_sniffer",
+              start_paused: false,
+              items: [itemPayload],
+            },
+            10_000,
+          );
+          const accepted = Array.isArray(reply.accepted) ? reply.accepted.length : 0;
+          return { ok: accepted > 0, accepted };
         }
         default:
           return { error: "unknown_message" };

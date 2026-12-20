@@ -23,9 +23,11 @@
     type DownloadState,
     type InspectedSegmentsPayload,
     type PortableStatus,
+    type PowerCountdownPayload,
     type QueueFilter,
     type RoutingRuleDto,
     type ScheduleConfigDto,
+    type SessionPowerAction,
     type SettingsViewDto,
     type SortPref,
     type StatsView,
@@ -38,6 +40,7 @@
   import InspectorDrawer from "./lib/components/InspectorDrawer.svelte";
   import RefreshDialog from "./lib/components/RefreshDialog.svelte";
   import RelinkDialog from "./lib/components/RelinkDialog.svelte";
+  import PowerCountdownModal from "./lib/components/PowerCountdownModal.svelte";
   import SettingsModal, { type SettingsTab } from "./lib/components/SettingsModal.svelte";
 
   const QUEUE_FILTERS: { id: QueueFilter; label: string; icon: IconName }[] = [
@@ -86,6 +89,11 @@
   let columns = $state<ColumnPref[]>(DEFAULT_COLUMN_PREFS.map((c) => ({ ...c })));
   let sort = $state<SortPref>({ field: "createdAt", dir: "desc" });
   let silentMode = $state(false);
+  let clipboardMonitor = $state(false);
+  let mediaPlayerPath = $state<string | null>(null);
+  let sessionPowerAction = $state<SessionPowerAction>("none");
+  let powerCountdown = $state<PowerCountdownPayload | null>(null);
+  let clipboardPromptUrl = $state<string | null>(null);
 
   let selection = $state<SelectionState>(createSelection());
   let focusedIndex = $state(0);
@@ -913,6 +921,8 @@
       if (prefs.columns.length > 0) columns = prefs.columns;
       sort = prefs.sort;
       silentMode = prefs.silentMode;
+      clipboardMonitor = Boolean(prefs.clipboardMonitor);
+      mediaPlayerPath = prefs.mediaPlayerPath ?? null;
       if (pending[0]) {
         addInitialUrl = pending[0];
         addOpen = true;
@@ -939,6 +949,13 @@
           addInitialUrl = urls[0];
           addOpen = true;
         }
+      }),
+      api.onPowerCountdown((payload) => {
+        powerCountdown = payload;
+        sessionPowerAction = "none";
+      }),
+      api.onClipboardUrl((payload) => {
+        clipboardPromptUrl = payload.url;
       }),
       api.onProgress((payload) => {
         coalescer.push(payload);
@@ -1251,6 +1268,17 @@
         onOpenRelink={(row) => (relinkTarget = row)}
         onDelete={requestDelete}
         onCopy={(text, label) => void copyText(text, label)}
+        onExtract={(id) => {
+          void api
+            .extractDownload({ id })
+            .then((r) => showNotice(`Extracted ${r.files_extracted} file(s).`))
+            .catch((e) => showNotice((e as { message?: string } | null)?.message ?? "Extraction failed."));
+        }}
+        onPreviewMedia={(id) => {
+          void api
+            .previewMedia(id)
+            .catch((e) => showNotice((e as { message?: string } | null)?.message ?? "Preview failed."));
+        }}
       />
 
       {#if toasts.length > 0 && !silentMode}
@@ -1267,6 +1295,30 @@
         <div class="toast" role="status">
           <span>{undoToast.message}</span>
           <button type="button" class="btn secondary small" onclick={undoDelete}>Undo</button>
+        </div>
+      {/if}
+
+      {#if clipboardPromptUrl}
+        <div class="toast" role="status">
+          <span>Download copied URL? {clipboardPromptUrl.slice(0, 64)}</span>
+          <button
+            type="button"
+            class="btn primary small"
+            onclick={() => {
+              addInitialUrl = clipboardPromptUrl ?? "";
+              clipboardPromptUrl = null;
+              addOpen = true;
+            }}
+          >
+            Add
+          </button>
+          <button
+            type="button"
+            class="btn secondary small"
+            onclick={() => (clipboardPromptUrl = null)}
+          >
+            Dismiss
+          </button>
         </div>
       {/if}
     </main>
@@ -1286,11 +1338,44 @@
         <span aria-hidden="true">·</span>
         <span>Portable</span>
       {/if}
+      <span aria-hidden="true">·</span>
+      <label class="power-select">
+        <span>After queue:</span>
+        <select
+          aria-label="Session post-queue power action"
+          value={sessionPowerAction}
+          onchange={(e) => {
+            const next = (e.currentTarget as HTMLSelectElement).value as SessionPowerAction;
+            sessionPowerAction = next;
+            void api.setPowerAction(next).catch(() => {});
+          }}
+        >
+          <option value="none">Do nothing</option>
+          <option value="sleep">Sleep</option>
+          <option value="shutdown">Shutdown</option>
+        </select>
+      </label>
     </footer>
   </div>
 </div>
 
 <div class="sr-only" aria-live="polite">{liveAnnouncement}</div>
+
+<PowerCountdownModal
+  payload={powerCountdown}
+  onCancel={() => {
+    powerCountdown = null;
+    sessionPowerAction = "none";
+    void api.setPowerAction("none").catch(() => {});
+    showNotice("Scheduled power action cancelled.");
+  }}
+  onExecute={(action) => {
+    powerCountdown = null;
+    void api
+      .triggerPowerActionNow(action)
+      .catch((e) => showNotice((e as { message?: string } | null)?.message ?? "Power action failed."));
+  }}
+/>
 
 <AddUrlDialog
   open={addOpen}
@@ -1383,6 +1468,17 @@
   onDownloadUpdate={async () => {
     await api.downloadUpdate();
     showNotice("Downloading verified update via daemon…");
+  }}
+  {mediaPlayerPath}
+  {clipboardMonitor}
+  onUpdatePrefs={async (patch) => {
+    if (patch.mediaPlayerPath !== undefined) {
+      mediaPlayerPath = patch.mediaPlayerPath;
+      persistPrefs({ mediaPlayerPath: patch.mediaPlayerPath });
+    }
+    if (patch.clipboardMonitor !== undefined) {
+      clipboardMonitor = await api.setClipboardMonitor(patch.clipboardMonitor);
+    }
   }}
   onOpenUpdate={async () => {
     await api.openDownloadedUpdate();

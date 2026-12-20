@@ -152,7 +152,42 @@ pub async fn send_webhook(
             detail: format!("webhook returned HTTP {}", resp.status),
         },
         Err(e) => WebhookResult::Failed {
-            detail: e.to_string(),
+            detail: sanitize_webhook_error(url_secret.expose_secret().trim(), &e),
         },
     }
+}
+
+/// Maps transport errors to safe strings and scrubs any embedded secret URL or token.
+pub fn sanitize_webhook_error(secret_url: &str, err: &dm_core::error::NetError) -> String {
+    use dm_core::error::NetError;
+    let base = match err {
+        NetError::SsrfBlocked(_) => "webhook blocked by SSRF policy".to_owned(),
+        NetError::InvalidUrl(_) => "webhook URL rejected as invalid".to_owned(),
+        NetError::InsecureDowngrade => "webhook HTTPS downgrade blocked".to_owned(),
+        NetError::TooManyRedirects(_) | NetError::RedirectLoop => {
+            "webhook redirect rejected".to_owned()
+        }
+        NetError::Tls(_) => "webhook TLS verification failed".to_owned(),
+        NetError::Dns(_) => "webhook DNS lookup failed".to_owned(),
+        NetError::Timeout(_) => "webhook request timed out".to_owned(),
+        NetError::Cancelled => "webhook cancelled".to_owned(),
+        NetError::HttpStatus { status } => format!("webhook returned HTTP {status}"),
+        other => other.to_string(),
+    };
+    let mut scrubbed = if secret_url.is_empty() {
+        base
+    } else {
+        base.replace(secret_url, "[REDACTED]")
+    };
+    if let Ok(parsed) = url::Url::parse(secret_url) {
+        if let Some(q) = parsed.query()
+            && !q.is_empty()
+        {
+            scrubbed = scrubbed.replace(q, "[REDACTED]");
+        }
+        if parsed.path().len() > 1 {
+            scrubbed = scrubbed.replace(parsed.path(), "/[REDACTED]");
+        }
+    }
+    scrubbed
 }

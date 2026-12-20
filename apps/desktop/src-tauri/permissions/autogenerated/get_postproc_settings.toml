@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-postproc-settings"
+description = "Enables the get_postproc_settings command without any pre-configured scope."
+commands.allow = ["get_postproc_settings"]
+
+[[permission]]
+identifier = "deny-get-postproc-settings"
+description = "Denies the get_postproc_settings command without any pre-configured scope."
+commands.deny = ["get_postproc_settings"]

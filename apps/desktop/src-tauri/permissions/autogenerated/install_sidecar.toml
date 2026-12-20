@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-install-sidecar"
+description = "Enables the install_sidecar command without any pre-configured scope."
+commands.allow = ["install_sidecar"]
+
+[[permission]]
+identifier = "deny-install-sidecar"
+description = "Denies the install_sidecar command without any pre-configured scope."
+commands.deny = ["install_sidecar"]

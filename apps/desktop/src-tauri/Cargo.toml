@@ -31,6 +31,8 @@ tauri-plugin-notification = "2.8.1"
 tauri-plugin-opener = "2.7.3"
 # Zero-dependency minisign verification for the signed-manifest updater (ADR-005 addendum).
 minisign-verify = "0.3.2"
+# Rust-only opt-in desktop clipboard monitor (ZERO WebView clipboard-manager plugin!).
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 # Local daemon IPC client only (hyper + tokio-tungstenite over UDS / Named Pipe; no TLS stack).
 dm-ipc = { path = "../../../crates/dm-ipc", version = "0.1.0", default-features = false, features = ["client"] }
 dm-protocol = { path = "../../../crates/dm-protocol", version = "0.1.0" }

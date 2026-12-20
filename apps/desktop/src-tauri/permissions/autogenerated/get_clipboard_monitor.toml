@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-clipboard-monitor"
+description = "Enables the get_clipboard_monitor command without any pre-configured scope."
+commands.allow = ["get_clipboard_monitor"]
+
+[[permission]]
+identifier = "deny-get-clipboard-monitor"
+description = "Denies the get_clipboard_monitor command without any pre-configured scope."
+commands.deny = ["get_clipboard_monitor"]

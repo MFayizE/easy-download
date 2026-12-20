@@ -35,10 +35,13 @@ export const FORBIDDEN_MANIFEST_CRATES = [
   "tauri-plugin-fs",
   "tauri-plugin-process",
   "tauri-plugin-global-shortcut",
+  "tauri-plugin-clipboard-manager",
   "dm-core",
   "dm-db",
   "dm-net",
   "dm-storage",
+  "dm-postproc",
+  "keyring-core",
   "reqwest",
   "ring",
   "openssl",
@@ -57,10 +60,13 @@ export const FORBIDDEN_LOCK_CRATES = [
   "tauri-plugin-http",
   "tauri-plugin-updater",
   "tauri-plugin-shell",
+  "tauri-plugin-clipboard-manager",
   "dm-core",
   "dm-db",
   "dm-net",
   "dm-storage",
+  "dm-postproc",
+  "keyring-core",
   "ring",
   "openssl",
   "openssl-sys",
@@ -277,7 +283,7 @@ export function checkAll(inputs) {
 
   for (const [path, src] of Object.entries(sources)) {
     const code = src.replace(/\/\/.*$/gm, "");
-    if (/tauri_plugin_(http|updater|shell|fs|process|global_shortcut)\b/.test(code))
+    if (/tauri_plugin_(http|updater|shell|fs|process|global_shortcut|clipboard_manager)\b/.test(code))
       fail(`${path}: forbidden plugin referenced`);
     if (/\bunsafe\s*(\{|fn\b|impl\b|trait\b)/.test(code)) fail(`${path}: unsafe code`);
   }

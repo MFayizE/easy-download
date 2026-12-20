@@ -392,3 +392,106 @@ export async function sendLinkGrabberBatches(
   }
   return summary;
 }
+
+// ============================================================================
+// LinkGrabber v2 — Collapsible Nested Packages & Pagination Detection (M4.4)
+// ============================================================================
+
+export type PackageGroupMode = "none" | "domain" | "preset" | "regex";
+
+export interface PackageGroup {
+  key: string;
+  label: string;
+  items: GrabberItem[];
+}
+
+export interface PaginationLink {
+  url: string;
+  pageNumber: number;
+  label: string;
+}
+
+/**
+ * Groups filtered LinkGrabber items into collapsible nested packages by domain,
+ * preset type, or safe custom regex (first capture group, capped at 256 chars).
+ */
+export function groupIntoPackages(
+  items: readonly GrabberItem[],
+  mode: PackageGroupMode,
+  groupRegex?: string,
+): PackageGroup[] {
+  if (mode === "none") {
+    return [{ key: "all", label: "All links", items: [...items] }];
+  }
+  let re: RegExp | null = null;
+  if (mode === "regex") {
+    const raw = (groupRegex ?? "").trim().slice(0, LINKGRABBER_MAX_REGEX_LEN);
+    if (raw) {
+      try {
+        re = new RegExp(raw, "i");
+      } catch {
+        re = null;
+      }
+    }
+  }
+
+  const buckets = new Map<string, GrabberItem[]>();
+  for (const item of items) {
+    let key = "other";
+    if (mode === "domain") {
+      key = item.host || "other";
+    } else if (mode === "preset") {
+      key = item.preset;
+    } else if (mode === "regex" && re) {
+      const m = re.exec(item.filename) ?? re.exec(item.url);
+      key = m ? (m[1] ?? m[0] ?? "matched").trim().slice(0, 64) || "matched" : "ungrouped";
+    }
+    const existing = buckets.get(key);
+    if (existing) existing.push(item);
+    else buckets.set(key, [item]);
+  }
+
+  return [...buckets.entries()]
+    .map(([key, list]) => ({
+      key,
+      label: key,
+      items: list,
+    }))
+    .sort((a, b) => b.items.length - a.items.length || a.label.localeCompare(b.label));
+}
+
+/**
+ * Identifies gallery pagination links (`?page=N`, `?p=N`, `/page/N`) ALREADY
+ * present in the current capture (strictly same-origin, zero background scraping).
+ */
+export function detectPaginationLinks(
+  items: readonly Pick<GrabberItem, "url">[],
+  pageUrl: string,
+): PaginationLink[] {
+  const base = parseHttpUrl(pageUrl);
+  const seen = new Set<number>();
+  const out: PaginationLink[] = [];
+
+  for (const item of items) {
+    const u = parseHttpUrl(item.url);
+    if (!u) continue;
+    if (base && u.origin !== base.origin) continue;
+    let num: number | null = null;
+    for (const qp of ["page", "p"]) {
+      const raw = u.searchParams.get(qp);
+      if (raw && /^\d{1,5}$/.test(raw)) {
+        num = Number.parseInt(raw, 10);
+        break;
+      }
+    }
+    if (num === null) {
+      const m = /\/page\/(\d{1,5})(?:\/|$)/i.exec(u.pathname);
+      if (m?.[1]) num = Number.parseInt(m[1], 10);
+    }
+    if (num === null || num < 1 || num > 99999 || seen.has(num)) continue;
+    seen.add(num);
+    out.push({ url: u.href, pageNumber: num, label: `Page ${num}` });
+  }
+
+  return out.sort((a, b) => a.pageNumber - b.pageNumber).slice(0, 20);
+}

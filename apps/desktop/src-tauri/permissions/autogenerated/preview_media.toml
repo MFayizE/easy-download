@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-media"
+description = "Enables the preview_media command without any pre-configured scope."
+commands.allow = ["preview_media"]
+
+[[permission]]
+identifier = "deny-preview-media"
+description = "Denies the preview_media command without any pre-configured scope."
+commands.deny = ["preview_media"]

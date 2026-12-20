@@ -154,3 +154,39 @@ pub fn configure_command_process_group(cmd: &mut std::process::Command) {
         cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 }
+
+/// Explicit user-confirmed OS power action (only called after `60 s` cancelable countdown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemPowerAction {
+    Sleep,
+    Shutdown,
+}
+
+/// Triggers an OS Sleep or Shutdown strictly via discrete `argv` (zero shell).
+/// Never called automatically unless the user armed a session power action AND the
+/// `60 s` countdown elapsed without cancellation.
+pub fn trigger_system_power_action(action: SystemPowerAction) -> Result<(), PlatformError> {
+    let (exe, args): (&str, &[&str]) = match (std::env::consts::OS, action) {
+        ("windows", SystemPowerAction::Shutdown) => ("shutdown.exe", &["/s", "/t", "0"]),
+        ("windows", SystemPowerAction::Sleep) => {
+            ("rundll32.exe", &["powrprof.dll,SetSuspendState", "0,1,0"])
+        }
+        ("macos", SystemPowerAction::Sleep) => ("pmset", &["sleepnow"]),
+        ("macos", SystemPowerAction::Shutdown) => ("shutdown", &["-h", "now"]),
+        (_, SystemPowerAction::Sleep) => ("systemctl", &["suspend"]),
+        (_, SystemPowerAction::Shutdown) => ("systemctl", &["poweroff"]),
+    };
+    let status = std::process::Command::new(exe)
+        .args(args)
+        .status()
+        .map_err(|e| {
+            PlatformError::Io(std::io::Error::other(format!("power action failed: {e}")))
+        })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(PlatformError::Io(std::io::Error::other(format!(
+            "power action `{exe}` exited with {status}"
+        ))))
+    }
+}

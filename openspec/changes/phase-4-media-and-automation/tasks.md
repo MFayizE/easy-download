@@ -27,10 +27,10 @@
 
 ## M4.4 — Extension Stream Sniffer, LinkGrabber v2 & Desktop Automation UI
 
-- [ ] `4.1` Add network-free tab-scoped stream sniffer in `apps/extension` (zero new perms, `connect-src 'none'` intact, `<= 20`/tab & `<= 100` global LRU in `storage.session`, `inspect_stream` RPC, **`DRM — Unsupported`** badge with zero download CTA); keep `R-1..R-14` & `98/98` token parity green.
-- [ ] `4.2` Upgrade LinkGrabber v2 (`apps/extension/entrypoints/linkgrabber/App.svelte`) with collapsible Nested Packages (domain / preset / custom regex group) and user-driven gallery pagination helper (zero background scraping).
-- [ ] `4.3` Add Desktop UI (`apps/desktop`): Sidecar Manager (GPL/LGPL consent + explicit `PATH` approval), Post-Processing & Extraction Rules tab, **Preview in player** (ID-only Tauri command launching configured player via `argv`), and `60 s` cancelable post-queue Power Countdown dialog.
-- [ ] `4.4` Implement opt-in **Rust-side** Desktop Clipboard Monitor (`arboard 3.7.0` `default-features = false, features = ["wayland-data-control"]`, OFF by default, `500 ms` debounce, strict `http`/`https`, toast prompt, ZERO `tauri-plugin-clipboard-manager` WebView exposure) + update `check-tauri-security.mjs`.
+- [x] `4.1` Add network-free tab-scoped stream sniffer in `apps/extension` (zero new perms, `connect-src 'none'` intact, `<= 20`/tab & `<= 100` global LRU in `storage.session`, `inspect_stream` RPC, **`DRM — Unsupported`** badge with zero download CTA); keep `R-1..R-14` & `98/98` token parity green.
+- [x] `4.2` Upgrade LinkGrabber v2 (`apps/extension/entrypoints/linkgrabber/App.svelte`) with collapsible Nested Packages (domain / preset / custom regex group) and user-driven gallery pagination helper (zero background scraping).
+- [x] `4.3` Add Desktop UI (`apps/desktop`): Sidecar Manager (GPL/LGPL consent + explicit `PATH` approval), Post-Processing & Extraction Rules tab, **Preview in player** (ID-only Tauri command launching configured player via `argv`), and `60 s` cancelable post-queue Power Countdown dialog.
+- [x] `4.4` Implement opt-in **Rust-side** Desktop Clipboard Monitor (`arboard 3.7.0` `default-features = false, features = ["wayland-data-control"]`, OFF by default, `500 ms` debounce, strict `http`/`https`, toast prompt, ZERO `tauri-plugin-clipboard-manager` WebView exposure) + update `check-tauri-security.mjs`.
 
 ## M4.5 — Full Verification, 6-Target Release Size Check & Phase 4 Exit
 

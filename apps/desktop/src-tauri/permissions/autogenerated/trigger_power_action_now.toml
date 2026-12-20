@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-trigger-power-action-now"
+description = "Enables the trigger_power_action_now command without any pre-configured scope."
+commands.allow = ["trigger_power_action_now"]
+
+[[permission]]
+identifier = "deny-trigger-power-action-now"
+description = "Denies the trigger_power_action_now command without any pre-configured scope."
+commands.deny = ["trigger_power_action_now"]

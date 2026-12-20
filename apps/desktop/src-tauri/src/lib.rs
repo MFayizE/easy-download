@@ -11,6 +11,7 @@
 
 pub mod bench_ui;
 pub mod bridge;
+pub mod clipboard;
 pub mod commands;
 pub mod daemon;
 pub mod lifecycle;
@@ -159,6 +160,20 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::native_host_install_plan,
             commands::native_host_install,
             commands::native_host_uninstall,
+            commands::list_sidecars,
+            commands::install_sidecar,
+            commands::approve_sidecar_path,
+            commands::remove_sidecar,
+            commands::get_postproc_settings,
+            commands::update_postproc_settings,
+            commands::vault_set_secret,
+            commands::vault_delete_secret,
+            commands::extract_download,
+            commands::preview_media,
+            commands::set_power_action,
+            commands::trigger_power_action_now,
+            commands::get_clipboard_monitor,
+            commands::set_clipboard_monitor,
             commands::quit_app,
             commands::quit_and_stop_daemon,
         ])
@@ -187,6 +202,13 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             window::create_main_window(app.handle())?;
+
+            // Start Rust-only clipboard monitor ONLY if user explicitly opted in (default OFF).
+            if let Some(st) = app.try_state::<AppState>()
+                && st.ui.clipboard_monitor()
+            {
+                st.clipboard.set_enabled(app.handle(), true);
+            }
 
             if let Some(cfg) = bench_cfg.clone() {
                 bench_ui::spawn(app.handle().clone(), cfg);

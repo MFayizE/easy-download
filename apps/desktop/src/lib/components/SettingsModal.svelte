@@ -11,10 +11,19 @@
     SettingsViewDto,
     UpdateCheckView,
   } from "../types";
+  import AutomationTab from "./AutomationTab.svelte";
   import RulesEditor from "./RulesEditor.svelte";
   import ScheduleEditor from "./ScheduleEditor.svelte";
+  import SidecarsTab from "./SidecarsTab.svelte";
 
-  export type SettingsTab = "general" | "rules" | "schedule" | "browsers" | "about";
+  export type SettingsTab =
+    | "general"
+    | "rules"
+    | "schedule"
+    | "sidecars"
+    | "automation"
+    | "browsers"
+    | "about";
 
   let {
     open,
@@ -40,6 +49,9 @@
     onNativeHostInstallPlan,
     onNativeHostInstall,
     onNativeHostUninstall,
+    mediaPlayerPath = null,
+    clipboardMonitor = false,
+    onUpdatePrefs,
   }: {
     open: boolean;
     initialTab?: SettingsTab;
@@ -76,6 +88,12 @@
       browsers?: string[];
       confirmed: boolean;
     }) => Promise<NativeHostPlanView>;
+    mediaPlayerPath?: string | null;
+    clipboardMonitor?: boolean;
+    onUpdatePrefs?: (patch: {
+      mediaPlayerPath?: string | null;
+      clipboardMonitor?: boolean;
+    }) => Promise<void>;
   } = $props();
 
   let activeTab = $state<SettingsTab>("general");
@@ -192,6 +210,8 @@
           { id: "general", label: "General & Network" },
           { id: "rules", label: "Routing Rules" },
           { id: "schedule", label: "Scheduler & Throttling" },
+          { id: "sidecars", label: "Sidecars" },
+          { id: "automation", label: "Automation" },
           { id: "browsers", label: "Browser Integration" },
           { id: "about", label: "Portable & About" },
         ] as tab (tab.id)}
@@ -456,6 +476,14 @@
               {/each}
             </div>
           </div>
+        {:else if activeTab === "sidecars"}
+          <SidecarsTab />
+        {:else if activeTab === "automation"}
+          <AutomationTab
+            {mediaPlayerPath}
+            {clipboardMonitor}
+            onUpdatePrefs={onUpdatePrefs ?? (async () => {})}
+          />
         {:else}
           <dl class="kv">
             <dt>Mode</dt>

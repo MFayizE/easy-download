@@ -4,6 +4,7 @@
   import { parseHttpUrl } from "../../src/lib/classify";
   import { formatAge, formatSpeed } from "../../src/lib/format";
   import { isOneShotBypassActive } from "../../src/lib/settings";
+  import { canSendStream, type DetectedStream, type StreamInspectionInfo } from "../../src/lib/streamSniffer";
   import type { AttentionSummary, HostStatusSnapshot } from "../../src/lib/types";
 
   let snap = $state<HostStatusSnapshot | null>(null);
@@ -12,6 +13,11 @@
   let liveMessage = $state<string>("");
   let busy = $state<boolean>(false);
   let showAttention = $state<boolean>(false);
+  let showStreams = $state<boolean>(true);
+  let tabStreams = $state<DetectedStream[]>([]);
+  let streamBusyUrl = $state<string>("");
+  let streamStatus = $state<string>("");
+  let selectedVariantByUrl = $state<Record<string, string>>({});
   let refreshWithCreds = $state<boolean>(false);
   let refreshStatus = $state<string>("");
   let recentBrowserDls = $state<Array<{ id: number; url: string; filename: string }>>([]);
@@ -231,12 +237,83 @@
     }
   }
 
+  async function loadTabStreams(tid: number): Promise<void> {
+    if (tid < 0) return;
+    try {
+      const res = (await browser.runtime.sendMessage({
+        type: "get_tab_streams",
+        tabId: tid,
+      })) as DetectedStream[];
+      if (Array.isArray(res)) tabStreams = res;
+    } catch {
+      tabStreams = [];
+    }
+  }
+
+  async function onInspectStream(st: DetectedStream): Promise<void> {
+    if (streamBusyUrl || activeTabId < 0) return;
+    streamBusyUrl = st.url;
+    streamStatus = "";
+    try {
+      const res = (await browser.runtime.sendMessage({
+        type: "inspect_stream",
+        tabId: activeTabId,
+        url: st.url,
+        ...(st.referrer ? { referrer: st.referrer } : {}),
+        withCreds: false,
+      })) as { ok?: boolean; inspection?: StreamInspectionInfo };
+      if (res?.ok && res.inspection) {
+        await loadTabStreams(activeTabId);
+        streamStatus =
+          res.inspection.drmStatus === "drm_unsupported"
+            ? `DRM (${res.inspection.drmSystems.join("/") || "Protected"}) — Unsupported.`
+            : `Inspected ${st.label}: ${res.inspection.variants.length} variant(s).`;
+      } else {
+        streamStatus = "Stream inspection failed.";
+      }
+      announce(streamStatus);
+    } catch {
+      streamStatus = "Stream inspection failed.";
+    } finally {
+      streamBusyUrl = "";
+    }
+  }
+
+  async function onSendStream(st: DetectedStream): Promise<void> {
+    if (streamBusyUrl || activeTabId < 0 || !canSendStream(st)) return;
+    streamBusyUrl = st.url;
+    streamStatus = "";
+    try {
+      const variantUrl = selectedVariantByUrl[st.url];
+      const res = (await browser.runtime.sendMessage({
+        type: "send_stream",
+        tabId: activeTabId,
+        url: st.url,
+        ...(variantUrl ? { variantUrl } : {}),
+        label: st.label,
+      })) as { ok?: boolean; error?: string };
+      streamStatus = res?.ok
+        ? `Sent ${st.label} to EASY DOWNLOAD.`
+        : res?.error === "drm_unsupported"
+          ? "DRM-protected streams cannot be downloaded."
+          : "Could not send stream.";
+      announce(streamStatus);
+    } catch {
+      streamStatus = "Could not send stream.";
+    } finally {
+      streamBusyUrl = "";
+    }
+  }
+
   onMount(() => {
     void refreshSnapshot();
     void (async () => {
       try {
         const tabs = await browser.tabs.query({ active: true, currentWindow: true });
-        if (typeof tabs[0]?.id === "number") activeTabId = tabs[0].id;
+        if (typeof tabs[0]?.id === "number") {
+          activeTabId = tabs[0].id;
+          void loadTabStreams(activeTabId);
+        }
         const parsed = tabs[0]?.url ? parseHttpUrl(tabs[0].url) : null;
         if (parsed) activeHost = parsed.hostname.toLowerCase();
       } catch {
@@ -448,6 +525,81 @@
     </section>
   {/if}
 
+  {#if tabStreams.length > 0}
+    <section class="card" aria-label="Streams on this tab">
+      <button
+        type="button"
+        class="row card-toggle"
+        aria-expanded={showStreams}
+        onclick={() => (showStreams = !showStreams)}
+      >
+        <span>Streams on this tab</span>
+        <span class="mono">{tabStreams.length}</span>
+      </button>
+      {#if showStreams}
+        <ul class="list">
+          {#each tabStreams as st (st.id)}
+            <li class="list-row stream-row">
+              <div class="attn-meta">
+                <span class="name">{st.label}</span>
+                <span class="muted">{st.kind.toUpperCase()} · {st.host}</span>
+                {#if st.inspection?.drmStatus === "drm_unsupported"}
+                  <span class="drm-badge">
+                    DRM ({st.inspection.drmSystems.join("/") || "Protected"}) — Unsupported
+                  </span>
+                {:else if st.inspection && st.inspection.variants.length > 1}
+                  <select
+                    class="variant-select"
+                    aria-label="Stream quality"
+                    value={selectedVariantByUrl[st.url] ?? ""}
+                    onchange={(e) => {
+                      selectedVariantByUrl = {
+                        ...selectedVariantByUrl,
+                        [st.url]: (e.currentTarget as HTMLSelectElement).value,
+                      };
+                    }}
+                  >
+                    <option value="">Best / Master</option>
+                    {#each st.inspection.variants as v (v.url ?? `${v.bandwidth}`)}
+                      {#if v.url}
+                        <option value={v.url}>
+                          {v.resolution ?? `${Math.round((v.bandwidth ?? 0) / 1000)} kbps`}
+                        </option>
+                      {/if}
+                    {/each}
+                  </select>
+                {/if}
+              </div>
+              <div class="stream-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={Boolean(streamBusyUrl) || snap?.connection !== "connected"}
+                  onclick={() => void onInspectStream(st)}
+                >
+                  Inspect
+                </button>
+                {#if canSendStream(st)}
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-accent"
+                    disabled={Boolean(streamBusyUrl) || snap?.connection !== "connected"}
+                    onclick={() => void onSendStream(st)}
+                  >
+                    Send
+                  </button>
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ul>
+        {#if streamStatus}
+          <p class="note" role="status">{streamStatus}</p>
+        {/if}
+      {/if}
+    </section>
+  {/if}
+
   {#if snap && snap.recent.length > 0}
     <section class="card">
       <div class="card-head">Recent hand-offs</div>
@@ -484,6 +636,30 @@
 </main>
 
 <style>
+  .stream-row {
+    align-items: flex-start;
+  }
+  .stream-actions {
+    display: flex;
+    gap: var(--sp-1);
+    flex-shrink: 0;
+  }
+  .drm-badge {
+    display: inline-block;
+    margin-top: 2px;
+    font-size: var(--fs-xs);
+    color: var(--status-danger);
+    font-weight: var(--fw-semibold);
+  }
+  .variant-select {
+    margin-top: 2px;
+    font-size: var(--fs-xs);
+    background: var(--bg-app);
+    color: var(--text-primary);
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-sm);
+    padding: 2px var(--sp-1);
+  }
   .popup {
     width: 340px;
     max-height: 480px;

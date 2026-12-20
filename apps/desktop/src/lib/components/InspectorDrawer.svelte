@@ -34,6 +34,8 @@
     onOpenRelink,
     onDelete,
     onCopy,
+    onExtract,
+    onPreviewMedia,
   }: {
     open: boolean;
     dock: "bottom" | "right";
@@ -60,6 +62,8 @@
     onOpenRelink: (row: DownloadRow) => void;
     onDelete: (ids: string[], deleteFile: boolean) => void;
     onCopy: (text: string, label: string) => void;
+    onExtract?: (id: string) => void;
+    onPreviewMedia?: (id: string) => void;
   } = $props();
 
   let activeTab = $state<InspectorTab>("overview");
@@ -95,6 +99,16 @@
   );
   let canReveal = $derived(canOpen);
   let canVerify = $derived(canOpen);
+  let canExtract = $derived(
+    canOpen &&
+      effectiveRow !== null &&
+      /\.(zip|7z|tar|tgz|tbz2|tzst|txz|gz|bz2|zst|xz|rar)$/i.test(effectiveRow.filename),
+  );
+  let canPreviewMedia = $derived(
+    effectiveRow !== null &&
+      (effectiveRow.state === "Completed" || effectiveRow.state === "Running" || effectiveRow.state === "Paused") &&
+      /\.(mp4|mkv|webm|mov|avi|mp3|flac|ogg|wav|m4a|aac|opus)$/i.test(effectiveRow.filename),
+  );
   let canRelink = $derived(
     effectiveRow?.state === "Completed" &&
       (effectiveRow.filePresence === "Missing" || effectiveRow.filePresence === "Relocated"),
@@ -210,6 +224,18 @@
           <button type="button" class="btn secondary small" onclick={() => onOpenFile(effectiveRow.id)}>
             <Icon name="external" size={12} />
             <span>Open</span>
+          </button>
+        {/if}
+        {#if canPreviewMedia && onPreviewMedia}
+          <button type="button" class="btn secondary small" onclick={() => onPreviewMedia(effectiveRow.id)}>
+            <Icon name="play" size={12} />
+            <span>Preview in player</span>
+          </button>
+        {/if}
+        {#if canExtract && onExtract}
+          <button type="button" class="btn secondary small" onclick={() => onExtract(effectiveRow.id)}>
+            <Icon name="folder" size={12} />
+            <span>Extract</span>
           </button>
         {/if}
         {#if canReveal}

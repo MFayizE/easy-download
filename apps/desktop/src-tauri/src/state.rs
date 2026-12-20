@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use dm_platform::{AppDirs, AppMode};
 
 use crate::bridge::EventBridge;
+use crate::clipboard::ClipboardMonitor;
 use crate::daemon::Supervisor;
 use crate::notifications::NotificationCoalescer;
 use crate::ui_state::UiStore;
@@ -72,6 +73,8 @@ pub struct AppState {
     pub inspected_id: Arc<Mutex<Option<String>>>,
     /// Verified signed update artifact awaiting user-confirmed download/open (url, sha256, download_id).
     pub verified_update: Mutex<Option<(String, String, Option<String>)>>,
+    /// Rust-only opt-in clipboard URL monitor (strictly OFF by default).
+    pub clipboard: ClipboardMonitor,
 }
 
 impl AppState {
@@ -82,6 +85,7 @@ impl AppState {
         ui: UiStore,
         initial_urls: Vec<String>,
     ) -> Self {
+        let initial_clipboard = ui.clipboard_monitor();
         Self {
             supervisor,
             portable,
@@ -96,6 +100,7 @@ impl AppState {
             filename_cache: Mutex::new(std::collections::HashMap::new()),
             inspected_id: Arc::new(Mutex::new(None)),
             verified_update: Mutex::new(None),
+            clipboard: ClipboardMonitor::new(initial_clipboard),
         }
     }
 

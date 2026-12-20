@@ -5,13 +5,16 @@
   import { isValidCaptureKey, type CapturePayload } from "../../src/lib/collector";
   import {
     dedupLinks,
+    detectPaginationLinks,
     expandSequence,
     filterLinksSlice,
+    groupIntoPackages,
     LINKGRABBER_PAGE_SIZE,
     parseExtensionList,
     type BatchSendSummary,
     type GrabberItem,
     type LinkPreset,
+    type PackageGroupMode,
   } from "../../src/lib/linkgrabber";
 
   const PRESETS: Array<{ id: LinkPreset; label: string }> = [
@@ -42,6 +45,9 @@
   let filterElapsedMs = $state(0);
 
   let pageIndex = $state(0);
+  let groupMode = $state<PackageGroupMode>("none");
+  let groupRegex = $state("");
+  const collapsedPackages = new SvelteSet<string>();
   let seqInput = $state("");
   let seqError = $state("");
 
@@ -61,7 +67,26 @@
       (pageIndex + 1) * LINKGRABBER_PAGE_SIZE,
     ),
   );
+  const packages = $derived(groupIntoPackages(filteredItems, groupMode, groupRegex));
+  const paginationLinks = $derived(detectPaginationLinks(allItems, pageUrl));
   const selectedCount = $derived(selectedIds.size);
+
+  function togglePackageCollapse(key: string): void {
+    if (collapsedPackages.has(key)) collapsedPackages.delete(key);
+    else collapsedPackages.add(key);
+  }
+
+  function selectPackage(items: GrabberItem[], selected: boolean): void {
+    for (const item of items) {
+      if (selected) selectedIds.add(item.id);
+      else selectedIds.delete(item.id);
+    }
+    liveNotice = `Selected ${selectedIds.size} links.`;
+  }
+
+  function openPaginationTab(url: string): void {
+    void browser.tabs?.create?.({ url }).catch(() => {});
+  }
 
   async function applyFilter(): Promise<void> {
     const token = ++filterToken;
@@ -330,6 +355,25 @@
       <button type="button" class="btn" onclick={selectAllFiltered}>Select all shown</button>
       <button type="button" class="btn" onclick={invertFiltered}>Invert shown</button>
       <button type="button" class="btn" onclick={clearSelection}>Clear</button>
+      <label class="group-picker">
+        <span>Group:</span>
+        <select bind:value={groupMode} aria-label="Package grouping">
+          <option value="none">None</option>
+          <option value="domain">Domain</option>
+          <option value="preset">Type</option>
+          <option value="regex">Regex</option>
+        </select>
+      </label>
+      {#if groupMode === "regex"}
+        <input
+          type="text"
+          class="group-regex"
+          maxlength="256"
+          bind:value={groupRegex}
+          placeholder="^(season_\d+)"
+          aria-label="Package group regex"
+        />
+      {/if}
     </div>
     <div class="btn-group">
       <label class="check">
@@ -373,6 +417,63 @@
     </section>
   {/if}
 
+  {#if paginationLinks.length > 0}
+    <section class="toolbar pager-helper" aria-label="Detected gallery pages">
+      <span class="muted">Detected gallery pages:</span>
+      {#each paginationLinks as pl (pl.pageNumber)}
+        <button type="button" class="btn" onclick={() => openPaginationTab(pl.url)}>
+          Open {pl.label}
+        </button>
+      {/each}
+    </section>
+  {/if}
+
+  {#if groupMode !== "none"}
+    <section class="packages" aria-label="Nested packages">
+      {#each packages as pkg (pkg.key)}
+        {@const isOpen = !collapsedPackages.has(pkg.key)}
+        <div class="pkg-card">
+          <div class="pkg-head">
+            <button
+              type="button"
+              class="pkg-toggle"
+              aria-expanded={isOpen}
+              onclick={() => togglePackageCollapse(pkg.key)}
+            >
+              <span>{isOpen ? "▾" : "▸"}</span>
+              <strong>{pkg.label}</strong>
+              <span class="mono muted">({pkg.items.length})</span>
+            </button>
+            <div class="btn-group">
+              <button type="button" class="btn" onclick={() => selectPackage(pkg.items, true)}>
+                Select all
+              </button>
+              <button type="button" class="btn" onclick={() => selectPackage(pkg.items, false)}>
+                Clear
+              </button>
+            </div>
+          </div>
+          {#if isOpen}
+            <ul class="pkg-list">
+              {#each pkg.items.slice(0, LINKGRABBER_PAGE_SIZE) as item (item.id)}
+                <li class="pkg-item" class:selected={selectedIds.has(item.id)}>
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.has(item.id)}
+                      onchange={() => toggleRow(item.id)}
+                    />
+                    <span class="mono" title={item.url}>{item.filename}</span>
+                  </label>
+                  <span class="type-badge">{item.preset}</span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/each}
+    </section>
+  {:else}
   <div class="table-wrap">
     <table class="grid" aria-label="Captured links">
       <thead>
@@ -420,8 +521,9 @@
       </tbody>
     </table>
   </div>
+  {/if}
 
-  {#if totalPages > 1}
+  {#if totalPages > 1 && groupMode === "none"}
     <nav class="pager" aria-label="Pagination">
       <button
         type="button"
@@ -447,6 +549,71 @@
 </main>
 
 <style>
+  .group-picker {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    color: var(--text-secondary);
+  }
+  .group-picker select,
+  .group-regex {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-sm);
+    padding: 4px var(--sp-2);
+    font-size: var(--fs-sm);
+  }
+  .pager-helper {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .packages {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .pkg-card {
+    background: var(--bg-surface);
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-sm);
+  }
+  .pkg-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2);
+    border-bottom: var(--hairline) solid var(--line-hairline);
+  }
+  .pkg-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    cursor: pointer;
+    font: inherit;
+  }
+  .pkg-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .pkg-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border-bottom: var(--hairline) solid var(--line-hairline);
+  }
+  .pkg-item.selected {
+    background: var(--bg-selected);
+  }
   .shell {
     max-width: 1120px;
     margin: 0 auto;

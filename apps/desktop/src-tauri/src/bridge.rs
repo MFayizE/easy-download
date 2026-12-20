@@ -153,6 +153,10 @@ pub enum DiscreteEventView {
         rule_name: Option<String>,
         category: String,
     },
+    QueueDrainedPowerAction {
+        action: String,
+        countdown_secs: u64,
+    },
 }
 
 /// Single windowed resync payload emitted to the WebView as `"resync"`.
@@ -337,9 +341,14 @@ pub fn to_discrete_view(evt: DownloadEvent) -> Option<DiscreteEventView> {
             rule_name,
             category,
         }),
-        DownloadEvent::ProgressBatch(_)
-        | DownloadEvent::Lagged { .. }
-        | DownloadEvent::QueueDrainedPowerAction { .. } => None,
+        DownloadEvent::QueueDrainedPowerAction {
+            action,
+            countdown_secs,
+        } => Some(DiscreteEventView::QueueDrainedPowerAction {
+            action: format!("{action:?}").to_ascii_lowercase(),
+            countdown_secs,
+        }),
+        DownloadEvent::ProgressBatch(_) | DownloadEvent::Lagged { .. } => None,
     }
 }
 
@@ -473,6 +482,23 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
 
     #[allow(clippy::too_many_lines)]
     fn emit_discrete(&self, event: &DiscreteEventView) {
+        if let DiscreteEventView::QueueDrainedPowerAction {
+            action,
+            countdown_secs,
+        } = event
+            && action != "none"
+        {
+            // Restore/focus main window so the user ALWAYS sees the 60 s Cancel button.
+            if let Ok(win) = crate::window::create_main_window(&self.app) {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            let _ = self.app.emit(
+                "power-countdown",
+                serde_json::json!({ "action": action, "countdownSecs": countdown_secs }),
+            );
+            return;
+        }
         let _ = self.app.emit("download-event", event);
         if let Some(state) = self.app.try_state::<AppState>() {
             // Keep Drop Basket recent-item state badges live.

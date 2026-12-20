@@ -171,6 +171,8 @@ pub struct UiPreferencesView {
     pub columns: Vec<ColumnPref>,
     pub sort: SortPref,
     pub silent_mode: bool,
+    pub clipboard_monitor: bool,
+    pub media_player_path: Option<String>,
 }
 
 /// Partial update patch for `update_ui_preferences`.
@@ -189,6 +191,8 @@ pub struct UiPreferencesPatch {
     pub columns: Option<Vec<ColumnPref>>,
     pub sort: Option<SortPref>,
     pub silent_mode: Option<bool>,
+    pub clipboard_monitor: Option<bool>,
+    pub media_player_path: Option<Option<String>>,
 }
 
 fn default_sidebar_width() -> f64 {
@@ -226,6 +230,10 @@ pub struct UiState {
     pub recent_commands: Vec<String>,
     pub columns: Vec<ColumnPref>,
     pub sort: SortPref,
+    #[serde(default)]
+    pub clipboard_monitor: bool,
+    #[serde(default)]
+    pub media_player_path: Option<String>,
 }
 
 impl Default for UiState {
@@ -246,6 +254,8 @@ impl Default for UiState {
             recent_commands: Vec::new(),
             columns: default_columns(),
             sort: SortPref::default(),
+            clipboard_monitor: false,
+            media_player_path: None,
         }
     }
 }
@@ -512,6 +522,26 @@ impl UiStore {
     }
 
     #[must_use]
+    pub fn clipboard_monitor(&self) -> bool {
+        self.inner.lock().is_ok_and(|g| g.state.clipboard_monitor)
+    }
+
+    pub fn set_clipboard_monitor(&self, enabled: bool) -> io::Result<()> {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state.clipboard_monitor = enabled;
+        }
+        self.persist()
+    }
+
+    #[must_use]
+    pub fn media_player_path(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.state.media_player_path.clone())
+    }
+
+    #[must_use]
     pub fn drop_basket_enabled(&self) -> bool {
         self.inner.lock().is_ok_and(|g| g.state.drop_basket_enabled)
     }
@@ -556,6 +586,8 @@ impl UiStore {
             },
             sort: state.sort,
             silent_mode: state.silent_mode,
+            clipboard_monitor: state.clipboard_monitor,
+            media_player_path: state.media_player_path,
         }
     }
 
@@ -629,6 +661,12 @@ impl UiStore {
             if let Some(s) = patch.silent_mode {
                 g.state.silent_mode = s;
             }
+            if let Some(cb) = patch.clipboard_monitor {
+                g.state.clipboard_monitor = cb;
+            }
+            if let Some(mp) = patch.media_player_path {
+                g.state.media_player_path = mp.filter(|s| !s.trim().is_empty());
+            }
             UiPreferencesView {
                 theme: g.state.theme,
                 density: g.state.density,
@@ -646,6 +684,8 @@ impl UiStore {
                 },
                 sort: g.state.sort.clone(),
                 silent_mode: g.state.silent_mode,
+                clipboard_monitor: g.state.clipboard_monitor,
+                media_player_path: g.state.media_player_path.clone(),
             }
         };
         self.persist()?;

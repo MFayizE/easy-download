@@ -38,7 +38,10 @@ pub use paths::{
     AppDirs, AppMode, PORTABLE_ENV_VAR, PORTABLE_MARKER_FILE, resolve_app_dirs,
     resolve_app_dirs_with_env, unix_socket_path, windows_pipe_name,
 };
-pub use process::{ProcessTreeGuard, configure_command_process_group};
+pub use process::{
+    ProcessTreeGuard, SystemPowerAction, configure_command_process_group,
+    trigger_system_power_action,
+};
 
 /// Returns the current local wall-clock `(day_of_week, hour)` using OS timezone/DST rules
 /// (`GetLocalTime` on Windows, `localtime_r` on Unix — zero new crates).

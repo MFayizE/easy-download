@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-approve-sidecar-path"
+description = "Enables the approve_sidecar_path command without any pre-configured scope."
+commands.allow = ["approve_sidecar_path"]
+
+[[permission]]
+identifier = "deny-approve-sidecar-path"
+description = "Denies the approve_sidecar_path command without any pre-configured scope."
+commands.deny = ["approve_sidecar_path"]

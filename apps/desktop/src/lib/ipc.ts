@@ -9,12 +9,16 @@ import type {
   DownloadDetailView,
   DownloadListView,
   DownloadState,
+  ExtractDownloadResponse,
   FilePresence,
   HealthView,
   InspectedSegmentsPayload,
   NativeHostPlanView,
   NativeHostStatusRowView,
   PortableStatus,
+  PostProcSettingsDto,
+  PostProcSettingsView,
+  PowerCountdownPayload,
   ProgressPayload,
   RefreshView,
   RelinkView,
@@ -23,8 +27,10 @@ import type {
   RuleTestView,
   ScheduleConfigDto,
   SearchHistoryView,
+  SessionPowerAction,
   SettingsPatchDto,
   SettingsViewDto,
+  SidecarStatusDto,
   StatsView,
   UiPreferencesPatch,
   UiPreferencesView,
@@ -117,6 +123,38 @@ export const api = {
   nativeHostUninstall: (args: { browsers?: string[]; confirmed: boolean }) =>
     invoke<NativeHostPlanView>("native_host_uninstall", { args }),
 
+  // Phase 4 M4.4 commands
+  listSidecars: () => invoke<SidecarStatusDto[]>("list_sidecars"),
+  installSidecar: (args: {
+    name: string;
+    variant: string;
+    licenseAccepted: boolean;
+    binaryUrl?: string;
+    checksumsUrl?: string;
+    assetName?: string;
+    version?: string;
+  }) => invoke<SidecarStatusDto>("install_sidecar", { args }),
+  approveSidecarPath: (args: { name: string; path: string; variant?: string }) =>
+    invoke<SidecarStatusDto>("approve_sidecar_path", { args }),
+  removeSidecar: (name: string) => invoke<void>("remove_sidecar", { args: { name } }),
+  getPostprocSettings: () => invoke<PostProcSettingsView>("get_postproc_settings"),
+  updatePostprocSettings: (settings: PostProcSettingsDto) =>
+    invoke<PostProcSettingsView>("update_postproc_settings", { settings }),
+  vaultSetSecret: (args: { kind: string; secret: string; label?: string }) =>
+    invoke<void>("vault_set_secret", { args }),
+  vaultDeleteSecret: (args: { kind: string; label?: string }) =>
+    invoke<void>("vault_delete_secret", { args }),
+  extractDownload: (args: { id: string; password?: string; deleteArchive?: boolean }) =>
+    invoke<ExtractDownloadResponse>("extract_download", { args }),
+  previewMedia: (id: string) => invoke<void>("preview_media", { args: { id } }),
+  setPowerAction: (action: SessionPowerAction) =>
+    invoke<{ action: SessionPowerAction }>("set_power_action", { args: { action } }),
+  triggerPowerActionNow: (action: "sleep" | "shutdown") =>
+    invoke<void>("trigger_power_action_now", { args: { action } }),
+  getClipboardMonitor: () => invoke<boolean>("get_clipboard_monitor"),
+  setClipboardMonitor: (enabled: boolean) =>
+    invoke<boolean>("set_clipboard_monitor", { args: { enabled } }),
+
   onProgress: (cb: (payload: ProgressPayload) => void): Promise<UnlistenFn> =>
     listen<ProgressPayload>("progress", (e) => cb(e.payload)),
   onSegments: (cb: (payload: InspectedSegmentsPayload) => void): Promise<UnlistenFn> =>
@@ -131,4 +169,8 @@ export const api = {
     listen<boolean>("silent-mode-changed", (e) => cb(e.payload)),
   onExternalUrls: (cb: (urls: string[]) => void): Promise<UnlistenFn> =>
     listen<string[]>("external-urls", (e) => cb(e.payload)),
+  onPowerCountdown: (cb: (payload: PowerCountdownPayload) => void): Promise<UnlistenFn> =>
+    listen<PowerCountdownPayload>("power-countdown", (e) => cb(e.payload)),
+  onClipboardUrl: (cb: (payload: { url: string }) => void): Promise<UnlistenFn> =>
+    listen<{ url: string }>("clipboard-url", (e) => cb(e.payload)),
 };

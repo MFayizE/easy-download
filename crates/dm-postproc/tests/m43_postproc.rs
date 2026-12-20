@@ -374,3 +374,284 @@ fn power_action_state_is_session_only_and_resets_on_take() {
     assert_eq!(state.get(), SessionPowerAction::None);
     assert_eq!(state.take_if_armed(), None);
 }
+
+#[test]
+fn part_a_webhook_error_scrubs_discord_and_telegram_tokens() {
+    use dm_core::error::NetError;
+    use dm_postproc::webhooks::sanitize_webhook_error;
+
+    let discord_url = "https://discord.com/api/webhooks/123456789/SUPER_SECRET_DISCORD_TOKEN_XYZ";
+    let err = NetError::Transport(format!("connection reset posting to {discord_url}"));
+    let msg = sanitize_webhook_error(discord_url, &err);
+    assert!(
+        !msg.contains("SUPER_SECRET_DISCORD_TOKEN_XYZ"),
+        "got: {msg}"
+    );
+    assert!(!msg.contains("123456789"), "got: {msg}");
+
+    let tg_url = "https://api.telegram.org/bot998877:AAHSECRETTOKEN/sendMessage?secret=MYQPARAM";
+    let err2 = NetError::Transport(format!("failed url {tg_url}"));
+    let msg2 = sanitize_webhook_error(tg_url, &err2);
+    assert!(!msg2.contains("AAHSECRETTOKEN"), "got: {msg2}");
+    assert!(!msg2.contains("MYQPARAM"), "got: {msg2}");
+}
+
+async fn spawn_simple_http_mock<F>(handler: F) -> (std::net::SocketAddr, CancellationToken)
+where
+    F: Fn(&str) -> (u16, String) + Send + Sync + 'static,
+{
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let stop = CancellationToken::new();
+    let stop_c = stop.clone();
+    let handler = std::sync::Arc::new(handler);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = stop_c.cancelled() => break,
+                res = listener.accept() => {
+                    let Ok((mut stream, _)) = res else { break; };
+                    let h = std::sync::Arc::clone(&handler);
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("/");
+                        let (status, body) = h(path);
+                        let reason = if status == 200 { "OK" } else { "Not Found" };
+                        let resp = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    });
+                }
+            }
+        }
+    });
+    (addr, stop)
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn part_a_postproc_computes_missing_sha256_sha512_vt_and_safe_archive_delete() {
+    use dm_postproc::postproc::{CompletedDownloadCtx, PostProcSettings, PostProcessor};
+    use dm_postproc::virustotal::VtLookupResult;
+    use sha2::{Digest as _, Sha256, Sha512};
+    use std::io::Write as _;
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let zip_path = tmp.path().join("bundle.zip");
+    {
+        let f = std::fs::File::create(&zip_path).expect("create zip");
+        let mut zw = zip::ZipWriter::new(f);
+        zw.start_file("hello.txt", zip::write::SimpleFileOptions::default())
+            .expect("start file");
+        zw.write_all(b"hello world").expect("write");
+        zw.finish().expect("finish zip");
+    }
+    let raw = std::fs::read(&zip_path).expect("read zip");
+    let to_hex = |bytes: &[u8]| -> String {
+        let mut s = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(&mut s, "{b:02x}");
+        }
+        s
+    };
+    let sha256_hex = to_hex(&Sha256::digest(&raw));
+    let sha512_hex = to_hex(&Sha512::digest(&raw));
+    let bad_sha256 = "0".repeat(64);
+    let bad_sha512 = "f".repeat(128);
+
+    let sha256_ok = sha256_hex.clone();
+    let sha512_ok = sha512_hex.clone();
+    let (addr, stop) = spawn_simple_http_mock(move |path| match path {
+        "/match.zip.sha256" => (200, format!("{sha256_ok}  match.zip\n")),
+        "/bad.zip.sha256" => (200, format!("{bad_sha256}  bad.zip\n")),
+        "/match512.zip.sha512" => (200, format!("{sha512_ok}  match512.zip\n")),
+        "/bad512.zip.sha512" => (200, format!("{bad_sha512}  bad512.zip\n")),
+        p if p.starts_with("/vt/files/") => (
+            200,
+            r#"{"data":{"attributes":{"last_analysis_stats":{"malicious":0,"suspicious":0,"undetected":10,"harmless":2}}}}"#.to_owned(),
+        ),
+        _ => (404, String::new()),
+    })
+    .await;
+
+    let transport = SecureHttpTransport::new(TransportConfig::default()).expect("transport");
+    let vault = Arc::new(MemoryVault::new());
+    vault
+        .set(
+            &SecretKind::VirusTotalApiKey,
+            &Redacted::new("test-vt-key".to_owned()),
+        )
+        .expect("set vt key");
+    let sidecars = SidecarManager::new(tmp.path().join("sidecars"));
+    let pp = PostProcessor::new(transport, vault, sidecars);
+
+    // 1. Mismatch SHA-256 blocks delete_archive_after_extract even with ctx.sha256_hex = None!
+    let bad_zip = tmp.path().join("bad.zip");
+    std::fs::copy(&zip_path, &bad_zip).expect("copy bad zip");
+    let settings = PostProcSettings {
+        sibling_checksum_autofetch: true,
+        auto_extract: true,
+        delete_archive_after_extract: true,
+        virustotal_enabled: true,
+        ..Default::default()
+    };
+    let rep_bad = pp
+        .run(
+            &settings,
+            &CompletedDownloadCtx {
+                download_id: "1".to_owned(),
+                final_url: format!("http://{addr}/bad.zip"),
+                file_path: bad_zip.clone(),
+                filename: "bad.zip".to_owned(),
+                total_bytes: Some(raw.len() as u64),
+                sha256_hex: None,
+                blake3_hex: None,
+                archive_password_label: None,
+                allow_private_for_test: true,
+                vt_base_url_override_for_test: Some(format!("http://{addr}/vt")),
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(rep_bad.sibling_checksum_verified, Some(false));
+    assert_eq!(rep_bad.status, "completed_with_warnings");
+    assert!(
+        bad_zip.exists(),
+        "failed checksum MUST block archive deletion"
+    );
+    assert!(
+        matches!(rep_bad.vt_result, Some(VtLookupResult::Found { ref sha256, .. }) if sha256 == &sha256_hex),
+        "VT must auto-hash missing sha256"
+    );
+
+    // 2. Match SHA-512 verifies even with ctx.sha256_hex = None and deletes archive after extract.
+    let ok512_zip = tmp.path().join("match512.zip");
+    std::fs::copy(&zip_path, &ok512_zip).expect("copy ok512 zip");
+    let rep_ok512 = pp
+        .run(
+            &PostProcSettings {
+                sibling_checksum_autofetch: true,
+                auto_extract: true,
+                delete_archive_after_extract: true,
+                ..Default::default()
+            },
+            &CompletedDownloadCtx {
+                download_id: "2".to_owned(),
+                final_url: format!("http://{addr}/match512.zip"),
+                file_path: ok512_zip.clone(),
+                filename: "match512.zip".to_owned(),
+                total_bytes: Some(raw.len() as u64),
+                sha256_hex: None,
+                blake3_hex: None,
+                archive_password_label: None,
+                allow_private_for_test: true,
+                vt_base_url_override_for_test: None,
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(rep_ok512.sibling_checksum_verified, Some(true));
+    assert!(
+        !ok512_zip.exists(),
+        "verified archive should delete after extract"
+    );
+
+    // 3. Mismatch SHA-512 flags warning.
+    let bad512_zip = tmp.path().join("bad512.zip");
+    std::fs::copy(&zip_path, &bad512_zip).expect("copy bad512 zip");
+    let rep_bad512 = pp
+        .run(
+            &PostProcSettings {
+                sibling_checksum_autofetch: true,
+                ..Default::default()
+            },
+            &CompletedDownloadCtx {
+                download_id: "3".to_owned(),
+                final_url: format!("http://{addr}/bad512.zip"),
+                file_path: bad512_zip.clone(),
+                filename: "bad512.zip".to_owned(),
+                total_bytes: Some(raw.len() as u64),
+                sha256_hex: None,
+                blake3_hex: None,
+                archive_password_label: None,
+                allow_private_for_test: true,
+                vt_base_url_override_for_test: None,
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(rep_bad512.sibling_checksum_verified, Some(false));
+
+    // 4. Match SHA-256 verifies with ctx.sha256_hex = None.
+    let ok256_zip = tmp.path().join("match.zip");
+    std::fs::copy(&zip_path, &ok256_zip).expect("copy ok256 zip");
+    let rep_ok256 = pp
+        .run(
+            &PostProcSettings {
+                sibling_checksum_autofetch: true,
+                ..Default::default()
+            },
+            &CompletedDownloadCtx {
+                download_id: "4".to_owned(),
+                final_url: format!("http://{addr}/match.zip"),
+                file_path: ok256_zip.clone(),
+                filename: "match.zip".to_owned(),
+                total_bytes: Some(raw.len() as u64),
+                sha256_hex: None,
+                blake3_hex: None,
+                archive_password_label: None,
+                allow_private_for_test: true,
+                vt_base_url_override_for_test: None,
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(rep_ok256.sibling_checksum_verified, Some(true));
+
+    // 5. No sibling checksum present + delete_archive_after_extract deletes cleanly.
+    let nosums_zip = tmp.path().join("nosums.zip");
+    std::fs::copy(&zip_path, &nosums_zip).expect("copy nosums zip");
+    let rep_nosums = pp
+        .run(
+            &PostProcSettings {
+                sibling_checksum_autofetch: true,
+                auto_extract: true,
+                delete_archive_after_extract: true,
+                ..Default::default()
+            },
+            &CompletedDownloadCtx {
+                download_id: "5".to_owned(),
+                final_url: format!("http://{addr}/nosums.zip"),
+                file_path: nosums_zip.clone(),
+                filename: "nosums.zip".to_owned(),
+                total_bytes: Some(raw.len() as u64),
+                sha256_hex: None,
+                blake3_hex: None,
+                archive_password_label: None,
+                allow_private_for_test: true,
+                vt_base_url_override_for_test: None,
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(rep_nosums.sibling_checksum_hex.is_none());
+    assert!(
+        !nosums_zip.exists(),
+        "archive with no external checksum deletes cleanly after extract"
+    );
+
+    stop.cancel();
+}

@@ -94,6 +94,8 @@ describe("capability negative fixtures", () => {
     "updater:default",
     "updater:allow-check",
     "process:allow-exit",
+    "clipboard-manager:default",
+    "clipboard-manager:allow-read-text",
   ]) {
     it(`rejects ${banned}`, () =>
       failsWith((i) => { cap(i).permissions.push(banned); }, `banned permission ${banned}`));
@@ -118,6 +120,9 @@ describe("capability negative fixtures", () => {
     failsWith((i) => { basketCap(i).permissions.push("allow-check-for-updates"); }, "not on the allow-list");
     failsWith((i) => { basketCap(i).permissions.push("allow-open-downloaded-update"); }, "not on the allow-list");
     failsWith((i) => { basketCap(i).permissions.push("allow-native-host-install"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("allow-preview-media"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("allow-vault-set-secret"); }, "not on the allow-list");
+    failsWith((i) => { basketCap(i).permissions.push("allow-trigger-power-action-now"); }, "not on the allow-list");
     failsWith((i) => { basketCap(i).permissions.push("allow-native-host-uninstall"); }, "not on the allow-list");
     failsWith((i) => { basketCap(i).permissions.push("allow-native-host-status"); }, "not on the allow-list");
     failsWith((i) => { basketCap(i).permissions.push("allow-native-host-install-plan"); }, "not on the allow-list");
@@ -144,7 +149,7 @@ describe("npm / manifest / lockfile / source negative fixtures", () => {
     }
   });
   it("rejects forbidden crates in Cargo.toml (plugins, boundary, banned)", () => {
-    for (const crate of ["tauri-plugin-http", "tauri-plugin-updater", "tauri-plugin-fs", "tauri-plugin-shell", "dm-core", "dm-db", "dm-net", "dm-storage", "reqwest", "ring", "openssl", "native-tls"]) {
+    for (const crate of ["tauri-plugin-http", "tauri-plugin-updater", "tauri-plugin-fs", "tauri-plugin-shell", "tauri-plugin-clipboard-manager", "dm-core", "dm-db", "dm-net", "dm-storage", "dm-postproc", "keyring-core", "reqwest", "ring", "openssl", "native-tls"]) {
       failsWith((i) => { i.cargoToml += `\n[dependencies.${crate}]\nversion = "1"\n`; }, `forbidden crate ${crate}`);
       failsWith((i) => { i.cargoToml = i.cargoToml.replace("[dev-dependencies]", `[dev-dependencies]\n${crate} = "1"`); }, `forbidden crate ${crate}`);
     }
@@ -158,7 +163,7 @@ describe("npm / manifest / lockfile / source negative fixtures", () => {
     failsWith((i) => { i.cargoToml = i.cargoToml.replace('unwrap_used = "deny"', 'unwrap_used = "warn"'); }, "unwrap_used");
   });
   it("rejects forbidden crates in Cargo.lock but tolerates the mobile-only reqwest entry", () => {
-    for (const crate of ["tauri-plugin-http", "tauri-plugin-updater", "ring", "openssl", "native-tls", "dm-core"]) {
+    for (const crate of ["tauri-plugin-http", "tauri-plugin-updater", "tauri-plugin-clipboard-manager", "ring", "openssl", "native-tls", "dm-core", "dm-postproc", "keyring-core"]) {
       failsWith((i) => { i.cargoLock += `\n[[package]]\nname = "${crate}"\nversion = "1.0.0"\n`; }, `Cargo.lock contains forbidden crate ${crate}`);
     }
     const i = base();
@@ -168,6 +173,7 @@ describe("npm / manifest / lockfile / source negative fixtures", () => {
   it("rejects forbidden plugin registration, unsafe, hide(), data_directory and missing guards", () => {
     failsWith((i) => { i.sources["src/lib.rs"] += "\nfn x() { tauri::Builder::default().plugin(tauri_plugin_http::init()); }"; }, "forbidden plugin");
     failsWith((i) => { i.sources["src/lib.rs"] += "\nfn x() { tauri::Builder::default().plugin(tauri_plugin_fs::init()); }"; }, "forbidden plugin");
+    failsWith((i) => { i.sources["src/lib.rs"] += "\nfn x() { tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()); }"; }, "forbidden plugin");
     failsWith((i) => { i.sources["src/commands.rs"] += "\nfn y() { unsafe { core::hint::unreachable_unchecked() } }"; }, "unsafe code");
     failsWith((i) => { i.sources["src/window.rs"] += "\nfn z(w: &W) { w.hide(); }"; }, "hide() is forbidden");
     failsWith((i) => { i.sources["src/window.rs"] += "\nfn z(b: B) { b.data_directory(p); }"; }, "data_directory");

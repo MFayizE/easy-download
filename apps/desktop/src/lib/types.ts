@@ -57,6 +57,8 @@ export interface UiPreferencesView {
   columns: ColumnPref[];
   sort: SortPref;
   silentMode: boolean;
+  clipboardMonitor?: boolean;
+  mediaPlayerPath?: string | null;
 }
 
 export interface UiPreferencesPatch {
@@ -72,6 +74,8 @@ export interface UiPreferencesPatch {
   columns?: ColumnPref[];
   sort?: SortPref;
   silentMode?: boolean;
+  clipboardMonitor?: boolean;
+  mediaPlayerPath?: string | null;
 }
 
 export interface HealthView {
@@ -408,3 +412,62 @@ export const DEFAULT_COLUMN_PREFS: ColumnPref[] = [
   { id: "category", width: 96, visible: false },
   { id: "destDir", width: 180, visible: false },
 ];
+
+// ============================================================================
+// Phase 4 M4.4 — Sidecars, Automation, Extract, Preview, Power, Clipboard
+// ============================================================================
+
+export type SessionPowerAction = "none" | "sleep" | "shutdown";
+
+export interface SidecarStatusDto {
+  name: string;
+  installed: boolean;
+  path?: string | null;
+  sha256_hex?: string | null;
+  variant?: string | null;
+  origin?: string | null;
+  version?: string | null;
+  license_disclosure: string;
+}
+
+export interface PostProcSettingsDto {
+  sibling_checksum_autofetch: boolean;
+  auto_extract: boolean;
+  delete_archive_after_extract: boolean;
+  av: { enabled: boolean; engine: string; executable?: string | null };
+  virustotal_enabled: boolean;
+  hook: { enabled: boolean; executable: string; args_template: string[]; timeout_secs: number };
+  webhooks: Array<{
+    name: string;
+    enabled: boolean;
+    template: string;
+    bearer_secret_label?: string | null;
+    telegram_chat_id?: string | null;
+  }>;
+}
+
+export interface VaultConfiguredView {
+  virustotal_api_key: boolean;
+  webhooks: string[];
+  archive_passwords: string[];
+  memory_only: boolean;
+}
+
+export interface PostProcSettingsView {
+  settings: PostProcSettingsDto;
+  vault_configured: VaultConfiguredView;
+}
+
+export interface ExtractDownloadResponse {
+  format: string;
+  files_extracted: number;
+  bytes_written: number;
+  motw_applied: number;
+  unwrapped_root?: string | null;
+  archive_deleted: boolean;
+}
+
+export interface PowerCountdownPayload {
+  action: "sleep" | "shutdown";
+  countdownSecs: number;
+}
