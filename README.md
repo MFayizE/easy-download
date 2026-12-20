@@ -2,7 +2,7 @@
 
 A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager written in Rust — engineered as a modern, high-reliability successor to Internet Download Manager (IDM).
 
-> **Current Status:** ✅ **Phase 1 MVP Complete & Archived** (`phase-1-core-engine-mvp`, [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md)) · ✅ **Phase 2 Desktop App Complete & Archived** (`phase-2-desktop-app`, Tauri v2.13.1 + Svelte 5.61.1; all 6 Tier-1 targets built & verified in CI with Sigstore SLSA provenance — [`docs/benchmarks/phase-2-desktop-baseline.md`](docs/benchmarks/phase-2-desktop-baseline.md)) · ✅ **Phase 3 Browser Integration Implementation Complete** (`phase-3-browser-integration`, Milestones 3.1–3.5: `ezdl-native-host`, explicit opt-in registrar, WXT MV3 extension, LinkGrabber v1, 1-click Smart Refresh, all 6 Tier-1 installers `5.77–10.18 MB` with `<= 1 MiB` growth — [`docs/benchmarks/phase-3-browser-baseline.md`](docs/benchmarks/phase-3-browser-baseline.md); [`SECURITY.md`](SECURITY.md)). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–016) remains locked.
+> **Current Status:** ✅ **Phase 1 MVP Complete & Archived** (`phase-1-core-engine-mvp`, [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md)) · ✅ **Phase 2 Desktop App Complete & Archived** (`phase-2-desktop-app`, Tauri v2.13.1 + Svelte 5.61.1; [`docs/benchmarks/phase-2-desktop-baseline.md`](docs/benchmarks/phase-2-desktop-baseline.md)) · ✅ **Phase 3 Browser Integration Complete & Archived** (`phase-3-browser-integration`, [`docs/benchmarks/phase-3-browser-baseline.md`](docs/benchmarks/phase-3-browser-baseline.md)) · ✅ **Phase 4 Media, Safe Auto-Extraction & Automation Implementation Complete** (`phase-4-media-and-automation`, Milestones 4.1–4.5: pure-Rust archive extraction with `CVE-2026-58052` ADS + MOTW defense, `SecretVault`, opt-in `yt-dlp`/`FFmpeg`/`.rar` sidecars, AV/VT hash-only/hooks/webhooks, stream sniffer + LinkGrabber v2, Rust-only `arboard` clipboard monitor; all 6 Tier-1 installers `6.36–11.85 MB` with zero bundled sidecars — [`docs/benchmarks/phase-4-media-baseline.md`](docs/benchmarks/phase-4-media-baseline.md); pending final Architect exit sign-off & archive). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–021) remains locked.
 
 ---
 
@@ -31,16 +31,17 @@ A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manag
 
 ---
 
-## Acyclic 10-Crate Rust Workspace (`edition = "2024"`, MSRV `1.95`)
+## Acyclic 11-Crate Rust Workspace (`edition = "2024"`, MSRV `1.95`)
 
 | Crate | Role |
 | :--- | :--- |
 | `crates/dm-protocol` | Zero-I/O versioned `/v1/...` wire DTOs, events, error envelopes, `Redacted<T>` |
-| `crates/dm-platform` | Isolated OS FFI boundary (paths, lockfiles, FS probe, sparse/pre-alloc, MOTW, non-clobber rename, IPC ACLs) |
+| `crates/dm-platform` | Isolated OS FFI boundary (paths, lockfiles, FS probe, sparse/pre-alloc, MOTW, non-clobber rename, IPC ACLs, process groups, power actions) |
 | `crates/dm-core` | Pure I/O-free domain core (traits, `SafeDestPath`, `SmartRouter`, state machine, AIMD scheduler, Smart Refresh) |
 | `crates/dm-net` | Secure HTTP/1.1, HTTP/2, isolated auto-fallback HTTP/3, HTTP/SOCKS5h proxies, SSRF & manual redirects |
 | `crates/dm-storage` | Bounded `16 MiB` coalescing positioned disk writer, `blake3::hazmat` Merkle folder, safe finalizer |
 | `crates/dm-db` | SQLite WAL single-writer actor, read pool, sanitized FTS5 permanent history, `W1–W6` crash recovery |
+| `crates/dm-postproc` | Pure-Rust safe archive extractor (`CVE-2026-58052` + MOTW), `SecretVault`, opt-in media/RAR sidecars, AV/VT/hooks/webhooks |
 | `crates/dm-ipc` | Feature-gated (`server` / `client`) `axum` UDS/Named Pipe server and `hyper` + `tokio-tungstenite` client |
 | `crates/dm-daemon` | Composition root binary (`ezdl-daemon`) |
 | `crates/dm-cli` | Thin CLI binary (`ezdl`) with zero SQLite or server dependencies |

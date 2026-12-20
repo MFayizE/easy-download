@@ -94,8 +94,9 @@ flowchart LR
 - **Top Risks & Mitigations:** MV3 service-worker idle termination -> stateless worker, on-demand native port, `60 s` alarm; `POST`/one-time URLs -> positive-GET evidence + commit-after-confirm; duplicate downloads -> `abort_handoff`; credential leakage -> default-deny consent, host allowlist, memory-only daemon headers; WXT defaults (Firefox MV2, `minimum_chrome_version` leak) -> gates R-1/R-14; Brave macOS/Linux path contradiction -> M3.4 empirical test.
 - **Exit Criteria:** all Phase 3 exit criteria in the OpenSpec `tasks.md` M3.5 (zero banned crates in the host on 6 targets, fail-open with SHA-256 equality and no orphan jobs, POST/one-time corpus 0 mishandled, no registration writes without explicit install, installers `< 20 MB`, manual matrix complete, `openspec validate --strict` clean).
 
-### Phase 4 — Media Streams, Visual LinkGrabber & Safe Post-Download Automation
-- **Entry Criteria:** Phase 3 extension + `HeadTailPreview` scheduler primitive proven.
+### Phase 4 — Media Streams, Visual LinkGrabber & Safe Post-Download Automation *(Milestones 4.1–4.5 implemented — pending final Architect exit sign-off & archive)*
+- **Status (M4.5, 2026-12-20):** All 11 workspace crates (adding `crates/dm-postproc`), pure-Rust safe archive extractor (`CVE-2026-58052` ADS + MOTW propagation), `SecretVault` (OS stores + Portable RAM-only), opt-in external `.rar`/`yt-dlp`/`FFmpeg` sidecars, post-download automation (sibling checksums, local AV, hash-only VT v3, `argv` hooks, scrubbed webhooks, session-only power action), network-free stream sniffer + LinkGrabber v2, and Desktop Sidecars/Automation/Preview/Power/`arboard` clipboard UI implemented and verified (`ci.yml` `21/21` GREEN `50632741425`, live 6-target `release.yml` dry-run `50633274041` with all native installers `6.36–11.85 MB` and zero bundled sidecars). Empirical report: [`docs/benchmarks/phase-4-media-baseline.md`](../benchmarks/phase-4-media-baseline.md).
+- **Entry Criteria:** Phase 3 extension + `HeadTailPreview` scheduler primitive proven (**met**: Phase 3 archived).
 - **JIT Gate & Skills Activated:** Author Phase 4 OpenSpec proposal (`media-and-automation`); activate `n0an/ffmpeg-skill`.
 - **Concrete Deliverables:**
   - Non-intrusive browser toolbar HLS (`.m3u8`) / DASH (`.mpd`) / progressive stream detector.

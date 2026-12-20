@@ -34,6 +34,6 @@
 
 ## M4.5 — Full Verification, 6-Target Release Size Check & Phase 4 Exit
 
-- [ ] `5.1` Execute end-to-end security/chaos tests: ADS/zip-slip/bomb extraction, tampered sidecar refusal, shell-metacharacter hook/media tests, DRM refusal in Chromium E2E, `MpCmdRun`/`clamscan` exit codes, VT hash-only zero-upload proof, secret-leak grep across SQLite & logs, and Portable Mode keychain-untouched check.
-- [ ] `5.2` Verify all CI jobs green (including `fuzz-compile` with 3 new targets, 6-target zero-`ring`, Chromium & Firefox E2E) and run `release.yml` (`dry_run=true`) confirming all 6 Tier-1 core desktop installers stay `< 20 MB` with zero bundled `FFmpeg`/`yt-dlp`/`UnRAR`.
-- [ ] `5.3` Publish `docs/benchmarks/phase-4-media-baseline.md`, run `openspec-verify-change` on `phase-4-media-and-automation`, export `audit_phase4_exit.txt`, and wait for Architect Phase 4 Exit Sign-Off.
+- [x] `5.1` Execute end-to-end security/chaos tests: ADS/zip-slip/bomb extraction, tampered sidecar refusal, shell-metacharacter hook/media tests, DRM refusal in Chromium E2E, `MpCmdRun`/`clamscan` exit codes, VT hash-only zero-upload proof, secret-leak grep across SQLite & logs, and Portable Mode keychain-untouched check.
+- [x] `5.2` Verify all CI jobs green (including `fuzz-compile` with 3 new targets, 6-target zero-`ring`, Chromium & Firefox E2E) and run `release.yml` (`dry_run=true`) confirming all 6 Tier-1 core desktop installers stay `< 20 MB` with zero bundled `FFmpeg`/`yt-dlp`/`UnRAR`.
+- [x] `5.3` Publish `docs/benchmarks/phase-4-media-baseline.md`, run `openspec-verify-change` on `phase-4-media-and-automation`, export `audit_phase4_exit.txt`, and wait for Architect Phase 4 Exit Sign-Off.

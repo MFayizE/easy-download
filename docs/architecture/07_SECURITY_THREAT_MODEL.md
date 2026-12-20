@@ -135,6 +135,19 @@ Controls and tests are specified in `openspec/changes/phase-3-browser-integratio
 | **T13** | **Second download manager acts first / duplicate handling** (T) | Re-check `in_progress`; commit-after-confirm + `abort_handoff`; daemon `dedup_warning` shown | **Implemented** (third-party co-existence manual check deferred to release QA) |
 | **T14** | **Stale or swapped host copy** (T) | `hello.host_version` vs app version in `status`; refresh copy within the already-consented path; marker + path checks | **Implemented & verified:** `register.rs` tests + Desktop Browser Integration UI |
 
+### 2.6 Phase 4 — Media Streams, Safe Extraction & Automation Threats T15–T22
+
+| ID | Threat / Abuse Case | Mitigation | Verification Status |
+| :--- | :--- | :--- | :--- |
+| **T15** | **Zip-slip / symlink-slip / SUID escape** (T, E) | Custom pure-Rust per-entry extractor, canonical dest containment, pre-existing dir-symlink refusal in `move_tree_no_clobber`, fail-closed link rejection, `mode & 0o0777` | **Implemented & verified:** `archive_security.rs` + `m45_security_exit.rs` (`m45_1`) + `fuzz_archive_member_paths` (CI compile) |
+| **T16** | **Decompression bomb** CPU/disk/RAM (D) | Streaming actual-byte caps (`10×` / `20 GiB`, `50,000` files, `100:1` ratio) | **Implemented & verified:** `archive_security.rs` (`zip` `17 ms`, `tar.gz` `51 ms`) + `m45_security_exit.rs` (`m45_1`, `< 2 s`) |
+| **T17** | **`CVE-2026-58052`** NTFS ADS MOTW bypass (E, T) | Reject any `:` / `:$DATA` / `Zone.Identifier` member; enforce `ZoneId >= 3` & strip macOS `0x0040`; unconditionally propagate parent MOTW | **Implemented & verified:** `archive_security.rs` + `motw.rs` tests + `m45_security_exit.rs` (`m45_1`) |
+| **T18** | **Sidecar / AV / Hook / Player command injection & `PATH` hijacking** (E, T) | Discrete `Command::new(exe).args(&argv)` only; `--no-config --no-exec --`; SHA-256 pinned sidecars (`0700`, non-symlink); explicit canonical `PATH` approval; ID-only preview & player launch | **Implemented & verified:** `m42_security.rs` + `m43_postproc.rs` + `m45_security_exit.rs` (`m45_3`, `m45_4`) |
+| **T19** | **Poisoned or MITM'd sidecar binary** (T, E) | HTTPS-only managed install (`!allow_private_for_test`), mandatory SHA-256 verification vs official sums & `sidecars.json` before install and before every exec | **Implemented & verified:** `m43_postproc.rs` (`part_a_install_managed_sidecar_rejects_plaintext_http`) + `m45_security_exit.rs` (`m45_2`) |
+| **T20** | **Malicious HLS/DASH manifest parser DoS / DRM bypass** (D, T) | Daemon-side `<= 2 MiB` bounded fetch (`connect-src 'none'` intact), linear scanner, `#EXT-X-SESSION-KEY:` + FairPlay/Widevine/PlayReady `DrmUnsupported` refusal | **Implemented & verified:** `m43_postproc.rs` + `fuzz_hls_dash_manifest` (CI compile) + `m45-e2e.mjs` (Chromium live DRM + SSRF refusal) |
+| **T21** | **Poisoned sibling checksum file DoS** (D, I) | Same-origin fetch only, `<= 64 KiB` cap, strict parser, auto-computed `SHA-256`/`SHA-512` on BLAKE3-only downloads | **Implemented & verified:** `m43_postproc.rs` + `fuzz_checksum_file` (CI compile) |
+| **T22** | **API key / webhook / archive password / clipboard leak** (I) | `keyring-core` native OS stores + Portable RAM-only vault (`memory_only == true`), write-only `/v1/vault/{kind}`, `Redacted<String>`, webhook URL token scrubbing, Rust-only `arboard` parked in tray, IPC allowlists | **Implemented & verified:** `secret_leak.rs` (`m44_args_redact_secrets_and_responses_stay_clean`), `m45_security_exit.rs` (`m45_5`, `m45_6_7_8`), `check-tauri-security.mjs` |
+
 ---
 
 ## 3. Hard Resource-Exhaustion DoS Bounds (Secure Defaults)
