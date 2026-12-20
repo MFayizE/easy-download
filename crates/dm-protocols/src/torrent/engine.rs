@@ -19,7 +19,6 @@ use librqbit_core::hash_id::Id20;
 use librqbit_dht::DhtConfig;
 use librqbit_peer_protocol::extended::PeerExtendedMessageIds;
 use librqbit_peer_protocol::{Handshake, MAX_MSG_LEN, Message, Request as PeerRequest};
-use librqbit_utp::SocketOpts as UtpSocketOpts;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
@@ -95,9 +94,10 @@ pub const fn compute_effective_discovery(
     let mut dht_enabled = policy.enable_dht;
     let mut pex_enabled = true;
     let mut lsd_enabled = true;
-    let mut utp_enabled = policy.enable_utp;
+    let mut utp_enabled = false;
     let mut dht_disabled_reason = None;
-    let mut utp_disabled_reason = None;
+    let mut utp_disabled_reason =
+        Some("deferred until upstream librqbit-utp upgrades ringbuf >= 0.5.2 (RUSTSEC-2026-0293)");
 
     if is_private {
         dht_enabled = false;
@@ -113,7 +113,7 @@ pub const fn compute_effective_discovery(
                 "disabled fail-closed: VPN kill-switch active and pre-bound NIC UDP hook unavailable",
             );
         }
-        if utp_enabled {
+        if policy.enable_utp {
             utp_enabled = false;
             utp_disabled_reason = Some(
                 "disabled fail-closed: VPN kill-switch active and pre-bound NIC UDP hook unavailable",
@@ -146,15 +146,6 @@ pub fn build_dht_config<'a>(
         cancellation_token: Some(cancel),
         ..DhtConfig::default()
     })
-}
-
-/// Builds default `librqbit-utp` socket options only when effective discovery
-/// policy permits uTP (returns `None` fail-closed under VPN kill-switch).
-pub fn build_utp_socket_opts(effective: &EffectiveDiscoveryPolicy) -> Option<UtpSocketOpts> {
-    if !effective.utp_enabled {
-        return None;
-    }
-    Some(UtpSocketOpts::default())
 }
 
 /// Execution parameters for [`TorrentEngine::download`].

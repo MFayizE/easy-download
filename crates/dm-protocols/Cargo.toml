@@ -27,7 +27,6 @@ librqbit-dht = { workspace = true }
 librqbit-dualstack-sockets = { workspace = true }
 librqbit-peer-protocol = { workspace = true }
 librqbit-sha1-wrapper = { workspace = true }
-librqbit-utp = { workspace = true }
 md-5 = { workspace = true }
 roxmltree = { workspace = true }
 serde = { workspace = true }

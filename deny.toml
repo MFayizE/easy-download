@@ -36,7 +36,12 @@ allow = [
     "BSL-1.0",
     "bzip2-1.0.6",
 ]
-exceptions = []
+# Scoped per-crate MPL-2.0 exception matching apps/desktop/src-tauri/deny.toml (M2.1 sign-off F3).
+# option-ext enters unmodified from crates.io via dirs-sys -> directories -> librqbit-core.
+# Do NOT widen to a global MPL-2.0 allow.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+]
 
 [bans]
 multiple-versions = "warn"
