@@ -701,6 +701,7 @@ dependencies = [
  "dm-ipc",
  "dm-net",
  "dm-platform",
+ "dm-postproc",
  "dm-protocol",
  "dm-storage",
  "futures-util",
