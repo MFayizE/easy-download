@@ -59,7 +59,7 @@ roxmltree = "0.21.3"
 librqbit-bencode = "9.1.0"
 librqbit-buffers = "9.1.0"
 librqbit-core = { version = "9.1.0", default-features = false, features = ["sha1-ring"] }
-librqbit-dht = "9.1.0"
+# Note: librqbit-dht 9.1.0 is intentionally deferred until upstream drops unmaintained chrono (RUSTSEC-2026-0543).
 librqbit-dualstack-sockets = "0.7.0"
 librqbit-peer-protocol = "9.1.0"
 librqbit-sha1-wrapper = { version = "9.1.0", default-features = false, features = ["sha1-ring"] }

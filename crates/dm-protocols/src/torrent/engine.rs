@@ -16,7 +16,6 @@ use dm_net::SecureHttpTransport;
 use dm_platform::OriginMetadata;
 use dm_protocol::v1::{Http3Mode, ProxySpec};
 use librqbit_core::hash_id::Id20;
-use librqbit_dht::DhtConfig;
 use librqbit_peer_protocol::extended::PeerExtendedMessageIds;
 use librqbit_peer_protocol::{Handshake, MAX_MSG_LEN, Message, Request as PeerRequest};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -91,30 +90,28 @@ pub const fn compute_effective_discovery(
     policy: &TorrentNetworkPolicy,
     prebound_udp_supported: bool,
 ) -> EffectiveDiscoveryPolicy {
-    let mut dht_enabled = policy.enable_dht;
+    let dht_enabled = false;
     let mut pex_enabled = true;
     let mut lsd_enabled = true;
-    let mut utp_enabled = false;
-    let mut dht_disabled_reason = None;
+    let utp_enabled = false;
+    let mut dht_disabled_reason =
+        Some("deferred until upstream librqbit-dht drops unmaintained chrono (RUSTSEC-2026-0543)");
     let mut utp_disabled_reason =
         Some("deferred until upstream librqbit-utp upgrades ringbuf >= 0.5.2 (RUSTSEC-2026-0293)");
 
     if is_private {
-        dht_enabled = false;
         pex_enabled = false;
         lsd_enabled = false;
         dht_disabled_reason = Some("disabled by BEP-27 (private torrent)");
     }
 
     if policy.vpn_kill_switch && policy.bind_interface.is_some() && !prebound_udp_supported {
-        if dht_enabled {
-            dht_enabled = false;
+        if policy.enable_dht {
             dht_disabled_reason = Some(
                 "disabled fail-closed: VPN kill-switch active and pre-bound NIC UDP hook unavailable",
             );
         }
         if policy.enable_utp {
-            utp_enabled = false;
             utp_disabled_reason = Some(
                 "disabled fail-closed: VPN kill-switch active and pre-bound NIC UDP hook unavailable",
             );
@@ -129,23 +126,6 @@ pub const fn compute_effective_discovery(
         dht_disabled_reason,
         utp_disabled_reason,
     }
-}
-
-/// Builds default `librqbit-dht` configuration only when discovery policy allows
-/// DHT (returns `None` fail-closed on private torrents or unbound kill-switch).
-pub fn build_dht_config<'a>(
-    effective: &EffectiveDiscoveryPolicy,
-    peer_id: Id20,
-    cancel: CancellationToken,
-) -> Option<DhtConfig<'a>> {
-    if !effective.dht_enabled {
-        return None;
-    }
-    Some(DhtConfig {
-        peer_id: Some(peer_id),
-        cancellation_token: Some(cancel),
-        ..DhtConfig::default()
-    })
 }
 
 /// Execution parameters for [`TorrentEngine::download`].

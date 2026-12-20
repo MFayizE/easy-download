@@ -23,7 +23,6 @@ dm-storage = { workspace = true }
 librqbit-bencode = { workspace = true }
 librqbit-buffers = { workspace = true }
 librqbit-core = { workspace = true }
-librqbit-dht = { workspace = true }
 librqbit-dualstack-sockets = { workspace = true }
 librqbit-peer-protocol = { workspace = true }
 librqbit-sha1-wrapper = { workspace = true }
