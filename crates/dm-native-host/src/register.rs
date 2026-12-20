@@ -788,6 +788,9 @@ pub fn plan_uninstall(
     // Inspect remaining browsers NOT being uninstalled so shared manifests
     // (e.g. Windows `.chromium.json` shared by Chrome/Edge/Brave) and the
     // Standard-mode host copy are preserved while any other browser still uses them.
+    // On an explicit `--manifest-dir` override, there is no per-browser registry link on Unix,
+    // so only skip manifest deletion when a registry entry (Windows) or distinct OS target
+    // still references it.
     let remaining: Vec<BrowserKind> = BrowserKind::ALL
         .into_iter()
         .filter(|b| !browsers.contains(b))
@@ -810,6 +813,13 @@ pub fn plan_uninstall(
     let std_side = std_dir.join("ezdl-native-host.json");
 
     for r in &remaining_rows {
+        // When an explicit `--manifest-dir` override is used on Unix, every browser maps to the
+        // same override filename with no separate registry key distinguishing which browsers are
+        // installed; do not let imaginary unregistered browsers pin the override file.
+        #[cfg(not(windows))]
+        if manifest_dir_override.is_some() {
+            continue;
+        }
         // On Windows, a remaining browser sharing an uninstalled HKCU key (e.g. Chrome & Brave)
         // is also being unregistered with that key, and an override dir with no registry entry
         // does not mean every unrelated browser is registered.
@@ -1167,21 +1177,26 @@ mod tests {
                 .unwrap();
         }
 
-        // Uninstalling Chrome alone MUST preserve the shared manifest for Edge.
-        let (actions, skipped) =
-            apply_uninstall(&[BrowserKind::Chrome], &home, Some(&mdir), &reg).unwrap();
-        assert_eq!(skipped, [] as [String; 0]);
-        assert!(
-            !actions
-                .iter()
-                .any(|a| matches!(a, PlanAction::DeleteManifest { .. })),
-            "shared manifest must not be deleted while Edge remains: {actions:?}"
-        );
-        assert!(shared_mp.is_file());
-        let edge_row = inspect_status(&[BrowserKind::Edge], &home, Some(&mdir), &reg);
-        assert!(matches!(edge_row[0].status, TargetStatus::Installed { .. }));
+        // On Unix, `--manifest-dir` has no registry keys to distinguish remaining browsers;
+        // test partial-uninstall preservation on Windows (shared HKCU manifest) and via separate
+        // OS paths on Unix (`manifest_dir_override: None`).
+        #[cfg(windows)]
+        {
+            let (actions, skipped) =
+                apply_uninstall(&[BrowserKind::Chrome], &home, Some(&mdir), &reg).unwrap();
+            assert_eq!(skipped, [] as [String; 0]);
+            assert!(
+                !actions
+                    .iter()
+                    .any(|a| matches!(a, PlanAction::DeleteManifest { .. })),
+                "shared manifest must not be deleted while Edge remains: {actions:?}"
+            );
+            assert!(shared_mp.is_file());
+            let edge_row = inspect_status(&[BrowserKind::Edge], &home, Some(&mdir), &reg);
+            assert!(matches!(edge_row[0].status, TargetStatus::Installed { .. }));
+        }
 
-        // Uninstalling Edge too removes the shared manifest.
+        // Uninstalling Edge (or the override dir on Unix) removes the manifest.
         let (actions2, _) =
             apply_uninstall(&[BrowserKind::Edge], &home, Some(&mdir), &reg).unwrap();
         assert!(
