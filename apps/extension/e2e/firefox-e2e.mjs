@@ -195,7 +195,7 @@ async function evalAsyncInActor(rdp, consoleActor, asyncFnExpr, timeoutMs = 30_0
       globalThis.${slot} = { done: false };
       (${asyncFnExpr})()
         .then((v) => { globalThis.${slot} = { done: true, ok: true, value: typeof v === "string" ? v : JSON.stringify(v) }; })
-        .catch((e) => { globalThis.${slot} = { done: true, ok: false, error: String(e?.stack || e?.message || e) }; });
+        .catch((e) => { globalThis.${slot} = { done: true, ok: false, error: (e?.name || "Error") + ": " + (e?.message ?? String(e)) + (e?.stack ? "\\n" + e.stack : "") }; });
       return "started";
     })()`,
     10_000,
@@ -322,18 +322,25 @@ try {
 
   rdp.sendRaw({ to: watcherActor, type: "watchTargets", targetType: "frame" });
   let consoleActor = null;
+  let targetUrl = "";
+  const seenTargets = [];
   const targetDeadline = Date.now() + 15_000;
   while (Date.now() < targetDeadline) {
     const msg = await rdp.nextMessage(Math.max(500, targetDeadline - Date.now()));
     if (msg.from === watcherActor && msg.type === "target-available-form") {
-      consoleActor = msg.target?.consoleActor;
-      if (consoleActor) break;
+      seenTargets.push({ url: msg.target?.url, hasConsole: Boolean(msg.target?.consoleActor) });
+      if (msg.target?.consoleActor && (!msg.target.url || msg.target.url.startsWith("moz-extension://"))) {
+        consoleActor = msg.target.consoleActor;
+        targetUrl = msg.target.url ?? "";
+        break;
+      }
     }
     if (msg.from === watcherActor && msg.error) {
       throw new Error(`watchTargets failed: ${JSON.stringify(msg)}`);
     }
   }
-  assert.ok(consoleActor, `Did not receive target-available-form consoleActor for ${GECKO_ID}`);
+  console.error(`[firefox-e2e] attached target=${targetUrl || "(empty)"} seen=${JSON.stringify(seenTargets)}`);
+  assert.ok(consoleActor, `Did not receive target-available-form consoleActor for ${GECKO_ID}; seen=${JSON.stringify(seenTargets)}`);
 
   // 3. S8: Run hello (offline) -> start_daemon -> hello (online, portable) -> status -> SSRF rejected.
   const s8Raw = await evalAsyncInActor(
@@ -346,7 +353,7 @@ try {
           const p = api.runtime.connectNative("dev.easydownload.native_host");
           const t = setTimeout(() => { try { p.disconnect(); } catch {} rej(new Error(op + " timeout")); }, 7000);
           p.onMessage.addListener((m) => { clearTimeout(t); p.disconnect(); res(m); });
-          p.onDisconnect.addListener(() => { clearTimeout(t); rej(new Error(api.runtime.lastError?.message ?? "disconnected")); });
+          p.onDisconnect.addListener(() => { clearTimeout(t); rej(new Error(p.error?.message ?? api.runtime.lastError?.message ?? "disconnected")); });
           p.postMessage({ v: 1, rid, op, ...extra });
         });
       const tOff = performance.now();
@@ -401,7 +408,7 @@ try {
         const p = api.runtime.connectNative("dev.easydownload.native_host");
         const t = setTimeout(() => { try { p.disconnect(); } catch {} rej(new Error("timeout")); }, 5000);
         p.onMessage.addListener((m) => { clearTimeout(t); p.disconnect(); res(m); });
-        p.onDisconnect.addListener(() => { clearTimeout(t); rej(new Error(api.runtime.lastError?.message ?? "disconnected")); });
+        p.onDisconnect.addListener(() => { clearTimeout(t); rej(new Error(p.error?.message ?? api.runtime.lastError?.message ?? "disconnected")); });
         p.postMessage({ v: 1, rid: 200, op: "hello", client: { kind: "firefox", ext_version: "0.1.0" } });
       });
       return JSON.stringify(reply);
