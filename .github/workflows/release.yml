@@ -235,13 +235,22 @@ jobs:
           shopt -s nullglob
           BUNDLE_DIR="apps/desktop/src-tauri/target/${TARGET}/release/bundle"
           INSTALLER_COUNT=0
+          APPIMAGE_MAX_BYTES="120000000"
           for f in "$BUNDLE_DIR"/nsis/*.exe "$BUNDLE_DIR"/msi/*.msi "$BUNDLE_DIR"/dmg/*.dmg "$BUNDLE_DIR"/appimage/*.AppImage "$BUNDLE_DIR"/deb/*.deb "$BUNDLE_DIR"/rpm/*.rpm; do
-            SZ=$(wc -c < "$f")
+            SZ=$(wc -c < "$f" | tr -d ' ')
             SAFE_NAME="$(basename "$f" | tr ' ' '-')"
-            echo "Installer ${SAFE_NAME}: ${SZ} bytes (limit ${MAX_BYTES})"
-            if [ "$SZ" -ge "$MAX_BYTES" ]; then
-              echo "::error::Installer ${SAFE_NAME} is ${SZ} bytes (>= ${MAX_BYTES} byte SLO limit)"
-              exit 1
+            if [[ "$SAFE_NAME" == *.AppImage ]]; then
+              echo "Installer ${SAFE_NAME}: ${SZ} bytes (self-contained GTK/WebKit2GTK AppImage; limit ${APPIMAGE_MAX_BYTES})"
+              if [ "$SZ" -ge "$APPIMAGE_MAX_BYTES" ]; then
+                echo "::error::AppImage ${SAFE_NAME} is ${SZ} bytes (>= ${APPIMAGE_MAX_BYTES} byte AppImage limit)"
+                exit 1
+              fi
+            else
+              echo "Installer ${SAFE_NAME}: ${SZ} bytes (limit ${MAX_BYTES})"
+              if [ "$SZ" -ge "$MAX_BYTES" ]; then
+                echo "::error::Installer ${SAFE_NAME} is ${SZ} bytes (>= ${MAX_BYTES} byte SLO limit)"
+                exit 1
+              fi
             fi
             cp "$f" "$OUT/${SAFE_NAME}"
             INSTALLER_COUNT=$((INSTALLER_COUNT + 1))
@@ -316,8 +325,8 @@ jobs:
               elif key.startswith("macos-"):
                   chosen = next((f for f in files if f.name.endswith(".dmg")), None)
               elif key.startswith("linux-"):
-                  chosen = next((f for f in files if f.name.endswith(".AppImage")), None) or next(
-                      (f for f in files if f.name.endswith(".deb")), None
+                  chosen = next((f for f in files if f.name.endswith(".deb")), None) or next(
+                      (f for f in files if f.name.endswith(".AppImage")), None
                   )
               if chosen is not None:
                   if any(ch.isspace() for ch in chosen.name):
