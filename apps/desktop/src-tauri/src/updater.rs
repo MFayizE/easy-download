@@ -18,10 +18,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::validate::validate_url;
 
-/// Compiled-in production Ed25519 minisign public key, injected at release build time via
-/// `EZDL_MINISIGN_PUBKEY`. When absent (`None`), the updater **fails closed** with zero network
-/// requests and refuses to download or launch any update.
+/// Raw compile-time Ed25519 minisign public key injected via `EZDL_MINISIGN_PUBKEY`.
+/// Callers MUST use [`release_minisign_pubkey`] so unset, empty, or whitespace-only values
+/// consistently fail closed as `None`.
 pub const RELEASE_MINISIGN_PUBKEY: Option<&str> = option_env!("EZDL_MINISIGN_PUBKEY");
+
+/// Normalizes an optional compile-time minisign public key, returning `None` when unset, empty,
+/// or whitespace-only so the updater fails closed safely.
+#[must_use]
+pub fn parse_configured_pubkey(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Returns the trimmed production Ed25519 minisign public key when configured at build time,
+/// or `None` to fail closed with zero network requests and refuse downloads/launches.
+#[must_use]
+pub fn release_minisign_pubkey() -> Option<&'static str> {
+    parse_configured_pubkey(RELEASE_MINISIGN_PUBKEY)
+}
 
 /// Pinned HTTPS release URL prefix required for all update manifests and installers.
 pub const PINNED_RELEASE_PREFIX: &str = "https://github.com/MFayizE/easy-download/releases/";
@@ -379,6 +393,17 @@ mod tests {
         assert_eq!(
             validate_sha256_hex(&"AB".repeat(32)).expect("valid sha256"),
             "ab".repeat(32)
+        );
+    }
+
+    #[test]
+    fn parse_configured_pubkey_treats_unset_empty_and_whitespace_as_none() {
+        assert_eq!(parse_configured_pubkey(None), None);
+        assert_eq!(parse_configured_pubkey(Some("")), None);
+        assert_eq!(parse_configured_pubkey(Some("   \n\t ")), None);
+        assert_eq!(
+            parse_configured_pubkey(Some("  RWQtestkey  \n")),
+            Some("RWQtestkey")
         );
     }
 }

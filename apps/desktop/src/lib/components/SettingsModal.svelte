@@ -75,9 +75,15 @@
   let saving = $state(false);
   let updateStatus = $state<UpdateCheckView | null>(null);
   let checkingUpdates = $state(false);
+  let downloadingUpdate = $state(false);
+  let updateDownloaded = $state(false);
+  let updateError = $state<string | null>(null);
 
   $effect(() => {
     if (open) {
+      updateError = null;
+      downloadingUpdate = false;
+      updateDownloaded = false;
       activeTab = initialTab;
       destDir = settings.defaultDestDir;
       maxConcurrent = settings.maxConcurrentDownloads;
@@ -268,8 +274,15 @@
                   disabled={checkingUpdates}
                   onclick={async () => {
                     checkingUpdates = true;
+                    updateError = null;
+                    updateDownloaded = false;
+                    updateStatus = null;
                     try {
                       updateStatus = await onCheckUpdates();
+                    } catch (err) {
+                      updateError =
+                        (err as { message?: string } | null)?.message ??
+                        "Could not check for updates.";
                     } finally {
                       checkingUpdates = false;
                     }
@@ -278,16 +291,50 @@
                   {checkingUpdates ? "Checking…" : "Check for updates"}
                 </button>
                 {#if updateStatus?.updateAvailable && onDownloadUpdate}
-                  <button type="button" class="btn primary" onclick={() => void onDownloadUpdate()}>
-                    Download update
+                  <button
+                    type="button"
+                    class="btn primary"
+                    disabled={downloadingUpdate}
+                    onclick={async () => {
+                      downloadingUpdate = true;
+                      updateError = null;
+                      try {
+                        await onDownloadUpdate();
+                        updateDownloaded = true;
+                      } catch (err) {
+                        updateError =
+                          (err as { message?: string } | null)?.message ??
+                          "Could not download the update.";
+                      } finally {
+                        downloadingUpdate = false;
+                      }
+                    }}
+                  >
+                    {downloadingUpdate ? "Downloading…" : "Download update"}
                   </button>
                 {/if}
-                {#if updateStatus?.updateAvailable && onOpenUpdate}
-                  <button type="button" class="btn secondary" onclick={() => void onOpenUpdate()}>
+                {#if updateStatus?.updateAvailable && updateDownloaded && onOpenUpdate}
+                  <button
+                    type="button"
+                    class="btn secondary"
+                    onclick={async () => {
+                      updateError = null;
+                      try {
+                        await onOpenUpdate();
+                      } catch (err) {
+                        updateError =
+                          (err as { message?: string } | null)?.message ??
+                          "Could not open the update installer.";
+                      }
+                    }}
+                  >
                     Open installer
                   </button>
                 {/if}
               </div>
+              {#if updateError}
+                <p class="caveat update-error" role="alert">{updateError}</p>
+              {/if}
               {#if updateStatus}
                 <p class="caveat">{updateStatus.message} (key: {updateStatus.keyStatus})</p>
               {/if}

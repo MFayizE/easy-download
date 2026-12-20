@@ -217,6 +217,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          EZDL_MINISIGN_PUBKEY: ${{ vars.EZDL_MINISIGN_PUBKEY }}
         run: |
           npm ci --ignore-scripts
           npx tauri build --target "${{ matrix.target }}" ${{ matrix.bundles_arg }}

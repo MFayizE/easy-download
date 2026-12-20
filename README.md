@@ -2,7 +2,7 @@
 
 A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager written in Rust — engineered as a modern, high-reliability successor to Internet Download Manager (IDM).
 
-> **Current Status:** ✅ **Phase 1 MVP Complete** (`phase-1-core-engine-mvp`, [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md)) · ✅ **Phase 2 Desktop App Feature-Complete (M2.1–M2.6)** (`apps/desktop`, Tauri v2.13.1 + Svelte 5.61.1; Windows x64 NSIS `5.67 MiB`, MSI `7.75 MiB`, tray-idle `39.16 MB`, 50k-row scroll `16.7 ms` p50 — [`docs/benchmarks/phase-2-desktop-baseline.md`](docs/benchmarks/phase-2-desktop-baseline.md), pending Phase 2 exit sign-off & archive). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–009) remains locked.
+> **Current Status:** ✅ **Phase 1 MVP Complete & Archived** (`phase-1-core-engine-mvp`, [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md)) · ✅ **Phase 2 Desktop App Complete & Archived** (`phase-2-desktop-app`, Tauri v2.13.1 + Svelte 5.61.1; all 6 Tier-1 targets built & verified in CI with Sigstore SLSA provenance — native installers `5.31–9.16 MB`, tray-idle `39.16 MB`, 50k-row scroll `16.7 ms` p50 / `0%` > 33 ms / `38` live DOM rows — [`docs/benchmarks/phase-2-desktop-baseline.md`](docs/benchmarks/phase-2-desktop-baseline.md)). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–009) remains locked.
 
 ---
 
@@ -57,10 +57,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 # Run unit, integration & property-based tests
 cargo test --workspace
 
-# Supply-chain & banned-crate checks
-cargo tree -i ring      # MUST return 0 matches
-cargo tree -i reqwest   # MUST return 0 matches
+# Supply-chain & banned-crate checks (per Tier-1 target)
+cargo tree --target x86_64-pc-windows-msvc -i ring  # MUST return 0 matches
+cargo tree -i reqwest                               # MUST return 0 matches
 cargo deny check
+
+# Desktop frontend & Tauri shell (isolated workspace in apps/desktop)
+cd apps/desktop
+npm ci --ignore-scripts
+npm run check && npm run lint && npm test && npm run build && npm run size && npm run security:tauri
 ```
 
 > **Windows Tier-1 Build Notes:** Non-FIPS `x86_64` builds use MSVC + NASM (or `aws-lc-rs` `prebuilt-nasm`). Windows `aarch64` builds require Visual Studio's C++ Clang Compiler (`clang-cl`) alongside MSVC Build Tools.
@@ -70,7 +75,7 @@ cargo deny check
 ## Documentation & Specs
 
 - **Foundational Architecture & ADRs:** [`docs/architecture/`](docs/architecture/) (`01_PRODUCT_SCOPE_AND_SLOS.md` through `09_PHASED_ROADMAP_AND_OPEN_QUESTIONS.md`)
-- **Executable OpenSpec Proposals & Capability Specs:** [`openspec/`](openspec/) (`openspec/changes/phase-1-core-engine-mvp/`)
+- **Executable OpenSpec Specs & Archive:** [`openspec/specs/`](openspec/specs/) and [`openspec/changes/archive/`](openspec/changes/archive/)
 
 ---
 

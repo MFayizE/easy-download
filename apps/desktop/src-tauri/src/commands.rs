@@ -1583,7 +1583,7 @@ pub async fn check_for_updates_impl(
     dest_dir: &std::path::Path,
 ) -> Result<(crate::updater::UpdateCheckView, Option<(String, String)>), CommandError> {
     let current = env!("CARGO_PKG_VERSION").to_owned();
-    let Some(pubkey) = crate::updater::RELEASE_MINISIGN_PUBKEY else {
+    let Some(pubkey) = crate::updater::release_minisign_pubkey() else {
         return Ok((
             crate::updater::UpdateCheckView {
                 current_version: current,
@@ -1701,7 +1701,7 @@ pub async fn check_for_updates<R: Runtime>(
 
 #[tauri::command]
 pub async fn download_update(state: State<'_, AppState>) -> Result<AddUrlResult, CommandError> {
-    if crate::updater::RELEASE_MINISIGN_PUBKEY.is_none() {
+    if crate::updater::release_minisign_pubkey().is_none() {
         return Err(CommandError::Validation {
             message: "Signed release updates are not enabled in this pre-release build.".to_owned(),
         });
@@ -1753,6 +1753,11 @@ pub async fn open_downloaded_update<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<(), CommandError> {
+    if crate::updater::release_minisign_pubkey().is_none() {
+        return Err(CommandError::Validation {
+            message: "Signed release updates are not enabled in this pre-release build.".to_owned(),
+        });
+    }
     let (expected_sha, dl_id) = state
         .verified_update
         .lock()
