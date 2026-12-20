@@ -60,9 +60,9 @@ During Stage 0A independent verification and Stage 0A review, the following assu
 
 | Metric / Dimension | Target SLO | Measurement & Verification Method |
 | :--- | :--- | :--- |
-| **Headless Daemon Idle RAM** | `< 25 MB` RSS | Measured on Linux/Windows/macOS after startup with 0 active downloads and 10,000 history rows. |
-| **Desktop Minimized-to-Tray Idle RAM** | `< 40 MB` combined RSS (tray host + daemon) | WebView window destroyed (`window.destroy()`) on tray minimize; verified via OS memory profiler. |
-| **Desktop Active Window RAM** *(locked)* | `< 180 MB` combined RSS | Open main UI displaying virtualized list of 50,000 history rows + 4 active downloads. |
+| **Headless Daemon Idle RAM** | `< 25 MB` RSS | Single-process `WorkingSet64` (Windows) / RSS (Linux, macOS) after startup with 0 active downloads. |
+| **Desktop Minimized-to-Tray Idle RAM** *(Option 1 aligned)* | `< 40 MB` combined de-duplicated RAM (tray host + daemon) | WebView window destroyed (`window.destroy()`) on tray minimize (`wv_max = 0`, `conhost_max = 0`). Measured via cross-platform de-duplicated metric (**Windows `WorkingSetPrivate`**, **Linux `PSS`**, **macOS `phys_footprint`**), always reporting raw `sum(WorkingSet64)` and `PrivateMemorySize64` alongside for full transparency. |
+| **Desktop Active Window RAM** *(locked)* | `< 180 MB` combined de-duplicated RAM | Open main UI displaying virtualized list of 50,000 history rows + 4 active downloads (Windows `WorkingSetPrivate` / Linux `PSS` / macOS `phys_footprint`, with raw `sum(WorkingSet64)` printed alongside). |
 | **Desktop Installer Size** | `< 20 MB` (compressed installer) | Measured for MSI/NSIS, DMG, AppImage/DEB/RPM excluding optional `yt-dlp`/FFmpeg sidecars. |
 | **Peak Network Throughput** | Saturate `>= 1 Gbps` (`>= 125 MB/s`) on loopback/LAN benchmark | Reproducible local mock-server benchmark (1 GB & 10 GB fixtures) vs `aria2` and Chrome. |
 | **Per-Download Write Buffer Memory** | Bounded `<= 16 MB` default (`<= 32 MB` configurable max) | Enforced by fixed-capacity write-back ring buffer with backpressure on worker streams. |
