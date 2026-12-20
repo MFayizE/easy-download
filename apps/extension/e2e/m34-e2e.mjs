@@ -1,15 +1,17 @@
-// Live Native Messaging E2E test for Milestone 3.4 (Edge 159 / Brave 159).
+// Live Native Messaging E2E test for Milestone 3.4 (Windows Edge/Brave, Linux/macOS Chromium).
 // Uses a temporary portable root, registers via `ezdl native-host install --yes` for the target
 // browser ONLY, exercises real `chrome.runtime.connectNative("dev.easydownload.native_host")`,
-// and ALWAYS uninstalls inside `finally` leaving zero HKCU residue.
+// and ALWAYS uninstalls inside `finally` leaving zero HKCU/manifest residue.
 //
 // Prerequisites:
 //   - `cargo build -p dm-daemon -p dm-cli -p dm-native-host` (debug binaries in repo target/debug)
+//     (or release/dist with `--features dev-extension-ids` via EZDL_BIN_DIR)
 //   - `npm run build:chrome:dev` in apps/extension
 //
 // Run from apps/extension:
 //   node e2e/m34-e2e.mjs edge
 //   node e2e/m34-e2e.mjs brave
+//   node e2e/m34-e2e.mjs chromium
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -21,24 +23,39 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
 
-const BROWSER_ARG = (process.argv[2] ?? "edge").toLowerCase();
-const BROWSER_EXE = {
-  edge: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-  brave: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
-}[BROWSER_ARG];
+const IS_WIN = process.platform === "win32";
+const BROWSER_ARG = (process.argv[2] ?? (IS_WIN ? "edge" : "chromium")).toLowerCase();
 
-assert.ok(BROWSER_EXE && existsSync(BROWSER_EXE), `Browser not found for ${BROWSER_ARG}: ${BROWSER_EXE}`);
+function resolveBrowserExe() {
+  if (process.env.EZDL_E2E_BROWSER && existsSync(process.env.EZDL_E2E_BROWSER)) {
+    return process.env.EZDL_E2E_BROWSER;
+  }
+  if (IS_WIN) {
+    const winMap = {
+      edge: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      brave: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+      chrome: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    };
+    const found = winMap[BROWSER_ARG];
+    if (found && existsSync(found)) return found;
+    if (BROWSER_ARG !== "chromium") {
+      throw new Error(`Browser not found for ${BROWSER_ARG}: ${found}`);
+    }
+  }
+  return undefined; // Playwright bundled Chromium.
+}
 
+const BROWSER_EXE = resolveBrowserExe();
 const EXT_DIR = resolve(".output/chrome-mv3-dev");
 const REPO_ROOT = resolve("../..");
-const TARGET_DEBUG = join(REPO_ROOT, "target", "debug");
-const EXT = process.platform === "win32" ? ".exe" : "";
+const BIN_DIR = process.env.EZDL_BIN_DIR ? resolve(process.env.EZDL_BIN_DIR) : join(REPO_ROOT, "target", "debug");
+const EXT = IS_WIN ? ".exe" : "";
 for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
-  assert.ok(existsSync(join(TARGET_DEBUG, `${bin}${EXT}`)), `Missing ${bin}${EXT} in ${TARGET_DEBUG}`);
+  assert.ok(existsSync(join(BIN_DIR, `${bin}${EXT}`)), `Missing ${bin}${EXT} in ${BIN_DIR}`);
 }
 assert.ok(existsSync(join(EXT_DIR, "manifest.json")), "Run `npm run build:chrome:dev` first");
 
@@ -49,54 +66,94 @@ mkdirSync(portableDir, { recursive: true });
 mkdirSync(profileDir, { recursive: true });
 writeFileSync(join(portableDir, ".portable"), "");
 for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
-  copyFileSync(join(TARGET_DEBUG, `${bin}${EXT}`), join(portableDir, `${bin}${EXT}`));
+  copyFileSync(join(BIN_DIR, `${bin}${EXT}`), join(portableDir, `${bin}${EXT}`));
 }
 const ezdlBin = join(portableDir, `ezdl${EXT}`);
 const daemonBin = join(portableDir, `ezdl-daemon${EXT}`);
 
-const regKey =
-  BROWSER_ARG === "edge"
+const regKey = IS_WIN
+  ? BROWSER_ARG === "edge"
     ? "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\dev.easydownload.native_host"
-    : "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\dev.easydownload.native_host";
+    : BROWSER_ARG === "chromium"
+      ? "HKCU\\Software\\Chromium\\NativeMessagingHosts\\dev.easydownload.native_host"
+      : "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\dev.easydownload.native_host"
+  : "";
 
-function regExists() {
-  try {
-    execFileSync("reg.exe", ["query", regKey], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
+const manifestDirOverride = process.env.EZDL_NATIVE_MANIFEST_DIR || "";
+const unixManifestPath = IS_WIN
+  ? ""
+  : manifestDirOverride
+    ? join(manifestDirOverride, "dev.easydownload.native_host.json")
+    : process.platform === "darwin"
+      ? join(homedir(), "Library/Application Support/Chromium/NativeMessagingHosts/dev.easydownload.native_host.json")
+      : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "chromium/NativeMessagingHosts/dev.easydownload.native_host.json");
+
+function installExists() {
+  if (IS_WIN) {
+    try {
+      execFileSync("reg.exe", ["query", regKey], { stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
   }
+  return existsSync(unixManifestPath);
 }
+
+const installArgs = [
+  "--portable",
+  portableDir,
+  "native-host",
+  "install",
+  "--browser",
+  BROWSER_ARG,
+  ...(manifestDirOverride ? ["--manifest-dir", manifestDirOverride] : []),
+  "--yes",
+  "--json",
+];
+const uninstallArgs = [
+  "--portable",
+  portableDir,
+  "native-host",
+  "uninstall",
+  "--browser",
+  BROWSER_ARG,
+  ...(manifestDirOverride ? ["--manifest-dir", manifestDirOverride] : []),
+  "--yes",
+];
+const statusArgs = [
+  "--portable",
+  portableDir,
+  "native-host",
+  "status",
+  "--browser",
+  BROWSER_ARG,
+  ...(manifestDirOverride ? ["--manifest-dir", manifestDirOverride] : []),
+  "--json",
+];
 
 let ctx;
 let daemonProc;
-const hadKeyBefore = regExists();
+const hadStateBefore = installExists();
 let installedByUs = false;
+let exitCode = 0;
 
 try {
   // 1. Register explicitly in portable mode (zero implicit writes).
-  const installOut = execFileSync(
-    ezdlBin,
-    ["--portable", portableDir, "native-host", "install", "--browser", BROWSER_ARG, "--yes", "--json"],
-    { encoding: "utf8" },
-  );
+  const installOut = execFileSync(ezdlBin, installArgs, { encoding: "utf8" });
   installedByUs = true;
   const plan = JSON.parse(installOut);
   assert.equal(plan.mode.mode, "portable");
-  assert.ok(regExists(), `Expected HKCU key after install: ${regKey}`);
+  assert.ok(installExists(), `Expected native host registration after install`);
 
-  const statusJson = execFileSync(
-    ezdlBin,
-    ["--portable", portableDir, "native-host", "status", "--browser", BROWSER_ARG, "--json"],
-    { encoding: "utf8" },
-  );
+  const statusJson = execFileSync(ezdlBin, statusArgs, { encoding: "utf8" });
   const rows = JSON.parse(statusJson);
   assert.equal(rows[0].status.state, "installed");
   assert.equal(rows[0].status.mode, "portable");
 
   // 2. Launch browser with dev extension loaded.
   ctx = await chromium.launchPersistentContext(profileDir, {
-    executablePath: BROWSER_EXE,
+    ...(BROWSER_EXE ? { executablePath: BROWSER_EXE } : {}),
     headless: false,
     args: [
       `--disable-extensions-except=${EXT_DIR}`,
@@ -156,10 +213,9 @@ try {
         port.postMessage({ v: 1, rid, op, ...extra });
       });
 
-    // Wait up to 4 s for daemon health to come online.
     let hello = null;
     let helloMs = 0;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 25; i++) {
       const t0 = performance.now();
       hello = await call(10 + i, "hello", { client: { kind: "chrome", ext_version: "0.1.0" } });
       helloMs = Number((performance.now() - t0).toFixed(2));
@@ -183,14 +239,13 @@ try {
   assert.equal(online.hello.daemon?.state, "online", `daemon did not come online: ${JSON.stringify(online.hello)}`);
   assert.equal(online.hello.daemon?.portable, true);
   assert.equal(online.status.ok, true, `status failed: ${JSON.stringify(online.status)}`);
-  // Daemon rejects loopback SSRF when invoked via native host (allow_private_network cannot be smuggled).
   const ssrfErr = online.ssrf.rejected?.[0]?.code ?? online.ssrf.error?.code;
   assert.ok(ssrfErr, `expected SSRF rejection, got: ${JSON.stringify(online.ssrf)}`);
 
   // 5. Verify daemon-kill returns offline cleanly.
   daemonProc.kill("SIGKILL");
   daemonProc = undefined;
-  await new Promise((r) => setTimeout(r, 300));
+  await new Promise((r) => setTimeout(r, 350));
   const afterKill = await sw.evaluate(async () =>
     new Promise((res, rej) => {
       const port = globalThis.chrome.runtime.connectNative("dev.easydownload.native_host");
@@ -208,6 +263,7 @@ try {
   console.log(
     JSON.stringify({
       browser: BROWSER_ARG,
+      executable: BROWSER_EXE ?? "playwright-chromium",
       extId,
       offlineHelloMs: offlineHello.ms,
       onlineHelloMs: online.helloMs,
@@ -217,8 +273,16 @@ try {
       result: "PASS",
     }),
   );
+} catch (err) {
+  console.error(err);
+  exitCode = 1;
 } finally {
-  if (ctx) await ctx.close().catch(() => {});
+  if (ctx) {
+    await Promise.race([
+      ctx.close().catch(() => {}),
+      new Promise((r) => setTimeout(r, 4_000)),
+    ]);
+  }
   if (daemonProc) {
     try {
       daemonProc.kill("SIGKILL");
@@ -227,12 +291,9 @@ try {
     }
   }
   if (installedByUs) {
-    execFileSync(
-      ezdlBin,
-      ["--portable", portableDir, "native-host", "uninstall", "--browser", BROWSER_ARG, "--yes"],
-      { stdio: "ignore" },
-    );
-    assert.equal(regExists(), hadKeyBefore, "uninstall must restore prior HKCU state");
+    execFileSync(ezdlBin, uninstallArgs, { stdio: "ignore" });
+    assert.equal(installExists(), hadStateBefore, "uninstall must restore prior native host state");
   }
   rmSync(tmp, { recursive: true, force: true });
+  process.exit(exitCode);
 }

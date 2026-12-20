@@ -291,6 +291,26 @@ describe("Smart Refresh pure logic (Task 5.3)", () => {
     const cancel = vi.fn(async () => {});
     const erase = vi.fn(async () => {});
 
+    const daemonMismatch = await executeSmartRefresh(
+      armed,
+      { id: 100, url: "https://cdn.example.com/big.bin?t=wrong2" },
+      {
+        request: async () => {
+          throw new NativeClientError(
+            "daemon_error",
+            "conflict",
+            undefined,
+            "RefreshIdentityMismatch",
+          );
+        },
+        cancelBrowserDownload: cancel,
+        eraseBrowserDownload: erase,
+      },
+    );
+    expect(daemonMismatch.outcome).toBe("mismatch");
+    expect(daemonMismatch.browserCopyKept).toBe(true);
+    expect(cancel).not.toHaveBeenCalled();
+
     const mismatch = await executeSmartRefresh(
       armed,
       { id: 99, url: "https://cdn.example.com/big.bin?t=wrong" },

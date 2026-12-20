@@ -511,3 +511,92 @@ jobs:
           cat "$RUNNER_TEMP/zips-2.sha256"
           diff "$RUNNER_TEMP/zips-1.sha256" "$RUNNER_TEMP/zips-2.sha256"
           echo "OK: dist-chrome.zip and dist-firefox.zip are byte-reproducible"
+
+  # ---------------------------------------------------------------------------
+  # Phase 3 10/10 Closure — Required live browser E2E jobs (fork-PR safe)
+  # ---------------------------------------------------------------------------
+  extension-e2e-chromium:
+    name: Browser Extension E2E (Chromium)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ext-e2e-chromium
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/extension/package-lock.json
+      - name: Build ezdl, ezdl-daemon, and dev ezdl-native-host
+        run: |
+          cargo build -p dm-cli -p dm-daemon --locked
+          cargo build -p dm-native-host --features dev-extension-ids --locked
+      - name: Install extension deps, build chrome-mv3-dev, and install Playwright Chromium
+        working-directory: apps/extension
+        run: |
+          npm ci --ignore-scripts
+          npm run build:chrome:dev
+          npx playwright install --with-deps chromium
+      - name: Run m33, m34, and m35 Chromium E2E tests
+        working-directory: apps/extension
+        run: |
+          set -euo pipefail
+          PW_EXE="$(node -e "import('@playwright/test').then(p => console.log(p.chromium.executablePath()))")"
+          echo "Playwright Chromium executable: $PW_EXE"
+          if echo "$PW_EXE" | grep -qi "chrome-linux64"; then
+            export EZDL_NATIVE_MANIFEST_DIR="$HOME/.config/google-chrome-for-testing/NativeMessagingHosts"
+            echo "Using Chrome for Testing manifest dir: $EZDL_NATIVE_MANIFEST_DIR"
+          fi
+          node e2e/m33-e2e.mjs
+          node e2e/m34-e2e.mjs chromium
+          node e2e/m35-e2e.mjs chromium
+
+  extension-e2e-firefox:
+    name: Browser Extension E2E (Firefox S1/S8)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ext-e2e-firefox
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/extension/package-lock.json
+      - name: Install non-Snap Mozilla Firefox (.deb from packages.mozilla.org)
+        run: |
+          set -euo pipefail
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg | sudo tee /etc/apt/keyrings/packages.mozilla.org.asc > /dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main" | sudo tee /etc/apt/sources.list.d/mozilla.list > /dev/null
+          printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' | sudo tee /etc/apt/preferences.d/mozilla > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends firefox
+          which firefox
+          firefox --version
+      - name: Build ezdl, ezdl-daemon, and ezdl-native-host
+        run: cargo build -p dm-cli -p dm-daemon -p dm-native-host --locked
+      - name: Install extension deps and build firefox-mv3
+        working-directory: apps/extension
+        run: |
+          npm ci --ignore-scripts
+          npm run build:firefox
+      - name: Run Firefox MV3 Native Messaging E2E (S8 + S1)
+        working-directory: apps/extension
+        run: node e2e/firefox-e2e.mjs

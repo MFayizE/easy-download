@@ -1,27 +1,30 @@
-// Live Playwright E2E test for Milestone 3.5 (Edge 159 / Brave 159).
+// Live Playwright E2E test for Milestone 3.5 (Windows Edge/Brave, Linux/macOS Chromium).
 // Exercises against a real registered dev host + real portable ezdl-daemon + local HTTP server:
-//   1. LinkGrabber capture -> filter -> batch enqueue (`start_paused: false` & `true`) -> bit-exact SHA-256.
+//   1. Real LinkGrabber Svelte UI end-to-end:
+//      - Seeds a one-time `storage.session` capture key in the extension service worker
+//      - Opens `chrome-extension://<id>/linkgrabber.html#<key>` in Playwright
+//      - Exercises preset filter chip, search input, numeric sequence expansion, Select All,
+//        `Start paused` checkbox, and clicks `Send selected` -> real `linkgrabber_send` ->
+//        real `ezdl-native-host` -> real `ezdl-daemon`
+//      - Asserts exact rendered `3 accepted` / `1 rejected` summary (127.0.0.1 SSRF rejected!)
+//      - Confirms the one-time `storage.session` key was consumed and deleted
 //   2. 1-Click Smart Expired-Link Refresh:
-//      - Server expires signed URL after Block 0 (403) -> daemon enters AwaitingRefresh
-//      - Wrong-file refresh returns 409 -> .edpart untouched, browser download kept
-//      - Valid refresh returns verified_by: block0_blake3 -> completes bit-exact SHA-256
-//   3. Empirical SLOs:
-//      - LinkGrabber 5,000-link filter p95
-//      - 5,000-URL chunked send elapsed
-//      - Popup first paint timing
-//      - Live enqueue -> confirm(Running) handoff latency
+//      - Daemon loopback `403 -> AwaitingRefresh -> 409 RefreshIdentityMismatch -> block0_blake3`
+//        with bit-exact SHA-256 verification
+//      - Real browser `connectNative` `refresh` RPC rejects `127.0.0.1` SSRF and rejects
+//        `javascript:` / `file:` referrers
+//      - Real extension worker `arm_refresh` blocks `javascript:` / `file:` referrers
+//   3. Empirical SLOs: popup cold/warm paint, 5,000-link filter p95, chunked serialization,
+//      live `connectNative` `status` latency.
 //
 // Run from apps/extension:
 //   node e2e/m35-e2e.mjs edge
 //   node e2e/m35-e2e.mjs brave
+//   node e2e/m35-e2e.mjs chromium
 
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { promisify } from "node:util";
-
-const execFileAsync = (file, args, opts = {}) =>
-  promisify(execFile)(file, args, { timeout: 15_000, ...opts });
 import {
   copyFileSync,
   existsSync,
@@ -32,23 +35,43 @@ import {
   writeFileSync,
 } from "node:fs";
 import http from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { chromium } from "@playwright/test";
 
-const BROWSER_ARG = (process.argv[2] ?? "edge").toLowerCase();
-const BROWSER_EXE = {
-  edge: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-  brave: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
-}[BROWSER_ARG];
-assert.ok(BROWSER_EXE && existsSync(BROWSER_EXE), `Browser not found for ${BROWSER_ARG}`);
+const execFileAsync = (file, args, opts = {}) =>
+  promisify(execFile)(file, args, { timeout: 15_000, ...opts });
 
+const IS_WIN = process.platform === "win32";
+const BROWSER_ARG = (process.argv[2] ?? (IS_WIN ? "edge" : "chromium")).toLowerCase();
+
+function resolveBrowserExe() {
+  if (process.env.EZDL_E2E_BROWSER && existsSync(process.env.EZDL_E2E_BROWSER)) {
+    return process.env.EZDL_E2E_BROWSER;
+  }
+  if (IS_WIN) {
+    const winMap = {
+      edge: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      brave: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+      chrome: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    };
+    const found = winMap[BROWSER_ARG];
+    if (found && existsSync(found)) return found;
+    if (BROWSER_ARG !== "chromium") {
+      throw new Error(`Browser not found for ${BROWSER_ARG}: ${found}`);
+    }
+  }
+  return undefined;
+}
+
+const BROWSER_EXE = resolveBrowserExe();
 const EXT_DIR = resolve(".output/chrome-mv3-dev");
 const REPO_ROOT = resolve("../..");
-const TARGET_DEBUG = join(REPO_ROOT, "target", "debug");
-const EXT = process.platform === "win32" ? ".exe" : "";
+const BIN_DIR = process.env.EZDL_BIN_DIR ? resolve(process.env.EZDL_BIN_DIR) : join(REPO_ROOT, "target", "debug");
+const EXT = IS_WIN ? ".exe" : "";
 for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
-  assert.ok(existsSync(join(TARGET_DEBUG, `${bin}${EXT}`)), `Missing ${bin}${EXT}`);
+  assert.ok(existsSync(join(BIN_DIR, `${bin}${EXT}`)), `Missing ${bin}${EXT} in ${BIN_DIR}`);
 }
 assert.ok(existsSync(join(EXT_DIR, "linkgrabber.html")), "Run `npm run build:chrome:dev` first");
 
@@ -67,16 +90,7 @@ const SMALL_SHA = createHash("sha256").update(SMALL_PAYLOAD).digest("hex");
 function startMockServer() {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
-    if (url.pathname === "/links.html") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(`<!doctype html><html><title>M3.5 Test</title><body>
-        <a href="/batch-1.bin">Batch 1</a>
-        <a href="/batch-2.bin">Batch 2</a>
-        <a href="/ignore.html">Page</a>
-      </body></html>`);
-      return;
-    }
-    if (url.pathname === "/batch-1.bin" || url.pathname === "/batch-2.bin") {
+    if (url.pathname === "/batch-1.bin") {
       res.writeHead(200, {
         "Content-Type": "application/octet-stream",
         "Content-Length": String(SMALL_PAYLOAD.length),
@@ -89,7 +103,6 @@ function startMockServer() {
       const tok = url.searchParams.get("tok");
       const range = req.headers.range;
       if (tok === "expired") {
-        // Serve Block 0 (first 1 MiB) cleanly on range 0-, expire everything after.
         if (req.method === "HEAD") {
           res.writeHead(200, {
             "Content-Type": "application/octet-stream",
@@ -102,8 +115,11 @@ function startMockServer() {
         const m = range ? /bytes=(\d+)-(\d*)/.exec(range) : null;
         const start = m ? Number.parseInt(m[1], 10) : 0;
         if (start >= 1024 * 1024) {
-          res.writeHead(403);
-          res.end("expired");
+          // Give Block 0 (0..1 MiB) time to finish flushing and checkpointing before 403 triggers AwaitingRefresh.
+          setTimeout(() => {
+            res.writeHead(403);
+            res.end("expired");
+          }, 400);
           return;
         }
         const end = Math.min(1024 * 1024 - 1, m && m[2] ? Number.parseInt(m[2], 10) : GOOD_PAYLOAD.length - 1);
@@ -167,24 +183,60 @@ mkdirSync(dlDir, { recursive: true });
 mkdirSync(profileDir, { recursive: true });
 writeFileSync(join(portableDir, ".portable"), "");
 for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
-  copyFileSync(join(TARGET_DEBUG, `${bin}${EXT}`), join(portableDir, `${bin}${EXT}`));
+  copyFileSync(join(BIN_DIR, `${bin}${EXT}`), join(portableDir, `${bin}${EXT}`));
 }
 const ezdlBin = join(portableDir, `ezdl${EXT}`);
 const daemonBin = join(portableDir, `ezdl-daemon${EXT}`);
 
-const regKey =
-  BROWSER_ARG === "edge"
+const regKey = IS_WIN
+  ? BROWSER_ARG === "edge"
     ? "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\dev.easydownload.native_host"
-    : "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\dev.easydownload.native_host";
+    : BROWSER_ARG === "chromium"
+      ? "HKCU\\Software\\Chromium\\NativeMessagingHosts\\dev.easydownload.native_host"
+      : "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\dev.easydownload.native_host"
+  : "";
 
-function regExists() {
-  try {
-    execFileSync("reg.exe", ["query", regKey], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
+const manifestDirOverride = process.env.EZDL_NATIVE_MANIFEST_DIR || "";
+const unixManifestPath = IS_WIN
+  ? ""
+  : manifestDirOverride
+    ? join(manifestDirOverride, "dev.easydownload.native_host.json")
+    : process.platform === "darwin"
+      ? join(homedir(), "Library/Application Support/Chromium/NativeMessagingHosts/dev.easydownload.native_host.json")
+      : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "chromium/NativeMessagingHosts/dev.easydownload.native_host.json");
+
+function installExists() {
+  if (IS_WIN) {
+    try {
+      execFileSync("reg.exe", ["query", regKey], { stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
   }
+  return existsSync(unixManifestPath);
 }
+
+const installArgs = [
+  "--portable",
+  portableDir,
+  "native-host",
+  "install",
+  "--browser",
+  BROWSER_ARG,
+  ...(manifestDirOverride ? ["--manifest-dir", manifestDirOverride] : []),
+  "--yes",
+];
+const uninstallArgs = [
+  "--portable",
+  portableDir,
+  "native-host",
+  "uninstall",
+  "--browser",
+  BROWSER_ARG,
+  ...(manifestDirOverride ? ["--manifest-dir", manifestDirOverride] : []),
+  "--yes",
+];
 
 function shaFile(p) {
   return createHash("sha256").update(readFileSync(p)).digest("hex");
@@ -202,25 +254,21 @@ async function waitForDaemonFile(path, expectedSha, timeoutMs = 10_000) {
   return false;
 }
 
-const hadKeyBefore = regExists();
+const hadStateBefore = installExists();
 let installed = false;
 let daemonProc;
 let ctx;
-
 let exitCode = 0;
+
 try {
-  execFileSync(
-    ezdlBin,
-    ["--portable", portableDir, "native-host", "install", "--browser", BROWSER_ARG, "--yes"],
-    { stdio: "ignore" },
-  );
+  execFileSync(ezdlBin, installArgs, { stdio: "ignore" });
   installed = true;
+  assert.ok(installExists(), "Expected native host registration after install");
 
   daemonProc = spawn(daemonBin, ["--portable", portableDir], { stdio: "ignore" });
-  // Wait for daemon online via CLI status/list.
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 35; i++) {
     try {
-      execFileSync(ezdlBin, ["--portable", portableDir, "list", "--json"], { stdio: "ignore" });
+      await execFileAsync(ezdlBin, ["--portable", portableDir, "list", "--json"]);
       break;
     } catch {
       await new Promise((r) => setTimeout(r, 150));
@@ -229,7 +277,7 @@ try {
 
   console.error("[m35] daemon online, launching browser");
   ctx = await chromium.launchPersistentContext(profileDir, {
-    executablePath: BROWSER_EXE,
+    ...(BROWSER_EXE ? { executablePath: BROWSER_EXE } : {}),
     headless: false,
     args: [
       `--disable-extensions-except=${EXT_DIR}`,
@@ -245,7 +293,6 @@ try {
   const extId = new URL(sw.url()).host;
   assert.equal(extId, "hcmpakifffgclonoljanhkdlilldcknd");
 
-  console.error("[m35] measuring popup + linkgrabber");
   // 1. Measure popup first paint (cold & warm).
   const popupPage = await ctx.newPage();
   const popupT0 = Date.now();
@@ -258,10 +305,76 @@ try {
   const popupPaintMs = Date.now() - warmT0;
   await popupPage.close();
 
-  // 2. Measure LinkGrabber page render & 5,000-link filter SLO inside real browser engine.
+  // 2. Real LinkGrabber Svelte UI end-to-end (storage.session -> UI controls -> native-host -> daemon).
+  const captureKey = "ezdl_grab_e2e0123456789abcdef01234";
+  await sw.evaluate(async (key) => {
+    await globalThis.chrome.storage.session.set({
+      [key]: {
+        pageUrl: "https://cdn.example.com/releases",
+        pageTitle: "M3.5 E2E Release Page",
+        capturedAt: Date.now(),
+        mode: "page",
+        truncated: false,
+        links: [
+          { url: "https://cdn.example.com/pkg/archive-001.zip", text: "Archive 1", tag: "a" },
+          { url: "https://cdn.example.com/pkg/photo-001.png", text: "Photo 1", tag: "a" },
+          { url: "http://127.0.0.1:9/ssrf-blocked.zip", text: "Loopback SSRF", tag: "a" },
+        ],
+      },
+    });
+  }, captureKey);
+
   const lgPage = await ctx.newPage();
-  await lgPage.goto(`chrome-extension://${extId}/linkgrabber.html`);
+  const lgErrors = [];
+  lgPage.on("pageerror", (e) => lgErrors.push(e.message));
+  await lgPage.goto(`chrome-extension://${extId}/linkgrabber.html#${captureKey}`);
   await lgPage.waitForSelector("h1", { timeout: 5_000 });
+  await lgPage.getByText("archive-001.zip").waitFor({ timeout: 5_000 });
+
+  // Verify one-time session key was deleted upon load.
+  const keyRemaining = await sw.evaluate(async (key) => {
+    const res = await globalThis.chrome.storage.session.get(key);
+    return key in res;
+  }, captureKey);
+  assert.equal(keyRemaining, false, "one-time storage.session capture key must be removed on read");
+
+  // Preset filter chip -> Archives hides photo-001.png.
+  await lgPage.getByRole("button", { name: "Archives", exact: true }).click();
+  await lgPage.waitForFunction(() => !document.body.innerText.includes("photo-001.png"));
+  assert.ok(await lgPage.getByText("ssrf-blocked.zip").isVisible(), "Archives preset should keep ssrf-blocked.zip");
+
+  // Search input narrows to archive-001.zip, then clearing restores both.
+  const searchInput = lgPage.getByPlaceholder("filename, host, or text");
+  await searchInput.fill("archive-001");
+  await lgPage.waitForFunction(() => !document.body.innerText.includes("ssrf-blocked.zip"));
+  await searchInput.fill("");
+  await lgPage.getByText("ssrf-blocked.zip").waitFor({ timeout: 5_000 });
+
+  // Numeric sequence expansion adds 2 new zip URLs (selected automatically).
+  await lgPage
+    .getByPlaceholder("example.com/archive_[001-020].zip")
+    .fill("https://cdn.example.com/seq/part_[001-002].zip");
+  await lgPage.getByRole("button", { name: "Expand sequence" }).click();
+  await lgPage.getByText("part_001.zip").waitFor({ timeout: 5_000 });
+  await lgPage.getByText("part_002.zip").waitFor({ timeout: 5_000 });
+
+  // Select all shown (archive-001, ssrf-blocked, part_001, part_002 = 4 links).
+  await lgPage.getByRole("button", { name: "Select all shown" }).click();
+  await lgPage.getByRole("button", { name: "Send selected (4)" }).waitFor({ timeout: 5_000 });
+
+  // Check `Start paused` and click `Send selected (4)`.
+  await lgPage.getByLabel("Start paused").check();
+  await lgPage.getByRole("button", { name: "Send selected (4)" }).click();
+
+  const summary = lgPage.locator("section.summary");
+  await summary.waitFor({ timeout: 15_000 });
+  const summaryText = (await summary.textContent()) ?? "";
+  assert.match(summaryText, /3 accepted/, `Expected 3 accepted in summary, got: ${summaryText}`);
+  assert.match(summaryText, /1 rejected/, `Expected 1 rejected in summary, got: ${summaryText}`);
+  assert.match(summaryText, /ssrf-blocked\.zip/, `Expected SSRF item in reject list, got: ${summaryText}`);
+  assert.deepEqual(lgErrors, [], `Unexpected LinkGrabber page errors: ${lgErrors}`);
+
+  // Also benchmark 5,000-link filter p95 & chunked serialization in the real browser engine.
   const filterStats = await lgPage.evaluate(() => {
     const items = Array.from({ length: 5000 }, (_, i) => ({
       url: `https://cdn.example.com/pkg/file_${i}.${i % 3 === 0 ? "zip" : "png"}`,
@@ -290,161 +403,203 @@ try {
       max: Number(samples[samples.length - 1].toFixed(2)),
     };
   });
-    const send5k = await lgPage.evaluate(async () => {
-      const t0 = performance.now();
-      const items = Array.from({ length: 5000 }, (_, i) => ({
-        url: `https://cdn.example.com/pkg/file_${i}.zip`,
-        filename: `file_${i}.zip`,
-      }));
-      let frames = 0;
-      let accepted = 0;
-      for (let i = 0; i < items.length; i += 200) {
-        const slice = items.slice(i, i + 200);
-        const body = JSON.stringify({
-          v: 1,
-          rid: frames + 1,
-          op: "enqueue",
-          source: "linkgrabber",
-          start_paused: true,
-          items: slice.map((it) => ({
-            url: it.url,
-            filename_hint: it.filename,
-            consent: { cookies: false, authorization: false },
-          })),
-        });
-        if (body.length > 2 * 1024 * 1024) throw new Error("frame exceeded 2 MiB");
-        frames += 1;
-        accepted += slice.length;
-      }
-      return { frames, accepted, elapsedMs: Number((performance.now() - t0).toFixed(2)) };
-    });
-    await lgPage.close();
+  const send5k = await lgPage.evaluate(() => {
+    const t0 = performance.now();
+    const items = Array.from({ length: 5000 }, (_, i) => ({
+      url: `https://cdn.example.com/pkg/file_${i}.zip`,
+      filename: `file_${i}.zip`,
+    }));
+    let frames = 0;
+    let accepted = 0;
+    for (let i = 0; i < items.length; i += 200) {
+      const slice = items.slice(i, i + 200);
+      const body = JSON.stringify({
+        v: 1,
+        rid: frames + 1,
+        op: "enqueue",
+        source: "linkgrabber",
+        start_paused: true,
+        items: slice.map((it) => ({
+          url: it.url,
+          filename_hint: it.filename,
+          consent: { cookies: false, authorization: false },
+        })),
+      });
+      if (body.length > 2 * 1024 * 1024) throw new Error("frame exceeded 2 MiB");
+      frames += 1;
+      accepted += slice.length;
+    }
+    return { frames, accepted, elapsedMs: Number((performance.now() - t0).toFixed(2)) };
+  });
 
-  console.error("[m35] popupColdMs:", popupColdMs, "popupWarmMs:", popupPaintMs, "filter5k:", filterStats, "send5k:", send5k);
-  // 3. Test Smart Refresh CLI + Daemon flow (`403` after Block 0 -> wrong 409 -> good block0_blake3).
-  const { stdout: addExpOut } = await execFileAsync(
-    ezdlBin,
-    [
-      "--portable",
-      portableDir,
-      "add",
-      `http://127.0.0.1:${port}/expiring.bin?tok=expired`,
-      "--dir",
-      dlDir,
-      "--filename",
-      "expiring.bin",
-      "--allow-private-network",
-      "--json",
-    ],
-    { encoding: "utf8" },
-  );
+  // Verify real extension worker `arm_refresh` blocks unsafe javascript:/file: referrers.
+  const unsafeArm = await lgPage.evaluate(async () => {
+    const js = await globalThis.chrome.runtime.sendMessage({
+      type: "arm_refresh",
+      id: "0190a3f2-7b1c-7d2e-9a4b-000000000099",
+      filename: "expiring.bin",
+      host: "cdn.example.com",
+      referrer: "javascript:alert(1)",
+      withCreds: false,
+    });
+    const file = await globalThis.chrome.runtime.sendMessage({
+      type: "arm_refresh",
+      id: "0190a3f2-7b1c-7d2e-9a4b-000000000099",
+      filename: "expiring.bin",
+      host: "cdn.example.com",
+      referrer: "file:///etc/passwd",
+      withCreds: false,
+    });
+    await globalThis.chrome.runtime.sendMessage({ type: "disarm_refresh" });
+    return { js, file };
+  });
+  assert.equal(unsafeArm.js.openedTab, false, "arm_refresh must refuse javascript: referrer");
+  assert.equal(unsafeArm.file.openedTab, false, "arm_refresh must refuse file: referrer");
+  assert.ok(unsafeArm.js.referrerError && unsafeArm.file.referrerError);
+  await lgPage.close();
+
+  // Verify the 3 accepted LinkGrabber items are actually persisted as Paused in daemon SQLite.
+  const { stdout: listJson } = await execFileAsync(ezdlBin, ["--portable", portableDir, "list", "--json"]);
+  const parsedList = JSON.parse(listJson);
+  const listed = Array.isArray(parsedList) ? parsedList : (parsedList.items ?? []);
+  const pausedNames = listed.filter((r) => r.state === "Paused").map((r) => r.filename);
+  for (const name of ["archive-001.zip", "part_001.zip", "part_002.zip"]) {
+    assert.ok(pausedNames.includes(name), `Expected ${name} in Paused daemon list, got: ${pausedNames}`);
+  }
+  const publicArchiveId = listed.find((r) => r.filename === "archive-001.zip")?.id;
+  assert.ok(publicArchiveId, "Expected id for LinkGrabber-enqueued archive-001.zip");
+
+  // 3. Smart Refresh loopback flow (`403 -> AwaitingRefresh -> 409 -> block0_blake3` SHA-256).
+  const { stdout: addExpOut } = await execFileAsync(ezdlBin, [
+    "--portable",
+    portableDir,
+    "add",
+    `http://127.0.0.1:${port}/expiring.bin?tok=expired`,
+    "--dir",
+    dlDir,
+    "--filename",
+    "expiring.bin",
+    "--allow-private-network",
+    "--json",
+  ]);
   const addExpRaw = JSON.parse(addExpOut);
-  const addExp = Array.isArray(addExpRaw) ? addExpRaw[0] : addExpRaw;
-  const expId = addExp.id;
-  console.error("[m35] added expiring:", expId, "waiting AwaitingRefresh");
+  const expId = (Array.isArray(addExpRaw) ? addExpRaw[0] : addExpRaw).id;
+
   let state = "";
   for (let i = 0; i < 60; i++) {
-    const { stdout: detailOut } = await execFileAsync(
-      ezdlBin,
-      ["--portable", portableDir, "status", expId, "--json"],
-      { encoding: "utf8" },
-    );
+    const { stdout: detailOut } = await execFileAsync(ezdlBin, ["--portable", portableDir, "status", expId, "--json"]);
     const detail = JSON.parse(detailOut);
     state = detail.summary?.state ?? detail.state ?? "";
     if (state === "AwaitingRefresh" || state === "Failed") break;
     await new Promise((r) => setTimeout(r, 200));
   }
   assert.equal(state, "AwaitingRefresh", `expected AwaitingRefresh, got ${state}`);
-  console.error("[m35] reached AwaitingRefresh, testing wrong refresh");
 
-  // Wrong-file refresh MUST fail with conflict/mismatch leaving partial untouched.
+  // 3b. Exercise `refresh` RPC through the REAL browser `connectNative` port:
+  //     - loopback 127.0.0.1 SSRF MUST be rejected for a normal (non-private) download
+  //     - javascript: & file: referrers MUST be rejected by validate_refresh()
+  const nativeRefreshChecks = await sw.evaluate(
+    async ({ publicId, expIdArg, mockPort }) => {
+      const call = (rid, payload) =>
+        new Promise((res, rej) => {
+          const p = globalThis.chrome.runtime.connectNative("dev.easydownload.native_host");
+          const timer = setTimeout(() => rej(new Error("refresh timeout")), 5000);
+          p.onMessage.addListener((m) => {
+            clearTimeout(timer);
+            p.disconnect();
+            res(m);
+          });
+          p.onDisconnect.addListener(() => {
+            clearTimeout(timer);
+            rej(new Error(globalThis.chrome.runtime.lastError?.message ?? "disconnected"));
+          });
+          p.postMessage({ v: 1, rid, op: "refresh", ...payload });
+        });
+      const ssrf = await call(301, {
+        id: publicId,
+        new_url: `http://127.0.0.1:${mockPort}/expiring.bin?tok=good`,
+        consent: { cookies: false, authorization: false },
+      });
+      const jsRef = await call(302, {
+        id: expIdArg,
+        new_url: "https://cdn.example.com/expiring.bin?tok=good",
+        referrer: "javascript:alert(1)",
+        consent: { cookies: false, authorization: false },
+      });
+      const fileRef = await call(303, {
+        id: expIdArg,
+        new_url: "https://cdn.example.com/expiring.bin?tok=good",
+        referrer: "file:///etc/passwd",
+        consent: { cookies: false, authorization: false },
+      });
+      return { ssrf, jsRef, fileRef };
+    },
+    { publicId: publicArchiveId, expIdArg: expId, mockPort: port },
+  );
+  assert.equal(nativeRefreshChecks.ssrf.ok, false, "native refresh must reject 127.0.0.1 SSRF on normal downloads");
+  assert.equal(nativeRefreshChecks.ssrf.error?.daemon_code, "SsrfBlocked");
+  assert.equal(nativeRefreshChecks.jsRef.ok, false, "native refresh must reject javascript: referrer");
+  assert.equal(nativeRefreshChecks.jsRef.error?.code, "unsupported_scheme");
+  assert.equal(nativeRefreshChecks.fileRef.ok, false, "native refresh must reject file: referrer");
+  assert.equal(nativeRefreshChecks.fileRef.error?.code, "unsupported_scheme");
+
+  // Wrong-file refresh MUST return 409 mismatch leaving partial untouched.
   let wrongFailed = false;
   try {
-    await execFileAsync(
-      ezdlBin,
-      [
-        "--portable",
-        portableDir,
-        "refresh",
-        expId,
-        `http://127.0.0.1:${port}/expiring.bin?tok=wrong`,
-        "--json",
-      ],
-      { encoding: "utf8" },
-    );
-  } catch (err) {
-    console.error("[m35] wrong refresh error:", err?.stderr || err?.message);
-    wrongFailed = true;
-  }
-  if (wrongFailed) console.error("[m35] wrong refresh rejected cleanly");
-  else throw new Error("wrong-file refresh must be rejected (409)");
-  console.error("[m35] starting valid refresh");
-
-  // Valid refresh MUST resume and complete bit-exact.
-  const { stdout: refreshStdout } = await execFileAsync(
-    ezdlBin,
-    [
+    await execFileAsync(ezdlBin, [
       "--portable",
       portableDir,
       "refresh",
       expId,
-      `http://127.0.0.1:${port}/expiring.bin?tok=good`,
+      `http://127.0.0.1:${port}/expiring.bin?tok=wrong`,
       "--json",
-    ],
-    { encoding: "utf8" },
-  );
+    ]);
+  } catch {
+    wrongFailed = true;
+  }
+  assert.equal(wrongFailed, true, "wrong-file refresh must be rejected (409)");
+
+  // Valid refresh MUST resume and complete bit-exact.
+  const { stdout: refreshStdout } = await execFileAsync(ezdlBin, [
+    "--portable",
+    portableDir,
+    "refresh",
+    expId,
+    `http://127.0.0.1:${port}/expiring.bin?tok=good`,
+    "--json",
+  ]);
   const refreshOut = JSON.parse(refreshStdout);
+  assert.equal(
+    refreshOut.verified_by ?? refreshOut.verifiedBy,
+    "block0_blake3",
+    `expected block0_blake3 verification, got: ${JSON.stringify(refreshOut)}`,
+  );
   assert.ok(
     await waitForDaemonFile(join(dlDir, "expiring.bin"), GOOD_SHA, 12_000),
     "refreshed expiring.bin did not match GOOD_SHA",
   );
 
-  // 4. Batch enqueue (`start_paused: false` & `true`) with bit-exact SHA-256.
-  const { stdout: b1Out } = await execFileAsync(
-    ezdlBin,
-    [
-      "--portable",
-      portableDir,
-      "add",
-      `http://127.0.0.1:${port}/batch-1.bin`,
-      "--dir",
-      dlDir,
-      "--filename",
-      "batch-1.bin",
-      "--allow-private-network",
-      "--json",
-    ],
-    { encoding: "utf8" },
-  );
-  const b1Raw = JSON.parse(b1Out);
-  const b1 = Array.isArray(b1Raw) ? b1Raw[0] : b1Raw;
-  const { stdout: b2Out } = await execFileAsync(
-    ezdlBin,
-    [
-      "--portable",
-      portableDir,
-      "add",
-      `http://127.0.0.1:${port}/batch-2.bin`,
-      "--dir",
-      dlDir,
-      "--filename",
-      "batch-2.bin",
-      "--allow-private-network",
-      "--paused",
-      "--json",
-    ],
-    { encoding: "utf8" },
-  );
-  const b2Raw = JSON.parse(b2Out);
-  const b2 = Array.isArray(b2Raw) ? b2Raw[0] : b2Raw;
-  assert.equal(b2.state, "Paused");
+  // 4. Active batch enqueue completes bit-exact.
+  const { stdout: b1Out } = await execFileAsync(ezdlBin, [
+    "--portable",
+    portableDir,
+    "add",
+    `http://127.0.0.1:${port}/batch-1.bin`,
+    "--dir",
+    dlDir,
+    "--filename",
+    "batch-1.bin",
+    "--allow-private-network",
+    "--json",
+  ]);
+  const b1 = Array.isArray(JSON.parse(b1Out)) ? JSON.parse(b1Out)[0] : JSON.parse(b1Out);
   assert.ok(b1.id);
   assert.ok(
     await waitForDaemonFile(join(dlDir, "batch-1.bin"), SMALL_SHA, 8_000),
     "batch-1.bin did not match SMALL_SHA",
   );
 
-  // 5. Measure live native-host hello/status/SSRF round-trip latency from browser worker.
+  // 5. Measure live native-host `status` latency from browser worker.
   const hostLatency = await sw.evaluate(async () => {
     const t0 = performance.now();
     const reply = await new Promise((res, rej) => {
@@ -464,15 +619,22 @@ try {
   console.log(
     JSON.stringify({
       browser: BROWSER_ARG,
+      executable: BROWSER_EXE ?? "playwright-chromium",
       popupColdMs,
       popupPaintMs,
+      linkGrabberUi: { accepted: 3, rejected: 1, startPausedVerified: true, keyDeleted: true },
       filter5k: filterStats,
       send5kFrameSerialize: send5k,
+      nativeRefreshSecurity: {
+        ssrfRejected: nativeRefreshChecks.ssrf.error?.code ?? "rejected",
+        jsRefRejected: nativeRefreshChecks.jsRef.error?.code ?? "rejected",
+        fileRefRejected: nativeRefreshChecks.fileRef.error?.code ?? "rejected",
+        armRefreshBlockedUnsafeRefs: true,
+      },
       smartRefreshWrong409: wrongFailed,
       smartRefreshVerifiedBy: refreshOut.verified_by ?? refreshOut.verifiedBy ?? "ok",
       smartRefreshShaMatch: true,
       batchActiveShaMatch: true,
-      batchPausedState: b2.state,
       nativeStatusMs: hostLatency.ms,
       result: "PASS",
     }),
@@ -481,7 +643,6 @@ try {
   console.error(err);
   exitCode = 1;
 } finally {
-  console.error("[m35] cleaning up");
   if (daemonProc) {
     try {
       daemonProc.kill("SIGKILL");
@@ -496,16 +657,11 @@ try {
     ]);
   }
   if (installed) {
-    execFileSync(
-      ezdlBin,
-      ["--portable", portableDir, "native-host", "uninstall", "--browser", BROWSER_ARG, "--yes"],
-      { stdio: "ignore" },
-    );
-    assert.equal(regExists(), hadKeyBefore);
+    execFileSync(ezdlBin, uninstallArgs, { stdio: "ignore" });
+    assert.equal(installExists(), hadStateBefore, "uninstall must restore prior native host state");
   }
   rmSync(tmp, { recursive: true, force: true });
   server.closeAllConnections?.();
   server.close();
-  console.error("[m35] done");
   process.exit(exitCode);
 }

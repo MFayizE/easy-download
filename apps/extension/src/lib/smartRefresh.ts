@@ -134,7 +134,9 @@ export async function executeSmartRefresh(
     deps.onBadge?.("error");
     if (
       err instanceof NativeClientError &&
-      (err.http === 409 || /mismatch|changed|409/i.test(err.code))
+      (err.http === 409 ||
+        /mismatch|changed|409/i.test(err.code) ||
+        /mismatch|changed/i.test(err.daemonCode ?? ""))
     ) {
       return {
         outcome: "mismatch",
