@@ -4,11 +4,11 @@
 
 ## M4.1 — `dm-postproc` Scaffold, Pure-Rust Safe Extractor & `CVE-2026-58052` Hardening
 
-- [ ] `1.1` Create 11th acyclic workspace crate `crates/dm-postproc` (`unsafe_code = "deny"`, `unwrap_used = "deny"`, `MIT OR Apache-2.0`) with locked pure-Rust archive deps (`zip 9.10.0` `default-features = false`, `sevenz-rust2 0.28.0`, `tar 0.4.47`, `flate2 1.1.11`, `bzip2 0.6.1`, `ruzstd 0.9.1`, `lzma-rust2 0.26.1` `default-features = false`).
-- [ ] `1.2` Update `ci.yml` (`boundary-audit`, `native-host-boundary`, `desktop-supply-chain`) to enforce zero `dm-postproc`/archive/keyring/C-TLS leaks into `dm-core`, `dm-cli`, `dm-native-host`, and `ezdl-desktop` across all 6 Tier-1 targets; confirm `cargo deny check` and zero-`ring` across all 6 targets.
-- [ ] `1.3` Implement audited custom per-entry extractor in `crates/dm-postproc/src/archive.rs` (`.zip`, `.tar.{gz,bz2,zst,xz}`, `.7z`, multi-volume `.7z.001` wait, same-volume staging dir, single-folder unwrap, verified-only source cleanup, bomb limits `10×`/`20 GiB`, `50,000` files, `100:1` actual ratio).
-- [ ] `1.4` Implement fail-closed entry validator (`..`, absolute/drive/UNC, reserved Windows names, symlinks/hardlinks/FIFOs/devices, `mode & 0o0777`, **`CVE-2026-58052`** `:`/ADS rejection) and unconditional parent-to-child OS MOTW propagation via `dm-platform::motw`.
-- [ ] `1.5` Add unit/integration tests for all archive formats, zip-slip, symlink rejection, decompression bombs (`< 2 s` abort), ADS bypass attempts, MOTW propagation, and add `fuzz/fuzz_targets/fuzz_archive_member_paths.rs` (compiling in `fuzz-compile`).
+- [x] `1.1` Create 11th acyclic workspace crate `crates/dm-postproc` (`unsafe_code = "deny"`, `unwrap_used = "deny"`, `MIT OR Apache-2.0`) with locked pure-Rust archive deps (`zip 9.10.0` `default-features = false`, `sevenz-rust2 0.28.0`, `tar 0.4.47`, `flate2 1.1.11`, `bzip2 0.6.1`, `ruzstd 0.9.1`, `lzma-rust2 0.26.1` `default-features = false`).
+- [x] `1.2` Update `ci.yml` (`boundary-audit`, `native-host-boundary`, `desktop-supply-chain`) to enforce zero `dm-postproc`/archive/keyring/C-TLS leaks into `dm-core`, `dm-cli`, `dm-native-host`, and `ezdl-desktop` across all 6 Tier-1 targets; confirm `cargo deny check` and zero-`ring` across all 6 targets.
+- [x] `1.3` Implement audited custom per-entry extractor in `crates/dm-postproc/src/archive.rs` (`.zip`, `.tar.{gz,bz2,zst,xz}`, `.7z`, multi-volume `.7z.001` wait, same-volume staging dir, single-folder unwrap, verified-only source cleanup, bomb limits `10×`/`20 GiB`, `50,000` files, `100:1` actual ratio).
+- [x] `1.4` Implement fail-closed entry validator (`..`, absolute/drive/UNC, reserved Windows names, symlinks/hardlinks/FIFOs/devices, `mode & 0o0777`, **`CVE-2026-58052`** `:`/ADS rejection) and unconditional parent-to-child OS MOTW propagation via `dm-platform::motw`.
+- [x] `1.5` Add unit/integration tests for all archive formats, zip-slip, symlink rejection, decompression bombs (`< 2 s` abort), ADS bypass attempts, MOTW propagation, and add `fuzz/fuzz_targets/fuzz_archive_member_paths.rs` (compiling in `fuzz-compile`).
 
 ## M4.2 — Secret Vault, External `.rar`, Media Sidecar Manager & `fuzz_hls_dash_manifest`
 

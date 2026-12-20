@@ -467,8 +467,24 @@ async function captureTabToLinkGrabber(tabId: number, mode: "page" | "selection"
     });
     const payload = results[0]?.result;
     if (!payload) return false;
+    let sourceCookieStoreId: string | undefined;
+    try {
+      const tabsApi = browser.tabs as
+        | { get?: (id: number) => Promise<{ cookieStoreId?: string; incognito?: boolean }> }
+        | undefined;
+      const tab = await tabsApi?.get?.(tabId);
+      if (tab?.incognito) return false;
+      sourceCookieStoreId = tab?.cookieStoreId;
+    } catch {
+      // Best-effort tab cookie store lookup.
+    }
+    const enriched: typeof payload = {
+      ...payload,
+      sourceTabId: tabId,
+      ...(sourceCookieStoreId ? { sourceCookieStoreId } : {}),
+    };
     const key = makeSessionCaptureKey();
-    await browser.storage.session.set({ [key]: payload });
+    await browser.storage.session.set({ [key]: enriched });
     await browser.tabs.create({ url: browser.runtime.getURL(`/linkgrabber.html#${key}`) });
     return true;
   } catch {
@@ -789,6 +805,12 @@ export default defineBackground(() => {
           const rawItems = Array.isArray(req.items) ? (req.items as GrabberItem[]) : [];
           const settings = await loadSettings();
           const withCreds = Boolean(req.withCreds);
+          const sourceTabId =
+            typeof req.sourceTabId === "number" && req.sourceTabId >= 0 ? req.sourceTabId : -1;
+          const sourceCookieStoreId =
+            typeof req.sourceCookieStoreId === "string" && req.sourceCookieStoreId.length > 0
+              ? req.sourceCookieStoreId
+              : undefined;
           return await sendLinkGrabberBatches(
             rawItems,
             {
@@ -801,8 +823,12 @@ export default defineBackground(() => {
                 const creds = await readHeadersHelper(
                   url,
                   host,
-                  { id: -1, url },
-                  -1,
+                  {
+                    id: -1,
+                    url,
+                    ...(sourceCookieStoreId ? { cookieStoreId: sourceCookieStoreId } : {}),
+                  },
+                  sourceTabId,
                   settings,
                   true,
                 );

@@ -25,6 +25,8 @@
 
   let pageTitle = $state("");
   let pageUrl = $state("");
+  let sourceTabId = $state<number | undefined>(undefined);
+  let sourceCookieStoreId = $state<string | undefined>(undefined);
   let truncated = $state(false);
   let allItems = $state<GrabberItem[]>([]);
   let filteredItems = $state<GrabberItem[]>([]);
@@ -166,6 +168,8 @@
         })),
         startPaused,
         withCreds: grantCookies,
+        ...(typeof sourceTabId === "number" && sourceTabId >= 0 ? { sourceTabId } : {}),
+        ...(sourceCookieStoreId ? { sourceCookieStoreId } : {}),
       })) as BatchSendSummary;
       if (res && typeof res === "object" && "accepted" in res) {
         summary = res;
@@ -196,6 +200,14 @@
         if (payload && Array.isArray(payload.links)) {
           pageTitle = payload.pageTitle ?? "";
           pageUrl = payload.pageUrl ?? "";
+          sourceTabId =
+            typeof payload.sourceTabId === "number" && payload.sourceTabId >= 0
+              ? payload.sourceTabId
+              : undefined;
+          sourceCookieStoreId =
+            typeof payload.sourceCookieStoreId === "string" && payload.sourceCookieStoreId
+              ? payload.sourceCookieStoreId
+              : undefined;
           truncated = Boolean(payload.truncated);
           const deduped = dedupLinks(payload.links);
           allItems = deduped;

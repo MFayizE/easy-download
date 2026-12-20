@@ -1,0 +1,29 @@
+[package]
+name = "dm-postproc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Safe pure-Rust archive extraction, sidecar management, and post-download automation for EASY DOWNLOAD"
+
+[lints]
+workspace = true
+
+[dependencies]
+dm-platform = { workspace = true }
+
+bzip2 = { workspace = true }
+flate2 = { workspace = true }
+lzma-rust2 = { workspace = true }
+ruzstd = { workspace = true }
+sevenz-rust2 = { workspace = true }
+tar = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }

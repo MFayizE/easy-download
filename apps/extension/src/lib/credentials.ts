@@ -12,33 +12,48 @@ export interface CredentialApi {
  * Resolves the exact browser cookie store ID for a download:
  * - Firefox: `item.cookieStoreId` first, then originating tab's `cookieStoreId`.
  * - Chromium: originating `tabId` mapped via `getAllCookieStores()`.
+ * - When `allowDefaultFallback` is true (explicit per-action consent on a non-incognito
+ *   extension page), falls back strictly to the default non-incognito store (`"0"` or
+ *   `"firefox-default"`), never private/incognito stores.
  * Unknown store => returns `null` (caller MUST send NO cookies).
  */
 export async function resolveStoreId(
-  item: Pick<DownloadLike, "cookieStoreId">,
+  item: Pick<DownloadLike, "cookieStoreId"> & { incognito?: boolean },
   tabId: number,
   api: Pick<CredentialApi, "getAllCookieStores" | "getTabCookieStoreId">,
+  allowDefaultFallback = false,
 ): Promise<string | null> {
+  if (item.incognito === true) {
+    return null;
+  }
   if (typeof item.cookieStoreId === "string" && item.cookieStoreId.length > 0) {
+    if (item.cookieStoreId === "firefox-private") return null;
     return item.cookieStoreId;
   }
   if (tabId >= 0 && api.getTabCookieStoreId) {
     try {
       const fromTab = await api.getTabCookieStoreId(tabId);
+      if (fromTab === "firefox-private") return null;
       if (fromTab) return fromTab;
     } catch {
       // Fall through to getAllCookieStores.
     }
   }
-  if (tabId >= 0) {
-    try {
-      const stores = await api.getAllCookieStores();
+  try {
+    const stores = await api.getAllCookieStores();
+    if (tabId >= 0) {
       for (const store of stores) {
-        if (store.tabIds.includes(tabId)) return store.id;
+        if (store.tabIds.includes(tabId)) {
+          return store.id === "firefox-private" ? null : store.id;
+        }
       }
-    } catch {
-      return null;
     }
+    if (allowDefaultFallback) {
+      const def = stores.find((s) => s.id === "0" || s.id === "firefox-default");
+      if (def) return def.id;
+    }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -76,7 +91,7 @@ export async function readConsentedHeaders(
   }
   if (!permitted) return { consent };
 
-  const storeId = await resolveStoreId(item, tabId, api);
+  const storeId = await resolveStoreId(item, tabId, api, forceCookieConsent);
   if (!storeId) return { consent };
 
   let list: Array<{ name: string; value: string }>;

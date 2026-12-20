@@ -74,6 +74,77 @@ pub fn prepare_partial_file(
     Ok(())
 }
 
+pub fn read_xdg_origin_xattr(
+    path: &Path,
+) -> Result<Option<(Vec<u8>, Option<Vec<u8>>)>, PlatformError> {
+    let c_path = path_to_cstring(path)?;
+    let Some(origin) = get_xattr_best_effort(&c_path, c"user.xdg.origin.url")? else {
+        return Ok(None);
+    };
+    let referrer = get_xattr_best_effort(&c_path, c"user.xdg.referrer.url")?;
+    Ok(Some((origin, referrer)))
+}
+
+pub fn write_raw_xdg_origin_xattr(
+    path: &Path,
+    origin_url: &[u8],
+    referrer_url: Option<&[u8]>,
+) -> Result<(), PlatformError> {
+    let c_path = path_to_cstring(path)?;
+    set_xattr_best_effort(&c_path, c"user.xdg.origin.url", origin_url)?;
+    if let Some(ref_bytes) = referrer_url {
+        set_xattr_best_effort(&c_path, c"user.xdg.referrer.url", ref_bytes)?;
+    }
+    Ok(())
+}
+
+fn get_xattr_best_effort(
+    c_path: &CString,
+    name: &std::ffi::CStr,
+) -> Result<Option<Vec<u8>>, PlatformError> {
+    // SAFETY: `c_path` and `name` are NUL-terminated C strings; null buffer queries length.
+    let len = unsafe { libc::getxattr(c_path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+    if len < 0 {
+        let err = io::Error::last_os_error();
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::ENODATA | libc::EOPNOTSUPP | libc::ENOTSUP)
+        ) {
+            return Ok(None);
+        }
+        return Err(PlatformError::Io(err));
+    }
+    if len == 0 {
+        return Ok(None);
+    }
+    let size = usize::try_from(len)
+        .unwrap_or(crate::motw::MAX_RAW_MOTW_BYTES)
+        .min(crate::motw::MAX_RAW_MOTW_BYTES);
+    let mut buf = vec![0u8; size];
+    // SAFETY: `buf` is allocated with `size` bytes matching the length passed to `getxattr`.
+    let read = unsafe {
+        libc::getxattr(
+            c_path.as_ptr(),
+            name.as_ptr(),
+            buf.as_mut_ptr().cast::<libc::c_void>(),
+            size,
+        )
+    };
+    if read < 0 {
+        let err = io::Error::last_os_error();
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::ENODATA | libc::EOPNOTSUPP | libc::ENOTSUP)
+        ) {
+            return Ok(None);
+        }
+        return Err(PlatformError::Io(err));
+    }
+    let n = usize::try_from(read).unwrap_or(0).min(buf.len());
+    buf.truncate(n);
+    Ok(if buf.is_empty() { None } else { Some(buf) })
+}
+
 pub fn write_xdg_origin_xattr(path: &Path, meta: &OriginMetadata) -> Result<(), PlatformError> {
     let c_path = path_to_cstring(path)?;
     if let Some(clean_host) = sanitize_origin_url(&meta.host_url) {

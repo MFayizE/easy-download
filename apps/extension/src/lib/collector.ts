@@ -18,6 +18,9 @@ export interface CapturePayload {
   mode: "page" | "selection";
   truncated: boolean;
   links: CollectedLink[];
+  /** Originating tab metadata attached by background worker for cookie-store resolution. */
+  sourceTabId?: number;
+  sourceCookieStoreId?: string;
 }
 
 export function makeSessionCaptureKey(): string {

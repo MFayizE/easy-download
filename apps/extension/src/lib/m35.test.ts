@@ -11,6 +11,7 @@ import {
   parseExtensionList,
   sendLinkGrabberBatches,
 } from "./linkgrabber";
+import { readConsentedHeaders, resolveStoreId, type CredentialApi } from "./credentials";
 import { NativeClientError } from "./nativePort";
 import {
   armRefreshState,
@@ -342,5 +343,116 @@ describe("Smart Refresh pure logic (Task 5.3)", () => {
     expect(ok.browserCopyKept).toBe(false);
     expect(cancel).toHaveBeenCalledWith(100);
     expect(erase).toHaveBeenCalledWith(100);
+  });
+});
+
+describe("Cookie-store resolution for LinkGrabber & Smart Refresh (Part A fix)", () => {
+  const makeApi = (
+    stores: Array<{ id: string; tabIds: number[] }>,
+    permitted = true,
+  ): CredentialApi => ({
+    hasCookiesPermission: vi.fn(async () => permitted),
+    getAllCookieStores: vi.fn(async () => stores),
+    getAllCookies: vi.fn(async ({ storeId }) =>
+      storeId === "0" || storeId === "firefox-default"
+        ? [{ name: "sid", value: "tok123" }]
+        : [{ name: "priv", value: "never" }],
+    ),
+  });
+
+  it("falls back strictly to default non-incognito store when forceCookieConsent=true and tabId=-1", async () => {
+    const chromeApi = makeApi([
+      { id: "0", tabIds: [1] },
+      { id: "1", tabIds: [2] },
+    ]);
+    const ffApi = makeApi([
+      { id: "firefox-default", tabIds: [1] },
+      { id: "firefox-private", tabIds: [2] },
+    ]);
+
+    // LinkGrabber (`tabId = -1`, explicit per-action consent) resolves `"0"` / `"firefox-default"`.
+    const lgChrome = await readConsentedHeaders(
+      "https://cdn.example.com/file.zip",
+      "cdn.example.com",
+      {},
+      -1,
+      { trustedHosts: [] },
+      chromeApi,
+      true,
+    );
+    expect(lgChrome.consent.cookies).toBe(true);
+    expect(lgChrome.headers?.Cookie).toBe("sid=tok123");
+
+    const lgFf = await readConsentedHeaders(
+      "https://cdn.example.com/file.zip",
+      "cdn.example.com",
+      {},
+      -1,
+      { trustedHosts: [] },
+      ffApi,
+      true,
+    );
+    expect(lgFf.consent.cookies).toBe(true);
+    expect(lgFf.headers?.Cookie).toBe("sid=tok123");
+
+    // Manual Smart Refresh picker (`pick_refresh_download`, `tabId = -1`) also attaches cookies when consented.
+    const armed = armRefreshState(
+      { id: "0190a3f2-7b1c-7d2e-9a4b-000000000002", filename: "big.bin", host: "cdn.example.com" },
+      true,
+    );
+    const seenPayloads: Array<Record<string, unknown>> = [];
+    const rr = await executeSmartRefresh(
+      armed,
+      { id: 77, url: "https://cdn.example.com/big.bin?t=new" },
+      {
+        request: async (_op, payload) => {
+          seenPayloads.push(payload);
+          return { v: 1, rid: 1, ok: true, verified_by: "etag" };
+        },
+        readHeaders: (effUrl, host, item, includeCookies) =>
+          readConsentedHeaders(effUrl, host, item, -1, { trustedHosts: [] }, chromeApi, includeCookies),
+        cancelBrowserDownload: vi.fn(async () => {}),
+        eraseBrowserDownload: vi.fn(async () => {}),
+      },
+    );
+    expect(rr.outcome).toBe("refreshed");
+    expect((seenPayloads[0]?.headers as Record<string, string>)?.Cookie).toBe("sid=tok123");
+    expect((seenPayloads[0]?.consent as { cookies: boolean })?.cookies).toBe(true);
+  });
+
+  it("never falls back when unconsented, unpermitted, or incognito/private", async () => {
+    const privateOnlyApi = makeApi([{ id: "1", tabIds: [9] }]);
+    expect(await resolveStoreId({}, -1, privateOnlyApi, true)).toBeNull();
+    expect(await resolveStoreId({ incognito: true }, -1, makeApi([{ id: "0", tabIds: [1] }]), true)).toBeNull();
+    expect(
+      await resolveStoreId({ cookieStoreId: "firefox-private" }, -1, makeApi([{ id: "firefox-default", tabIds: [1] }]), true),
+    ).toBeNull();
+
+    // Unconsented (`forceCookieConsent = false`) with `tabId = -1` MUST return null & send zero cookies.
+    const api = makeApi([{ id: "0", tabIds: [1] }]);
+    const unconsented = await readConsentedHeaders(
+      "https://cdn.example.com/file.zip",
+      "cdn.example.com",
+      {},
+      -1,
+      { trustedHosts: [{ host: "cdn.example.com", includeSubdomains: false }] },
+      api,
+      false,
+    );
+    expect(unconsented.consent.cookies).toBe(false);
+    expect(unconsented.headers).toBeUndefined();
+
+    // Unpermitted (`hasCookiesPermission = false`) sends zero cookies even with forceCookieConsent=true.
+    const denied = await readConsentedHeaders(
+      "https://cdn.example.com/file.zip",
+      "cdn.example.com",
+      {},
+      -1,
+      { trustedHosts: [] },
+      makeApi([{ id: "0", tabIds: [1] }], false),
+      true,
+    );
+    expect(denied.consent.cookies).toBe(false);
+    expect(denied.headers).toBeUndefined();
   });
 });

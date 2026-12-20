@@ -77,12 +77,66 @@ pub fn prepare_partial_file(
     Ok(())
 }
 
-pub fn write_quarantine_xattr(path: &Path, meta: &OriginMetadata) -> Result<(), PlatformError> {
+pub fn read_quarantine_xattr(path: &Path) -> Result<Option<Vec<u8>>, PlatformError> {
     let c_path = path_to_cstring(path)?;
-    let value = format_macos_quarantine(meta);
+    // SAFETY: Query length of `com.apple.quarantine` with null buffer and valid C strings.
+    let len = unsafe {
+        libc::getxattr(
+            c_path.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+        )
+    };
+    if len < 0 {
+        let err = io::Error::last_os_error();
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::ENOATTR | libc::ENOTSUP | libc::EOPNOTSUPP)
+        ) {
+            return Ok(None);
+        }
+        return Err(PlatformError::Io(err));
+    }
+    if len == 0 {
+        return Ok(None);
+    }
+    let size = usize::try_from(len)
+        .unwrap_or(crate::motw::MAX_RAW_MOTW_BYTES)
+        .min(crate::motw::MAX_RAW_MOTW_BYTES);
+    let mut buf = vec![0u8; size];
+    // SAFETY: `buf` is allocated with `size` bytes matching the length passed to `getxattr`.
+    let read = unsafe {
+        libc::getxattr(
+            c_path.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            buf.as_mut_ptr().cast::<libc::c_void>(),
+            size,
+            0,
+            0,
+        )
+    };
+    if read < 0 {
+        let err = io::Error::last_os_error();
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::ENOATTR | libc::ENOTSUP | libc::EOPNOTSUPP)
+        ) {
+            return Ok(None);
+        }
+        return Err(PlatformError::Io(err));
+    }
+    let n = usize::try_from(read).unwrap_or(0).min(buf.len());
+    buf.truncate(n);
+    Ok(if buf.is_empty() { None } else { Some(buf) })
+}
 
+pub fn write_raw_quarantine_xattr(path: &Path, value: &[u8]) -> Result<(), PlatformError> {
+    let c_path = path_to_cstring(path)?;
     // SAFETY: `c_path` and attribute name are valid NUL-terminated C strings;
-    // `value` buffer and length match the live string.
+    // `value` buffer and length match the live slice.
     let rc = unsafe {
         libc::setxattr(
             c_path.as_ptr(),
@@ -94,9 +148,18 @@ pub fn write_quarantine_xattr(path: &Path, meta: &OriginMetadata) -> Result<(), 
         )
     };
     if rc != 0 {
-        return Err(PlatformError::Io(io::Error::last_os_error()));
+        let err = io::Error::last_os_error();
+        if matches!(err.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP)) {
+            return Ok(());
+        }
+        return Err(PlatformError::Io(err));
     }
     Ok(())
+}
+
+pub fn write_quarantine_xattr(path: &Path, meta: &OriginMetadata) -> Result<(), PlatformError> {
+    let value = format_macos_quarantine(meta);
+    write_raw_quarantine_xattr(path, value.as_bytes())
 }
 
 pub fn rename_noreplace(src: &Path, dst: &Path) -> Result<(), PlatformError> {

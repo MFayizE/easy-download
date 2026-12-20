@@ -535,20 +535,48 @@ fn set_sparse_flag(file: &File, sparse: bool) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// Writes the sanitized `:Zone.Identifier` NTFS Alternate Data Stream to `path`.
-pub fn write_zone_identifier_ads(path: &Path, meta: &OriginMetadata) -> Result<(), PlatformError> {
+/// Writes raw `:Zone.Identifier` NTFS Alternate Data Stream bytes to `path`.
+pub fn write_raw_zone_identifier_ads(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
     let mut ads_path = OsString::from(path.as_os_str());
     ads_path.push(":Zone.Identifier");
 
-    let content = format_windows_zone_identifier(meta);
     let mut f = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
         .open(&ads_path)?;
-    f.write_all(content.as_bytes())?;
+    f.write_all(bytes)?;
     f.flush()?;
     Ok(())
+}
+
+/// Reads raw `:Zone.Identifier` NTFS Alternate Data Stream bytes from `path` (capped at `16 KiB`).
+/// Returns `Ok(None)` when no `:Zone.Identifier` stream is attached.
+pub fn read_zone_identifier_ads(path: &Path) -> Result<Option<Vec<u8>>, PlatformError> {
+    use std::io::Read as _;
+
+    let mut ads_path = OsString::from(path.as_os_str());
+    ads_path.push(":Zone.Identifier");
+
+    let f = match File::open(&ads_path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(PlatformError::Io(err)),
+    };
+    let mut buf = Vec::new();
+    f.take(crate::motw::MAX_RAW_MOTW_BYTES as u64)
+        .read_to_end(&mut buf)?;
+    if buf.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(buf))
+    }
+}
+
+/// Writes the sanitized `:Zone.Identifier` NTFS Alternate Data Stream to `path`.
+pub fn write_zone_identifier_ads(path: &Path, meta: &OriginMetadata) -> Result<(), PlatformError> {
+    let content = format_windows_zone_identifier(meta);
+    write_raw_zone_identifier_ads(path, content.as_bytes())
 }
 
 /// TOCTOU-safe non-clobbering atomic rename using `MoveFileExW(..., 0)`

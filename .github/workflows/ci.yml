@@ -87,25 +87,61 @@ jobs:
       - name: Assert dm-core purity boundary
         run: |
           set -euo pipefail
-          tree="$(cargo tree -p dm-core)"
-          for forbidden in hyper quinn rusqlite axum windows-sys reqwest; do
-            if echo "$tree" | grep -qE "\b${forbidden} v[0-9]"; then
-              echo "::error::Forbidden dependency '${forbidden}' leaked into dm-core"
-              exit 1
-            fi
+          for target in \
+            x86_64-pc-windows-msvc \
+            aarch64-pc-windows-msvc \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin; do
+            names="$(cargo tree -p dm-core --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
+            for forbidden in hyper quinn rusqlite axum windows-sys reqwest dm-postproc zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core openssl openssl-sys native-tls ring zstd-sys liblzma-sys; do
+              if grep -qx "$forbidden" <<<"$names"; then
+                echo "::error::Forbidden dependency '${forbidden}' leaked into dm-core on ${target}"
+                exit 1
+              fi
+            done
           done
-          echo "OK: dm-core purity verified"
+          echo "OK: dm-core purity verified on all 6 Tier-1 targets"
+      - name: Assert zero C archive deps (zstd-sys / liblzma-sys) across workspace on all 6 Tier-1 targets
+        run: |
+          set -euo pipefail
+          for target in \
+            x86_64-pc-windows-msvc \
+            aarch64-pc-windows-msvc \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin; do
+            for cdep in zstd-sys liblzma-sys openssl openssl-sys native-tls; do
+              out="$(cargo tree --workspace --target "$target" -e normal,build -i "$cdep" 2>&1 || true)"
+              if echo "$out" | grep -qE "^${cdep} v[0-9]"; then
+                echo "::error::Forbidden C/TLS crate '${cdep}' found in workspace tree for target $target:"
+                echo "$out"
+                exit 1
+              fi
+            done
+          done
+          echo "OK: zero zstd-sys/liblzma-sys/openssl/native-tls on all 6 Tier-1 targets"
       - name: Assert dm-cli thin-client boundary
         run: |
           set -euo pipefail
-          tree="$(cargo tree -p dm-cli)"
-          for forbidden in rusqlite axum quinn dm-core dm-db dm-net dm-storage reqwest; do
-            if echo "$tree" | grep -qE "\b${forbidden} v[0-9]"; then
-              echo "::error::Forbidden dependency '${forbidden}' leaked into dm-cli"
-              exit 1
-            fi
+          for target in \
+            x86_64-pc-windows-msvc \
+            aarch64-pc-windows-msvc \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin; do
+            names="$(cargo tree -p dm-cli --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
+            for forbidden in rusqlite axum quinn dm-core dm-db dm-net dm-storage dm-postproc zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core reqwest ring openssl openssl-sys native-tls; do
+              if grep -qx "$forbidden" <<<"$names"; then
+                echo "::error::Forbidden dependency '${forbidden}' leaked into dm-cli on ${target}"
+                exit 1
+              fi
+            done
           done
-          echo "OK: dm-cli thin-client boundary verified"
+          echo "OK: dm-cli thin-client boundary verified on all 6 Tier-1 targets"
 
   security-supply-chain:
     name: Security & Supply-Chain Audit
@@ -342,21 +378,29 @@ jobs:
             done
             echo "OK: ${target} has 0 matches for ring/reqwest/openssl/openssl-sys/native-tls"
           done
-      - name: Assert desktop thin-client boundary (no dm-core/dm-db/dm-net/dm-storage)
+      - name: Assert desktop thin-client boundary (no dm-core/dm-db/dm-net/dm-storage/dm-postproc)
         working-directory: apps/desktop/src-tauri
         run: |
           set -euo pipefail
-          names="$(cargo tree --locked -p ezdl-desktop --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
-          for must in ezdl-desktop dm-native-host dm-ipc dm-protocol dm-platform; do
-            grep -qx "$must" <<<"$names" || { echo "::error::expected ${must} in ezdl-desktop tree (vacuous or missing)"; exit 1; }
+          for target in \
+            x86_64-pc-windows-msvc \
+            aarch64-pc-windows-msvc \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin; do
+            names="$(cargo tree --locked -p ezdl-desktop --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
+            for must in ezdl-desktop dm-native-host dm-ipc dm-protocol dm-platform; do
+              grep -qx "$must" <<<"$names" || { echo "::error::expected ${must} in ezdl-desktop tree on ${target} (vacuous or missing)"; exit 1; }
+            done
+            for forbidden in dm-core dm-db dm-net dm-storage dm-postproc zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core tauri-plugin-http tauri-plugin-updater; do
+              if grep -qx "$forbidden" <<<"$names"; then
+                echo "::error::Forbidden dependency '${forbidden}' leaked into ezdl-desktop on ${target}"
+                exit 1
+              fi
+            done
           done
-          for forbidden in dm-core dm-db dm-net dm-storage tauri-plugin-http tauri-plugin-updater; do
-            if grep -qx "$forbidden" <<<"$names"; then
-              echo "::error::Forbidden dependency '${forbidden}' leaked into ezdl-desktop"
-              exit 1
-            fi
-          done
-          echo "OK: desktop thin-client boundary verified (positive & negative checks)"
+          echo "OK: desktop thin-client boundary verified on all 6 Tier-1 targets (positive & negative checks)"
       - name: Assert root workspace stays free of the desktop GUI stack
         run: |
           set -euo pipefail
@@ -389,7 +433,7 @@ jobs:
       - name: Assert dm-native-host dependency boundary on all 6 Tier-1 targets
         run: |
           set -euo pipefail
-          banned="ring reqwest openssl openssl-sys native-tls rusqlite rustls axum hyper-rustls aws-lc-rs tauri wry clap dm-core dm-db dm-net dm-storage"
+          banned="ring reqwest openssl openssl-sys native-tls rusqlite rustls axum hyper-rustls aws-lc-rs tauri wry clap dm-core dm-db dm-net dm-storage dm-postproc zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core"
           for target in \
             x86_64-pc-windows-msvc \
             aarch64-pc-windows-msvc \

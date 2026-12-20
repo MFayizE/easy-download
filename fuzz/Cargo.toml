@@ -16,6 +16,7 @@ dm-core = { path = "../crates/dm-core" }
 dm-db = { path = "../crates/dm-db" }
 dm-native-host = { path = "../crates/dm-native-host" }
 dm-net = { path = "../crates/dm-net" }
+dm-postproc = { path = "../crates/dm-postproc" }
 dm-protocol = { path = "../crates/dm-protocol" }
 http = "1.6.0"
 libfuzzer-sys = "0.4.13"
@@ -76,6 +77,13 @@ bench = false
 [[bin]]
 name = "fuzz_native_sanitize"
 path = "fuzz_targets/fuzz_native_sanitize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_archive_member_paths"
+path = "fuzz_targets/fuzz_archive_member_paths.rs"
 test = false
 doc = false
 bench = false

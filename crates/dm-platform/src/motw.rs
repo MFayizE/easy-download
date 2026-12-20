@@ -91,6 +91,147 @@ pub fn format_macos_quarantine(meta: &OriginMetadata) -> String {
     )
 }
 
+/// Raw OS Mark-of-the-Web payload captured from a parent archive for exact
+/// byte-preserving propagation onto every extracted regular file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawMotw {
+    /// Windows NTFS `:Zone.Identifier` ADS bytes (clamped to `<= 16 KiB`).
+    WindowsZoneIdentifier(Vec<u8>),
+    /// macOS `com.apple.quarantine` ASCII xattr bytes (always stripped of `0x0040`).
+    MacOsQuarantine(Vec<u8>),
+    /// Linux `user.xdg.origin.url` and optional `user.xdg.referrer.url`.
+    LinuxXdgOrigin {
+        origin_url: Vec<u8>,
+        referrer_url: Option<Vec<u8>>,
+    },
+}
+
+/// Maximum size read from an OS MOTW attribute/stream (`16 KiB`).
+pub const MAX_RAW_MOTW_BYTES: usize = 16 * 1024;
+
+/// Ensures a macOS `com.apple.quarantine` ASCII payload NEVER carries the
+/// `0x0040` user-approved bit so Gatekeeper and XProtect always inspect extracted files.
+pub fn strip_macos_user_approved_bit(raw: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(raw);
+    let mut parts = text.splitn(4, ';');
+    let (Some(flags_str), Some(rest1)) = (parts.next(), parts.next()) else {
+        return raw.to_vec();
+    };
+    let Ok(flags) = u16::from_str_radix(flags_str.trim(), 16) else {
+        return raw.to_vec();
+    };
+    let cleared = flags & !0x0040;
+    let mut rebuilt = format!("{cleared:04x};{rest1}");
+    if let Some(p2) = parts.next() {
+        rebuilt.push(';');
+        rebuilt.push_str(p2);
+    }
+    if let Some(p3) = parts.next() {
+        rebuilt.push(';');
+        rebuilt.push_str(p3);
+    }
+    rebuilt.into_bytes()
+}
+
+/// Reads raw OS Mark-of-the-Web metadata from `archive_path`, falling back to
+/// caller-supplied `fallback` origin metadata when the archive carries no OS tag.
+pub fn read_origin_or_raw_motw(
+    archive_path: &Path,
+    fallback: Option<&OriginMetadata>,
+) -> Result<Option<RawMotw>, PlatformError> {
+    #[cfg(windows)]
+    {
+        if let Some(bytes) = crate::windows::read_zone_identifier_ads(archive_path)? {
+            return Ok(Some(RawMotw::WindowsZoneIdentifier(bytes)));
+        }
+        Ok(fallback.map(|m| {
+            RawMotw::WindowsZoneIdentifier(format_windows_zone_identifier(m).into_bytes())
+        }))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(bytes) = crate::macos::read_quarantine_xattr(archive_path)? {
+            return Ok(Some(RawMotw::MacOsQuarantine(
+                strip_macos_user_approved_bit(&bytes),
+            )));
+        }
+        Ok(fallback.map(|m| RawMotw::MacOsQuarantine(format_macos_quarantine(m).into_bytes())))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some((origin_url, referrer_url)) = crate::linux::read_xdg_origin_xattr(archive_path)?
+        {
+            return Ok(Some(RawMotw::LinuxXdgOrigin {
+                origin_url,
+                referrer_url,
+            }));
+        }
+        if let Some(m) = fallback
+            && let Some(clean_host) = sanitize_origin_url(&m.host_url)
+        {
+            let clean_ref = m
+                .referrer_url
+                .as_deref()
+                .and_then(sanitize_origin_url)
+                .map(String::into_bytes);
+            return Ok(Some(RawMotw::LinuxXdgOrigin {
+                origin_url: clean_host.into_bytes(),
+                referrer_url: clean_ref,
+            }));
+        }
+        Ok(None)
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    {
+        let _ = (archive_path, fallback);
+        Ok(None)
+    }
+}
+
+/// Applies previously captured [`RawMotw`] bytes onto an extracted regular file.
+/// Fails closed on ADS/xattr-capable volumes if metadata writing fails.
+pub fn apply_raw_motw(path: &Path, motw: &RawMotw) -> Result<(), PlatformError> {
+    match motw {
+        RawMotw::WindowsZoneIdentifier(bytes) => {
+            #[cfg(windows)]
+            {
+                crate::windows::write_raw_zone_identifier_ads(path, bytes)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (path, bytes);
+                Ok(())
+            }
+        }
+        RawMotw::MacOsQuarantine(bytes) => {
+            #[cfg(target_os = "macos")]
+            {
+                let safe = strip_macos_user_approved_bit(bytes);
+                crate::macos::write_raw_quarantine_xattr(path, &safe)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (path, bytes);
+                Ok(())
+            }
+        }
+        RawMotw::LinuxXdgOrigin {
+            origin_url,
+            referrer_url,
+        } => {
+            #[cfg(target_os = "linux")]
+            {
+                crate::linux::write_raw_xdg_origin_xattr(path, origin_url, referrer_url.as_deref())
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (path, origin_url, referrer_url);
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Applies OS-appropriate Mark-of-the-Web (MOTW) metadata to `path` BEFORE
 /// atomic finalization rename.
 pub fn apply_motw(path: &Path, meta: &OriginMetadata) -> Result<(), PlatformError> {

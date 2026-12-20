@@ -1,0 +1,345 @@
+//! Audited, 100% pure-Rust safe archive extraction engine (`ADR-018`, `T15`–`T17`).
+//!
+//! Defenses enforced unconditionally across every supported format (`.zip`, `.7z`,
+//! `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.zst`, `.tar.xz`):
+//! - Same-volume sibling staging directory (`.ezdl-extract-<uuid>/`) with RAII cleanup
+//! - Fail-closed member path validation (zip-slip, drive/UNC, BiDi, NUL, reserved names)
+//! - **`CVE-2026-58052`** NTFS ADS rejection (`:` anywhere in member name)
+//! - Fail-closed rejection of symlinks, hardlinks, FIFOs, sockets, device nodes, anti-items
+//! - Unix SUID/SGID/sticky stripping (`mode & 0o0777`)
+//! - Streaming actual-byte decompression-bomb bounds (`ExtractBudget`)
+//! - Unconditional parent-to-child OS MOTW propagation before leaving staging
+//! - Smart single-folder unwrap & TOCTOU-safe non-clobbering move
+//! - Verified-only source archive cleanup (`delete_archive_after_extract = false` default)
+
+pub mod budget;
+pub mod formats;
+pub mod multivolume;
+pub mod sanitize;
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dm_platform::{OriginMetadata, PlatformError, read_origin_or_raw_motw, rename_noreplace};
+use uuid::Uuid;
+
+pub use budget::{BombLimitError, ExtractBudget, ExtractLimits};
+pub use multivolume::{MultiVolumeSet, inspect_multivolume};
+pub use sanitize::{MemberPathError, SeenPaths, sanitize_member_path};
+
+/// Supported pure-Rust archive formats (`.rar` uses an external sidecar in M4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    Zip,
+    SevenZ,
+    Tar,
+    TarGz,
+    TarBz2,
+    TarZst,
+    TarXz,
+}
+
+impl ArchiveFormat {
+    /// Detects a supported archive format from its filename extension.
+    pub fn detect(path: &Path) -> Option<Self> {
+        let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+        let ext = path.extension().and_then(|e| e.to_str());
+        if name.ends_with(".tar.gz") || ext.is_some_and(|e| e.eq_ignore_ascii_case("tgz")) {
+            Some(Self::TarGz)
+        } else if name.ends_with(".tar.bz2") || ext.is_some_and(|e| e.eq_ignore_ascii_case("tbz2"))
+        {
+            Some(Self::TarBz2)
+        } else if name.ends_with(".tar.zst") || ext.is_some_and(|e| e.eq_ignore_ascii_case("tzst"))
+        {
+            Some(Self::TarZst)
+        } else if name.ends_with(".tar.xz") || ext.is_some_and(|e| e.eq_ignore_ascii_case("txz")) {
+            Some(Self::TarXz)
+        } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("tar")) {
+            Some(Self::Tar)
+        } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+            Some(Self::Zip)
+        } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("7z")) {
+            Some(Self::SevenZ)
+        } else {
+            None
+        }
+    }
+}
+
+/// Errors produced by safe archive extraction.
+#[derive(Debug, thiserror::Error)]
+pub enum ArchiveError {
+    #[error("unsupported archive format: {0}")]
+    UnsupportedFormat(String),
+    #[error("multi-volume archive is incomplete; missing part `{missing_part}`")]
+    IncompleteMultiVolume { missing_part: String },
+    #[error("invalid or missing archive password")]
+    InvalidPassword,
+    #[error("corrupt or unreadable archive: {0}")]
+    Corrupt(String),
+    #[error("forbidden archive entry `{0}` ({1})")]
+    ForbiddenEntryType(String, &'static str),
+    #[error(transparent)]
+    InvalidPath(#[from] MemberPathError),
+    #[error(transparent)]
+    BombLimit(#[from] BombLimitError),
+    #[error("platform error: {0}")]
+    Platform(#[from] PlatformError),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Parameters controlling [`extract_archive`].
+#[derive(Debug, Clone)]
+pub struct ExtractRequest {
+    pub archive_path: PathBuf,
+    pub dest_dir: PathBuf,
+    pub format_override: Option<ArchiveFormat>,
+    pub password: Option<String>,
+    pub limits: Option<ExtractLimits>,
+    pub origin_fallback: Option<OriginMetadata>,
+    pub delete_archive_after_extract: bool,
+    pub require_checksum_verified: bool,
+    pub checksum_verified: bool,
+}
+
+impl ExtractRequest {
+    pub fn new(archive_path: impl Into<PathBuf>, dest_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            archive_path: archive_path.into(),
+            dest_dir: dest_dir.into(),
+            format_override: None,
+            password: None,
+            limits: None,
+            origin_fallback: None,
+            delete_archive_after_extract: false,
+            require_checksum_verified: false,
+            checksum_verified: false,
+        }
+    }
+}
+
+/// Result report returned upon successful extraction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractReport {
+    pub format: ArchiveFormat,
+    pub files_extracted: u64,
+    pub dirs_created: u64,
+    pub bytes_written: u64,
+    pub motw_applied: u64,
+    pub unwrapped_root: Option<String>,
+    pub archive_deleted: bool,
+    pub extracted_paths: Vec<PathBuf>,
+}
+
+/// RAII staging-directory guard guaranteeing full cleanup on ANY error/panic/abort.
+struct StagingGuard {
+    path: PathBuf,
+    active: bool,
+}
+
+impl StagingGuard {
+    fn create_sibling(dest_dir: &Path) -> Result<Self, ArchiveError> {
+        fs::create_dir_all(dest_dir)?;
+        let staging = dest_dir.join(format!(".ezdl-extract-{}", Uuid::now_v7()));
+        fs::create_dir(&staging)?;
+        Ok(Self {
+            path: staging,
+            active: true,
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        if self.active && self.path.exists() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// Appends a collision suffix (`name (1).ext`) when a destination path already exists.
+fn next_non_clobber_path(target: &Path, attempt: u32) -> PathBuf {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = target
+        .file_name()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    if attempt == 0 {
+        return target.to_path_buf();
+    }
+    let (stem, ext) = match file_name.rfind('.') {
+        Some(idx) if idx > 0 => (&file_name[..idx], &file_name[idx..]),
+        _ => (file_name.as_ref(), ""),
+    };
+    let mut name = OsString::from(stem);
+    name.push(format!(" ({attempt}){ext}"));
+    parent.join(name)
+}
+
+fn move_file_no_clobber(src: &Path, dst: &Path) -> Result<PathBuf, ArchiveError> {
+    for attempt in 0..10_000u32 {
+        let candidate = next_non_clobber_path(dst, attempt);
+        match rename_noreplace(src, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(PlatformError::AlreadyExists) => {}
+            Err(e) => return Err(ArchiveError::Platform(e)),
+        }
+    }
+    Err(ArchiveError::Io(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "exhausted collision suffixes moving extracted file",
+    )))
+}
+
+fn move_tree_no_clobber(
+    src_root: &Path,
+    dst_root: &Path,
+    out_paths: &mut Vec<PathBuf>,
+) -> Result<(), ArchiveError> {
+    fs::create_dir_all(dst_root)?;
+    for entry in fs::read_dir(src_root)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let src_path = entry.path();
+        let dst_path = dst_root.join(entry.file_name());
+        if file_type.is_symlink() {
+            return Err(ArchiveError::ForbiddenEntryType(
+                src_path.to_string_lossy().into_owned(),
+                "symlink in staging",
+            ));
+        }
+        if file_type.is_dir() {
+            move_tree_no_clobber(&src_path, &dst_path, out_paths)?;
+        } else {
+            let final_path = move_file_no_clobber(&src_path, &dst_path)?;
+            out_paths.push(final_path);
+        }
+    }
+    Ok(())
+}
+
+/// Detects whether `staging_root` contains exactly one top-level directory and zero loose files.
+fn detect_single_top_dir(staging_root: &Path) -> Result<Option<(PathBuf, String)>, ArchiveError> {
+    let mut entries = fs::read_dir(staging_root)?;
+    let Some(first) = entries.next() else {
+        return Ok(None);
+    };
+    let first = first?;
+    if entries.next().is_some() {
+        return Ok(None);
+    }
+    let ftype = first.file_type()?;
+    if ftype.is_dir() && !ftype.is_symlink() {
+        let name = first.file_name().to_string_lossy().into_owned();
+        Ok(Some((first.path(), name)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Extracts an archive safely into `req.dest_dir` through a sibling staging directory.
+pub fn extract_archive(req: &ExtractRequest) -> Result<ExtractReport, ArchiveError> {
+    // 1. Multi-volume completeness check before doing any I/O into staging.
+    if let Some(mv) = inspect_multivolume(&req.archive_path) {
+        if let Some(missing_part) = mv.missing_part {
+            return Err(ArchiveError::IncompleteMultiVolume { missing_part });
+        }
+        return Err(ArchiveError::UnsupportedFormat(
+            "complete multi-volume extraction joins in M4.2 sidecar bridge".to_owned(),
+        ));
+    }
+
+    // 2. Detect format cleanly.
+    let format = req
+        .format_override
+        .or_else(|| ArchiveFormat::detect(&req.archive_path))
+        .ok_or_else(|| {
+            ArchiveError::UnsupportedFormat(req.archive_path.to_string_lossy().into_owned())
+        })?;
+
+    let archive_meta = fs::metadata(&req.archive_path)?;
+    let archive_size = archive_meta.len();
+    let limits = req
+        .limits
+        .unwrap_or_else(|| ExtractLimits::for_archive_size(archive_size));
+
+    // 3. Capture parent OS MOTW (falling back to caller metadata when present).
+    let motw = read_origin_or_raw_motw(&req.archive_path, req.origin_fallback.as_ref())?;
+
+    // 4. Create same-volume staging dir guarded by RAII cleanup.
+    let staging = StagingGuard::create_sibling(&req.dest_dir)?;
+    let canonical_staging = staging.path().canonicalize()?;
+
+    let mut budget = ExtractBudget::new(archive_size, limits);
+    let mut seen = SeenPaths::default();
+
+    // 5. Run audited custom per-entry extractor loop (never bulk .extract() / .unpack()).
+    let stats = match format {
+        ArchiveFormat::Zip => formats::extract_zip(
+            &req.archive_path,
+            staging.path(),
+            &canonical_staging,
+            req.password.as_deref(),
+            &mut budget,
+            &mut seen,
+            motw.as_ref(),
+        )?,
+        ArchiveFormat::SevenZ => formats::extract_sevenz(
+            &req.archive_path,
+            staging.path(),
+            &canonical_staging,
+            req.password.as_deref(),
+            &mut budget,
+            &mut seen,
+            motw.as_ref(),
+        )?,
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarBz2
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz => formats::extract_tar_family(
+            &req.archive_path,
+            format,
+            staging.path(),
+            &canonical_staging,
+            &mut budget,
+            &mut seen,
+            motw.as_ref(),
+        )?,
+    };
+
+    // 6. Smart single-folder unwrap (avoid `foo/foo/...`).
+    let (move_src, unwrapped_root) = match detect_single_top_dir(staging.path())? {
+        Some((inner_path, name)) => (inner_path, Some(name)),
+        None => (staging.path().to_path_buf(), None),
+    };
+
+    // 7. Expose atomically via non-clobbering renames.
+    let mut extracted_paths = Vec::new();
+    move_tree_no_clobber(&move_src, &req.dest_dir, &mut extracted_paths)?;
+
+    // Staging guard removes the empty staging directory when dropped cleanly.
+    let mut archive_deleted = false;
+    if req.delete_archive_after_extract && (!req.require_checksum_verified || req.checksum_verified)
+    {
+        fs::remove_file(&req.archive_path)?;
+        archive_deleted = true;
+    }
+
+    Ok(ExtractReport {
+        format,
+        files_extracted: stats.files,
+        dirs_created: stats.dirs,
+        bytes_written: stats.bytes,
+        motw_applied: stats.motw_applied,
+        unwrapped_root,
+        archive_deleted,
+        extracted_paths,
+    })
+}

@@ -11,6 +11,7 @@ members = [
     "crates/dm-daemon",
     "crates/dm-cli",
     "crates/dm-native-host",
+    "crates/dm-postproc",
 ]
 exclude = ["fuzz", "apps/desktop/src-tauri"]
 
@@ -32,6 +33,15 @@ dm-storage = { path = "crates/dm-storage", version = "0.1.0" }
 dm-db = { path = "crates/dm-db", version = "0.1.0" }
 dm-ipc = { path = "crates/dm-ipc", version = "0.1.0", default-features = false }
 dm-native-host = { path = "crates/dm-native-host", version = "0.1.0" }
+
+# Pure-Rust Archive Extraction (Phase 4 Milestone 4.1 — OD-4.2, zero C -sys archive builds)
+bzip2 = "0.6.1"
+flate2 = "1.1.11"
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "optimization"] }
+ruzstd = "0.9.1"
+sevenz-rust2 = "0.28.0"
+tar = "0.4.47"
+zip = { version = "9.10.0", default-features = false, features = ["aes-crypto", "deflate-flate2", "bzip2", "lzma", "xz"] }
 
 # Serialization, Parsing, Hashing, Database & Async Runtime (Milestones 1.1–1.4)
 blake3 = "1.8.9"

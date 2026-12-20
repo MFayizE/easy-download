@@ -28,7 +28,8 @@ use std::path::Path;
 
 pub use error::PlatformError;
 pub use motw::{
-    OriginMetadata, apply_motw, format_macos_quarantine, format_windows_zone_identifier,
+    OriginMetadata, RawMotw, apply_motw, apply_raw_motw, format_macos_quarantine,
+    format_windows_zone_identifier, read_origin_or_raw_motw, strip_macos_user_approved_bit,
 };
 pub use net::{NetworkInterface, bind_socket_to_interface};
 pub use paths::{
