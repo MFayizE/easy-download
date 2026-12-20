@@ -210,7 +210,7 @@ jobs:
         with:
           workspaces: fuzz
           key: fuzz-nightly
-      - name: Compile all Phase 1 cargo-fuzz targets
+      - name: Compile all cargo-fuzz targets (Phase 1 + Phase 3 native host)
         working-directory: fuzz
         run: cargo fuzz build --target x86_64-unknown-linux-gnu
 
@@ -363,3 +363,145 @@ jobs:
             fi
           done
           echo "OK: root Cargo.lock has no desktop GUI crates"
+
+  # ---------------------------------------------------------------------------
+  # Phase 3 — Milestone 3.1: native messaging host boundary + browser extension
+  # ---------------------------------------------------------------------------
+  native-host-boundary:
+    name: Native Host Boundary & Release Binary Audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: native-host-dist
+      - name: Assert dm-native-host dependency boundary on all 6 Tier-1 targets
+        run: |
+          set -euo pipefail
+          banned="ring reqwest openssl openssl-sys native-tls rusqlite rustls axum hyper-rustls aws-lc-rs tauri wry clap dm-core dm-db dm-net dm-storage"
+          for target in \
+            x86_64-pc-windows-msvc \
+            aarch64-pc-windows-msvc \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin; do
+            names="$(cargo tree --locked -p dm-native-host --target "$target" -e normal,build --prefix none | awk '{print $1}' | sort -u)"
+            # Positive controls: the query must actually see the tree.
+            for must in dm-native-host dm-ipc dm-protocol tokio; do
+              echo "$names" | grep -qx "$must" || { echo "::error::cargo tree for $target did not list $must (vacuous check)"; exit 1; }
+            done
+            for crate in $banned; do
+              if echo "$names" | grep -qx "$crate"; then
+                echo "::error::Forbidden crate '${crate}' found in dm-native-host tree for target ${target}"
+                cargo tree --locked -p dm-native-host --target "$target" -e normal,build -i "$crate" || true
+                exit 1
+              fi
+            done
+            echo "OK: ${target} has 0 matches for: ${banned}"
+          done
+      - name: Build dist host and assert no dev extension ID, size budget
+        run: |
+          set -euo pipefail
+          dev_id="$(grep -E '^pub const DEV_EXTENSION_IDS' crates/dm-native-host/src/ids.rs | grep -oE '"[a-p]{32}"' | tr -d '"' | head -n1)"
+          [ -n "$dev_id" ] || { echo "::error::could not read the dev extension ID from ids.rs"; exit 1; }
+          cargo build --profile dist -p dm-native-host --locked
+          bin=target/dist/ezdl-native-host
+          size="$(stat -c %s "$bin")"
+          echo "dist ezdl-native-host: ${size} bytes"
+          if [ "$size" -gt 1200000 ]; then
+            echo "::error::dist host is ${size} B, over the 1,200,000 B budget"
+            exit 1
+          fi
+          if grep -c -F -- "$dev_id" "$bin" >/dev/null; then
+            echo "::error::dev extension ID is present in the release (dist) binary"
+            exit 1
+          fi
+          echo "OK: dev ID ${dev_id} is absent from the dist binary"
+          # Positive control: the same search must find the ID when the feature is compiled in.
+          cargo build --profile dist -p dm-native-host --locked --features dev-extension-ids
+          grep -c -F -- "$dev_id" "$bin" >/dev/null || { echo "::error::byte search is vacuous (ID missing even with dev-extension-ids)"; exit 1; }
+          echo "OK: positive control found the dev ID with --features dev-extension-ids"
+
+  extension-ci:
+    name: Browser Extension CI
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: apps/extension
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/extension/package-lock.json
+      - name: Install (lockfile-exact, no lifecycle scripts)
+        run: npm ci --ignore-scripts
+      - name: Type check (wxt prepare + svelte-check)
+        run: npm run check
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests (incl. security-gate negative fixtures)
+        run: npm test
+      - name: Build Chromium + Firefox (MV3)
+        run: npm run build:all
+      - name: Zip release artifacts
+        run: npm run zip:all
+      - name: Development build (dev public key) for ID parity
+        run: npm run build:chrome:dev
+      - name: Security gate R-1..R-14 (incl. zip budgets <= 250 KB, popup JS <= 40 KB gzip)
+        run: npm run security
+      - name: Design-token parity with apps/desktop
+        run: npm run tokens:parity
+      - name: web-ext lint (Firefox build)
+        run: npx web-ext lint --source-dir .output/firefox-mv3
+      - name: Artifact sizes
+        run: ls -l .output/dist-chrome.zip .output/dist-firefox.zip
+      - name: npm audit (high+)
+        run: npm audit --audit-level=high
+
+  extension-reproducibility:
+    name: Browser Extension Reproducible Zips
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: apps/extension
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/extension/package-lock.json
+      - name: Install (lockfile-exact, no lifecycle scripts)
+        run: npm ci --ignore-scripts
+      - name: Build both zips twice from a clean tree and compare SHA-256
+        run: |
+          set -euo pipefail
+          build() {
+            rm -rf .output .wxt
+            npm run zip:all >/dev/null
+            sha256sum .output/dist-chrome.zip .output/dist-firefox.zip > "$1"
+          }
+          build "$RUNNER_TEMP/zips-1.sha256"
+          build "$RUNNER_TEMP/zips-2.sha256"
+          cat "$RUNNER_TEMP/zips-1.sha256"
+          cat "$RUNNER_TEMP/zips-2.sha256"
+          diff "$RUNNER_TEMP/zips-1.sha256" "$RUNNER_TEMP/zips-2.sha256"
+          echo "OK: dist-chrome.zip and dist-firefox.zip are byte-reproducible"

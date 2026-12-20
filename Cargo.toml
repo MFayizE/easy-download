@@ -10,6 +10,7 @@ members = [
     "crates/dm-ipc",
     "crates/dm-daemon",
     "crates/dm-cli",
+    "crates/dm-native-host",
 ]
 exclude = ["fuzz", "apps/desktop/src-tauri"]
 

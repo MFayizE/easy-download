@@ -659,6 +659,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dm-native-host"
+version = "0.1.0"
+dependencies = [
+ "dm-ipc",
+ "dm-platform",
+ "dm-protocol",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "dm-net"
 version = "0.1.0"
 dependencies = [

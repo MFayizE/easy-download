@@ -1,0 +1,60 @@
+import { readFileSync } from "node:fs";
+import { defineConfig } from "wxt";
+
+/** Strict extension-page CSP (design §4.4). Gate R-4 compares this string verbatim. */
+const CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "style-src-attr 'unsafe-inline'",
+  "img-src 'self'",
+  "font-src 'self'",
+  "connect-src 'none'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+/** Stable Firefox add-on ID (design Q1). */
+const GECKO_ID = "ezdl@easy-download.dev";
+
+/** Public half of the development keypair; its derived ID is `DEV_EXTENSION_IDS` in ids.rs. */
+function devPublicKey(): string {
+  return readFileSync(new URL("./dev/dev-public-key.txt", import.meta.url), "utf8").trim();
+}
+
+export default defineConfig({
+  modules: ["@wxt-dev/module-svelte"],
+  zip: {
+    // dist-chrome.zip / dist-firefox.zip (gate R-13 and the reproducibility job read these names)
+    artifactTemplate: "dist-{{browser}}.zip",
+  },
+  manifest: ({ browser, mode }) => ({
+    name: "EASY DOWNLOAD",
+    description: "Send downloads to your local EASY DOWNLOAD manager.",
+    permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms"],
+    optional_permissions: ["webRequest", "cookies"],
+    optional_host_permissions: ["<all_urls>"],
+    incognito: "not_allowed",
+    content_security_policy: { extension_pages: CSP },
+    ...(browser === "firefox"
+      ? {
+          browser_specific_settings: {
+            gecko: {
+              id: GECKO_ID,
+              strict_min_version: "140.0",
+              data_collection_permissions: { required: ["none"] },
+            },
+            // data_collection_permissions is only understood by Firefox for Android >= 142.
+            gecko_android: { strict_min_version: "142.0" },
+          },
+        }
+      : {
+          minimum_chrome_version: "120",
+          // Development/unpacked builds only: pins the extension ID so `allowed_origins` works.
+          // Store zips are built in production mode and MUST NOT contain a "key" (gate R-13).
+          ...(mode === "development" ? { key: devPublicKey() } : {}),
+        }),
+  }),
+});

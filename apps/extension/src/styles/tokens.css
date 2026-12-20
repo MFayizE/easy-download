@@ -1,0 +1,161 @@
+/* EASY DOWNLOAD Semantic Design Tokens - extension subset (docs/design/MASTER.md §2–4, §6–7).
+ * Every declaration here MUST match apps/desktop/src/styles/tokens.css verbatim (npm run tokens:parity).
+ * Zero backdrop-filter, blur, gradients, glows, or remote fonts/CDNs.
+ * Light defaults + dark emitted twice (`[data-theme="dark"]` and `prefers-color-scheme: dark`).
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces */
+  --bg-app: #f6f7f9;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eef0f3;
+  --bg-hover: #e8ebef;
+  --bg-selected: #dce8fb;
+
+  /* Lines */
+  --line-hairline: #d9dde3;
+  --line-strong: #8a93a1;
+
+  /* Text */
+  --text-primary: #14171c;
+  --text-secondary: #4a5260;
+  --text-muted: #5b6471;
+
+  /* Accent & Status */
+  --accent: #1f5fd1;
+  --on-accent: #ffffff;
+  --status-success: #176b30;
+  --status-warning: #7a5000;
+  --status-danger: #b42318;
+  --on-danger: #ffffff;
+  --status-info: #0b63a8;
+  --focus-ring: #1f5fd1;
+
+  /* Typography */
+  --font-sans: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "SF Pro Text",
+    Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas,
+    "Liberation Mono", monospace;
+
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+  --fs-xl: 18px;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+
+  /* Spacing */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --hairline: 1px;
+
+  /* Motion */
+  --t-fast: 100ms;
+  --t-ui: 120ms;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-app: #14161a;
+  --bg-surface: #1b1e23;
+  --bg-subtle: #23272d;
+  --bg-hover: #2a2f36;
+  --bg-selected: #1a3050;
+
+  --line-hairline: #2e333b;
+  --line-strong: #6b7380;
+
+  --text-primary: #e6e8eb;
+  --text-secondary: #a9b0bb;
+  --text-muted: #9ba3af;
+
+  --accent: #6aa3ff;
+  --on-accent: #0b1220;
+  --status-success: #4cc26b;
+  --status-warning: #e0a83a;
+  --status-danger: #ff7b72;
+  --on-danger: #0b1220;
+  --status-info: #5cb8f5;
+  --focus-ring: #6aa3ff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg-app: #14161a;
+    --bg-surface: #1b1e23;
+    --bg-subtle: #23272d;
+    --bg-hover: #2a2f36;
+    --bg-selected: #1a3050;
+
+    --line-hairline: #2e333b;
+    --line-strong: #6b7380;
+
+    --text-primary: #e6e8eb;
+    --text-secondary: #a9b0bb;
+    --text-muted: #9ba3af;
+
+    --accent: #6aa3ff;
+    --on-accent: #0b1220;
+    --status-success: #4cc26b;
+    --status-warning: #e0a83a;
+    --status-danger: #ff7b72;
+    --on-danger: #0b1220;
+    --status-info: #5cb8f5;
+    --focus-ring: #6aa3ff;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --line-hairline: var(--line-strong);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --t-fast: 0ms;
+    --t-ui: 0ms;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --bg-app: Canvas;
+    --bg-surface: Canvas;
+    --bg-subtle: Canvas;
+    --bg-hover: Highlight;
+    --bg-selected: Highlight;
+    --line-hairline: CanvasText;
+    --line-strong: CanvasText;
+    --text-primary: CanvasText;
+    --text-secondary: CanvasText;
+    --text-muted: CanvasText;
+    --accent: LinkText;
+    --on-accent: Canvas;
+    --on-danger: Canvas;
+    --focus-ring: Highlight;
+  }
+  *:focus-visible {
+    outline: 2px solid Highlight !important;
+  }
+}

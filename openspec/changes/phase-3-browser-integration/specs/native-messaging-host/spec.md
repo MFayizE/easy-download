@@ -88,7 +88,7 @@ The host SHALL resolve its mode with `dm_platform::resolve_app_dirs(None, curren
 - **THEN** it MUST appear in `rejected[]` with the daemon's SSRF code and the extension MUST fail open
 
 ### Requirement: Session-Scoped Abort and Queue-Full Handling
-The host SHALL track daemon job IDs it created this session and not yet committed. `abort_handoff { id }` MUST cancel (`delete_partial = true`) and remove the history row only for such IDs; `confirm { id, commit: true }` is the single commit point after which abort is refused; uncommitted IDs MUST be aborted when the session ends. Intercept enqueues MUST be refused with `queue_full` when concurrency is saturated.
+The host SHALL add to `uncommitted_handoffs` only job IDs from `source: "intercept"` enqueues (`context_menu` and `linkgrabber` jobs are committed on creation; `refresh` never registers a job). `abort_handoff { id }` MUST cancel with `delete_partial` and remove the history row only for IDs in that set, `confirm { commit: true }` is the single commit point, and uncommitted IDs MUST be aborted at session end.
 
 #### Scenario: Abort cancels and removes the orphan
 - **WHEN** an intercept `enqueue` returns an id and the extension sends `abort_handoff` before `confirm(commit)`
@@ -97,6 +97,14 @@ The host SHALL track daemon job IDs it created this session and not yet committe
 #### Scenario: Foreign or committed ids cannot be aborted
 - **WHEN** `abort_handoff` names an id created by another session, by the desktop app, or already committed
 - **THEN** the host MUST respond `not_abortable` and MUST NOT touch the job
+
+#### Scenario: Manual and LinkGrabber jobs survive port close
+- **WHEN** a `context_menu` or `linkgrabber` enqueue succeeded and the session ends (idle port close or crash)
+- **THEN** its daemon jobs MUST continue and MUST NOT be aborted, and `abort_handoff` on such an id MUST return `not_abortable`
+
+#### Scenario: Refresh never registers a job
+- **WHEN** `refresh` succeeds for an `AwaitingRefresh` download
+- **THEN** the id MUST NOT be added to `uncommitted_handoffs` and `abort_handoff` on it MUST return `not_abortable`
 
 #### Scenario: Session ends mid-handoff
 - **WHEN** the extension port closes after `enqueue` but before `confirm(commit)`

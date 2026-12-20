@@ -14,12 +14,14 @@ cargo-fuzz = true
 arbitrary = { version = "1.5.0", features = ["derive"] }
 dm-core = { path = "../crates/dm-core" }
 dm-db = { path = "../crates/dm-db" }
+dm-native-host = { path = "../crates/dm-native-host" }
 dm-net = { path = "../crates/dm-net" }
 dm-protocol = { path = "../crates/dm-protocol" }
 http = "1.6.0"
 libfuzzer-sys = "0.4.13"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde_json = "1.0.157"
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"] }
 url = "2.5.9"
 
 [[bin]]
@@ -60,6 +62,20 @@ bench = false
 [[bin]]
 name = "fuzz_ipc_json_payloads"
 path = "fuzz_targets/fuzz_ipc_json_payloads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_native_frame"
+path = "fuzz_targets/fuzz_native_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_native_sanitize"
+path = "fuzz_targets/fuzz_native_sanitize.rs"
 test = false
 doc = false
 bench = false

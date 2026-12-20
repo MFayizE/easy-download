@@ -1,0 +1,14 @@
+{
+  "extends": "./.wxt/tsconfig.json",
+  "compilerOptions": {
+    "types": ["svelte", "vite/client"]
+  },
+  "include": [
+    ".wxt/wxt.d.ts",
+    "entrypoints/**/*.ts",
+    "entrypoints/**/*.svelte",
+    "src/**/*.ts",
+    "src/**/*.svelte",
+    "wxt.config.ts"
+  ]
+}

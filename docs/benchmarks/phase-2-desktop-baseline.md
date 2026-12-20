@@ -119,7 +119,6 @@ Opt-in `--bench-ui <out.json>` harness (`apps/desktop/src-tauri/src/bench_ui.rs`
 
 ## 4. Not Measured on This Host (Tracked Explicitly)
 
-- macOS (`aarch64`/`x86_64`) and Linux (`x86_64`/`aarch64`) runtime tray-idle / active-window RSS, DMG/AppImage/DEB/RPM byte sizes (size gate enforced automatically in `.github/workflows/release.yml`), and manual macOS/Linux silent-mode focus checks.
-- End-to-end signed `latest.json` dry-run release (`workflow_dispatch(dry_run: true)`) — requires pushing `.github/workflows/release.yml` and running a dispatch (or `v*.*.*` tag) with optional `MINISIGN_SECRET_KEY`.
+- macOS (`aarch64`/`x86_64`) and Linux (`x86_64`/`aarch64`) runtime tray-idle / active-window RSS, and manual macOS/Linux silent-mode focus checks. (Installer byte sizes for all six targets are measured in §1 from live release run `50577973567`.)
 - Full interactive GUI toggle of Drop Basket on/off inside a single tray-idle script (covered in `check-tauri-security.test.mjs`, `window.rs`, and manual QA).
 - Deferred post-Phase 2 follow-ups: macOS `.app` in-place updater, global OS hotkey, Linux Flatpak packaging, opt-in OS fullscreen/meeting detectors, and offline production minisign public-key swap before `v1.0.0`.

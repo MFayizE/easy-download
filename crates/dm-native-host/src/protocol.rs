@@ -1,0 +1,882 @@
+//! Closed, typed Native Messaging protocol v1 (Phase 3 design §3.4.1).
+//!
+//! Rules enforced here and by a source-scanning test at the bottom of this file:
+//! * every request type is `#[serde(deny_unknown_fields)]`;
+//! * no request (or response) type uses the dynamic-JSON value type, untagged enums, or
+//!   flattened structs — the typed decode is the only decode;
+//! * duplicate object keys are rejected *before* typed decoding ([`crate::frame::reject_duplicate_keys`]);
+//! * error frames carry a closed code and a **fixed English message** (never echoed input).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::frame::{self, FrameError};
+use crate::sanitize::{self, ConsentFlags, SanitizeError};
+
+/// `native_protocol_version` spoken by this host.
+pub const NATIVE_PROTOCOL_VERSION: u32 = 1;
+/// Maximum `enqueue` batch size.
+pub const MAX_ITEMS: usize = 500;
+
+// ---------------------------------------------------------------------------------------------
+// Requests (extension -> host)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientKind {
+    Chrome,
+    Firefox,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientInfo {
+    pub kind: ClientKind,
+    pub ext_version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Intercept,
+    ContextMenu,
+    Linkgrabber,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Consent {
+    pub cookies: bool,
+    pub authorization: bool,
+}
+
+impl From<Consent> for ConsentFlags {
+    fn from(c: Consent) -> Self {
+        Self {
+            cookies: c.cookies,
+            authorization: c.authorization,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Item {
+    pub url: String,
+    pub referrer: Option<String>,
+    pub title: Option<String>,
+    pub filename_hint: Option<String>,
+    pub size_hint: Option<u64>,
+    pub mime_hint: Option<String>,
+    pub headers: Option<BTreeMap<String, String>>,
+    pub consent: Consent,
+}
+
+/// A decoded request. Every variant carries the protocol version `v` and correlation id `rid`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    Hello {
+        v: u32,
+        rid: u32,
+        client: ClientInfo,
+    },
+    Status {
+        v: u32,
+        rid: u32,
+    },
+    Enqueue {
+        v: u32,
+        rid: u32,
+        source: Source,
+        start_paused: Option<bool>,
+        items: Vec<Item>,
+    },
+    Confirm {
+        v: u32,
+        rid: u32,
+        id: String,
+        commit: Option<bool>,
+    },
+    AbortHandoff {
+        v: u32,
+        rid: u32,
+        id: String,
+    },
+    ListAttention {
+        v: u32,
+        rid: u32,
+        cursor: Option<String>,
+    },
+    Refresh {
+        v: u32,
+        rid: u32,
+        id: String,
+        new_url: String,
+        referrer: Option<String>,
+        headers: Option<BTreeMap<String, String>>,
+        consent: Consent,
+    },
+    PauseAll {
+        v: u32,
+        rid: u32,
+    },
+    ResumeAll {
+        v: u32,
+        rid: u32,
+    },
+    Subscribe {
+        v: u32,
+        rid: u32,
+    },
+    Unsubscribe {
+        v: u32,
+        rid: u32,
+    },
+    StartDaemon {
+        v: u32,
+        rid: u32,
+    },
+}
+
+impl Request {
+    /// The correlation id of any request.
+    #[must_use]
+    pub const fn rid(&self) -> u32 {
+        match self {
+            Self::Hello { rid, .. }
+            | Self::Status { rid, .. }
+            | Self::Enqueue { rid, .. }
+            | Self::Confirm { rid, .. }
+            | Self::AbortHandoff { rid, .. }
+            | Self::ListAttention { rid, .. }
+            | Self::Refresh { rid, .. }
+            | Self::PauseAll { rid, .. }
+            | Self::ResumeAll { rid, .. }
+            | Self::Subscribe { rid, .. }
+            | Self::Unsubscribe { rid, .. }
+            | Self::StartDaemon { rid, .. } => *rid,
+        }
+    }
+
+    /// Field-level semantic limits that serde cannot express. Does not touch the network.
+    pub fn validate_limits(&self) -> Result<(), ErrorCode> {
+        match self {
+            Self::Hello { client, .. } => {
+                if client.ext_version.is_empty() || client.ext_version.len() > 32 {
+                    return Err(ErrorCode::InvalidRequest);
+                }
+            }
+            Self::Enqueue {
+                source,
+                start_paused,
+                items,
+                ..
+            } => {
+                if items.is_empty() {
+                    return Err(ErrorCode::InvalidRequest);
+                }
+                if items.len() > MAX_ITEMS {
+                    return Err(ErrorCode::TooManyItems);
+                }
+                if *source == Source::Intercept && *start_paused == Some(true) {
+                    return Err(ErrorCode::InvalidRequest);
+                }
+            }
+            Self::Confirm { id, .. } | Self::AbortHandoff { id, .. } | Self::Refresh { id, .. } => {
+                sanitize::validate_download_id(id).map_err(ErrorCode::from_sanitize)?;
+            }
+            Self::ListAttention { cursor, .. } => {
+                if cursor
+                    .as_ref()
+                    .is_some_and(|c| c.is_empty() || c.len() > 128)
+                {
+                    return Err(ErrorCode::InvalidRequest);
+                }
+            }
+            Self::Status { .. }
+            | Self::PauseAll { .. }
+            | Self::ResumeAll { .. }
+            | Self::Subscribe { .. }
+            | Self::Unsubscribe { .. }
+            | Self::StartDaemon { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+impl Item {
+    /// Applies URL/filename/header sanitization and the per-field length limits.
+    pub fn validate(&self) -> Result<ValidatedItem, ErrorCode> {
+        let url = sanitize::validate_url(&self.url).map_err(ErrorCode::from_sanitize)?;
+        let referrer = self
+            .referrer
+            .as_deref()
+            .map(sanitize::validate_url)
+            .transpose()
+            .map_err(ErrorCode::from_sanitize)?;
+        let filename = self
+            .filename_hint
+            .as_deref()
+            .map(sanitize::sanitize_filename_hint)
+            .transpose()
+            .map_err(ErrorCode::from_sanitize)?;
+        if self.title.as_ref().is_some_and(|t| t.len() > 512)
+            || self.mime_hint.as_ref().is_some_and(|m| m.len() > 127)
+        {
+            return Err(ErrorCode::InvalidRequest);
+        }
+        let headers = match &self.headers {
+            Some(h) => sanitize::sanitize_headers(h, self.consent.into())
+                .map_err(ErrorCode::from_sanitize)?,
+            None => sanitize::SanitizedHeaders::default(),
+        };
+        Ok(ValidatedItem {
+            url,
+            referrer,
+            title: self.title.clone(),
+            filename,
+            headers: headers.headers,
+            dropped_headers: headers.dropped,
+        })
+    }
+}
+
+/// An [`Item`] after sanitization (what M3.2 will turn into an `EnqueueRequest`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedItem {
+    pub url: String,
+    pub referrer: Option<String>,
+    pub title: Option<String>,
+    pub filename: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub dropped_headers: u32,
+}
+
+/// Why a request could not be decoded; carries the `rid` when it could be recovered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestError {
+    pub rid: Option<u32>,
+    pub code: ErrorCode,
+}
+
+#[derive(Deserialize)]
+struct Peek {
+    v: Option<u32>,
+    rid: Option<u32>,
+}
+
+/// Decodes one request frame: duplicate-key rejection, version check, typed decode.
+pub fn parse_request(bytes: &[u8]) -> Result<Request, RequestError> {
+    let peek_rid = serde_json::from_slice::<Peek>(bytes).ok();
+    let rid = peek_rid.as_ref().and_then(|p| p.rid);
+    if frame::reject_duplicate_keys(bytes).is_err() {
+        return Err(RequestError {
+            rid,
+            code: ErrorCode::InvalidRequest,
+        });
+    }
+    if let Some(Peek { v: Some(v), .. }) = &peek_rid
+        && *v != NATIVE_PROTOCOL_VERSION
+    {
+        return Err(RequestError {
+            rid,
+            code: ErrorCode::UnsupportedVersion,
+        });
+    }
+    let request: Request = serde_json::from_slice(bytes).map_err(|_| RequestError {
+        rid,
+        code: ErrorCode::InvalidRequest,
+    })?;
+    request.validate_limits().map_err(|code| RequestError {
+        rid: Some(request.rid()),
+        code,
+    })?;
+    Ok(request)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------------------------
+
+/// Closed set of error codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    InvalidRequest,
+    InvalidUrl,
+    UnsupportedScheme,
+    TooManyItems,
+    HeaderRejected,
+    QueueFull,
+    NotAbortable,
+    DaemonOffline,
+    DaemonError,
+    FrameTooLarge,
+    EmptyFrame,
+    UnsupportedVersion,
+    RateLimited,
+    Internal,
+}
+
+impl ErrorCode {
+    /// Fixed English message for the code — never derived from input.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "The request is not valid.",
+            Self::InvalidUrl => "The URL is not valid.",
+            Self::UnsupportedScheme => "Only http and https URLs are supported.",
+            Self::TooManyItems => "Too many items in one request.",
+            Self::HeaderRejected => "A request header was rejected.",
+            Self::QueueFull => "The download queue is full.",
+            Self::NotAbortable => "That download cannot be aborted.",
+            Self::DaemonOffline => "The download daemon is not running.",
+            Self::DaemonError => "The download daemon reported an error.",
+            Self::FrameTooLarge => "The message is too large.",
+            Self::EmptyFrame => "The message is empty.",
+            Self::UnsupportedVersion => "Unsupported native protocol version.",
+            Self::RateLimited => "Too many requests.",
+            Self::Internal => "Internal error.",
+        }
+    }
+
+    #[must_use]
+    pub const fn from_sanitize(err: SanitizeError) -> Self {
+        match err {
+            SanitizeError::InvalidUrl | SanitizeError::Empty | SanitizeError::TooLong => {
+                Self::InvalidUrl
+            }
+            SanitizeError::UnsupportedScheme => Self::UnsupportedScheme,
+            SanitizeError::HeaderRejected => Self::HeaderRejected,
+            SanitizeError::ControlCharacters
+            | SanitizeError::InvalidFilename
+            | SanitizeError::InvalidId => Self::InvalidRequest,
+        }
+    }
+
+    /// Maps a fatal framing error to its wire code.
+    #[must_use]
+    pub const fn from_frame(err: &FrameError) -> Self {
+        match err {
+            FrameError::TooLarge | FrameError::OutTooLarge => Self::FrameTooLarge,
+            FrameError::Empty => Self::EmptyFrame,
+            _ => Self::InvalidRequest,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ErrorBody {
+    pub code: ErrorCode,
+    pub message: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supported: Option<[u32; 1]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daemon_code: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ErrorFrame {
+    pub v: u32,
+    pub rid: Option<u32>,
+    pub ok: bool,
+    pub error: ErrorBody,
+}
+
+impl ErrorFrame {
+    #[must_use]
+    pub fn new(rid: Option<u32>, code: ErrorCode) -> Self {
+        Self {
+            v: NATIVE_PROTOCOL_VERSION,
+            rid,
+            ok: false,
+            error: ErrorBody {
+                code,
+                message: code.message(),
+                supported: (code == ErrorCode::UnsupportedVersion)
+                    .then_some([NATIVE_PROTOCOL_VERSION]),
+                http: None,
+                daemon_code: None,
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Success results (host -> extension)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonState {
+    Online,
+    Offline,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DaemonInfo {
+    pub state: DaemonState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portable: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HelloOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub host_version: &'static str,
+    pub native_protocol_version: u32,
+    pub api_version: u32,
+    pub daemon: DaemonInfo,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatusOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub active_downloads: u32,
+    pub queued: u32,
+    pub global_bps: u64,
+    pub awaiting_refresh: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_concurrent: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DedupInfo {
+    pub existing_id: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Accepted {
+    pub index: u32,
+    pub id: String,
+    pub state: String,
+    pub committable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dedup: Option<DedupInfo>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Rejected {
+    pub index: u32,
+    pub code: ErrorCode,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EnqueueOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub accepted: Vec<Accepted>,
+    pub rejected: Vec<Rejected>,
+    pub dropped_headers: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConfirmOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub state: String,
+    pub downloaded_bytes: u64,
+    pub committable: bool,
+    pub committed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AbortOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub aborted: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AttentionItem {
+    pub id: String,
+    pub filename: String,
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub referrer: Option<String>,
+    pub age_secs: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ListAttentionOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub items: Vec<AttentionItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifiedBy {
+    Etag,
+    Block0Blake3,
+    RestartFromZero,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RefreshOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub verified_by: VerifiedBy,
+    pub state: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AffectedOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub affected: u32,
+}
+
+/// Empty success (`subscribe` / `unsubscribe`).
+#[derive(Debug, Serialize)]
+pub struct EmptyOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StartDaemonOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub state: DaemonState,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Events (host -> extension, unsolicited)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct DaemonStateEvent {
+    pub v: u32,
+    pub event: &'static str,
+    pub state: DaemonState,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AttentionEvent {
+    pub v: u32,
+    pub event: &'static str,
+    pub count: u32,
+    pub items: Vec<AttentionItem>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SummaryEvent {
+    pub v: u32,
+    pub event: &'static str,
+    pub active: u32,
+    pub global_bps: u64,
+}
+
+/// Serializes any response/event/error type to JSON bytes.
+pub fn to_frame_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, ErrorCode> {
+    serde_json::to_vec(value).map_err(|_| ErrorCode::Internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(json: &str) -> Result<Request, RequestError> {
+        parse_request(json.as_bytes())
+    }
+
+    const ID: &str = "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b";
+
+    #[test]
+    fn valid_requests_decode() {
+        assert!(matches!(
+            parse(
+                r#"{"v":1,"rid":1,"op":"hello","client":{"kind":"chrome","ext_version":"0.1.0"}}"#
+            ),
+            Ok(Request::Hello { rid: 1, .. })
+        ));
+        assert!(matches!(
+            parse(r#"{"v":1,"rid":2,"op":"status"}"#),
+            Ok(Request::Status { rid: 2, .. })
+        ));
+        assert!(matches!(
+            parse(&format!(
+                r#"{{"v":1,"rid":3,"op":"confirm","id":"{ID}","commit":true}}"#
+            )),
+            Ok(Request::Confirm {
+                commit: Some(true),
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&format!(
+                r#"{{"v":1,"rid":4,"op":"abort_handoff","id":"{ID}"}}"#
+            )),
+            Ok(Request::AbortHandoff { .. })
+        ));
+        let enqueue = r#"{"v":1,"rid":5,"op":"enqueue","source":"intercept","items":[{"url":"https://cdn.example.com/a.iso","consent":{"cookies":false,"authorization":false}}]}"#;
+        assert!(matches!(
+            parse(enqueue),
+            Ok(Request::Enqueue {
+                source: Source::Intercept,
+                ..
+            })
+        ));
+        for op in [
+            "pause_all",
+            "resume_all",
+            "subscribe",
+            "unsubscribe",
+            "start_daemon",
+            "list_attention",
+        ] {
+            assert!(
+                parse(&format!(r#"{{"v":1,"rid":9,"op":"{op}"}}"#)).is_ok(),
+                "{op}"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_op_is_invalid_request_and_keeps_rid() {
+        let err = parse(r#"{"v":1,"rid":7,"op":"status","op":"start_daemon"}"#).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest);
+        assert_eq!(err.rid, Some(7));
+    }
+
+    #[test]
+    fn unknown_version_op_and_fields_are_rejected() {
+        assert_eq!(
+            parse(r#"{"v":2,"rid":1,"op":"status"}"#).unwrap_err().code,
+            ErrorCode::UnsupportedVersion
+        );
+        assert_eq!(
+            parse(r#"{"v":1,"rid":1,"op":"nope"}"#).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            parse(r#"{"v":1,"rid":1,"op":"status","extra":1}"#)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            parse(r#"{"rid":1,"op":"status"}"#).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            parse(r"not json").unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            parse(r#"{"v":1,"op":"status"}"#).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+        // v as string / rid out of range
+        assert_eq!(
+            parse(r#"{"v":"1","rid":1,"op":"status"}"#)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            parse(r#"{"v":1,"rid":4294967296,"op":"status"}"#)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn privileged_enqueue_fields_cannot_be_smuggled() {
+        for field in [
+            r#""dest_dir":"C:/""#,
+            r#""proxy":"x""#,
+            r#""allow_private_network":true"#,
+            r#""max_bps":1"#,
+            r#""max_conns":9"#,
+            r#""priority_mode":"Sequential""#,
+            r#""expected_checksum":"x""#,
+        ] {
+            let json = format!(
+                r#"{{"v":1,"rid":1,"op":"enqueue","source":"linkgrabber","items":[{{"url":"https://a.test/x",{field},"consent":{{"cookies":false,"authorization":false}}}}]}}"#
+            );
+            assert_eq!(
+                parse(&json).unwrap_err().code,
+                ErrorCode::InvalidRequest,
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn start_paused_rules() {
+        let mk = |source: &str, paused: &str| {
+            format!(
+                r#"{{"v":1,"rid":1,"op":"enqueue","source":"{source}","start_paused":{paused},"items":[{{"url":"https://a.test/x","consent":{{"cookies":false,"authorization":false}}}}]}}"#
+            )
+        };
+        assert!(parse(&mk("linkgrabber", "true")).is_ok());
+        assert!(parse(&mk("context_menu", "true")).is_ok());
+        assert!(parse(&mk("intercept", "false")).is_ok());
+        assert_eq!(
+            parse(&mk("intercept", "true")).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn batch_limits() {
+        let item =
+            r#"{"url":"https://a.test/x","consent":{"cookies":false,"authorization":false}}"#;
+        let many = |n: usize| {
+            format!(
+                r#"{{"v":1,"rid":1,"op":"enqueue","source":"linkgrabber","items":[{}]}}"#,
+                vec![item; n].join(",")
+            )
+        };
+        assert!(parse(&many(500)).is_ok());
+        assert_eq!(parse(&many(501)).unwrap_err().code, ErrorCode::TooManyItems);
+        assert_eq!(parse(&many(0)).unwrap_err().code, ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn id_and_cursor_validation() {
+        assert_eq!(
+            parse(r#"{"v":1,"rid":1,"op":"confirm","id":"mock"}"#)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            parse(r#"{"v":1,"rid":1,"op":"abort_handoff","id":"../x"}"#)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            parse(&format!(
+                r#"{{"v":1,"rid":1,"op":"list_attention","cursor":"{}"}}"#,
+                "c".repeat(129)
+            ))
+            .unwrap_err()
+            .code,
+            ErrorCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn item_validation_sanitizes_and_counts_dropped_headers() {
+        let item = Item {
+            url: "https://cdn.example.com/a.iso".to_owned(),
+            referrer: Some("https://example.com/get".to_owned()),
+            title: Some("a.iso".to_owned()),
+            filename_hint: Some("a.iso".to_owned()),
+            size_hint: Some(1),
+            mime_hint: None,
+            headers: Some(
+                [
+                    ("Range".to_owned(), "bytes=0-1".to_owned()),
+                    ("Accept".to_owned(), "*/*".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            consent: Consent {
+                cookies: false,
+                authorization: false,
+            },
+        };
+        let v = item.validate().unwrap();
+        assert_eq!(v.dropped_headers, 1);
+        assert_eq!(v.headers.len(), 1);
+        let bad = Item {
+            url: "file:///etc/passwd".to_owned(),
+            ..item.clone()
+        };
+        assert_eq!(bad.validate().unwrap_err(), ErrorCode::UnsupportedScheme);
+        let bad_ref = Item {
+            referrer: Some("javascript:alert(1)".to_owned()),
+            ..item.clone()
+        };
+        assert_eq!(
+            bad_ref.validate().unwrap_err(),
+            ErrorCode::UnsupportedScheme
+        );
+        let bad_name = Item {
+            filename_hint: Some("../x".to_owned()),
+            ..item
+        };
+        assert_eq!(bad_name.validate().unwrap_err(), ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn error_frames_use_fixed_messages_and_supported_list() {
+        let f = ErrorFrame::new(Some(3), ErrorCode::UnsupportedVersion);
+        let json = serde_json::to_string(&f).unwrap();
+        assert!(
+            json.contains(r#""code":"unsupported_version""#) && json.contains(r#""supported":[1]"#),
+            "{json}"
+        );
+        let all = [
+            ErrorCode::InvalidRequest,
+            ErrorCode::InvalidUrl,
+            ErrorCode::UnsupportedScheme,
+            ErrorCode::TooManyItems,
+            ErrorCode::HeaderRejected,
+            ErrorCode::QueueFull,
+            ErrorCode::NotAbortable,
+            ErrorCode::DaemonOffline,
+            ErrorCode::DaemonError,
+            ErrorCode::FrameTooLarge,
+            ErrorCode::EmptyFrame,
+            ErrorCode::UnsupportedVersion,
+            ErrorCode::RateLimited,
+            ErrorCode::Internal,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for c in all {
+            assert!(seen.insert(c.message()), "messages must be unique");
+            assert!(c.message().is_ascii() && !c.message().contains('{'));
+        }
+    }
+
+    #[test]
+    fn request_types_never_use_dynamic_json_untagged_or_flatten() {
+        // Scans this very source file (everything before the test module) for forbidden shapes.
+        let src = include_str!("protocol.rs");
+        let production = src.split("#[cfg(test)]").next().unwrap();
+        let needles = [
+            ["serde_json", "::Value"].concat(),
+            ["untag", "ged"].concat(),
+            ["flat", "ten"].concat(),
+        ];
+        for needle in &needles {
+            // Allow the explanatory module doc comment to mention the rule in prose.
+            let hits = production
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .filter(|l| l.contains(needle.as_str()))
+                .count();
+            assert_eq!(hits, 0, "protocol.rs must not use `{needle}`");
+        }
+    }
+}

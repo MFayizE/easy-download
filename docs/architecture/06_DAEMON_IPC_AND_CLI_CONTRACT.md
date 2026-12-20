@@ -175,7 +175,7 @@ sequenceDiagram
 | `status` | — | `active_downloads`, `queued`, `global_bps`, `awaiting_refresh`, `max_concurrent?` |
 | `enqueue` | `source` (`intercept`\|`context_menu`\|`linkgrabber`), `start_paused?` (never with `intercept`), `items[1..500]` (`url`, `referrer?`, `title?`, `filename_hint?`, `size_hint?`, `mime_hint?`, `headers?`, `consent{cookies,authorization}`) | `accepted[{index,id,state,committable,dedup?}]`, `rejected[{index,code}]`, `dropped_headers` |
 | `confirm` | `id`, `commit?` | `state`, `downloaded_bytes`, `committable`, `committed` (**`commit:true` is the single commit point**) |
-| `abort_handoff` | `id` | `aborted:true` — only for ids created by this session and not committed (`not_abortable` otherwise); cancels with `delete_partial` and removes the history row |
+| `abort_handoff` | `id` | `aborted:true` — only for ids created by a still-unconfirmed **`source:"intercept"`** enqueue of this session (`context_menu`/`linkgrabber` jobs are committed on creation; `refresh` never registers a job; all other ids ⇒ `not_abortable`); cancels with `delete_partial` and removes the history row |
 | `list_attention` | `cursor?` | `items[{id, filename, host, referrer?, age_secs}]`, `next_cursor?` (`state=AwaitingRefresh`) |
 | `refresh` | `id`, `new_url`, `referrer?`, `headers?`, `consent` | `verified_by`, `state` (identity check stays in `dm-core`; `409 RefreshIdentityMismatch` surfaces as `daemon_error`) |
 | `pause_all` / `resume_all` | — | `affected` |
