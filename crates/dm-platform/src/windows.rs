@@ -688,6 +688,30 @@ fn quote_windows_arg(arg: &OsStr) -> OsString {
     OsString::from(out)
 }
 
+/// Returns current local wall-clock `(day_of_week, hour)` where
+/// `day_of_week` is `0 = Monday .. 6 = Sunday` and `hour` is `0..=23`.
+/// Automatically respects OS timezone and DST rules via `GetLocalTime`.
+pub fn local_weekday_hour() -> (u8, u8) {
+    let mut st = windows_sys::Win32::Foundation::SYSTEMTIME {
+        wYear: 0,
+        wMonth: 0,
+        wDayOfWeek: 0,
+        wDay: 0,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    // SAFETY: `st` is a valid writable stack `SYSTEMTIME` struct passed to `GetLocalTime`.
+    unsafe {
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&raw mut st);
+    }
+    // Windows `wDayOfWeek` is 0=Sunday..6=Saturday -> map to 0=Monday..6=Sunday.
+    let dow = u8::try_from((st.wDayOfWeek + 6) % 7).unwrap_or(0);
+    let hour = u8::try_from(st.wHour % 24).unwrap_or(0);
+    (dow, hour)
+}
+
 fn to_wide_null(s: &OsStr) -> Result<Vec<u16>, PlatformError> {
     let mut wide: Vec<u16> = Vec::with_capacity(s.len() + 1);
     for unit in s.encode_wide() {

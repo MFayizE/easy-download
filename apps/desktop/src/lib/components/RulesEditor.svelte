@@ -126,9 +126,21 @@
   }
 
   async function moveRule(index: number, delta: -1 | 1) {
-    const a = sortedRules[index];
-    const b = sortedRules[index + delta];
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= sortedRules.length) return;
+    const reordered = [...sortedRules];
+    const a = reordered[index];
+    const b = reordered[targetIdx];
     if (!a?.id || !b?.id) return;
+    if (a.priority === b.priority) {
+      reordered[index] = b;
+      reordered[targetIdx] = a;
+      for (let i = 0; i < reordered.length; i += 1) {
+        const item = reordered[i];
+        if (item?.id) await onUpdate(item.id, { ...item, priority: (i + 1) * 10 });
+      }
+      return;
+    }
     await onUpdate(a.id, { ...a, priority: b.priority });
     await onUpdate(b.id, { ...b, priority: a.priority });
   }

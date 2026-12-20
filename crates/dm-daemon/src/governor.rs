@@ -19,28 +19,15 @@ pub trait ScheduleClock: Send + Sync + 'static {
     fn local_slot(&self) -> LocalSlotTime;
 }
 
-/// Default UTC-derived wall clock (zero heavy timezone crate bloat; DST-safe UTC fallback).
-/// Callers can supply a local-offset wrapper when timezone offset is available.
+/// Default OS local wall-clock implementation (`GetLocalTime` / `localtime_r` via `dm-platform`,
+/// automatic DST handling, zero new crates).
 #[derive(Debug, Default, Clone, Copy)]
-pub struct SystemSlotClock {
-    pub utc_offset_secs: i64,
-}
+pub struct SystemSlotClock;
 
 impl ScheduleClock for SystemSlotClock {
     fn local_slot(&self) -> LocalSlotTime {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0i64, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-        let shifted = secs.saturating_add(self.utc_offset_secs);
-        let days = shifted.div_euclid(86_400);
-        let sec_of_day = shifted.rem_euclid(86_400);
-        // 1970-01-01 was Thursday (index 3 when Mon=0..Sun=6).
-        let dow = u8::try_from((days + 3).rem_euclid(7)).unwrap_or(0);
-        let hour = u8::try_from(sec_of_day / 3_600).unwrap_or(0);
-        LocalSlotTime {
-            day_of_week: dow,
-            hour,
-        }
+        let (day_of_week, hour) = dm_platform::local_weekday_hour();
+        LocalSlotTime { day_of_week, hour }
     }
 }
 
@@ -66,6 +53,7 @@ pub struct EffectiveLimit {
 pub struct BandwidthGovernor {
     schedule: ScheduleConfig,
     consecutive_spike_epochs: u8,
+    clean_non_binding_epochs: u8,
     rtt_cap_bps: Option<u64>,
     probes_sent: u64,
 }
@@ -77,6 +65,7 @@ impl BandwidthGovernor {
         Self {
             schedule,
             consecutive_spike_epochs: 0,
+            clean_non_binding_epochs: 0,
             rtt_cap_bps: None,
             probes_sent: 0,
         }
@@ -91,6 +80,7 @@ impl BandwidthGovernor {
         normalize_schedule(&mut schedule);
         if !schedule.adaptive.enabled {
             self.consecutive_spike_epochs = 0;
+            self.clean_non_binding_epochs = 0;
             self.rtt_cap_bps = None;
         }
         self.schedule = schedule;
@@ -125,6 +115,7 @@ impl BandwidthGovernor {
         if !cfg.enabled || sample.active_downloads == 0 || sample.rtt_base_ms == 0 {
             if sample.active_downloads == 0 {
                 self.consecutive_spike_epochs = 0;
+                self.clean_non_binding_epochs = 0;
                 self.rtt_cap_bps = None;
             }
             return;
@@ -137,6 +128,7 @@ impl BandwidthGovernor {
         let floor = cfg.min_floor_bps.max(64 * 1024);
 
         if spiked {
+            self.clean_non_binding_epochs = 0;
             self.consecutive_spike_epochs = self.consecutive_spike_epochs.saturating_add(1);
             if self.consecutive_spike_epochs >= 2 {
                 let reference = self
@@ -148,12 +140,20 @@ impl BandwidthGovernor {
         } else {
             self.consecutive_spike_epochs = 0;
             if let Some(current_cap) = self.rtt_cap_bps {
+                let non_binding = sample.current_bps < current_cap.saturating_mul(85) / 100;
+                if non_binding {
+                    self.clean_non_binding_epochs = self.clean_non_binding_epochs.saturating_add(1);
+                } else {
+                    self.clean_non_binding_epochs = 0;
+                }
                 let grown = current_cap
                     .saturating_mul(11)
                     .saturating_div(10)
                     .max(current_cap.saturating_add(64 * 1024));
-                if grown >= sample.current_bps.saturating_mul(2).max(100_000_000) {
+                let exit_thresh = sample.current_bps.saturating_mul(2).max(2_000_000);
+                if grown >= exit_thresh || self.clean_non_binding_epochs >= 5 {
                     self.rtt_cap_bps = None;
+                    self.clean_non_binding_epochs = 0;
                 } else {
                     self.rtt_cap_bps = Some(grown);
                 }
@@ -329,5 +329,48 @@ mod tests {
         let recovering = gov.effective_limit(None, &clock);
         assert_eq!(recovering.max_bps, Some(7_700_000));
         assert_eq!(gov.probes_sent(), 0);
+    }
+
+    #[test]
+    fn rtt_governor_clears_badge_quickly_on_5mb_home_link_when_non_binding() {
+        let cfg = ScheduleConfig {
+            enabled: false,
+            slots: vec![ScheduleSlot::Unlimited; 168],
+            adaptive: AdaptiveThrottleConfig {
+                enabled: true,
+                spike_threshold_ms: 50,
+                min_floor_bps: 256 * 1024,
+                detect_fullscreen: false,
+            },
+        };
+        let mut gov = BandwidthGovernor::new(cfg);
+        let clock = FixedClock(LocalSlotTime {
+            day_of_week: 2,
+            hour: 20,
+        });
+
+        // Two spikes on a 5 MB/s link -> cap drops to 3.5 MB/s.
+        for _ in 0..2 {
+            gov.step_rtt_epoch(ActiveRttSample {
+                rtt_ewma_ms: 120,
+                rtt_base_ms: 25,
+                current_bps: 5_000_000,
+                active_downloads: 1,
+            });
+        }
+        assert_eq!(gov.effective_limit(None, &clock).max_bps, Some(3_500_000));
+
+        // 5 clean non-binding epochs (< 85% of cap) -> cap clears cleanly (no lingering badge).
+        for _ in 0..5 {
+            gov.step_rtt_epoch(ActiveRttSample {
+                rtt_ewma_ms: 26,
+                rtt_base_ms: 25,
+                current_bps: 2_500_000,
+                active_downloads: 1,
+            });
+        }
+        let cleared = gov.effective_limit(None, &clock);
+        assert_eq!(cleared.max_bps, None);
+        assert_eq!(cleared.reason, ThrottleReason::None);
     }
 }

@@ -1702,7 +1702,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .governor
                 .lock()
                 .ok()
-                .map(|g| g.effective_limit(manual_bps, &SystemSlotClock::default()));
+                .map(|g| g.effective_limit(manual_bps, &SystemSlotClock));
             Ok(DownloadStatsResponse {
                 counts_by_state,
                 counts_by_category,

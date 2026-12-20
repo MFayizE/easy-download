@@ -7,6 +7,7 @@
     ScheduleConfigDto,
     SettingsPatchDto,
     SettingsViewDto,
+    UpdateCheckView,
   } from "../types";
   import RulesEditor from "./RulesEditor.svelte";
   import ScheduleEditor from "./ScheduleEditor.svelte";
@@ -30,6 +31,9 @@
     onDeleteRule,
     onTestRule,
     onSaveSchedule,
+    onCheckUpdates,
+    onDownloadUpdate,
+    onOpenUpdate,
   }: {
     open: boolean;
     initialTab?: SettingsTab;
@@ -53,6 +57,9 @@
       candidateRule?: RoutingRuleDto;
     }) => Promise<RuleTestView>;
     onSaveSchedule: (next: ScheduleConfigDto) => Promise<void>;
+    onCheckUpdates?: () => Promise<UpdateCheckView>;
+    onDownloadUpdate?: () => Promise<void>;
+    onOpenUpdate?: () => Promise<void>;
   } = $props();
 
   let activeTab = $state<SettingsTab>("general");
@@ -66,6 +73,8 @@
   let sqliteFull = $state(false);
   let savedMsg = $state<string | null>(null);
   let saving = $state(false);
+  let updateStatus = $state<UpdateCheckView | null>(null);
+  let checkingUpdates = $state(false);
 
   $effect(() => {
     if (open) {
@@ -250,6 +259,40 @@
             Zero telemetry: EASY DOWNLOAD never phones home, never injects into browsers, and never
             probes external servers when idle.
           </p>
+          {#if onCheckUpdates}
+            <div class="update-box">
+              <div class="inline">
+                <button
+                  type="button"
+                  class="btn secondary"
+                  disabled={checkingUpdates}
+                  onclick={async () => {
+                    checkingUpdates = true;
+                    try {
+                      updateStatus = await onCheckUpdates();
+                    } finally {
+                      checkingUpdates = false;
+                    }
+                  }}
+                >
+                  {checkingUpdates ? "Checking…" : "Check for updates"}
+                </button>
+                {#if updateStatus?.updateAvailable && onDownloadUpdate}
+                  <button type="button" class="btn primary" onclick={() => void onDownloadUpdate()}>
+                    Download update
+                  </button>
+                {/if}
+                {#if updateStatus?.updateAvailable && onOpenUpdate}
+                  <button type="button" class="btn secondary" onclick={() => void onOpenUpdate()}>
+                    Open installer
+                  </button>
+                {/if}
+              </div>
+              {#if updateStatus}
+                <p class="caveat">{updateStatus.message} (key: {updateStatus.keyStatus})</p>
+              {/if}
+            </div>
+          {/if}
         {/if}
       </div>
     </div>

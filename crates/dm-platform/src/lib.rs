@@ -36,6 +36,21 @@ pub use paths::{
     resolve_app_dirs_with_env, unix_socket_path, windows_pipe_name,
 };
 
+/// Returns the current local wall-clock `(day_of_week, hour)` using OS timezone/DST rules
+/// (`GetLocalTime` on Windows, `localtime_r` on Unix — zero new crates).
+/// `day_of_week` is `0 = Monday .. 6 = Sunday`, and `hour` is `0..=23`.
+#[must_use]
+pub fn local_weekday_hour() -> (u8, u8) {
+    #[cfg(windows)]
+    {
+        windows::local_weekday_hour()
+    }
+    #[cfg(unix)]
+    {
+        unix_common::local_weekday_hour()
+    }
+}
+
 /// Opt-in best-effort OS fullscreen / meeting detector (disabled by default).
 ///
 /// Platform caveats:
@@ -506,5 +521,12 @@ mod tests {
             .expect("unprivileged prepare_partial_file succeeds");
         finalize_partial_attributes(&file, info.fs_kind);
         assert!(part.exists());
+    }
+
+    #[test]
+    fn local_weekday_hour_returns_valid_ranges() {
+        let (dow, hour) = local_weekday_hour();
+        assert!(dow <= 6, "day_of_week out of 0..=6 range: {dow}");
+        assert!(hour <= 23, "hour out of 0..=23 range: {hour}");
     }
 }

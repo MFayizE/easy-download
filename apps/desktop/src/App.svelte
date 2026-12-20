@@ -254,6 +254,8 @@
     if (rafId !== null) return;
     rafId = requestAnimationFrame(() => {
       rafId = null;
+      const tFlushStart =
+        document.documentElement.dataset.benchUi === "1" ? performance.now() : 0;
       const updates = coalescer.drain();
       if (updates.length === 0) return;
       stats = { ...stats, globalBps: coalescer.lastGlobalBps };
@@ -262,6 +264,36 @@
       for (const id of touched) {
         const updated = cache.rows.get(id);
         if (updated) rowMap.set(id, { ...updated });
+      }
+      if (document.documentElement.dataset.benchUi === "1") {
+        const bench = window as unknown as {
+          __ezdlBenchFlushSamples?: number[];
+          __ezdlBenchRunFlush50?: () => number;
+        };
+        if (!bench.__ezdlBenchRunFlush50) {
+          bench.__ezdlBenchRunFlush50 = () => {
+            const ids = cache.order.slice(0, 50);
+            const synthetic = ids.map((id, i) => ({
+              id,
+              downloadedBytes: 1024 * (i + 1),
+              totalBytes: 1_048_576,
+              speedBps: 2_000_000 + i * 1000,
+              etaSecs: 5,
+              activeWorkers: 4,
+              protocol: "H2",
+            }));
+            const t0 = performance.now();
+            const changed = cache.applyProgress(synthetic);
+            for (const id of changed) {
+              const updated = cache.rows.get(id);
+              if (updated) rowMap.set(id, { ...updated });
+            }
+            return performance.now() - t0;
+          };
+        }
+        if (bench.__ezdlBenchFlushSamples && updates.length > 0) {
+          bench.__ezdlBenchFlushSamples.push(performance.now() - tFlushStart);
+        }
       }
     });
   }
@@ -1346,6 +1378,14 @@
   onSaveSchedule={async (next) => {
     scheduleConfig = await api.updateSchedule(next);
     await loadStats();
+  }}
+  onCheckUpdates={async () => api.checkForUpdates()}
+  onDownloadUpdate={async () => {
+    await api.downloadUpdate();
+    showNotice("Downloading verified update via daemon…");
+  }}
+  onOpenUpdate={async () => {
+    await api.openDownloadedUpdate();
   }}
 />
 

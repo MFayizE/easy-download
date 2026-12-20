@@ -58,3 +58,24 @@ pub fn current_euid() -> u32 {
     // SAFETY: `geteuid()` takes no arguments and cannot fail.
     unsafe { libc::geteuid() }
 }
+
+/// Returns current local wall-clock `(day_of_week, hour)` where
+/// `day_of_week` is `0 = Monday .. 6 = Sunday` and `hour` is `0..=23`.
+/// Automatically respects OS timezone and DST rules via thread-safe `localtime_r`.
+pub fn local_weekday_hour() -> (u8, u8) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let t: libc::time_t = secs;
+    // SAFETY: `libc::tm` is a C POD struct where all-zero bytes are valid for `localtime_r` input.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: `t` and `tm` are valid aligned stack pointers; `localtime_r` is thread-safe.
+    let res = unsafe { libc::localtime_r(&raw const t, &raw mut tm) };
+    if res.is_null() {
+        return (0, 0);
+    }
+    // POSIX `tm_wday` is 0=Sunday..6=Saturday -> map to 0=Monday..6=Sunday.
+    let dow = u8::try_from((tm.tm_wday + 6).rem_euclid(7)).unwrap_or(0);
+    let hour = u8::try_from(tm.tm_hour.rem_euclid(24)).unwrap_or(0);
+    (dow, hour)
+}

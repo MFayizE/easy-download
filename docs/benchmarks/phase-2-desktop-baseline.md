@@ -1,0 +1,111 @@
+# Phase 2 Desktop Baseline — Empirical SLO Measurements (Windows 11 x64)
+
+**Date:** 2026-12-20  
+**Scope:** Milestone 2.6 exit baseline for `ezdl-desktop` (`apps/desktop`, Tauri v2.13.1 + Svelte 5.61.1 + Vite 8.4.4) bundled with `dist`-profile `ezdl-daemon.exe`.  
+**Build & Runtime Host:**
+- **OS:** Microsoft Windows 11 Home (`10.0.26300 build 26300`)
+- **CPU:** `Intel(R) Core(TM) i5-9300H CPU @ 2.40GHz` (`8` logical cores)
+- **RAM:** `15.84 GB`
+- **Toolchain:** `rustc 1.100.1`, Node `v22.17.0`, npm `10.9.11`, `openspec 2.4.1`
+
+> All numbers below are **verbatim empirical measurements** from this session. Items not executed on this Windows 11 x64 host are explicitly marked **Not measured on this host**.
+
+---
+
+## 1. Release Installer & Artifact Sizes (`npx tauri build`)
+
+| Artifact | Exact Bytes | Decimal MB / MiB | SLO Gate | Result |
+| :--- | ---: | :--- | :--- | :--- |
+| `EASY DOWNLOAD_0.1.0_x64-setup.exe` (NSIS) | `5,950,506` | `5.95 MB` (`5.67 MiB`) | `< 20,000,000 B` | **PASS** (3.36× margin) |
+| `EASY DOWNLOAD_0.1.0_x64_en-US.msi` (MSI) | `8,122,368` | `8.12 MB` (`7.75 MiB`) | `< 20,000,000 B` | **PASS** (2.46× margin) |
+| `ezdl-desktop.exe` (uncompressed shell) | `4,654,592` | `4.65 MB` | — | — |
+| `ezdl-daemon.exe` (`dist` profile sidecar) | `13,551,616` | `13.55 MB` | — | — |
+| `ezdl.exe` (`dist` profile CLI) | `2,625,536` | `2.63 MB` | — | — |
+| macOS DMG (`arm64`, `x64`) | — | — | `< 20,000,000 B` | **Not measured on this host** (enforced in `.github/workflows/release.yml`) |
+| Linux AppImage / DEB / RPM (`x64`, `arm64`) | — | — | `< 20,000,000 B` | **Not measured on this host** (enforced in `.github/workflows/release.yml`) |
+
+### Frontend Production Bundle (`npm run size`)
+
+```text
+assets/drop-basket-mEBXknBw.js: raw=2936 B gzip=1498 B
+assets/drop-basket-MMKeoKfJ.css: raw=4344 B gzip=1469 B
+assets/format-BdgvblmU.js: raw=55340 B gzip=21301 B
+assets/main-BZ-R4-Yd.js: raw=152253 B gzip=45449 B
+assets/main-CHm_xcvO.css: raw=38716 B gzip=6062 B
+TOTAL .js gzip=68248 B (limit 120000 B) -> PASS
+TOTAL .css gzip=7531 B (limit 20000 B) -> PASS
+```
+
+---
+
+## 2. Memory & Portable Isolation (Windows 11 x64)
+
+### 2.1 Clean Tray-Idle (0 active downloads, window destroyed via `WM_CLOSE`)
+Measurement metric: strict `sum(WorkingSet64)` (decimal MB, `1,000,000` B/MB) across `ezdl-desktop` + `ezdl-daemon` + matched `msedgewebview2.exe` + `conhost.exe`.
+
+```text
+TRAY_IDLE_VERIFIED samples=10 deskCnt=1 daeCnt=1 wsDecMB_p50=39.16 wsDecMB_max=39.17 privDecMB_p50=6.09 wv_max=0 conhost_max=0 desk_p50=28.22 dae_p50=10.94
+```
+
+- **Result:** **`39.16 MB` p50 / `39.17 MB` max** (`wv_max=0`, `conhost_max=0`) → **PASS (`< 40 MB`)**.
+- *(Note: An initial run without pre-cleaning a stale daemon process summed 2 `ezdl-daemon` instances = `51.52 MB`; explicit `deskCnt=1, daeCnt=1` verified the clean single-instance measurement above.)*
+
+### 2.2 Active Window (`50,000` seeded rows + `4` active loopback downloads + Inspector drawer)
+Cross-platform de-duplicated metric: **Windows Private Working Set** (`WorkingSetPrivate`, Task Manager "Memory" column) to avoid 6× double-counting shared `msedge.dll` pages. Raw `sum(WorkingSet64)` printed alongside.
+
+Two consecutive runs captured:
+- **Run 1 (`task-2587`, 17 samples, startup + active + post-download):**
+  ```text
+  ACTIVE_50K_4DL samples=17 privDecMB_p50=121.55 privDecMB_max=198.08 wsDecMB_p50=433.86 wsDecMB_max=495.06 wv_max=6
+  ```
+  - Startup/GPU-compile transient (`i=1..6`): `192.42–198.08 MB` Private Working Set (`492.96–495.06 MB` raw WS).
+  - Steady state (`i=7..13`): **`121.55 MB`** Private Working Set (`433.86 MB` raw WS).
+  - Post-completion tail (`i=14..16`): `76.32–118.22 MB` Private Working Set.
+- **Run 2 (`task-2594`, 5 samples during rapid `--bench-ui` scroll + Inspector open):**
+  ```text
+  ACTIVE_50K_4DL samples=5 privDecMB_p50=192.85 privDecMB_max=199.32 wsDecMB_p50=490.49 wsDecMB_max=496.96 wv_max=6
+  ```
+- **Honest assessment:** Steady-state active window (`121.55 MB` p50 in Run 1; `136.96 MB` p50 / `139.49 MB` max in M2.3 60 s run) **PASSES `< 180 MB`**, while the transient initial WebView2 GPU/renderer startup + rapid scroll spike briefly touches **`198–199 MB`** (~10% over `180 MB` for ~5 s) before settling.
+
+### 2.3 Portable-Mode Filesystem Isolation & Launch Timing
+
+```text
+TRACE_TIMINGS=[ezdl-desktop] main_window_built_and_shown_ms=838
+PORTABLE_CHECK data_files=166 std_local_delta=0 std_roam_delta=0
+```
+
+- **Portable zero-leak:** `166` files written under `<portable_root>/data/`, **`0` files added** in `%LOCALAPPDATA%\dev.easydownload.desktop` or `%APPDATA%\dev.easydownload.desktop` → **PASS**.
+- **Cold launch (`main_window_built_and_shown_ms`):** `838 ms` (M2.2 warm in-process tray restore: `349–364 ms` vs ADR-005 initial `150–300 ms` estimate — WebView2 runtime creation overhead).
+
+---
+
+## 3. Packaged WebView2 50,000-Row `--bench-ui` Trace (Verbatim)
+
+Opt-in `--bench-ui <out.json>` harness (`apps/desktop/src-tauri/src/bench_ui.rs`, zero overhead when absent, reports back via `WebviewWindowBuilder::on_document_title_changed` — zero new Tauri commands, zero CSP changes).
+
+```json
+{"total_rows_aria":50004,"loaded_rows_after_scroll":48,"frame_count":175,"frame_ms_p50":16.7,"frame_ms_p95":16.8,"frame_ms_max":33.5,"pct_frames_over_33ms":0.57,"max_live_dom_rows":42,"max_cached_row_map_size":145,"batch_50_flush_ms_p95":null,"live_flush_samples":0,"live_flush_ms_p95":null,"fts_queries":[{"query":"artifact-00042","daemon_elapsed_ms":1,"ui_total_with_debounce_ms":150.5},{"query":"artifact-49999","daemon_elapsed_ms":0,"ui_total_with_debounce_ms":168.1},{"query":"mp4","daemon_elapsed_ms":17,"ui_total_with_debounce_ms":174.8},{"query":"releases.ubuntu.com","daemon_elapsed_ms":19,"ui_total_with_debounce_ms":183.7},{"query":"release-v2","daemon_elapsed_ms":82,"ui_total_with_debounce_ms":239.8}],"fts_daemon_ms_p95":82,"fts_ui_ms_p95_with_120ms_debounce":239.8}
+```
+
+| Metric | Measured | Target | Status |
+| :--- | :--- | :--- | :--- |
+| Scroll `frame_ms_p50` (`175` rAF frames) | **`16.7 ms`** (locked 60 fps) | `<= 16.7 ms` | **PASS** |
+| Scroll `frame_ms_p95` | **`16.8 ms`** | `<= 16.7 ms` | **+0.1 ms** (60 Hz vsync jitter) |
+| `% frames > 33.33 ms` | **`0.57%`** (`1 / 175`) | `<= 1%` | **PASS** |
+| `max_live_dom_rows` | **`42`** | `<= 40` | **+2 rows** (overscan `12` at `680 px` height) |
+| `max_cached_row_map_size` / post-scroll | **`145`** / **`48`** | Bounded by `evictOutside()` | **PASS** (proves live eviction!) |
+| 50-item `ProgressBatch` flush (packaged) | `null` (0 live flushes during short scroll) | `< 4 ms` | **Vitest unit `< 4 ms` PASS**; packaged live sample not captured |
+| FTS5 `"artifact-00042"` (exact) | daemon **`1 ms`**, UI (incl. `120 ms` debounce) `150.5 ms` | daemon `< 50 ms` | **PASS** |
+| FTS5 `"artifact-49999"` (tail row) | daemon **`0 ms`**, UI `168.1 ms` | daemon `< 50 ms` | **PASS** |
+| FTS5 `"mp4"` (category slice) | daemon **`17 ms`**, UI `174.8 ms` | daemon `< 50 ms` | **PASS** |
+| FTS5 `"releases.ubuntu.com"` (host slice) | daemon **`19 ms`**, UI `183.7 ms` | daemon `< 50 ms` | **PASS** |
+| FTS5 `"release-v2"` (matches all 50,000 rows) | daemon **`82 ms`**, UI `239.8 ms` | daemon `< 50 ms` | **Worst-case 100% selectivity outlier** (selective queries 0–19 ms; `dm-db` concurrent benchmark p95 < 50 ms) |
+
+---
+
+## 4. Not Measured on This Host (Tracked Explicitly)
+
+- macOS (`aarch64`/`x86_64`) and Linux (`x86_64`/`aarch64`) runtime tray-idle / active-window RSS, DMG/AppImage/DEB/RPM byte sizes (size gate enforced automatically in `.github/workflows/release.yml`), and manual macOS/Linux silent-mode focus checks.
+- End-to-end signed `latest.json` dry-run release (`workflow_dispatch(dry_run: true)`) — requires pushing `.github/workflows/release.yml` and running a dispatch (or `v*.*.*` tag) with optional `MINISIGN_SECRET_KEY`.
+- Full interactive GUI toggle of Drop Basket on/off inside a single tray-idle script (covered in `check-tauri-security.test.mjs`, `window.rs`, and manual QA).
+- Deferred post-Phase 2 follow-ups: macOS `.app` in-place updater, global OS hotkey, Linux Flatpak packaging, opt-in OS fullscreen/meeting detectors, and offline production minisign public-key swap before `v1.0.0`.

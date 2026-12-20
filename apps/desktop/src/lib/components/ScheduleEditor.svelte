@@ -143,7 +143,7 @@
   <div class="row-top">
     <label class="check">
       <input type="checkbox" bind:checked={enabled} />
-      <span>Enable 7×24 Time-of-Day Speed Curve (UTC wall clock)</span>
+      <span>Enable 7×24 Time-of-Day Speed Curve (local time)</span>
     </label>
     <div class="presets">
       <button type="button" class="mini" onclick={() => applyPreset("unlimited")}>Always Unlimited</button>
@@ -162,6 +162,8 @@
     ] as b (b.id)}
       <button
         type="button"
+        role="radio"
+        aria-checked={paintMode === b.id}
         class="mini"
         class:active={paintMode === b.id}
         onclick={() => (paintMode = b.id as typeof paintMode)}

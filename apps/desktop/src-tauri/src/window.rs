@@ -137,6 +137,9 @@ pub fn create_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Webvi
         .visible(false)
         .on_navigation(is_allowed_navigation)
         .on_new_window(|_url, _features| NewWindowResponse::Deny)
+        .on_document_title_changed(|_window, title| {
+            crate::bench_ui::on_document_title_changed(&title);
+        })
         .build()?;
 
     let saved = app

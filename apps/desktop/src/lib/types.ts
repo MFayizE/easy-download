@@ -288,6 +288,18 @@ export interface PortableStatus {
   caveat: string | null;
 }
 
+export interface UpdateCheckView {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releasedAt: string | null;
+  notes: string | null;
+  sha256: string | null;
+  sizeBytes: number | null;
+  keyStatus: string;
+  message: string;
+}
+
 export type ConnectionState =
   | { state: "starting" }
   | { state: "connected"; daemonVersion: string; portable: boolean }

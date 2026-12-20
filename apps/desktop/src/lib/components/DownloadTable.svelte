@@ -333,6 +333,7 @@
   aria-rowcount={Math.max(totalCount, rowOrder.length)}
   aria-colcount={visibleCols.length}
   aria-activedescendant={activeRowId}
+  data-cache-size={rowMap.size}
   tabindex="0"
   onkeydown={handleGridKeydown}
   onpointermove={onResizeMove}

@@ -46,6 +46,9 @@
     "allow-close-drop-basket",
     "allow-get-basket-recent",
     "allow-take-pending-urls",
+    "allow-check-for-updates",
+    "allow-download-update",
+    "allow-open-downloaded-update",
     "allow-quit-app",
     "allow-quit-and-stop-daemon"
   ]

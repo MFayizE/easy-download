@@ -70,6 +70,8 @@ pub struct AppState {
     pub filename_cache: Mutex<std::collections::HashMap<String, String>>,
     /// Currently inspected download ID for targeted segment telemetry.
     pub inspected_id: Arc<Mutex<Option<String>>>,
+    /// Verified signed update artifact awaiting user-confirmed download/open (url, sha256, download_id).
+    pub verified_update: Mutex<Option<(String, String, Option<String>)>>,
 }
 
 impl AppState {
@@ -93,6 +95,7 @@ impl AppState {
             basket_recent: Mutex::new(Vec::new()),
             filename_cache: Mutex::new(std::collections::HashMap::new()),
             inspected_id: Arc::new(Mutex::new(None)),
+            verified_update: Mutex::new(None),
         }
     }
 

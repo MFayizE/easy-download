@@ -368,6 +368,21 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
             ))
             .unwrap(),
         ),
+        (
+            "update_check_view",
+            serde_json::to_string(&ezdl_desktop_lib::updater::UpdateCheckView {
+                current_version: "0.1.0".into(),
+                latest_version: Some("0.2.0".into()),
+                update_available: true,
+                released_at: Some("2026-12-20T00:00:00Z".into()),
+                notes: Some("Release notes".into()),
+                sha256: Some("ab".repeat(32)),
+                size_bytes: Some(5_000_000),
+                key_status: "dev-placeholder",
+                message: "A verified update is available.".into(),
+            })
+            .unwrap(),
+        ),
     ];
     // Error paths too (daemon 404, validation).
     let not_found = pause_impl(

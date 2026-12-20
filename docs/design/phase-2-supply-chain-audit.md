@@ -212,3 +212,15 @@ CARGO packages not satisfiable by allow-list: [('cssparser', '0.38.0', 'MPL-2.0'
 ## 7. Residual risk summary
 
 No known vulnerability advisory affects any npm package (245 transitive + 16 direct) or any Cargo crate (446) at the locked versions. Open items for the Architect: acknowledge **F3** (MPL-2.0 license exceptions) and decide whether to raise `engines.node` (**F2**). The audit must be re-run before every release (`tasks.md` M2.6) because both lockfiles will grow in M2.2–M2.6.
+
+---
+
+## 8. M2.6 Pre-Release Re-Audit (2026-12-20)
+
+- **Collector timestamp:** `2026-12-20T01:11:08+00:00` (`supply-chain-risk-auditor` `collect.py` + `render.py` over `apps/desktop/package-lock.json`, 133 cached HTTP metadata responses, 0 errors).
+- **Direct npm dependencies:** **16** (2 production: `@tanstack/svelte-virtual 3.14.4`, `@tauri-apps/api 2.13.0`; zero `@tauri-apps/plugin-*` npm packages). **0 known advisories.**
+- **Transitive npm dependencies:** **245** registry-verified packages. **0 known advisories.**
+- **`npm audit --audit-level=high`:** `found 0 vulnerabilities` (exit `0`).
+- **Delta vs M2.1 baseline:** Zero new npm dependencies added across M2.2–M2.6; all previously accepted upstream findings (**F1**–**F8**) remain unchanged with zero new highs/criticals.
+- **Desktop Cargo lockfile (`apps/desktop/src-tauri/Cargo.lock`):** Custom signed-manifest updater uses existing pinned `minisign-verify 0.3.2` (zero `tauri-plugin-updater`, zero `reqwest`, zero `ring`, zero `openssl-sys`, zero `native-tls` across all 6 Tier-1 targets). Authoritative `cargo-deny` + `cargo-audit` results are enforced on every CI run (see M2.6 CI run link in `audit_m26_review.txt`).
+- **Release workflow (`release.yml`):** Tag-triggered (`v*.*.*`) + `workflow_dispatch(dry_run: true)` only, `permissions: contents: read` default, all 9 GitHub Actions pinned to live `gh api`-verified 40-char commit SHAs, `< 20,000,000` bytes installer gate, `SHA256SUMS`, conditional `MINISIGN_SECRET_KEY` detached signing of `latest.json`, and `actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6` SLSA provenance.

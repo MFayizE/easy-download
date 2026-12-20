@@ -26,6 +26,7 @@ import type {
   StatsView,
   UiPreferencesPatch,
   UiPreferencesView,
+  UpdateCheckView,
   VerifyView,
 } from "./types";
 
@@ -95,6 +96,9 @@ export const api = {
   updateUiPreferences: (patch: UiPreferencesPatch) =>
     invoke<UiPreferencesView>("update_ui_preferences", { patch }),
   takePendingUrls: () => invoke<string[]>("take_pending_urls"),
+  checkForUpdates: () => invoke<UpdateCheckView>("check_for_updates"),
+  downloadUpdate: () => invoke<AddUrlResult>("download_update"),
+  openDownloadedUpdate: () => invoke<void>("open_downloaded_update"),
 
   onProgress: (cb: (payload: ProgressPayload) => void): Promise<UnlistenFn> =>
     listen<ProgressPayload>("progress", (e) => cb(e.payload)),

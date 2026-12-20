@@ -1,0 +1,355 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build, verify size gates, and generate checksums without creating a Draft Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  INSTALLER_MAX_BYTES: "20000000"
+
+jobs:
+  security-gate:
+    name: Pre-Release Security & Boundary Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          rust-version: stable
+
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          manifest-path: apps/desktop/src-tauri/Cargo.toml
+          config: apps/desktop/src-tauri/deny.toml
+          rust-version: stable
+
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-audit
+
+      - name: Run cargo audit (root & desktop lockfiles)
+        run: |
+          cargo audit
+          cargo audit --file apps/desktop/src-tauri/Cargo.lock
+
+      - name: Assert zero ring/reqwest across all 6 Tier-1 targets (root & desktop)
+        run: |
+          TARGETS="x86_64-pc-windows-msvc aarch64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin"
+          for T in $TARGETS; do
+            for DIR in "." "apps/desktop/src-tauri"; do
+              R="$(cargo tree --manifest-path "$DIR/Cargo.toml" --locked --target "$T" -i ring 2>/dev/null || true)"
+              Q="$(cargo tree --manifest-path "$DIR/Cargo.toml" --locked --target "$T" -i reqwest 2>/dev/null || true)"
+              if [ -n "$R" ] || [ -n "$Q" ]; then
+                echo "::error::Forbidden crate found in $DIR for $T"
+                echo "$R"
+                echo "$Q"
+                exit 1
+              fi
+            done
+          done
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Frontend audit, bundle size & Tauri security gate
+        working-directory: apps/desktop
+        run: |
+          npm ci --ignore-scripts
+          npm audit --audit-level=high
+          npm run check
+          npm run lint
+          npm test
+          npm run build
+          npm run size
+          npm run security:tauri
+
+  build-matrix:
+    name: Build (${{ matrix.target }})
+    needs: security-gate
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform_key: windows-x86_64
+            ext: .exe
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            platform_key: windows-aarch64
+            ext: .exe
+          - os: macos-15
+            target: aarch64-apple-darwin
+            platform_key: macos-aarch64
+            ext: ""
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            platform_key: macos-x86_64
+            ext: ""
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            platform_key: linux-x86_64
+            ext: ""
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            platform_key: linux-aarch64
+            ext: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux WebView & packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libfuse2 \
+            rpm
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Configure NASM for aws-lc-rs on Windows x64
+        if: runner.os == 'Windows' && matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          choco install -y nasm --no-progress
+          if (Test-Path "C:\Program Files\NASM") {
+            "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Configure Visual Studio clang-cl for aws-lc-rs on Windows ARM64
+        if: runner.os == 'Windows' && matrix.target == 'aarch64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $install = & $vswhere -latest -property installationPath
+          $clang = Get-ChildItem -Path "$install\VC\Tools\Llvm\ARM64\bin" -Filter clang-cl.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clang) {
+            $clang = Get-ChildItem -Path "$install\VC\Tools\Llvm\bin" -Filter clang-cl.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if ($clang) {
+            $clang.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            "CC_aarch64_pc_windows_msvc=$($clang.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
+      - name: Build ezdl-daemon (dist) & ezdl CLI
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN_EXT: ${{ matrix.ext }}
+        run: |
+          cargo build --locked --profile dist -p dm-daemon -p dm-cli --target "$TARGET"
+          mkdir -p apps/desktop/src-tauri/binaries
+          cp "target/$TARGET/dist/ezdl-daemon${BIN_EXT}" "apps/desktop/src-tauri/binaries/ezdl-daemon-${TARGET}${BIN_EXT}"
+
+      - name: Install frontend dependencies & build Tauri desktop installers
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          npm ci --ignore-scripts
+          npx tauri build --target "$TARGET"
+
+      - name: Collect release artifacts & enforce < 20 MB installer size gate
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          PLATFORM_KEY: ${{ matrix.platform_key }}
+          BIN_EXT: ${{ matrix.ext }}
+          MAX_BYTES: ${{ env.INSTALLER_MAX_BYTES }}
+        run: |
+          set -euo pipefail
+          OUT="release-artifacts/${PLATFORM_KEY}"
+          mkdir -p "$OUT"
+          shopt -s nullglob
+          BUNDLE_DIR="apps/desktop/src-tauri/target/${TARGET}/release/bundle"
+          for f in "$BUNDLE_DIR"/nsis/*.exe "$BUNDLE_DIR"/msi/*.msi "$BUNDLE_DIR"/dmg/*.dmg "$BUNDLE_DIR"/appimage/*.AppImage "$BUNDLE_DIR"/deb/*.deb "$BUNDLE_DIR"/rpm/*.rpm; do
+            SZ=$(wc -c < "$f")
+            echo "Installer $(basename "$f"): ${SZ} bytes (limit ${MAX_BYTES})"
+            if [ "$SZ" -ge "$MAX_BYTES" ]; then
+              echo "::error::Installer $(basename "$f") is ${SZ} bytes (>= ${MAX_BYTES} byte SLO limit)"
+              exit 1
+            fi
+            cp "$f" "$OUT/"
+          done
+          # Portable bundle archive with .portable marker (Windows & Linux/macOS CLI+daemon)
+          PORT_DIR="portable-stage/easy-download-${PLATFORM_KEY}"
+          mkdir -p "$PORT_DIR"
+          touch "$PORT_DIR/.portable"
+          cp "target/${TARGET}/dist/ezdl-daemon${BIN_EXT}" "$PORT_DIR/"
+          cp "target/${TARGET}/dist/ezdl${BIN_EXT}" "$PORT_DIR/"
+          if [ -f "apps/desktop/src-tauri/target/${TARGET}/release/ezdl-desktop${BIN_EXT}" ]; then
+            cp "apps/desktop/src-tauri/target/${TARGET}/release/ezdl-desktop${BIN_EXT}" "$PORT_DIR/"
+          fi
+          if [[ "$PLATFORM_KEY" == windows-* ]]; then
+            (cd portable-stage && 7z a -tzip "../${OUT}/easy-download-portable-${PLATFORM_KEY}.zip" "easy-download-${PLATFORM_KEY}" >/dev/null)
+          else
+            tar -C portable-stage -czf "${OUT}/easy-download-portable-${PLATFORM_KEY}.tar.gz" "easy-download-${PLATFORM_KEY}"
+          fi
+          ls -la "$OUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.platform_key }}
+          path: release-artifacts/${{ matrix.platform_key }}/*
+          if-no-files-found: error
+
+  attest-and-package:
+    name: Checksums, Signed Manifest & SLSA Provenance
+    needs: build-matrix
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: collected
+
+      - name: Flatten artifacts, compute SHA256SUMS & generate latest.json
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          find collected -type f -exec cp {} dist-release/ \;
+          (cd dist-release && sha256sum * > SHA256SUMS)
+          VERSION="${REF_NAME#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            VERSION="0.0.0-dryrun"
+          fi
+          DATE_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python3 - "$VERSION" "$DATE_UTC" <<'PY'
+          import hashlib, json, pathlib, sys
+          version, released_at = sys.argv[1], sys.argv[2]
+          repo_prefix = f"https://github.com/MFayizE/easy-download/releases/download/v{version}/"
+          platforms = {}
+          for p in sorted(pathlib.Path("dist-release").iterdir()):
+              if p.name in ("SHA256SUMS", "latest.json", "latest.json.minisig"):
+                  continue
+              key = None
+              if p.name.endswith(".exe"):
+                  key = "windows-aarch64" if "arm64" in p.name or "aarch64" in p.name else "windows-x86_64"
+              elif p.name.endswith(".dmg"):
+                  key = "macos-x86_64" if "x64" in p.name else "macos-aarch64"
+              elif p.name.endswith(".AppImage"):
+                  key = "linux-aarch64" if "aarch64" in p.name else "linux-x86_64"
+              if key and key not in platforms:
+                  data = p.read_bytes()
+                  platforms[key] = {
+                      "url": repo_prefix + p.name,
+                      "sha256": hashlib.sha256(data).hexdigest(),
+                      "size_bytes": len(data),
+                  }
+          manifest = {
+              "version": version,
+              "released_at": released_at,
+              "notes": f"EASY DOWNLOAD {version} release",
+              "platforms": platforms,
+          }
+          pathlib.Path("dist-release/latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          cat dist-release/SHA256SUMS
+          cat dist-release/latest.json
+
+      - name: Sign latest.json with minisign (when MINISIGN_SECRET_KEY is configured)
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "MINISIGN_SECRET_KEY not configured; skipping detached minisign signature for draft/dry-run."
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          chmod 600 "$KEY_FILE"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY_FILE"
+          printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$KEY_FILE" -m dist-release/latest.json -x dist-release/latest.json.minisig
+          (cd dist-release && sha256sum * > SHA256SUMS)
+
+      - name: Attest SLSA Build Provenance (Sigstore)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: "dist-release/*"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-release-final
+          path: dist-release/*
+          if-no-files-found: error
+
+  publish-draft-release:
+    name: Create Draft GitHub Release
+    needs: attest-and-package
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.dry_run == false)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-release-final
+          path: dist-release
+
+      - name: Create Draft Release with checksums & manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist-release/* \
+            --draft \
+            --prerelease \
+            --title "EASY DOWNLOAD $TAG (Draft)" \
+            --generate-notes

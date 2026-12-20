@@ -9,6 +9,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod bench_ui;
 pub mod bridge;
 pub mod commands;
 pub mod daemon;
@@ -18,6 +19,7 @@ pub mod portable;
 pub mod state;
 pub mod tray;
 pub mod ui_state;
+pub mod updater;
 pub mod validate;
 pub mod window;
 
@@ -88,6 +90,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
 
     // Same resolver as `ezdl` / `ezdl-daemon` (dm-platform): shell and daemon never disagree.
     let dirs = portable::resolve_dirs(args.clone(), exe.as_deref(), env_portable.as_deref())?;
+    let bench_cfg = bench_ui::parse_args(&args);
     let launch_urls = window::validate_forwarded_args(
         &args
             .iter()
@@ -149,6 +152,9 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::close_drop_basket,
             commands::get_basket_recent,
             commands::take_pending_urls,
+            commands::check_for_updates,
+            commands::download_update,
+            commands::open_downloaded_update,
             commands::quit_app,
             commands::quit_and_stop_daemon,
         ])
@@ -177,6 +183,10 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             window::create_main_window(app.handle())?;
+
+            if let Some(cfg) = bench_cfg.clone() {
+                bench_ui::spawn(app.handle().clone(), cfg);
+            }
 
             let sup_for_connect = Arc::clone(&supervisor);
             let sup_for_bridge = Arc::clone(&supervisor);

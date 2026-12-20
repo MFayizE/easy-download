@@ -41,6 +41,9 @@ const APP_COMMANDS: &[&str] = &[
     "close_drop_basket",
     "get_basket_recent",
     "take_pending_urls",
+    "check_for_updates",
+    "download_update",
+    "open_downloaded_update",
     "quit_app",
     "quit_and_stop_daemon",
 ];
