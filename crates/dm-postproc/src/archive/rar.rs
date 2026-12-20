@@ -20,7 +20,7 @@ use crate::archive::budget::{BombLimitError, ExtractBudget, ExtractLimits};
 use crate::archive::sanitize::{SeenPaths, sanitize_member_path};
 use crate::archive::{
     ArchiveError, ArchiveFormat, ExtractReport, ExtractRequest, StagingGuard,
-    detect_single_top_dir, move_tree_no_clobber,
+    detect_single_top_dir, inspect_multivolume, move_tree_no_clobber,
 };
 use crate::sidecars::{SidecarKind, VerifiedSidecar};
 
@@ -193,6 +193,11 @@ pub fn extract_rar_with_sidecar(
     verified: &VerifiedSidecar,
     req: &ExtractRequest,
 ) -> Result<ExtractReport, ArchiveError> {
+    if let Some(mv) = inspect_multivolume(&req.archive_path)
+        && let Some(missing_part) = mv.missing_part
+    {
+        return Err(ArchiveError::IncompleteMultiVolume { missing_part });
+    }
     let archive_meta = fs::metadata(&req.archive_path)?;
     let archive_size = archive_meta.len();
     let limits = req
@@ -255,7 +260,7 @@ pub fn extract_rar_with_sidecar(
 
     let _ = BombLimitError::MaxFileCount { limit: 0 };
     Ok(ExtractReport {
-        format: ArchiveFormat::SevenZ, // Caller inspects extract source; `.rar` uses external sidecar.
+        format: ArchiveFormat::Rar,
         files_extracted: stats.files,
         dirs_created: stats.dirs,
         bytes_written: stats.bytes,

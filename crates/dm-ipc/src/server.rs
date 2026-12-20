@@ -15,10 +15,14 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
-    EnqueueRequest, EnqueueResponse, FilePresence, HealthResponse, ListDownloadsResponse,
-    RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
-    RuleTestRequest, RuleTestResponse, ScheduleConfig, SearchResponse, SettingsPatch, SettingsView,
-    ShutdownRequest, VerifyRequest, VerifyResponse,
+    EnqueueRequest, EnqueueResponse, ExtractDownloadRequest, ExtractDownloadResponse, FilePresence,
+    HealthResponse, ListDownloadsResponse, MediaEnqueueRequest, MediaInspectRequest,
+    MediaInspectResponse, PostProcSettingsDto, PostProcSettingsView, PowerActionRequest,
+    PowerActionResponse, PreviewDownloadResponse, RefreshRequest, RefreshResponse, RelinkRequest,
+    RelinkResponse, ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse,
+    ScheduleConfig, SearchResponse, SettingsPatch, SettingsView, ShutdownRequest,
+    SidecarApprovePathRequest, SidecarInstallRequest, SidecarStatusDto, VaultWriteRequest,
+    VerifyRequest, VerifyResponse,
 };
 use dm_protocol::{ErrorCode, ErrorEnvelope, Redacted};
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -307,6 +311,80 @@ pub trait DaemonService: Send + Sync + 'static {
         &self,
         schedule: ScheduleConfig,
     ) -> BoxFuture<'_, Result<ScheduleConfig, ApiError>>;
+    fn list_sidecars(&self) -> BoxFuture<'_, Result<Vec<SidecarStatusDto>, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("sidecars not supported")) })
+    }
+    fn install_sidecar(
+        &self,
+        _name: String,
+        _req: SidecarInstallRequest,
+    ) -> BoxFuture<'_, Result<SidecarStatusDto, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("sidecars not supported")) })
+    }
+    fn approve_sidecar_path(
+        &self,
+        _name: String,
+        _req: SidecarApprovePathRequest,
+    ) -> BoxFuture<'_, Result<SidecarStatusDto, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("sidecars not supported")) })
+    }
+    fn remove_sidecar(&self, _name: String) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("sidecars not supported")) })
+    }
+    fn inspect_media(
+        &self,
+        _req: MediaInspectRequest,
+    ) -> BoxFuture<'_, Result<MediaInspectResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("media inspect not supported")) })
+    }
+    fn enqueue_media(
+        &self,
+        _req: MediaEnqueueRequest,
+    ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("media enqueue not supported")) })
+    }
+    fn extract_download(
+        &self,
+        _id: String,
+        _req: ExtractDownloadRequest,
+    ) -> BoxFuture<'_, Result<ExtractDownloadResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("extract not supported")) })
+    }
+    fn preview_download(
+        &self,
+        _id: String,
+    ) -> BoxFuture<'_, Result<PreviewDownloadResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("preview not supported")) })
+    }
+    fn get_postproc_settings(&self) -> BoxFuture<'_, Result<PostProcSettingsView, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("postproc settings not supported")) })
+    }
+    fn update_postproc_settings(
+        &self,
+        _settings: PostProcSettingsDto,
+    ) -> BoxFuture<'_, Result<PostProcSettingsView, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("postproc settings not supported")) })
+    }
+    fn vault_set(
+        &self,
+        _kind: String,
+        _req: VaultWriteRequest,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("vault not supported")) })
+    }
+    fn vault_delete(
+        &self,
+        _kind: String,
+        _label: Option<String>,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("vault not supported")) })
+    }
+    fn set_power_action(
+        &self,
+        _req: PowerActionRequest,
+    ) -> BoxFuture<'_, Result<PowerActionResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("power action not supported")) })
+    }
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent>;
 }
 
@@ -358,6 +436,30 @@ pub fn build_router(service: Arc<dyn DaemonService>, token: BearerToken) -> Rout
             "/v1/schedule",
             get(handle_get_schedule).put(handle_update_schedule),
         )
+        .route("/v1/sidecars", get(handle_list_sidecars))
+        .route(
+            "/v1/sidecars/{name}",
+            axum::routing::delete(handle_remove_sidecar),
+        )
+        .route("/v1/sidecars/{name}/install", post(handle_install_sidecar))
+        .route(
+            "/v1/sidecars/{name}/approve-path",
+            post(handle_approve_sidecar_path),
+        )
+        .route("/v1/media/inspect", post(handle_inspect_media))
+        .route("/v1/media/enqueue", post(handle_enqueue_media))
+        .route("/v1/downloads/{id}/extract", post(handle_extract_download))
+        .route("/v1/downloads/{id}/preview", post(handle_preview_download))
+        .route(
+            "/v1/postproc/settings",
+            get(handle_get_postproc_settings).put(handle_update_postproc_settings),
+        )
+        // Strictly write-only vault endpoint: NO GET handler registered!
+        .route(
+            "/v1/vault/{kind}",
+            post(handle_vault_set).delete(handle_vault_delete),
+        )
+        .route("/v1/power-action", post(handle_set_power_action))
         .route("/v1/events", get(handle_events_ws))
         .layer(DefaultBodyLimit::max(MAX_IPC_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
@@ -744,6 +846,113 @@ async fn send_event_json(
     sink.send(Message::Text(payload.into()))
         .await
         .map_err(|_| ())
+}
+
+#[derive(Debug, Deserialize)]
+struct VaultDeleteQuery {
+    label: Option<String>,
+}
+
+async fn handle_list_sidecars(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<SidecarStatusDto>>, ApiError> {
+    Ok(Json(state.service.list_sidecars().await?))
+}
+
+async fn handle_install_sidecar(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<SidecarInstallRequest>,
+) -> Result<Json<SidecarStatusDto>, ApiError> {
+    Ok(Json(state.service.install_sidecar(name, req).await?))
+}
+
+async fn handle_approve_sidecar_path(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<SidecarApprovePathRequest>,
+) -> Result<Json<SidecarStatusDto>, ApiError> {
+    Ok(Json(state.service.approve_sidecar_path(name, req).await?))
+}
+
+async fn handle_remove_sidecar(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    state.service.remove_sidecar(name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_inspect_media(
+    State(state): State<AppState>,
+    Json(req): Json<MediaInspectRequest>,
+) -> Result<Json<MediaInspectResponse>, ApiError> {
+    validate_request_headers(&req.headers)?;
+    Ok(Json(state.service.inspect_media(req).await?))
+}
+
+async fn handle_enqueue_media(
+    State(state): State<AppState>,
+    Json(req): Json<MediaEnqueueRequest>,
+) -> Result<(StatusCode, Json<EnqueueResponse>), ApiError> {
+    let resp = state.service.enqueue_media(req).await?;
+    Ok((StatusCode::CREATED, Json(resp)))
+}
+
+async fn handle_extract_download(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<ExtractDownloadRequest>>,
+) -> Result<Json<ExtractDownloadResponse>, ApiError> {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    Ok(Json(state.service.extract_download(id, req).await?))
+}
+
+async fn handle_preview_download(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<PreviewDownloadResponse>, ApiError> {
+    Ok(Json(state.service.preview_download(id).await?))
+}
+
+async fn handle_get_postproc_settings(
+    State(state): State<AppState>,
+) -> Result<Json<PostProcSettingsView>, ApiError> {
+    Ok(Json(state.service.get_postproc_settings().await?))
+}
+
+async fn handle_update_postproc_settings(
+    State(state): State<AppState>,
+    Json(settings): Json<PostProcSettingsDto>,
+) -> Result<Json<PostProcSettingsView>, ApiError> {
+    Ok(Json(
+        state.service.update_postproc_settings(settings).await?,
+    ))
+}
+
+async fn handle_vault_set(
+    State(state): State<AppState>,
+    AxumPath(kind): AxumPath<String>,
+    Json(req): Json<VaultWriteRequest>,
+) -> Result<StatusCode, ApiError> {
+    state.service.vault_set(kind, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_vault_delete(
+    State(state): State<AppState>,
+    AxumPath(kind): AxumPath<String>,
+    Query(q): Query<VaultDeleteQuery>,
+) -> Result<StatusCode, ApiError> {
+    state.service.vault_delete(kind, q.label).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_set_power_action(
+    State(state): State<AppState>,
+    Json(req): Json<PowerActionRequest>,
+) -> Result<Json<PowerActionResponse>, ApiError> {
+    Ok(Json(state.service.set_power_action(req).await?))
 }
 
 fn parse_download_state(raw: &str) -> Option<DownloadState> {

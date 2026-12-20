@@ -194,3 +194,14 @@ CREATE TABLE IF NOT EXISTS settings (
     updated_at          INTEGER NOT NULL
 );
 ";
+
+/// Forward-only Phase 4 migration (`v002_phase4_postproc`).
+///
+/// Strictly nullable non-secret columns only — API keys, webhook URLs/tokens,
+/// and archive passwords NEVER enter SQLite.
+pub const MIGRATION_V002_SQL: &str = r"
+ALTER TABLE downloads ADD COLUMN postproc_status TEXT;
+ALTER TABLE downloads ADD COLUMN av_verdict TEXT;
+ALTER TABLE downloads ADD COLUMN vt_summary_json TEXT;
+ALTER TABLE downloads ADD COLUMN extracted_to TEXT;
+";

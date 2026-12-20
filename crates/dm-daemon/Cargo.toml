@@ -29,6 +29,7 @@ dm-db.workspace = true
 dm-ipc = { workspace = true, default-features = false, features = ["server"] }
 dm-net.workspace = true
 dm-platform.workspace = true
+dm-postproc.workspace = true
 dm-protocol.workspace = true
 dm-storage.workspace = true
 http.workspace = true

@@ -34,4 +34,4 @@ pub use redirect::{
     same_origin, sanitize_for_final_url, validate_request_url,
 };
 pub use ssrf::{validate_ip, validate_target_host};
-pub use transport::{SecureHttpTransport, TransportConfig};
+pub use transport::{JsonPostRequest, SecureHttpTransport, SimpleHttpResponse, TransportConfig};

@@ -26,11 +26,16 @@ describe("dm-protocol <-> desktop contract fixture", () => {
     expect(types).toContain("ProgressBatch");
     expect(types).toContain("StateChanged");
     expect(types).toContain("RuleApplied");
+    expect(types).toContain("QueueDrainedPowerAction");
 
     expect(fixture.detail.protocol).toBe("h2");
     expect(fixture.detail.motw_mechanism).toBe("Zone.Identifier");
     expect(fixture.stats.throttle_reason).toBe("schedule");
     expect(fixture.ruleTest.matched).toBe(true);
     expect(fixture.schedule.enabled).toBe(true);
+    expect(fixture.sidecarStatus.name).toBe("ffmpeg");
+    expect(fixture.mediaInspect.drm_status).toBe("drm_unsupported");
+    expect(fixture.postprocSettings.vault_configured.memory_only).toBe(true);
+    expect(fixture.preview.mime_type).toBe("video/mp4");
   });
 });

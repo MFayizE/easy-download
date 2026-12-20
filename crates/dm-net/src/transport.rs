@@ -29,6 +29,27 @@ use crate::redirect::{
     validate_request_url,
 };
 
+/// Request parameters for [`SecureHttpTransport::post_json`].
+#[derive(Debug, Clone)]
+pub struct JsonPostRequest {
+    pub url: String,
+    pub body_json: String,
+    pub headers: BTreeMap<String, Redacted<String>>,
+    pub proxy: Option<ProxySpec>,
+    pub allow_private_network: bool,
+    pub max_response_bytes: usize,
+}
+
+/// Bounded HTTP response returned by [`SecureHttpTransport::get_bounded`] and
+/// [`SecureHttpTransport::post_json`].
+#[derive(Debug, Clone)]
+pub struct SimpleHttpResponse {
+    pub status: u16,
+    pub final_url: String,
+    pub retry_after_secs: Option<u64>,
+    pub body: Vec<u8>,
+}
+
 /// Configuration for [`SecureHttpTransport`].
 #[derive(Debug, Clone)]
 pub struct TransportConfig {
@@ -85,6 +106,163 @@ impl SecureHttpTransport {
     /// `Alt-Svc` state in telemetry and tests).
     pub const fn h3_driver(&self) -> &QuinnH3Driver {
         &self.h3
+    }
+
+    /// Fetches a small response (`<= max_bytes`) via manual redirects, returning
+    /// the raw HTTP status code (e.g. `200`, `404`, `429`), optional `Retry-After`,
+    /// final URL, and body bytes. When `require_same_origin_as` is set, BOTH the
+    /// initial URL and every redirect hop must match that origin or the call
+    /// fails closed with [`NetError::SsrfBlocked`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn get_bounded(
+        &self,
+        raw_url: &str,
+        headers: BTreeMap<String, Redacted<String>>,
+        referrer_url: Option<&str>,
+        proxy: Option<&ProxySpec>,
+        allow_private_network: bool,
+        require_same_origin_as: Option<&str>,
+        max_bytes: usize,
+        cancel: CancellationToken,
+    ) -> Result<SimpleHttpResponse, NetError> {
+        let initial_url = validate_request_url(raw_url, allow_private_network)?;
+        let anchor_url = match require_same_origin_as {
+            Some(anchor) => Some(validate_request_url(anchor, allow_private_network)?),
+            None => None,
+        };
+        if let Some(ref anchor) = anchor_url
+            && !same_origin(anchor, &initial_url)
+        {
+            return Err(NetError::SsrfBlocked(
+                "request URL does not match required same-origin anchor".to_owned(),
+            ));
+        }
+        let policy = RedirectPolicy {
+            max_hops: self.config.max_redirect_hops,
+            allow_https_downgrade: self.config.allow_https_downgrade,
+            allow_private_network,
+        };
+        let mut state = RedirectState::new(Method::GET, initial_url, headers, policy);
+        let mut current_referrer = referrer_url.map(str::to_owned);
+
+        loop {
+            let resp = self
+                .h1_h2
+                .send_once(
+                    state.current_method().clone(),
+                    state.current_url(),
+                    state.headers(),
+                    current_referrer.as_deref(),
+                    None,
+                    None,
+                    proxy,
+                    allow_private_network,
+                    cancel.clone(),
+                )
+                .await?;
+            let status = resp.status.as_u16();
+            if RedirectState::is_redirect_status(status) {
+                let location = resp
+                    .headers
+                    .get(http::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or(NetError::HttpStatus { status })?;
+                let prev_url = state.current_url().clone();
+                state.advance(status, location)?;
+                if let Some(ref anchor) = anchor_url
+                    && !same_origin(anchor, state.current_url())
+                {
+                    return Err(NetError::SsrfBlocked(
+                        "cross-origin redirect rejected by same-origin policy".to_owned(),
+                    ));
+                }
+                if !same_origin(&prev_url, state.current_url()) {
+                    current_referrer = current_referrer.as_deref().and_then(origin_only_referrer);
+                }
+                continue;
+            }
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let retry_after_secs = resp
+                .headers
+                .get(http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| parse_retry_after_clamped(s, now_secs));
+            let body = read_bounded_body(resp.body, max_bytes).await?;
+            return Ok(SimpleHttpResponse {
+                status,
+                final_url: state.current_url().as_str().to_owned(),
+                retry_after_secs,
+                body,
+            });
+        }
+    }
+
+    /// Sends a JSON `POST` request through [`SecureRawConnector`] with connect-time
+    /// SSRF validation and bounded response reading (`<= max_response_bytes`).
+    /// Never follows cross-origin redirects with the JSON body or auth headers.
+    pub async fn post_json(
+        &self,
+        req: JsonPostRequest,
+        cancel: CancellationToken,
+    ) -> Result<SimpleHttpResponse, NetError> {
+        let initial_url = validate_request_url(&req.url, req.allow_private_network)?;
+        let policy = RedirectPolicy {
+            max_hops: self.config.max_redirect_hops,
+            allow_https_downgrade: self.config.allow_https_downgrade,
+            allow_private_network: req.allow_private_network,
+        };
+        let mut state = RedirectState::new(Method::POST, initial_url, req.headers, policy);
+        let payload = Bytes::from(req.body_json);
+        let max_bytes = req.max_response_bytes.min(1024 * 1024);
+
+        loop {
+            let resp = self
+                .h1_h2
+                .send_post_json_once(
+                    state.current_url(),
+                    payload.clone(),
+                    state.headers(),
+                    req.proxy.as_ref(),
+                    req.allow_private_network,
+                    cancel.clone(),
+                )
+                .await?;
+            let status = resp.status.as_u16();
+            if RedirectState::is_redirect_status(status) {
+                let location = resp
+                    .headers
+                    .get(http::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or(NetError::HttpStatus { status })?;
+                let prev_url = state.current_url().clone();
+                state.advance(status, location)?;
+                if !same_origin(&prev_url, state.current_url()) {
+                    return Err(NetError::SsrfBlocked(
+                        "cross-origin redirect rejected on POST JSON".to_owned(),
+                    ));
+                }
+                continue;
+            }
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let retry_after_secs = resp
+                .headers
+                .get(http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| parse_retry_after_clamped(s, now_secs));
+            let body = read_bounded_body(resp.body, max_bytes).await?;
+            return Ok(SimpleHttpResponse {
+                status,
+                final_url: state.current_url().as_str().to_owned(),
+                retry_after_secs,
+                body,
+            });
+        }
     }
 
     /// Probes a URL with structured cancellation (`CancellationToken`).
@@ -550,4 +728,21 @@ fn build_probe_response(
         protocol: raw.protocol,
         ttfb_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     })
+}
+
+async fn read_bounded_body(
+    mut stream: Box<dyn ByteChunkStream>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, NetError> {
+    let mut out = Vec::new();
+    while let Some(chunk_res) = stream.next_chunk().await {
+        let chunk = chunk_res?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(NetError::Transport(format!(
+                "HTTP response body exceeded safety bound ({max_bytes} B)"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }

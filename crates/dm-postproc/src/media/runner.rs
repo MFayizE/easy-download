@@ -21,6 +21,10 @@ use crate::sidecars::{SidecarKind, VerifiedSidecar};
 
 /// Hard maximum line length retained by the subprocess progress reader (`16 KiB`).
 pub const MAX_PROGRESS_LINE_BYTES: usize = 16 * 1024;
+/// Hard maximum tail bytes retained from subprocess `stderr` diagnostics (`4 KiB`).
+pub const MAX_STDERR_TAIL_BYTES: usize = 4 * 1024;
+/// Hard maximum length for optional `yt-dlp` value flags (`format_selector`, `sponsorblock_remove`).
+pub const MAX_YTDLP_OPT_BYTES: usize = 256;
 
 /// Structured progress emitted by `yt-dlp` or `FFmpeg`.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +73,8 @@ pub enum FfmpegRecipe {
 pub enum RunnerError {
     #[error("invalid media URL (only http/https allowed): {0}")]
     InvalidUrl(String),
+    #[error("invalid media runner option `{0}`: {1}")]
+    InvalidOption(&'static str, String),
     #[error("wrong sidecar kind `{0:?}` for requested operation")]
     WrongSidecar(SidecarKind),
     #[error("media job cancelled")]
@@ -79,6 +85,28 @@ pub enum RunnerError {
     Platform(#[from] dm_platform::PlatformError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+fn validate_ytdlp_value_flag(name: &'static str, raw: &str) -> Result<(), RunnerError> {
+    if raw.len() > MAX_YTDLP_OPT_BYTES {
+        return Err(RunnerError::InvalidOption(
+            name,
+            format!("exceeds {MAX_YTDLP_OPT_BYTES} bytes"),
+        ));
+    }
+    if raw.starts_with('-') {
+        return Err(RunnerError::InvalidOption(
+            name,
+            "must not start with '-'".to_owned(),
+        ));
+    }
+    if raw.bytes().any(|b| b <= 0x1F || b == 0x7F) {
+        return Err(RunnerError::InvalidOption(
+            name,
+            "must not contain NUL or ASCII control characters".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_http_url(raw: &str) -> Result<(), RunnerError> {
@@ -112,6 +140,7 @@ pub fn build_ytdlp_args(opts: &YtDlpOptions) -> Result<Vec<OsString>, RunnerErro
     if let Some(ref fmt) = opts.format_selector
         && !fmt.is_empty()
     {
+        validate_ytdlp_value_flag("format_selector", fmt)?;
         args.push(OsString::from("-f"));
         args.push(OsString::from(fmt));
     }
@@ -132,8 +161,10 @@ pub fn build_ytdlp_args(opts: &YtDlpOptions) -> Result<Vec<OsString>, RunnerErro
     if let Some(ref sb) = opts.sponsorblock_remove
         && !sb.trim().is_empty()
     {
+        let trimmed = sb.trim();
+        validate_ytdlp_value_flag("sponsorblock_remove", trimmed)?;
         args.push(OsString::from("--sponsorblock-remove"));
-        args.push(OsString::from(sb.trim()));
+        args.push(OsString::from(trimmed));
     }
     args.push(OsString::from("-o"));
     args.push(opts.output_template.as_os_str().to_os_string());
@@ -290,12 +321,13 @@ pub async fn run_process_tree_with_cancel(
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     configure_command_process_group(&mut cmd);
 
     let mut child = cmd.spawn()?;
     let guard = ProcessTreeGuard::attach(&child)?;
     let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
 
     let reader_task = stdout.map(|out| {
         tokio::task::spawn_blocking(move || {
@@ -308,9 +340,26 @@ pub async fn run_process_tree_with_cancel(
         })
     });
 
+    let stderr_task = stderr.map(|mut err| {
+        tokio::task::spawn_blocking(move || {
+            let mut tail = Vec::new();
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = err.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                tail.extend_from_slice(&buf[..n]);
+                if tail.len() > MAX_STDERR_TAIL_BYTES {
+                    let drop = tail.len() - MAX_STDERR_TAIL_BYTES;
+                    tail.drain(..drop);
+                }
+            }
+            tail
+        })
+    });
+
     let wait_task = tokio::task::spawn_blocking(move || {
-        // Keep guard alive alongside child handle via poll loop?
-        // Actually we pass guard out via Arc below.
+        // Keep guard alive alongside child handle via poll loop.
         let _ = &guard;
         loop {
             match child.try_wait() {
@@ -335,13 +384,27 @@ pub async fn run_process_tree_with_cancel(
     if let Some(rt) = reader_task {
         let _ = tokio::time::timeout(std::time::Duration::from_millis(250), rt).await;
     }
+    let stderr_tail = if let Some(st) = stderr_task {
+        tokio::time::timeout(std::time::Duration::from_millis(250), st)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
     match result {
         Ok((status, _guard)) => {
             if status.success() {
                 Ok(status)
             } else {
-                Err(RunnerError::NonZeroExit(status.to_string()))
+                let diag = String::from_utf8_lossy(&stderr_tail).trim().to_owned();
+                if diag.is_empty() {
+                    Err(RunnerError::NonZeroExit(status.to_string()))
+                } else {
+                    Err(RunnerError::NonZeroExit(format!("{status}: {diag}")))
+                }
             }
         }
         Err(e) => Err(e),

@@ -649,9 +649,276 @@ pub enum DownloadEvent {
         category: String,
         dest_dir: String,
     },
+    /// Emitted when the queue drains to 0 active/queued while a session-scoped
+    /// power action (`sleep` / `shutdown`) is armed (Phase 4 M4.3).
+    QueueDrainedPowerAction {
+        action: SessionPowerActionDto,
+        countdown_secs: u64,
+    },
     Lagged {
         missed: u64,
     },
+}
+
+// ============================================================================
+// Phase 4 — Media Streams, Sidecars, Safe Extraction & Post-Processing DTOs
+// ============================================================================
+
+/// Pure in-memory session-scoped power action (`None | Sleep | Shutdown`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPowerActionDto {
+    #[default]
+    None,
+    Sleep,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidecarStatusDto {
+    pub name: String,
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub license_disclosure: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidecarInstallRequest {
+    #[serde(default = "default_sidecar_variant")]
+    pub variant: String,
+    #[serde(default)]
+    pub license_accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksums_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+fn default_sidecar_variant() -> String {
+    "lgpl".to_owned()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidecarApprovePathRequest {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaInspectRequest {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referrer_url: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "crate::redacted::wire_secret_map"
+    )]
+    pub headers: BTreeMap<String, Redacted<String>>,
+    #[serde(default)]
+    pub allow_private_network: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaVariantDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codecs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaInspectResponse {
+    pub kind: String,
+    pub is_live: bool,
+    pub drm_status: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drm_systems: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<MediaVariantDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct MediaEnqueueRequest {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dest_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_selector: Option<String>,
+    #[serde(default)]
+    pub allow_playlist: bool,
+    #[serde(default)]
+    pub embed_subtitles: bool,
+    #[serde(default)]
+    pub embed_chapters: bool,
+    #[serde(default)]
+    pub embed_thumbnail: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractDownloadRequest {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::redacted::wire_secret_opt"
+    )]
+    pub password: Option<Redacted<String>>,
+    #[serde(default)]
+    pub delete_archive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractDownloadResponse {
+    pub format: String,
+    pub files_extracted: u64,
+    pub bytes_written: u64,
+    pub motw_applied: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unwrapped_root: Option<String>,
+    pub archive_deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewDownloadResponse {
+    pub id: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    pub is_partial: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvConfigDto {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_av_engine")]
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
+}
+
+fn default_av_engine() -> String {
+    if cfg!(windows) {
+        "defender".to_owned()
+    } else {
+        "clam_av".to_owned()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookConfigDto {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub executable: String,
+    #[serde(default)]
+    pub args_template: Vec<String>,
+    #[serde(default = "default_hook_timeout")]
+    pub timeout_secs: u64,
+}
+
+const fn default_hook_timeout() -> u64 {
+    60
+}
+
+impl Default for HookConfigDto {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            executable: String::new(),
+            args_template: Vec::new(),
+            timeout_secs: default_hook_timeout(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookConfigDto {
+    pub name: String,
+    #[serde(default)]
+    pub enabled: bool,
+    pub template: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_secret_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_chat_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct PostProcSettingsDto {
+    #[serde(default)]
+    pub sibling_checksum_autofetch: bool,
+    #[serde(default)]
+    pub auto_extract: bool,
+    #[serde(default)]
+    pub delete_archive_after_extract: bool,
+    #[serde(default)]
+    pub av: AvConfigDto,
+    #[serde(default)]
+    pub virustotal_enabled: bool,
+    #[serde(default)]
+    pub hook: HookConfigDto,
+    #[serde(default)]
+    pub webhooks: Vec<WebhookConfigDto>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultConfiguredView {
+    pub virustotal_api_key: bool,
+    #[serde(default)]
+    pub webhooks: Vec<String>,
+    #[serde(default)]
+    pub archive_passwords: Vec<String>,
+    pub memory_only: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostProcSettingsView {
+    pub settings: PostProcSettingsDto,
+    pub vault_configured: VaultConfiguredView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultWriteRequest {
+    #[serde(with = "crate::redacted::wire_secret")]
+    pub secret: Redacted<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerActionRequest {
+    #[serde(default)]
+    pub action: SessionPowerActionDto,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerActionResponse {
+    pub action: SessionPowerActionDto,
 }
 
 const fn default_true() -> bool {

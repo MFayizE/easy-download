@@ -1,6 +1,7 @@
 use dm_protocol::v1::{
     DownloadDetail, DownloadEvent, DownloadStatsResponse, HealthResponse, ListDownloadsResponse,
-    RuleTestResponse, ScheduleConfig, SearchResponse,
+    MediaInspectResponse, PostProcSettingsView, PreviewDownloadResponse, RuleTestResponse,
+    ScheduleConfig, SearchResponse, SidecarStatusDto,
 };
 use serde::Deserialize;
 
@@ -15,6 +16,13 @@ struct ContractBundle {
     #[serde(rename = "ruleTest")]
     rule_test: RuleTestResponse,
     schedule: ScheduleConfig,
+    #[serde(rename = "sidecarStatus")]
+    sidecar_status: SidecarStatusDto,
+    #[serde(rename = "mediaInspect")]
+    media_inspect: MediaInspectResponse,
+    #[serde(rename = "postprocSettings")]
+    postproc_settings: PostProcSettingsView,
+    preview: PreviewDownloadResponse,
 }
 
 #[test]
@@ -52,5 +60,16 @@ fn desktop_contract_fixtures_match_rust_dm_protocol() {
     assert!(bundle.rule_test.matched);
     let _ = serde_json::to_string(&bundle.rule_test).expect("re-serialize ruleTest");
     assert!(bundle.schedule.enabled);
+    assert!(
+        bundle
+            .events
+            .iter()
+            .any(|e| matches!(e, DownloadEvent::QueueDrainedPowerAction { .. })),
+        "contract fixtures must cover QueueDrainedPowerAction (Phase 4 M4.3)"
+    );
     let _ = serde_json::to_string(&bundle.schedule).expect("re-serialize schedule");
+    let _ = serde_json::to_string(&bundle.sidecar_status).expect("re-serialize sidecarStatus");
+    let _ = serde_json::to_string(&bundle.media_inspect).expect("re-serialize mediaInspect");
+    let _ = serde_json::to_string(&bundle.postproc_settings).expect("re-serialize postproc");
+    let _ = serde_json::to_string(&bundle.preview).expect("re-serialize preview");
 }

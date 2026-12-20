@@ -5,6 +5,7 @@
 
 pub mod governor;
 pub mod orchestrator;
+pub mod postproc_api;
 pub mod recovery;
 
 use std::path::PathBuf;
@@ -111,6 +112,7 @@ impl DaemonRuntime {
         );
         let shutdown = CancellationToken::new();
         let portable = matches!(config.dirs.mode, AppMode::Portable(_));
+        let sidecars_dir = config.dirs.root_dir.join("sidecars");
 
         let manager = Arc::new(
             DownloadManager::new(
@@ -118,6 +120,7 @@ impl DaemonRuntime {
                 transport,
                 storage,
                 config.default_dest_dir,
+                sidecars_dir,
                 portable,
                 shutdown.clone(),
             )

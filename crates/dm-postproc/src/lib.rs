@@ -5,6 +5,12 @@
 //! decompression bombs, and **`CVE-2026-58052`** NTFS ADS MOTW bypasses.
 
 pub mod archive;
+pub mod av;
+pub mod checksum;
+pub mod hooks;
 pub mod media;
+pub mod postproc;
 pub mod sidecars;
 pub mod vault;
+pub mod virustotal;
+pub mod webhooks;

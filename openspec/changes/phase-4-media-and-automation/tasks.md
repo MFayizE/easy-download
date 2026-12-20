@@ -20,10 +20,10 @@
 
 ## M4.3 — Post-Download Automation, `fuzz_checksum_file` & Additive `/v1` IPC
 
-- [ ] `3.1` Implement `PostProcessor` pipeline in `crates/dm-postproc/src/postproc.rs`: same-origin sibling checksum auto-fetch (`<= 64 KiB`, zero cross-origin auth leakage) + `fuzz/fuzz_checksum_file.rs`.
-- [ ] `3.2` Implement opt-in local AV scanning (`MpCmdRun.exe -Scan -ScanType 3 -File <path>` treating exit `0` clean / exit `2` honest warning; `clamscan --no-summary -- <path>` exit `0`/`1`/`2`) and opt-in hash-only VirusTotal v3 (`GET /api/v3/files/{sha256}`, `4 req/min` bucket, `Redacted<String>` key, zero uploads).
-- [ ] `3.3` Implement `argv`-only user hooks (`{file}`, `{dir}`, `{filename}`, `{sha256}`, `60 s` timeout), SSRF-safe webhooks (`Redacted<String>` secrets via `dm-net`), and session-scoped power-action state (never persisted across restarts).
-- [ ] `3.4` Wire additive `/v1` IPC routes (`/v1/sidecars*`, `/v1/media/inspect`, `/v1/media/enqueue`, `/v1/downloads/{id}/extract`, `/v1/downloads/{id}/preview` [ID-only, media-only], `/v1/postproc/settings`, write-only `/v1/vault/{kind}`), SQLite columns (`postproc_status`, `av_verdict`, `vt_summary_json`, `extracted_to`), and `ezdl-native-host` `inspect_stream` + `source: "stream_sniffer"` with negative security tests.
+- [x] `3.1` Implement `PostProcessor` pipeline in `crates/dm-postproc/src/postproc.rs`: same-origin sibling checksum auto-fetch (`<= 64 KiB`, zero cross-origin auth leakage) + `fuzz/fuzz_checksum_file.rs`.
+- [x] `3.2` Implement opt-in local AV scanning (`MpCmdRun.exe -Scan -ScanType 3 -File <path>` treating exit `0` clean / exit `2` honest warning; `clamscan --no-summary -- <path>` exit `0`/`1`/`2`) and opt-in hash-only VirusTotal v3 (`GET /api/v3/files/{sha256}`, `4 req/min` bucket, `Redacted<String>` key, zero uploads).
+- [x] `3.3` Implement `argv`-only user hooks (`{file}`, `{dir}`, `{filename}`, `{sha256}`, `60 s` timeout), SSRF-safe webhooks (`Redacted<String>` secrets via `dm-net`), and session-scoped power-action state (never persisted across restarts).
+- [x] `3.4` Wire additive `/v1` IPC routes (`/v1/sidecars*`, `/v1/media/inspect`, `/v1/media/enqueue`, `/v1/downloads/{id}/extract`, `/v1/downloads/{id}/preview` [ID-only, media-only], `/v1/postproc/settings`, write-only `/v1/vault/{kind}`), SQLite columns (`postproc_status`, `av_verdict`, `vt_summary_json`, `extracted_to`), and `ezdl-native-host` `inspect_stream` + `source: "stream_sniffer"` with negative security tests.
 
 ## M4.4 — Extension Stream Sniffer, LinkGrabber v2 & Desktop Automation UI
 

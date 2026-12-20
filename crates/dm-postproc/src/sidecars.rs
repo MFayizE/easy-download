@@ -357,6 +357,18 @@ impl SidecarManager {
         if !license_accepted {
             return Err(SidecarError::LicenseNotAccepted);
         }
+        if !allow_private_for_test {
+            for (label, raw) in [("checksums_url", checksums_url), ("binary_url", binary_url)] {
+                let parsed = url::Url::parse(raw)
+                    .map_err(|e| SidecarError::Network(format!("invalid {label} `{raw}`: {e}")))?;
+                if parsed.scheme() != "https" {
+                    return Err(SidecarError::Network(format!(
+                        "{label} must use https:// (got `{}`)",
+                        parsed.scheme()
+                    )));
+                }
+            }
+        }
         ensure_private_dir(&self.sidecars_dir)?;
 
         // 1. Fetch official checksum manifest (`<= 1 MiB`).

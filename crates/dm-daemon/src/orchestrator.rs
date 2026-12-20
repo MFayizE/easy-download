@@ -41,6 +41,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::governor::{BandwidthGovernor, SystemSlotClock};
+use crate::postproc_api::DaemonPostProc;
 
 const SETTINGS_DB_KEY: &str = "global_settings_v1";
 const SCHEDULE_DB_KEY: &str = "schedule_config_v1";
@@ -123,6 +124,7 @@ pub struct DownloadManager {
     progress_seq: Arc<AtomicU64>,
     active_bps: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
     active_protocols: Arc<Mutex<HashMap<String, ProtocolKind>>>,
+    pub postproc: Arc<DaemonPostProc>,
 }
 
 impl DownloadManager {
@@ -131,6 +133,7 @@ impl DownloadManager {
         transport: Arc<SecureHttpTransport>,
         storage: Arc<CoalescedPositionedStorage>,
         default_dest_dir: PathBuf,
+        sidecars_dir: PathBuf,
         portable: bool,
         shutdown_token: CancellationToken,
     ) -> Self {
@@ -156,6 +159,9 @@ impl DownloadManager {
             _ => ScheduleConfig::default(),
         };
 
+        let postproc = Arc::new(
+            DaemonPostProc::new(&store, Arc::clone(&transport), sidecars_dir, portable).await,
+        );
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
             store,
@@ -174,6 +180,7 @@ impl DownloadManager {
             progress_seq: Arc::new(AtomicU64::new(1)),
             active_bps: Arc::new(Mutex::new(HashMap::new())),
             active_protocols: Arc::new(Mutex::new(HashMap::new())),
+            postproc,
         }
     }
 
@@ -854,6 +861,12 @@ impl DownloadManager {
                     total_bytes: completed_size,
                     blake3_hex: finalized.blake3_hex,
                 });
+                // If queue just drained while a session-scoped power action is armed, emit countdown.
+                let is_drained = self.running.lock().is_ok_and(|r| r.len() <= 1)
+                    && self.pending_queue.lock().is_ok_and(|q| q.is_empty());
+                if is_drained && let Some(evt) = self.postproc.take_armed_power_event() {
+                    self.emit(evt);
+                }
             }
             TransferOutcome::Paused {
                 downloaded_bytes,
@@ -2586,6 +2599,198 @@ impl DaemonService for DaemonServiceAdapter {
                 .map_err(db_to_api_error)?;
             Ok(saved)
         })
+    }
+
+    fn list_sidecars(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<dm_protocol::v1::SidecarStatusDto>, ApiError>> {
+        let pp = Arc::clone(&self.0.postproc);
+        Box::pin(async move { pp.list_sidecars() })
+    }
+
+    fn install_sidecar(
+        &self,
+        name: String,
+        req: dm_protocol::v1::SidecarInstallRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::SidecarStatusDto, ApiError>> {
+        let pp = Arc::clone(&self.0.postproc);
+        let cancel = self.0.shutdown_token.child_token();
+        Box::pin(async move { pp.install_sidecar(&name, req, cancel).await })
+    }
+
+    fn approve_sidecar_path(
+        &self,
+        name: String,
+        req: dm_protocol::v1::SidecarApprovePathRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::SidecarStatusDto, ApiError>> {
+        let pp = Arc::clone(&self.0.postproc);
+        Box::pin(async move { pp.approve_sidecar_path(&name, &req) })
+    }
+
+    fn remove_sidecar(&self, name: String) -> BoxFuture<'_, Result<(), ApiError>> {
+        let pp = Arc::clone(&self.0.postproc);
+        Box::pin(async move { pp.remove_sidecar(&name) })
+    }
+
+    fn inspect_media(
+        &self,
+        req: dm_protocol::v1::MediaInspectRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::MediaInspectResponse, ApiError>> {
+        let pp = Arc::clone(&self.0.postproc);
+        let cancel = self.0.shutdown_token.child_token();
+        Box::pin(async move { pp.inspect_media(req, cancel).await })
+    }
+
+    fn enqueue_media(
+        &self,
+        req: dm_protocol::v1::MediaEnqueueRequest,
+    ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            let settings = mgr.current_settings();
+            let (exe, args) = mgr
+                .postproc
+                .validate_media_enqueue(&req, &settings.default_dest_dir)?;
+            let dest_dir = req
+                .dest_dir
+                .as_deref()
+                .unwrap_or(&settings.default_dest_dir)
+                .to_owned();
+            let filename = req
+                .filename
+                .clone()
+                .unwrap_or_else(|| "media-stream.mp4".to_owned());
+            let scheme = url::Url::parse(&req.url)
+                .map_or_else(|_| "https".to_owned(), |u| u.scheme().to_owned());
+            let id = mgr
+                .store
+                .insert_download(NewDownloadRecord {
+                    id: None,
+                    state: DownloadState::Running,
+                    scheme,
+                    original_url: req.url.clone(),
+                    referrer_url: None,
+                    source_title: None,
+                    filename,
+                    dest_dir,
+                    final_path: None,
+                    temp_path: None,
+                    total_bytes: None,
+                    priority_mode: dm_protocol::v1::PriorityMode::Sequential,
+                    expected_checksum: None,
+                    category: "Video".to_owned(),
+                    tags: vec!["media".to_owned()],
+                    notes: String::new(),
+                })
+                .await
+                .map_err(db_to_api_error)?;
+            let cancel = mgr.shutdown_token.child_token();
+            let store = Arc::clone(&mgr.store);
+            let job_id = id.clone();
+            let events_tx = mgr.events_tx.clone();
+            tokio::spawn(async move {
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(64);
+                let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                let res = dm_postproc::media::runner::run_process_tree_with_cancel(
+                    &exe, &args, cancel, tx,
+                )
+                .await;
+                let _ = drain.await;
+                match res {
+                    Ok(_) => {
+                        let _ = store
+                            .update_state(&job_id, DownloadState::Completed, false, None, None)
+                            .await;
+                        let _ = events_tx.send(DownloadEvent::StateChanged {
+                            id: job_id,
+                            from: DownloadState::Running,
+                            to: DownloadState::Completed,
+                            ts_ms: now_epoch_ms(),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = store
+                            .update_state(
+                                &job_id,
+                                DownloadState::Failed,
+                                false,
+                                Some(ErrorCode::InternalError),
+                                Some(e.to_string()),
+                            )
+                            .await;
+                        let _ = events_tx.send(DownloadEvent::DownloadFailed {
+                            id: job_id,
+                            code: ErrorCode::InternalError,
+                            message: e.to_string(),
+                            retryable: false,
+                        });
+                    }
+                }
+            });
+            Ok(EnqueueResponse {
+                id,
+                state: DownloadState::Running,
+                dedup_warning: None,
+            })
+        })
+    }
+
+    fn extract_download(
+        &self,
+        id: String,
+        req: dm_protocol::v1::ExtractDownloadRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::ExtractDownloadResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move { mgr.postproc.extract_download(&mgr.store, &id, req).await })
+    }
+
+    fn preview_download(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::PreviewDownloadResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move { mgr.postproc.preview_download(&mgr.store, &id).await })
+    }
+
+    fn get_postproc_settings(
+        &self,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::PostProcSettingsView, ApiError>> {
+        let pp = Arc::clone(&self.0.postproc);
+        Box::pin(async move { Ok(pp.settings_view()) })
+    }
+
+    fn update_postproc_settings(
+        &self,
+        settings: dm_protocol::v1::PostProcSettingsDto,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::PostProcSettingsView, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move { mgr.postproc.update_settings(&mgr.store, settings).await })
+    }
+
+    fn vault_set(
+        &self,
+        kind: String,
+        req: dm_protocol::v1::VaultWriteRequest,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        let pp = Arc::clone(&self.0.postproc);
+        Box::pin(async move { pp.vault_set(&kind, &req) })
+    }
+
+    fn vault_delete(
+        &self,
+        kind: String,
+        label: Option<String>,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        let pp = Arc::clone(&self.0.postproc);
+        Box::pin(async move { pp.vault_delete(&kind, label.as_deref()) })
+    }
+
+    fn set_power_action(
+        &self,
+        req: dm_protocol::v1::PowerActionRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::PowerActionResponse, ApiError>> {
+        let pp = Arc::clone(&self.0.postproc);
+        Box::pin(async move { Ok(pp.set_power_action(&req)) })
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent> {

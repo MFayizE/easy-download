@@ -33,6 +33,7 @@ dm-storage = { path = "crates/dm-storage", version = "0.1.0" }
 dm-db = { path = "crates/dm-db", version = "0.1.0" }
 dm-ipc = { path = "crates/dm-ipc", version = "0.1.0", default-features = false }
 dm-native-host = { path = "crates/dm-native-host", version = "0.1.0" }
+dm-postproc = { path = "crates/dm-postproc", version = "0.1.0" }
 
 # Pure-Rust Archive Extraction & M4.2 Sidecar/Vault Stack (OD-4.2, OD-4.3 — zero C -sys archive builds, zero ring/openssl)
 bzip2 = "0.6.1"

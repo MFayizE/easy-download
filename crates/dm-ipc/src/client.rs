@@ -471,6 +471,134 @@ impl IpcClient {
             .await
     }
 
+    pub async fn list_sidecars(&self) -> Result<Vec<dm_protocol::v1::SidecarStatusDto>, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/sidecars", None)
+            .await
+    }
+
+    pub async fn install_sidecar(
+        &self,
+        name: &str,
+        req: &dm_protocol::v1::SidecarInstallRequest,
+    ) -> Result<dm_protocol::v1::SidecarStatusDto, IpcError> {
+        self.request_json(
+            Method::POST,
+            &format!("/v1/sidecars/{name}/install"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn approve_sidecar_path(
+        &self,
+        name: &str,
+        req: &dm_protocol::v1::SidecarApprovePathRequest,
+    ) -> Result<dm_protocol::v1::SidecarStatusDto, IpcError> {
+        self.request_json(
+            Method::POST,
+            &format!("/v1/sidecars/{name}/approve-path"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn remove_sidecar(&self, name: &str) -> Result<(), IpcError> {
+        self.request_empty::<()>(Method::DELETE, &format!("/v1/sidecars/{name}"), None)
+            .await
+    }
+
+    pub async fn inspect_media(
+        &self,
+        req: &dm_protocol::v1::MediaInspectRequest,
+    ) -> Result<dm_protocol::v1::MediaInspectResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/media/inspect", Some(req))
+            .await
+    }
+
+    pub async fn enqueue_media(
+        &self,
+        req: &dm_protocol::v1::MediaEnqueueRequest,
+    ) -> Result<EnqueueResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/media/enqueue", Some(req))
+            .await
+    }
+
+    pub async fn extract_download(
+        &self,
+        id: &str,
+        req: &dm_protocol::v1::ExtractDownloadRequest,
+    ) -> Result<dm_protocol::v1::ExtractDownloadResponse, IpcError> {
+        self.request_json(
+            Method::POST,
+            &format!("/v1/downloads/{id}/extract"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn preview_download(
+        &self,
+        id: &str,
+    ) -> Result<dm_protocol::v1::PreviewDownloadResponse, IpcError> {
+        self.request_json::<(), _>(Method::POST, &format!("/v1/downloads/{id}/preview"), None)
+            .await
+    }
+
+    pub async fn get_postproc_settings(
+        &self,
+    ) -> Result<dm_protocol::v1::PostProcSettingsView, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/postproc/settings", None)
+            .await
+    }
+
+    pub async fn update_postproc_settings(
+        &self,
+        settings: &dm_protocol::v1::PostProcSettingsDto,
+    ) -> Result<dm_protocol::v1::PostProcSettingsView, IpcError> {
+        self.request_json(Method::PUT, "/v1/postproc/settings", Some(settings))
+            .await
+    }
+
+    pub async fn vault_set(
+        &self,
+        kind: &str,
+        req: &dm_protocol::v1::VaultWriteRequest,
+    ) -> Result<(), IpcError> {
+        self.request_empty(Method::POST, &format!("/v1/vault/{kind}"), Some(req))
+            .await
+    }
+
+    pub async fn vault_delete(&self, kind: &str, label: Option<&str>) -> Result<(), IpcError> {
+        let mut url = url::Url::parse(&format!("http://localhost/v1/vault/{kind}"))
+            .map_err(|e| IpcError::Protocol(e.to_string()))?;
+        if let Some(l) = label {
+            url.query_pairs_mut().append_pair("label", l);
+        }
+        let pq = match url.query() {
+            Some(q) => format!("{}?{q}", url.path()),
+            None => url.path().to_owned(),
+        };
+        self.request_empty::<()>(Method::DELETE, &pq, None).await
+    }
+
+    pub async fn set_power_action(
+        &self,
+        req: &dm_protocol::v1::PowerActionRequest,
+    ) -> Result<dm_protocol::v1::PowerActionResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/power-action", Some(req))
+            .await
+    }
+
+    /// Performs a raw HTTP request returning `(status, body)` — useful for security tests.
+    pub async fn raw_request(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        body: Bytes,
+    ) -> Result<(StatusCode, Bytes), IpcError> {
+        self.send_raw(method, path_and_query, body, &[], true).await
+    }
+
     /// Connects to `/v1/events` WebSocket over the exact same OS-secured UDS /
     /// Windows Named Pipe using `tokio-tungstenite::client_async`.
     pub async fn subscribe_events(

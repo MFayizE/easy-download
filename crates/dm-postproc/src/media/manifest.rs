@@ -128,7 +128,10 @@ fn parse_hls(text: &str, base: Option<&Url>) -> ManifestInspection {
         if line.is_empty() {
             continue;
         }
-        if let Some(val) = line.strip_prefix("#EXT-X-KEY:") {
+        if let Some(val) = line
+            .strip_prefix("#EXT-X-KEY:")
+            .or_else(|| line.strip_prefix("#EXT-X-SESSION-KEY:"))
+        {
             let lower = val.to_ascii_lowercase();
             let method = extract_hls_attr(val, "METHOD").unwrap_or_default();
             let method_upper = method.to_ascii_uppercase();

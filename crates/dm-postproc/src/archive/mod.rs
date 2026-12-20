@@ -29,7 +29,8 @@ pub use budget::{BombLimitError, ExtractBudget, ExtractLimits};
 pub use multivolume::{MultiVolumeSet, inspect_multivolume};
 pub use sanitize::{MemberPathError, SeenPaths, sanitize_member_path};
 
-/// Supported pure-Rust archive formats (`.rar` uses an external sidecar in M4.2).
+/// Supported archive formats (`.rar` requires an explicit external sidecar via
+/// [`rar::extract_rar_with_sidecar`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
     Zip,
@@ -39,6 +40,7 @@ pub enum ArchiveFormat {
     TarBz2,
     TarZst,
     TarXz,
+    Rar,
 }
 
 impl ArchiveFormat {
@@ -62,6 +64,8 @@ impl ArchiveFormat {
             Some(Self::Zip)
         } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("7z")) {
             Some(Self::SevenZ)
+        } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("rar")) {
+            Some(Self::Rar)
         } else {
             None
         }
@@ -349,6 +353,12 @@ pub fn extract_archive(req: &ExtractRequest) -> Result<ExtractReport, ArchiveErr
             &mut seen,
             motw.as_ref(),
         )?,
+        ArchiveFormat::Rar => {
+            return Err(ArchiveError::UnsupportedFormat(
+                ".rar requires an approved external sidecar (use extract_rar_with_sidecar)"
+                    .to_owned(),
+            ));
+        }
     };
 
     // 6. Smart single-folder unwrap (avoid `foo/foo/...`).

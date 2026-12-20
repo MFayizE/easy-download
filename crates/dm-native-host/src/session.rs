@@ -15,8 +15,8 @@ use dm_platform::AppDirs;
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
-    EnqueueRequest, EnqueueResponse, HealthResponse, ListDownloadsResponse, RefreshRequest,
-    RefreshResponse, RefreshVerificationMethod, SettingsView,
+    EnqueueRequest, EnqueueResponse, HealthResponse, ListDownloadsResponse, MediaInspectRequest,
+    MediaInspectResponse, RefreshRequest, RefreshResponse, RefreshVerificationMethod, SettingsView,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -28,8 +28,9 @@ use crate::frame::{self, FrameError, MAX_IN, MAX_OUT};
 use crate::protocol::{
     AbortOk, Accepted, AffectedOk, AttentionEvent, AttentionItem, ClientKind, ConfirmOk,
     DaemonInfo, DaemonState, DaemonStateEvent, DedupInfo, EmptyOk, EnqueueOk, ErrorCode,
-    ErrorFrame, HelloOk, ListAttentionOk, NATIVE_PROTOCOL_VERSION, RefreshOk, Rejected, Request,
-    Source, StartDaemonOk, StatusOk, SummaryEvent, VerifiedBy, parse_request, to_frame_bytes,
+    ErrorFrame, HelloOk, InspectStreamOk, ListAttentionOk, MediaVariantOut,
+    NATIVE_PROTOCOL_VERSION, RefreshOk, Rejected, Request, Source, StartDaemonOk, StatusOk,
+    SummaryEvent, VerifiedBy, parse_request, to_frame_bytes, validate_inspect_stream,
     validate_refresh,
 };
 use crate::sanitize;
@@ -97,6 +98,16 @@ pub trait DaemonApi: Send + Sync {
         id: &str,
         req: &RefreshRequest,
     ) -> BoxFut<'_, Result<RefreshResponse, IpcError>>;
+    fn inspect_media(
+        &self,
+        _req: &MediaInspectRequest,
+    ) -> BoxFut<'_, Result<MediaInspectResponse, IpcError>> {
+        Box::pin(async {
+            Err(IpcError::DaemonUnavailable(
+                "inspect_media not implemented".to_owned(),
+            ))
+        })
+    }
     fn pause_all(&self) -> BoxFut<'_, Result<u32, IpcError>>;
     fn resume_all(&self, restart_from_zero: bool) -> BoxFut<'_, Result<u32, IpcError>>;
     fn subscribe_events(
@@ -308,6 +319,14 @@ impl DaemonApi for LocalDaemonApi {
         Box::pin(self.call(move |c| async move { c.refresh(&id, &req).await }))
     }
 
+    fn inspect_media(
+        &self,
+        req: &MediaInspectRequest,
+    ) -> BoxFut<'_, Result<MediaInspectResponse, IpcError>> {
+        let req = req.clone();
+        Box::pin(self.call(move |c| async move { c.inspect_media(&req).await }))
+    }
+
     fn pause_all(&self) -> BoxFut<'_, Result<u32, IpcError>> {
         Box::pin(self.call(|c| async move { c.pause_all().await }))
     }
@@ -474,6 +493,23 @@ impl SessionState {
             Request::Subscribe { rid, .. } => self.handle_subscribe(rid).await,
             Request::Unsubscribe { rid, .. } => self.handle_unsubscribe(rid).await,
             Request::StartDaemon { rid, .. } => self.handle_start_daemon(rid).await,
+            Request::InspectStream {
+                rid,
+                url,
+                referrer,
+                headers,
+                consent,
+                ..
+            } => {
+                self.handle_inspect_stream(
+                    rid,
+                    &url,
+                    referrer.as_deref(),
+                    headers.as_ref(),
+                    consent,
+                )
+                .await
+            }
         }
     }
 
@@ -811,6 +847,58 @@ impl SessionState {
                     ok: true,
                     verified_by,
                     state: format!("{:?}", resp.state),
+                })
+                .await
+            }
+            Err(err) => self.send_daemon_err(rid, &err).await,
+        }
+    }
+
+    async fn handle_inspect_stream(
+        &self,
+        rid: u32,
+        url: &str,
+        referrer: Option<&str>,
+        headers: Option<&BTreeMap<String, String>>,
+        consent: crate::protocol::Consent,
+    ) -> Result<(), FrameError> {
+        let valid = match validate_inspect_stream(url, referrer, headers, consent) {
+            Ok(v) => v,
+            Err(code) => return self.send_err(Some(rid), code).await,
+        };
+        let req = MediaInspectRequest {
+            url: valid.url,
+            referrer_url: valid.referrer,
+            headers: valid
+                .headers
+                .into_iter()
+                .map(|(k, v)| (k, Redacted::new(v)))
+                .collect(),
+            allow_private_network: false,
+        };
+        match self.api.inspect_media(&req).await {
+            Ok(resp) => {
+                let variants = resp
+                    .variants
+                    .into_iter()
+                    .take(64)
+                    .map(|v| MediaVariantOut {
+                        url: v.url,
+                        bandwidth: v.bandwidth,
+                        resolution: v.resolution,
+                        codecs: v.codecs,
+                        mime_type: v.mime_type,
+                    })
+                    .collect();
+                self.send_json(&InspectStreamOk {
+                    v: NATIVE_PROTOCOL_VERSION,
+                    rid,
+                    ok: true,
+                    kind: resp.kind,
+                    is_live: resp.is_live,
+                    drm_status: resp.drm_status,
+                    drm_systems: resp.drm_systems,
+                    variants,
                 })
                 .await
             }

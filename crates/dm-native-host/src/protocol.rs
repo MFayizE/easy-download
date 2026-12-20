@@ -43,7 +43,11 @@ pub enum Source {
     Intercept,
     ContextMenu,
     Linkgrabber,
+    StreamSniffer,
 }
+
+/// Maximum `enqueue` batch size for `source: "stream_sniffer"`.
+pub const MAX_STREAM_SNIFFER_ITEMS: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +143,14 @@ pub enum Request {
         v: u32,
         rid: u32,
     },
+    InspectStream {
+        v: u32,
+        rid: u32,
+        url: String,
+        referrer: Option<String>,
+        headers: Option<BTreeMap<String, String>>,
+        consent: Consent,
+    },
 }
 
 impl Request {
@@ -157,7 +169,8 @@ impl Request {
             | Self::ResumeAll { rid, .. }
             | Self::Subscribe { rid, .. }
             | Self::Unsubscribe { rid, .. }
-            | Self::StartDaemon { rid, .. } => *rid,
+            | Self::StartDaemon { rid, .. }
+            | Self::InspectStream { rid, .. } => *rid,
         }
     }
 
@@ -188,6 +201,9 @@ impl Request {
                 {
                     return Err(ErrorCode::InvalidRequest);
                 }
+                if *source == Source::StreamSniffer && items.len() > MAX_STREAM_SNIFFER_ITEMS {
+                    return Err(ErrorCode::TooManyItems);
+                }
             }
             Self::Confirm { id, .. } | Self::AbortHandoff { id, .. } | Self::Refresh { id, .. } => {
                 sanitize::validate_download_id(id).map_err(ErrorCode::from_sanitize)?;
@@ -204,7 +220,8 @@ impl Request {
             | Self::ResumeAll { .. }
             | Self::Subscribe { .. }
             | Self::Unsubscribe { .. }
-            | Self::StartDaemon { .. } => {}
+            | Self::StartDaemon { .. }
+            | Self::InspectStream { .. } => {}
         }
         Ok(())
     }
@@ -287,6 +304,41 @@ pub fn validate_refresh(
     Ok(ValidatedRefresh {
         id: valid_id.to_owned(),
         new_url: valid_url,
+        referrer: valid_ref,
+        headers: sanitized.headers,
+        dropped_headers: sanitized.dropped,
+    })
+}
+
+/// Sanitized `inspect_stream` request payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedInspectStream {
+    pub url: String,
+    pub referrer: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub dropped_headers: u32,
+}
+
+/// Validates `inspect_stream` arguments using the exact same URL/header/consent rules.
+pub fn validate_inspect_stream(
+    url: &str,
+    referrer: Option<&str>,
+    headers: Option<&BTreeMap<String, String>>,
+    consent: Consent,
+) -> Result<ValidatedInspectStream, ErrorCode> {
+    let valid_url = sanitize::validate_url(url).map_err(ErrorCode::from_sanitize)?;
+    let valid_ref = referrer
+        .map(sanitize::validate_url)
+        .transpose()
+        .map_err(ErrorCode::from_sanitize)?;
+    let sanitized = match headers {
+        Some(h) => {
+            sanitize::sanitize_headers(h, consent.into()).map_err(ErrorCode::from_sanitize)?
+        }
+        None => sanitize::SanitizedHeaders::default(),
+    };
+    Ok(ValidatedInspectStream {
+        url: valid_url,
         referrer: valid_ref,
         headers: sanitized.headers,
         dropped_headers: sanitized.dropped,
@@ -610,6 +662,32 @@ pub struct StartDaemonOk {
     pub rid: u32,
     pub ok: bool,
     pub state: DaemonState,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MediaVariantOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bandwidth: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codecs: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InspectStreamOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub kind: String,
+    pub is_live: bool,
+    pub drm_status: String,
+    pub drm_systems: Vec<String>,
+    pub variants: Vec<MediaVariantOut>,
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -339,7 +339,7 @@ pub(crate) fn extract_tar_family(
             Box::new(dec)
         }
         ArchiveFormat::TarXz => Box::new(lzma_rust2::XzReader::new(file, true)),
-        ArchiveFormat::Zip | ArchiveFormat::SevenZ => {
+        ArchiveFormat::Zip | ArchiveFormat::SevenZ | ArchiveFormat::Rar => {
             return Err(ArchiveError::UnsupportedFormat(format!(
                 "internal dispatch mismatch for {format:?}"
             )));

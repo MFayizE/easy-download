@@ -169,6 +169,14 @@ enum WriteCmd {
         value_json: String,
         reply: oneshot::Sender<Result<(), DbError>>,
     },
+    UpdatePostprocResult {
+        id: String,
+        postproc_status: Option<String>,
+        av_verdict: Option<String>,
+        vt_summary_json: Option<String>,
+        extracted_to: Option<String>,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
     UpsertHostMaxConns {
         host_port: String,
         learned_max_conns: u8,
@@ -694,6 +702,31 @@ impl SqliteStore {
             .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
     }
 
+    /// Persists non-secret Phase 4 post-processing results on a download row.
+    pub async fn update_postproc_result(
+        &self,
+        id: &str,
+        postproc_status: Option<String>,
+        av_verdict: Option<String>,
+        vt_summary_json: Option<String>,
+        extracted_to: Option<String>,
+    ) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::UpdatePostprocResult {
+                id: id.to_owned(),
+                postproc_status,
+                av_verdict,
+                vt_summary_json,
+                extracted_to,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
     /// Reads a learned per-host concurrency cap (`host_policies`), if recorded.
     pub async fn get_host_max_conns(&self, host_port: &str) -> Result<Option<u8>, DbError> {
         let reader = self.acquire_reader();
@@ -1127,6 +1160,23 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
             reply,
         } => {
             let _ = reply.send(exec_set_setting(conn, &key, &value_json));
+        }
+        WriteCmd::UpdatePostprocResult {
+            id,
+            postproc_status,
+            av_verdict,
+            vt_summary_json,
+            extracted_to,
+            reply,
+        } => {
+            let _ = reply.send(exec_update_postproc_result(
+                conn,
+                &id,
+                postproc_status.as_deref(),
+                av_verdict.as_deref(),
+                vt_summary_json.as_deref(),
+                extracted_to.as_deref(),
+            ));
         }
         WriteCmd::UpsertHostMaxConns {
             host_port,
@@ -1670,6 +1720,38 @@ fn exec_set_setting(conn: &mut Connection, key: &str, value_json: &str) -> Resul
              value_json = excluded.value_json,
              updated_at = excluded.updated_at",
         params![key, value_json, now_epoch_ms()],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_update_postproc_result(
+    conn: &mut Connection,
+    id: &str,
+    postproc_status: Option<&str>,
+    av_verdict: Option<&str>,
+    vt_summary_json: Option<&str>,
+    extracted_to: Option<&str>,
+) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "UPDATE downloads
+         SET postproc_status = COALESCE(?2, postproc_status),
+             av_verdict      = COALESCE(?3, av_verdict),
+             vt_summary_json = COALESCE(?4, vt_summary_json),
+             extracted_to    = COALESCE(?5, extracted_to),
+             updated_at      = ?6
+         WHERE id = ?1",
+        params![
+            id,
+            postproc_status,
+            av_verdict,
+            vt_summary_json,
+            extracted_to,
+            now_epoch_ms()
+        ],
     )
     .map_err(|e| DbError::Backend(e.to_string()))?;
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))

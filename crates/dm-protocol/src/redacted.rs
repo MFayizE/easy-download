@@ -76,6 +76,30 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Redacted<T> {
 }
 
 /// Explicit opt-in serde helpers for authenticated IPC request payloads that
+/// intentionally transmit a required secret from a trusted local client to `ezdl-daemon`.
+pub mod wire_secret {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::Redacted;
+
+    pub fn serialize<S, T>(value: &Redacted<T>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+        T: Serialize,
+    {
+        value.expose_secret().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D, T>(deserializer: D) -> Result<Redacted<T>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de>,
+    {
+        T::deserialize(deserializer).map(Redacted::new)
+    }
+}
+
+/// Explicit opt-in serde helpers for authenticated IPC request payloads that
 /// intentionally transmit secrets from a trusted local client to `ezdl-daemon`.
 pub mod wire_secret_opt {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};

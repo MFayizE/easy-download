@@ -5,7 +5,7 @@ use dm_core::error::DbError;
 use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
 
-use crate::schema::MIGRATION_V001_SQL;
+use crate::schema::{MIGRATION_V001_SQL, MIGRATION_V002_SQL};
 
 struct Migration {
     version: i64,
@@ -13,11 +13,18 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "v001_initial",
-    sql: MIGRATION_V001_SQL,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "v001_initial",
+        sql: MIGRATION_V001_SQL,
+    },
+    Migration {
+        version: 2,
+        name: "v002_phase4_postproc",
+        sql: MIGRATION_V002_SQL,
+    },
+];
 
 /// Runs all pending forward-only transactional migrations, recording each
 /// migration's SHA-256 checksum inside `schema_migrations`.

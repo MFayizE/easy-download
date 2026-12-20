@@ -149,6 +149,11 @@
       "rule_name": "Linux ISOs",
       "category": "Programs",
       "dest_dir": "D:/Downloads/ISOs"
+    },
+    {
+      "type": "QueueDrainedPowerAction",
+      "action": "sleep",
+      "countdown_secs": 60
     }
   ],
   "ruleTest": {
@@ -173,5 +178,40 @@
       "min_floor_bps": 262144,
       "detect_fullscreen": false
     }
+  },
+  "sidecarStatus": {
+    "name": "ffmpeg",
+    "installed": false,
+    "license_disclosure": "FFmpeg LGPLv2.1+ optional external sidecar."
+  },
+  "mediaInspect": {
+    "kind": "hls",
+    "is_live": false,
+    "drm_status": "drm_unsupported",
+    "drm_systems": ["FairPlay"],
+    "variants": []
+  },
+  "postprocSettings": {
+    "settings": {
+      "sibling_checksum_autofetch": false,
+      "auto_extract": false,
+      "delete_archive_after_extract": false,
+      "av": { "enabled": false, "engine": "defender" },
+      "virustotal_enabled": false,
+      "hook": { "enabled": false, "executable": "", "args_template": [], "timeout_secs": 60 },
+      "webhooks": []
+    },
+    "vault_configured": {
+      "virustotal_api_key": false,
+      "webhooks": [],
+      "archive_passwords": [],
+      "memory_only": true
+    }
+  },
+  "preview": {
+    "id": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6c",
+    "path": "D:/Downloads/video.mp4",
+    "mime_type": "video/mp4",
+    "is_partial": false
   }
 }

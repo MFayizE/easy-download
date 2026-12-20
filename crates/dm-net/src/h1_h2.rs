@@ -11,7 +11,7 @@ use dm_protocol::Redacted;
 use dm_protocol::v1::{ProtocolKind, ProxyScheme, ProxySpec};
 use http::header::{HeaderName, HeaderValue};
 use http::{HeaderMap, Method, Request, StatusCode, Version};
-use http_body_util::{BodyExt as _, Empty};
+use http_body_util::{BodyExt as _, Empty, Full};
 use hyper::body::Incoming;
 use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::Client;
@@ -176,6 +176,111 @@ impl HyperH1H2Driver {
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<u64>().ok());
 
+        let body = Box::new(HyperBodyStream {
+            incoming: response.into_body(),
+            protocol,
+            status_code: status.as_u16(),
+            content_length,
+            idle_timeout: self.timeouts.idle_read,
+            cancel,
+        });
+
+        Ok(RawHttpResponse {
+            status,
+            headers: resp_headers,
+            protocol,
+            body,
+        })
+    }
+
+    /// Executes a single HTTP/1.1 or HTTP/2 JSON `POST` request (zero automatic
+    /// redirects), reusing [`SecureRawConnector`] (connect-time SSRF + proxy + TLS).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_post_json_once(
+        &self,
+        url: &Url,
+        body_json: Bytes,
+        headers: &BTreeMap<String, Redacted<String>>,
+        proxy: Option<&ProxySpec>,
+        allow_private_network: bool,
+        cancel: CancellationToken,
+    ) -> Result<RawHttpResponse, NetError> {
+        if cancel.is_cancelled() {
+            return Err(NetError::Cancelled);
+        }
+
+        let uri: http::Uri = url
+            .as_str()
+            .parse()
+            .map_err(|err| NetError::InvalidUrl(format!("invalid URI: {err}")))?;
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(http::header::USER_AGENT, "EasyDownload/0.1")
+            .header(http::header::CONTENT_TYPE, "application/json");
+        for (name, val) in headers {
+            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|err| {
+                NetError::InvalidUrl(format!("invalid header name `{name}`: {err}"))
+            })?;
+            if header_name == http::header::HOST || header_name == http::header::PROXY_AUTHORIZATION
+            {
+                continue;
+            }
+            let header_val = HeaderValue::from_str(val.expose_secret()).map_err(|err| {
+                NetError::InvalidUrl(format!("invalid header value for `{name}`: {err}"))
+            })?;
+            builder = builder.header(header_name, header_val);
+        }
+        let req = builder
+            .body(Full::new(body_json))
+            .map_err(|err| NetError::InvalidUrl(format!("failed to construct POST: {err}")))?;
+
+        let tls_config = build_rustls_client_config(&self.roots, &[])?;
+        let proxy_tls_config = Arc::new(build_rustls_client_config(&self.roots, &[b"http/1.1"])?);
+        let raw_connector = SecureRawConnector::new(
+            Arc::clone(&self.resolver),
+            proxy.cloned(),
+            allow_private_network,
+            self.timeouts.connect,
+            self.timeouts.tls,
+            self.nic.clone(),
+            proxy_tls_config,
+        );
+        let https = HttpsConnectorBuilder::new()
+            .with_tls_config(tls_config)
+            .https_or_http()
+            .enable_http1()
+            .enable_http2()
+            .wrap_connector(raw_connector);
+        let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new())
+            .pool_idle_timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(2)
+            .build(https);
+
+        let response = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(NetError::Cancelled),
+            res = tokio::time::timeout(self.timeouts.ttfb, client.request(req)) => {
+                match res {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(e)) => return Err(map_hyper_client_error(&e)),
+                    Err(_) => return Err(NetError::Timeout("HTTP POST response header (TTFB) timed out".to_owned())),
+                }
+            }
+        };
+
+        let status = response.status();
+        let protocol = match response.version() {
+            Version::HTTP_2 => ProtocolKind::H2,
+            Version::HTTP_3 => ProtocolKind::H3,
+            _ => ProtocolKind::H1,
+        };
+        let resp_headers = response.headers().clone();
+        enforce_response_header_bounds(&resp_headers)?;
+        let content_length = resp_headers
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
         let body = Box::new(HyperBodyStream {
             incoming: response.into_body(),
             protocol,
