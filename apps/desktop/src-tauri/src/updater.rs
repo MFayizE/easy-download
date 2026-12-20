@@ -18,12 +18,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::validate::validate_url;
 
-/// Compiled-in Ed25519 minisign public key.
-///
-/// **DEV/TEST PLACEHOLDER:** Replace with the offline-protected production release public key
-/// before cutting `v1.0.0`. (Currently holds the public `minisign-verify` test vector key so
-/// unit tests verify real Ed25519 signatures cleanly.)
-pub const DEV_MINISIGN_PUBKEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+/// Compiled-in production Ed25519 minisign public key, injected at release build time via
+/// `EZDL_MINISIGN_PUBKEY`. When absent (`None`), the updater **fails closed** with zero network
+/// requests and refuses to download or launch any update.
+pub const RELEASE_MINISIGN_PUBKEY: Option<&str> = option_env!("EZDL_MINISIGN_PUBKEY");
 
 /// Pinned HTTPS release URL prefix required for all update manifests and installers.
 pub const PINNED_RELEASE_PREFIX: &str = "https://github.com/MFayizE/easy-download/releases/";
@@ -128,14 +126,24 @@ struct SemVer {
 
 fn parse_semver(raw: &str) -> Result<SemVer, UpdaterError> {
     let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
-    let (core, pre) = match trimmed.split_once('-') {
+    // SemVer 2.0.0 §10: strip optional `+build` metadata (ignored for precedence; must be non-empty).
+    let without_build = match trimmed.split_once('+') {
+        Some((rest, build)) => {
+            if build.is_empty() {
+                return Err(UpdaterError::InvalidVersion(raw.to_owned()));
+            }
+            rest
+        }
+        None => trimmed,
+    };
+    let (core, pre) = match without_build.split_once('-') {
         Some((c, p)) => {
             if p.is_empty() {
                 return Err(UpdaterError::InvalidVersion(raw.to_owned()));
             }
             (c, Some(p.to_owned()))
         }
-        None => (trimmed, None),
+        None => (without_build, None),
     };
     let mut parts = core.split('.');
     let major = parts
@@ -334,6 +342,10 @@ mod tests {
         assert!(!is_strictly_newer("0.2.0-alpha", "0.2.0-1").expect("semver"));
         assert!(is_strictly_newer("0.2.0-alpha", "0.2.0-alpha.1").expect("semver"));
         assert!(!is_strictly_newer("0.2.0-alpha.1", "0.2.0-alpha").expect("semver"));
+        // SemVer 2.0.0 §10 `+build` metadata ignored for precedence; empty `+` rejected.
+        assert!(!is_strictly_newer("0.2.0+build1", "0.2.0+build2").expect("semver"));
+        assert!(is_strictly_newer("0.2.0-beta.1+a", "0.2.0-beta.2+b").expect("semver"));
+        assert!(parse_semver("0.2.0+").is_err());
         assert!(parse_semver("not-a-version").is_err());
     }
 

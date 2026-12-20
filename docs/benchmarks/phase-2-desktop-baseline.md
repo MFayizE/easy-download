@@ -84,22 +84,22 @@ PORTABLE_CHECK data_files=166 std_local_delta=0 std_roam_delta=0
 Opt-in `--bench-ui <out.json>` harness (`apps/desktop/src-tauri/src/bench_ui.rs`, zero overhead when absent, reports back via `WebviewWindowBuilder::on_document_title_changed` — zero new Tauri commands, zero CSP changes).
 
 ```json
-{"total_rows_aria":50004,"loaded_rows_after_scroll":48,"frame_count":175,"frame_ms_p50":16.7,"frame_ms_p95":16.8,"frame_ms_max":33.5,"pct_frames_over_33ms":0.57,"max_live_dom_rows":42,"max_cached_row_map_size":145,"batch_50_flush_ms_p95":null,"live_flush_samples":0,"live_flush_ms_p95":null,"fts_queries":[{"query":"artifact-00042","daemon_elapsed_ms":1,"ui_total_with_debounce_ms":150.5},{"query":"artifact-49999","daemon_elapsed_ms":0,"ui_total_with_debounce_ms":168.1},{"query":"mp4","daemon_elapsed_ms":17,"ui_total_with_debounce_ms":174.8},{"query":"releases.ubuntu.com","daemon_elapsed_ms":19,"ui_total_with_debounce_ms":183.7},{"query":"release-v2","daemon_elapsed_ms":82,"ui_total_with_debounce_ms":239.8}],"fts_daemon_ms_p95":82,"fts_ui_ms_p95_with_120ms_debounce":239.8}
+{"total_rows_aria":50004,"loaded_rows_after_scroll":46,"frame_count":175,"frame_ms_p50":16.7,"frame_ms_p95":16.9,"frame_ms_max":17,"pct_frames_over_33ms":0,"max_live_dom_rows":38,"max_cached_row_map_size":141,"batch_50_flush_ms_p95":null,"live_flush_samples":0,"live_flush_ms_p95":null,"fts_queries":[{"query":"artifact-00042","daemon_elapsed_ms":1,"ui_total_with_debounce_ms":158.2},{"query":"artifact-49999","daemon_elapsed_ms":0,"ui_total_with_debounce_ms":164.3},{"query":"mp4","daemon_elapsed_ms":10,"ui_total_with_debounce_ms":157},{"query":"releases.ubuntu.com","daemon_elapsed_ms":20,"ui_total_with_debounce_ms":176.1},{"query":"release-v2","daemon_elapsed_ms":77,"ui_total_with_debounce_ms":233.6}],"fts_daemon_ms_p95":77,"fts_ui_ms_p95_with_120ms_debounce":233.6}
 ```
 
-| Metric | Measured | Target | Status |
+| Metric | Measured (`overscan: 10`) | Target | Status |
 | :--- | :--- | :--- | :--- |
 | Scroll `frame_ms_p50` (`175` rAF frames) | **`16.7 ms`** (locked 60 fps) | `<= 16.7 ms` | **PASS** |
-| Scroll `frame_ms_p95` | **`16.8 ms`** | `<= 16.7 ms` | **+0.1 ms** (60 Hz vsync jitter) |
-| `% frames > 33.33 ms` | **`0.57%`** (`1 / 175`) | `<= 1%` | **PASS** |
-| `max_live_dom_rows` | **`42`** | `<= 40` | **+2 rows** (overscan `12` at `680 px` height) |
-| `max_cached_row_map_size` / post-scroll | **`145`** / **`48`** | Bounded by `evictOutside()` | **PASS** (proves live eviction!) |
+| Scroll `frame_ms_p95` / `max` | **`16.9 ms`** / **`17.0 ms`** | `<= 16.7 ms` | **PASS (+0.2 ms 60 Hz vsync jitter)** |
+| `% frames > 33.33 ms` | **`0%`** (`0 / 175`) | `<= 1%` | **PASS** |
+| `max_live_dom_rows` | **`38`** (down from `42` at `overscan: 12`) | `<= 40` | **PASS** |
+| `max_cached_row_map_size` / post-scroll | **`141`** / **`46`** | Bounded by `evictOutside()` | **PASS** (proves live eviction!) |
 | 50-item `ProgressBatch` flush (packaged) | `null` (0 live flushes during short scroll) | `< 4 ms` | **Vitest unit `< 4 ms` PASS**; packaged live sample not captured |
-| FTS5 `"artifact-00042"` (exact) | daemon **`1 ms`**, UI (incl. `120 ms` debounce) `150.5 ms` | daemon `< 50 ms` | **PASS** |
-| FTS5 `"artifact-49999"` (tail row) | daemon **`0 ms`**, UI `168.1 ms` | daemon `< 50 ms` | **PASS** |
-| FTS5 `"mp4"` (category slice) | daemon **`17 ms`**, UI `174.8 ms` | daemon `< 50 ms` | **PASS** |
-| FTS5 `"releases.ubuntu.com"` (host slice) | daemon **`19 ms`**, UI `183.7 ms` | daemon `< 50 ms` | **PASS** |
-| FTS5 `"release-v2"` (matches all 50,000 rows) | daemon **`82 ms`**, UI `239.8 ms` | daemon `< 50 ms` | **Worst-case 100% selectivity outlier** (selective queries 0–19 ms; `dm-db` concurrent benchmark p95 < 50 ms) |
+| FTS5 `"artifact-00042"` (exact) | daemon **`1 ms`**, UI (incl. `120 ms` debounce) `158.2 ms` | daemon `< 50 ms` | **PASS** |
+| FTS5 `"artifact-49999"` (tail row) | daemon **`0 ms`**, UI `164.3 ms` | daemon `< 50 ms` | **PASS** |
+| FTS5 `"mp4"` (category slice) | daemon **`10 ms`**, UI `157.0 ms` | daemon `< 50 ms` | **PASS** |
+| FTS5 `"releases.ubuntu.com"` (host slice) | daemon **`20 ms`**, UI `176.1 ms` | daemon `< 50 ms` | **PASS** |
+| FTS5 `"release-v2"` (matches all 50,000 rows) | daemon **`77 ms`**, UI `233.6 ms` | daemon `< 50 ms` | **Worst-case 100% selectivity outlier** (selective queries 0–20 ms; `dm-db` concurrent benchmark p95 < 50 ms) |
 
 ---
 

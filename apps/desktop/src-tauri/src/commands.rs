@@ -1454,11 +1454,42 @@ pub fn quit_and_stop_daemon<R: Runtime>(app: AppHandle<R>) {
     crate::lifecycle::quit(&app, true);
 }
 
+enum FetchUpdateError {
+    RemoteNotFound,
+    Other(CommandError),
+}
+
+async fn cleanup_update_download(
+    sup: &Supervisor,
+    id: &str,
+    cancel_first: bool,
+    path: Option<&str>,
+) {
+    if cancel_first {
+        let cid = id.to_owned();
+        let _ = with_client(sup, |c| async move {
+            c.cancel(
+                &cid,
+                dm_protocol::v1::CancelRequest {
+                    delete_partial: true,
+                },
+            )
+            .await
+        })
+        .await;
+    }
+    if let Some(p) = path {
+        let _ = std::fs::remove_file(p);
+    }
+    let did = id.to_owned();
+    let _ = with_client(sup, |c| async move { c.delete_download(&did, true).await }).await;
+}
+
 async fn fetch_update_bytes_via_daemon(
     sup: &Supervisor,
     url: String,
     dest_dir: &std::path::Path,
-) -> Result<Vec<u8>, CommandError> {
+) -> Result<Vec<u8>, FetchUpdateError> {
     let req = EnqueueRequest {
         url,
         referrer_url: None,
@@ -1476,60 +1507,102 @@ async fn fetch_update_bytes_via_daemon(
         tags: vec!["updater".to_owned()],
         notes: None,
     };
-    let enq = with_client(sup, |c| async move { c.enqueue(&req).await }).await?;
+    let enq = with_client(sup, |c| async move { c.enqueue(&req).await })
+        .await
+        .map_err(FetchUpdateError::Other)?;
+    let enq_id = enq.id;
     for _ in 0..80 {
-        let id = enq.id.clone();
-        let d = with_client(sup, |c| async move { c.get_download(&id).await }).await?;
+        let id = enq_id.clone();
+        let d = match with_client(sup, |c| async move { c.get_download(&id).await }).await {
+            Ok(detail) => detail,
+            Err(err) => {
+                cleanup_update_download(sup, &enq_id, true, None).await;
+                return Err(FetchUpdateError::Other(err));
+            }
+        };
         match d.summary.state {
             DownloadState::Completed => {
-                let path = d.summary.final_path.ok_or_else(|| CommandError::Internal {
-                    message: "update file missing final path".to_owned(),
-                })?;
-                let meta = std::fs::metadata(&path).map_err(|_| CommandError::Internal {
-                    message: "could not stat downloaded update manifest".to_owned(),
-                })?;
+                let Some(path) = d.summary.final_path else {
+                    cleanup_update_download(sup, &enq_id, false, None).await;
+                    return Err(FetchUpdateError::Other(CommandError::Internal {
+                        message: "update file missing final path".to_owned(),
+                    }));
+                };
+                let Ok(meta) = std::fs::metadata(&path) else {
+                    cleanup_update_download(sup, &enq_id, false, Some(&path)).await;
+                    return Err(FetchUpdateError::Other(CommandError::Internal {
+                        message: "could not stat downloaded update manifest".to_owned(),
+                    }));
+                };
                 if meta.len() > 1024 * 1024 {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(CommandError::Validation {
+                    cleanup_update_download(sup, &enq_id, false, Some(&path)).await;
+                    return Err(FetchUpdateError::Other(CommandError::Validation {
                         message: "update manifest exceeds 1 MiB limit".to_owned(),
-                    });
+                    }));
                 }
-                let bytes = std::fs::read(&path).map_err(|_| CommandError::Internal {
-                    message: "could not read downloaded update manifest".to_owned(),
-                })?;
-                let _ = std::fs::remove_file(&path);
-                let id_del = enq.id.clone();
-                let _ = with_client(
-                    sup,
-                    |c| async move { c.delete_download(&id_del, true).await },
-                )
-                .await;
+                let Ok(bytes) = std::fs::read(&path) else {
+                    cleanup_update_download(sup, &enq_id, false, Some(&path)).await;
+                    return Err(FetchUpdateError::Other(CommandError::Internal {
+                        message: "could not read downloaded update manifest".to_owned(),
+                    }));
+                };
+                cleanup_update_download(sup, &enq_id, false, Some(&path)).await;
                 return Ok(bytes);
             }
-            DownloadState::Failed | DownloadState::Cancelled => {
-                return Err(CommandError::DaemonUnavailable {
+            DownloadState::Failed => {
+                let is_not_found =
+                    d.summary.error_code == Some(dm_protocol::error::ErrorCode::NotFound);
+                cleanup_update_download(sup, &enq_id, false, d.summary.final_path.as_deref()).await;
+                if is_not_found {
+                    return Err(FetchUpdateError::RemoteNotFound);
+                }
+                return Err(FetchUpdateError::Other(CommandError::DaemonUnavailable {
                     message: "Could not download the signed update manifest.".to_owned(),
-                });
+                }));
+            }
+            DownloadState::Cancelled => {
+                cleanup_update_download(sup, &enq_id, false, d.summary.final_path.as_deref()).await;
+                return Err(FetchUpdateError::Other(CommandError::DaemonUnavailable {
+                    message: "Update manifest download was cancelled.".to_owned(),
+                }));
             }
             _ => tokio::time::sleep(std::time::Duration::from_millis(150)).await,
         }
     }
-    Err(CommandError::DaemonUnavailable {
+    cleanup_update_download(sup, &enq_id, true, None).await;
+    Err(FetchUpdateError::Other(CommandError::DaemonUnavailable {
         message: "Timed out waiting for update manifest download.".to_owned(),
-    })
+    }))
 }
 
 /// Checks for a signed release update **strictly through `ezdl-daemon`** (zero WebView HTTP,
-/// zero background auto-checks on startup). Verifies the detached Ed25519 minisign signature
-/// before parsing JSON and enforces strict `offered > current` SemVer in Rust.
+/// zero background auto-checks on startup). Fails closed with zero network traffic when no
+/// production minisign public key (`EZDL_MINISIGN_PUBKEY`) is compiled in.
 pub async fn check_for_updates_impl(
     sup: &Supervisor,
     dest_dir: &std::path::Path,
 ) -> Result<(crate::updater::UpdateCheckView, Option<(String, String)>), CommandError> {
+    let current = env!("CARGO_PKG_VERSION").to_owned();
+    let Some(pubkey) = crate::updater::RELEASE_MINISIGN_PUBKEY else {
+        return Ok((
+            crate::updater::UpdateCheckView {
+                current_version: current,
+                latest_version: None,
+                update_available: false,
+                released_at: None,
+                notes: None,
+                sha256: None,
+                size_bytes: None,
+                key_status: "unconfigured",
+                message: "Signed release updates are not enabled in this pre-release build."
+                    .to_owned(),
+            },
+            None,
+        ));
+    };
+
     let manifest_url = crate::updater::LATEST_MANIFEST_URL.to_owned();
     let sig_url = crate::updater::LATEST_SIG_URL.to_owned();
-    let current = env!("CARGO_PKG_VERSION").to_owned();
-
     let no_manifest = || {
         (
             crate::updater::UpdateCheckView {
@@ -1540,17 +1613,21 @@ pub async fn check_for_updates_impl(
                 notes: None,
                 sha256: None,
                 size_bytes: None,
-                key_status: "dev-placeholder",
-                message: "No published signed update manifest found yet (expected before v1.0.0 release).".to_owned(),
+                key_status: "release",
+                message: "No published signed update manifest found yet.".to_owned(),
             },
             None,
         )
     };
-    let Ok(raw_manifest) = fetch_update_bytes_via_daemon(sup, manifest_url, dest_dir).await else {
-        return Ok(no_manifest());
+    let raw_manifest = match fetch_update_bytes_via_daemon(sup, manifest_url, dest_dir).await {
+        Ok(b) => b,
+        Err(FetchUpdateError::RemoteNotFound) => return Ok(no_manifest()),
+        Err(FetchUpdateError::Other(err)) => return Err(err),
     };
-    let Ok(raw_sig) = fetch_update_bytes_via_daemon(sup, sig_url, dest_dir).await else {
-        return Ok(no_manifest());
+    let raw_sig = match fetch_update_bytes_via_daemon(sup, sig_url, dest_dir).await {
+        Ok(b) => b,
+        Err(FetchUpdateError::RemoteNotFound) => return Ok(no_manifest()),
+        Err(FetchUpdateError::Other(err)) => return Err(err),
     };
 
     let sig_text = String::from_utf8(raw_sig).map_err(|_| CommandError::Validation {
@@ -1559,7 +1636,7 @@ pub async fn check_for_updates_impl(
     let verified = crate::updater::verify_manifest_and_extract_artifact(
         &raw_manifest,
         &sig_text,
-        crate::updater::DEV_MINISIGN_PUBKEY,
+        pubkey,
         &current,
         crate::updater::current_platform_key(),
         crate::updater::PINNED_RELEASE_PREFIX,
@@ -1574,7 +1651,7 @@ pub async fn check_for_updates_impl(
                 notes: Some(manifest.notes),
                 sha256: Some(artifact.sha256.clone()),
                 size_bytes: artifact.size_bytes,
-                key_status: "dev-placeholder",
+                key_status: "release",
                 message: "A verified update is available.".to_owned(),
             },
             Some((artifact.url, artifact.sha256)),
@@ -1588,7 +1665,7 @@ pub async fn check_for_updates_impl(
                 notes: None,
                 sha256: None,
                 size_bytes: None,
-                key_status: "dev-placeholder",
+                key_status: "release",
                 message: "You are already on the latest version.".to_owned(),
             },
             None,
@@ -1604,6 +1681,9 @@ pub async fn check_for_updates<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<crate::updater::UpdateCheckView, CommandError> {
+    if let Ok(mut guard) = state.verified_update.lock() {
+        *guard = None;
+    }
     let dest_dir = app
         .path()
         .app_local_data_dir()
@@ -1621,6 +1701,11 @@ pub async fn check_for_updates<R: Runtime>(
 
 #[tauri::command]
 pub async fn download_update(state: State<'_, AppState>) -> Result<AddUrlResult, CommandError> {
+    if crate::updater::RELEASE_MINISIGN_PUBKEY.is_none() {
+        return Err(CommandError::Validation {
+            message: "Signed release updates are not enabled in this pre-release build.".to_owned(),
+        });
+    }
     let (url, sha256) = state
         .verified_update
         .lock()
@@ -1677,22 +1762,9 @@ pub async fn open_downloaded_update<R: Runtime>(
         .ok_or_else(|| CommandError::Validation {
             message: "No downloaded update is ready to open.".to_owned(),
         })?;
-    let req = VerifyRequest {
-        algo: Some(ChecksumAlgo::Sha256),
-        expected_hex: Some(expected_sha),
-    };
-    let id_verify = dl_id.clone();
-    let verify = with_client(&state.supervisor, |c| async move {
-        c.verify(&id_verify, &req).await
-    })
-    .await?;
-    if !verify.matched {
-        return Err(CommandError::Validation {
-            message: "Update installer SHA-256 verification failed; refusing to open.".to_owned(),
-        });
-    }
+    let id_detail = dl_id.clone();
     let detail = with_client(&state.supervisor, |c| async move {
-        c.get_download(&dl_id).await
+        c.get_download(&id_detail).await
     })
     .await?;
     if detail.summary.state != DownloadState::Completed {
@@ -1707,6 +1779,19 @@ pub async fn open_downloaded_update<R: Runtime>(
         .ok_or_else(|| CommandError::Validation {
             message: "Update installer file is missing on disk.".to_owned(),
         })?;
+    let req = VerifyRequest {
+        algo: Some(ChecksumAlgo::Sha256),
+        expected_hex: Some(expected_sha),
+    };
+    let verify = with_client(&state.supervisor, |c| async move {
+        c.verify(&dl_id, &req).await
+    })
+    .await?;
+    if !verify.matched {
+        return Err(CommandError::Validation {
+            message: "Update installer SHA-256 verification failed; refusing to open.".to_owned(),
+        });
+    }
     app.opener()
         .open_path(path, None::<&str>)
         .map_err(|_| CommandError::Internal {

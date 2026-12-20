@@ -378,7 +378,7 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
                 notes: Some("Release notes".into()),
                 sha256: Some("ab".repeat(32)),
                 size_bytes: Some(5_000_000),
-                key_status: "dev-placeholder",
+                key_status: "unconfigured",
                 message: "A verified update is available.".into(),
             })
             .unwrap(),

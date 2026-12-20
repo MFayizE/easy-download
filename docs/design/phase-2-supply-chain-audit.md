@@ -118,7 +118,7 @@ What was and was not measured, per criterion.
 
 ## Method and caveats
 
-- cache directory ownership was not verified: os.getuid is POSIX-only, so a cache at C:\Users\mfayi\AppData\Local\Temp\supply-chain-risk-auditor-cache owned by another user would not be detected on this platform. Keep the cache under your own user profile, or pass --cache with a private path.
+- cache directory ownership was not verified: os.getuid is POSIX-only, so a cache at <TEMP>\supply-chain-risk-auditor-cache owned by another user would not be detected on this platform. Keep the cache under your own user profile, or pass --cache with a private path.
 - Repository-level criteria (archived, maintenance activity, security policy, and the Scorecard checks) describe the source repository rather than the package. 16 dependencies resolve to 14 distinct repositories, so one repository can appear as several findings. Shared: github.com/eslint/eslint, github.com/tauri-apps/tauri
 - Optional tooling detected: npm. Not installed, so not used: bundler-audit, cargo-audit, osv-scanner, pip-audit.
 - Every criterion except advisories applies to direct dependencies only. The 245 registry-verified packages resolved by package-lock.json were checked for known advisories at their locked versions, and for nothing else.

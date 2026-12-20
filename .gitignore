@@ -32,3 +32,9 @@ node_modules/
 dist/
 .output/
 .wxt/
+
+# Local audit exports & scratch measurement scripts
+audit_*.txt
+m22_measure.ps1
+__pycache__/
+*.pyc
