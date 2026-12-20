@@ -488,6 +488,18 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
         } = event
             && action != "none"
         {
+            // Arm the one-shot power action guard ONLY from a real daemon QueueDrainedPowerAction event.
+            let armed_dto = match action.as_str() {
+                "sleep" => Some(dm_protocol::v1::SessionPowerActionDto::Sleep),
+                "shutdown" => Some(dm_protocol::v1::SessionPowerActionDto::Shutdown),
+                _ => None,
+            };
+            if let Some(dto) = armed_dto
+                && let Some(state) = self.app.try_state::<AppState>()
+                && let Ok(mut g) = state.armed_power_countdown.lock()
+            {
+                *g = Some(dto);
+            }
             // Restore/focus main window so the user ALWAYS sees the 60 s Cancel button.
             if let Ok(win) = crate::window::create_main_window(&self.app) {
                 let _ = win.show();

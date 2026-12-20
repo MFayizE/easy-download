@@ -600,6 +600,7 @@ jobs:
           node e2e/m33-e2e.mjs
           node e2e/m34-e2e.mjs chromium
           node e2e/m35-e2e.mjs chromium
+          node e2e/m45-e2e.mjs chromium
 
   extension-e2e-firefox:
     name: Browser Extension E2E (Firefox S1/S8)

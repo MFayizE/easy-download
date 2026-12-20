@@ -164,11 +164,13 @@ pub fn create_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Webvi
     let handle = app.clone();
     window.on_window_event(move |event| on_window_event(&handle, event));
 
-    if let Some(state) = app.try_state::<AppState>()
-        && let Ok(guard) = state.bridge.lock()
-        && let Some(bridge) = guard.as_ref()
-    {
-        bridge.set_window_visible(true);
+    if let Some(state) = app.try_state::<AppState>() {
+        state.clipboard.resume_if_enabled(app);
+        if let Ok(guard) = state.bridge.lock()
+            && let Some(bridge) = guard.as_ref()
+        {
+            bridge.set_window_visible(true);
+        }
     }
 
     if std::env::var_os("EZDL_TRACE_TIMINGS").is_some() {
@@ -231,6 +233,7 @@ pub fn destroy_to_tray<R: Runtime>(app: &AppHandle<R>) {
     };
     track_geometry(&window);
     if let Some(state) = app.try_state::<AppState>() {
+        state.clipboard.park();
         let _ = state.ui.persist();
         if !state.ui.drop_basket_enabled() {
             destroy_drop_basket_window(app);

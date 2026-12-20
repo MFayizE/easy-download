@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use dm_core::traits::MetadataStore as _;
+use dm_core::traits::{IntegrityVerifier as _, MetadataStore as _};
 use dm_db::SqliteStore;
 use dm_ipc::ApiError;
 use dm_net::SecureHttpTransport;
@@ -80,6 +80,23 @@ impl DaemonPostProc {
         let mut labels = VaultLabelIndex::default();
         if let Ok(true) = processor.vault.has(&SecretKind::VirusTotalApiKey) {
             labels.virustotal_api_key = true;
+        }
+        for wh in &loaded_settings.webhooks {
+            if !wh.name.is_empty()
+                && let Ok(true) = processor
+                    .vault
+                    .has(&SecretKind::WebhookSecret(wh.name.clone()))
+            {
+                labels.webhooks.insert(wh.name.clone());
+            }
+            if let Some(ref bearer_label) = wh.bearer_secret_label
+                && !bearer_label.is_empty()
+                && let Ok(true) = processor
+                    .vault
+                    .has(&SecretKind::WebhookSecret(bearer_label.clone()))
+            {
+                labels.webhooks.insert(bearer_label.clone());
+            }
         }
         Self {
             processor,
@@ -376,6 +393,7 @@ impl DaemonPostProc {
     pub async fn extract_download(
         &self,
         store: &SqliteStore,
+        hash_verifier: Option<&dm_storage::LocalIntegrityVerifier>,
         id: &str,
         req: ExtractDownloadRequest,
     ) -> Result<ExtractDownloadResponse, ApiError> {
@@ -405,8 +423,35 @@ impl DaemonPostProc {
         let mut ereq = ExtractRequest::new(&archive_path, &dest_dir);
         ereq.password = req.password.map(|r| r.expose_secret().to_owned());
         ereq.delete_archive_after_extract = req.delete_archive;
-        ereq.require_checksum_verified = req.delete_archive;
-        ereq.checksum_verified = false;
+        if req.delete_archive {
+            if let Some(ref spec) = detail.expected_checksum {
+                // If an expected checksum exists, delete the source archive ONLY when it matches.
+                ereq.require_checksum_verified = true;
+                ereq.checksum_verified = match hash_verifier {
+                    Some(v) => v
+                        .compute_digest(&archive_path, spec.algo)
+                        .await
+                        .is_ok_and(|actual| actual.eq_ignore_ascii_case(&spec.hex)),
+                    None => match spec.algo {
+                        dm_protocol::v1::ChecksumAlgo::Blake3 => detail
+                            .summary
+                            .computed_blake3
+                            .as_deref()
+                            .is_some_and(|actual| actual.eq_ignore_ascii_case(&spec.hex)),
+                        dm_protocol::v1::ChecksumAlgo::Sha256 => detail
+                            .computed_sha256
+                            .as_deref()
+                            .is_some_and(|actual| actual.eq_ignore_ascii_case(&spec.hex)),
+                        _ => false,
+                    },
+                };
+            } else {
+                // No expected checksum on record: `extract_archive` still only deletes after
+                // 100% staging extraction + atomic move succeed.
+                ereq.require_checksum_verified = false;
+                ereq.checksum_verified = false;
+            }
+        }
 
         let report = if format == ArchiveFormat::Rar {
             let verified = self

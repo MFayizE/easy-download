@@ -2213,17 +2213,77 @@ pub async fn list_sidecars(
     .await
 }
 
+fn validate_sidecar_name(raw: &str) -> Result<String, CommandError> {
+    match raw {
+        "yt-dlp" | "ffmpeg" | "7z" | "unrar" => Ok(raw.to_owned()),
+        _ => Err(CommandError::Validation {
+            message: "Invalid sidecar name (expected yt-dlp, ffmpeg, 7z, or unrar).".to_owned(),
+        }),
+    }
+}
+
+fn validate_vault_kind(raw: &str) -> Result<String, CommandError> {
+    match raw {
+        "virustotal_api_key" | "webhook" | "archive_password" => Ok(raw.to_owned()),
+        _ => Err(CommandError::Validation {
+            message:
+                "Invalid vault secret kind (expected virustotal_api_key, webhook, or archive_password)."
+                    .to_owned(),
+        }),
+    }
+}
+
+/// Validates and atomically consumes a one-shot armed power action placed by a real daemon
+/// `QueueDrainedPowerAction` event. Un-armed or mismatched WebView calls are refused.
+pub fn take_armed_power_action(
+    slot: &std::sync::Mutex<Option<dm_protocol::v1::SessionPowerActionDto>>,
+    requested_raw: &str,
+) -> Result<dm_platform::SystemPowerAction, CommandError> {
+    let requested = match requested_raw.to_ascii_lowercase().as_str() {
+        "sleep" => dm_protocol::v1::SessionPowerActionDto::Sleep,
+        "shutdown" => dm_protocol::v1::SessionPowerActionDto::Shutdown,
+        _ => {
+            return Err(CommandError::Validation {
+                message: "Expected sleep or shutdown.".to_owned(),
+            });
+        }
+    };
+    let mut guard = slot.lock().map_err(|_| CommandError::Internal {
+        message: "Power countdown state unavailable.".to_owned(),
+    })?;
+    let armed = guard.ok_or_else(|| CommandError::Validation {
+        message: "No power action countdown is currently armed by the daemon.".to_owned(),
+    })?;
+    if armed != requested {
+        return Err(CommandError::Validation {
+            message: "Requested power action does not match the armed countdown.".to_owned(),
+        });
+    }
+    *guard = None;
+    Ok(match armed {
+        dm_protocol::v1::SessionPowerActionDto::Sleep => dm_platform::SystemPowerAction::Sleep,
+        dm_protocol::v1::SessionPowerActionDto::Shutdown => {
+            dm_platform::SystemPowerAction::Shutdown
+        }
+        dm_protocol::v1::SessionPowerActionDto::None => {
+            return Err(CommandError::Validation {
+                message: "No power action countdown is currently armed by the daemon.".to_owned(),
+            });
+        }
+    })
+}
+
 #[tauri::command]
 pub async fn install_sidecar(
     state: State<'_, AppState>,
     args: InstallSidecarArgs,
 ) -> Result<dm_protocol::v1::SidecarStatusDto, CommandError> {
+    let name = validate_sidecar_name(&args.name)?;
     if !args.license_accepted {
         return Err(CommandError::Validation {
             message: "Please accept the sidecar license disclosure before installing.".to_owned(),
         });
     }
-    let name = args.name;
     let req = dm_protocol::v1::SidecarInstallRequest {
         variant: args.variant,
         license_accepted: args.license_accepted,
@@ -2243,6 +2303,7 @@ pub async fn approve_sidecar_path(
     state: State<'_, AppState>,
     args: ApproveSidecarPathArgs,
 ) -> Result<dm_protocol::v1::SidecarStatusDto, CommandError> {
+    let name = validate_sidecar_name(&args.name)?;
     let candidate = std::path::PathBuf::from(&args.path);
     let meta = std::fs::symlink_metadata(&candidate).map_err(|_| CommandError::Validation {
         message: "Selected sidecar path does not exist or is unreadable.".to_owned(),
@@ -2257,7 +2318,6 @@ pub async fn approve_sidecar_path(
         .map_err(|_| CommandError::Validation {
             message: "Could not canonicalize selected sidecar path.".to_owned(),
         })?;
-    let name = args.name;
     let req = dm_protocol::v1::SidecarApprovePathRequest {
         path: canonical.to_string_lossy().into_owned(),
         variant: args.variant,
@@ -2273,7 +2333,7 @@ pub async fn remove_sidecar(
     state: State<'_, AppState>,
     args: SidecarNameArgs,
 ) -> Result<(), CommandError> {
-    let name = args.name;
+    let name = validate_sidecar_name(&args.name)?;
     with_client(&state.supervisor, move |c| async move {
         c.remove_sidecar(&name).await
     })
@@ -2306,12 +2366,12 @@ pub async fn vault_set_secret(
     state: State<'_, AppState>,
     args: VaultSetArgs,
 ) -> Result<(), CommandError> {
+    let kind = validate_vault_kind(&args.kind)?;
     if args.secret.expose_secret().is_empty() {
         return Err(CommandError::Validation {
             message: "Secret value must not be empty.".to_owned(),
         });
     }
-    let kind = args.kind;
     let req = dm_protocol::v1::VaultWriteRequest {
         secret: args.secret,
         label: args.label,
@@ -2327,7 +2387,7 @@ pub async fn vault_delete_secret(
     state: State<'_, AppState>,
     args: VaultDeleteArgs,
 ) -> Result<(), CommandError> {
-    let kind = args.kind;
+    let kind = validate_vault_kind(&args.kind)?;
     let label = args.label;
     with_client(&state.supervisor, move |c| async move {
         c.vault_delete(&kind, label.as_deref()).await
@@ -2340,7 +2400,7 @@ pub async fn extract_download(
     state: State<'_, AppState>,
     args: ExtractArgs,
 ) -> Result<dm_protocol::v1::ExtractDownloadResponse, CommandError> {
-    let id = args.id;
+    let id = validate_download_id(&args.id)?.to_owned();
     let req = dm_protocol::v1::ExtractDownloadRequest {
         password: args.password,
         delete_archive: args.delete_archive.unwrap_or(false),
@@ -2358,7 +2418,7 @@ pub async fn preview_media<R: Runtime>(
     state: State<'_, AppState>,
     args: IdArgs,
 ) -> Result<(), CommandError> {
-    let id = args.id;
+    let id = validate_download_id(&args.id)?.to_owned();
     let preview = with_client(&state.supervisor, move |c| async move {
         c.preview_download(&id).await
     })
@@ -2394,6 +2454,12 @@ pub async fn preview_media<R: Runtime>(
         return Ok(());
     }
 
+    if preview.is_partial {
+        return Err(CommandError::Validation {
+            message: "Configure a media player (VLC or mpv) in Settings → Automation to preview in-progress downloads".to_owned(),
+        });
+    }
+
     tauri_plugin_opener::OpenerExt::opener(&app)
         .open_path(media_path.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|_| CommandError::Internal {
@@ -2420,6 +2486,11 @@ pub async fn set_power_action(
     args: PowerActionArgs,
 ) -> Result<dm_protocol::v1::PowerActionResponse, CommandError> {
     let action = parse_power_action_dto(&args.action)?;
+    if action == dm_protocol::v1::SessionPowerActionDto::None
+        && let Ok(mut g) = state.armed_power_countdown.lock()
+    {
+        *g = None;
+    }
     let req = dm_protocol::v1::PowerActionRequest { action };
     with_client(&state.supervisor, move |c| async move {
         c.set_power_action(&req).await
@@ -2428,16 +2499,11 @@ pub async fn set_power_action(
 }
 
 #[tauri::command]
-pub async fn trigger_power_action_now(args: PowerActionArgs) -> Result<(), CommandError> {
-    let action = match args.action.to_ascii_lowercase().as_str() {
-        "sleep" => dm_platform::SystemPowerAction::Sleep,
-        "shutdown" => dm_platform::SystemPowerAction::Shutdown,
-        _ => {
-            return Err(CommandError::Validation {
-                message: "Expected sleep or shutdown.".to_owned(),
-            });
-        }
-    };
+pub async fn trigger_power_action_now(
+    state: State<'_, AppState>,
+    args: PowerActionArgs,
+) -> Result<(), CommandError> {
+    let action = take_armed_power_action(&state.armed_power_countdown, &args.action)?;
     tauri::async_runtime::spawn_blocking(move || dm_platform::trigger_system_power_action(action))
         .await
         .map_err(|_| CommandError::Internal {

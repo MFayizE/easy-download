@@ -203,13 +203,6 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
 
             window::create_main_window(app.handle())?;
 
-            // Start Rust-only clipboard monitor ONLY if user explicitly opted in (default OFF).
-            if let Some(st) = app.try_state::<AppState>()
-                && st.ui.clipboard_monitor()
-            {
-                st.clipboard.set_enabled(app.handle(), true);
-            }
-
             if let Some(cfg) = bench_cfg.clone() {
                 bench_ui::spawn(app.handle().clone(), cfg);
             }

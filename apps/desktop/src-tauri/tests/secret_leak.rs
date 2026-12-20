@@ -497,3 +497,64 @@ fn portable_status_flags_mode_mismatch_and_macos_caveat() {
     let json = serde_json::to_value(&s).unwrap();
     assert!(json.get("webviewCacheCaveat").is_some() && json.get("modeMismatch").is_some());
 }
+
+#[test]
+fn m44_args_redact_secrets_and_responses_stay_clean() {
+    use ezdl_desktop_lib::commands::{ExtractArgs, VaultSetArgs, take_armed_power_action};
+    use std::sync::Mutex;
+
+    let secret_sentinel = "vt_super_secret_token_987654321";
+    let pw_sentinel = "archive_pw_super_secret_123456";
+
+    let vault_args = VaultSetArgs {
+        kind: "virustotal_api_key".to_owned(),
+        secret: dm_protocol::Redacted::new(secret_sentinel.to_owned()),
+        label: None,
+    };
+    let vault_dbg = format!("{vault_args:?}");
+    assert!(!vault_dbg.contains(secret_sentinel), "{vault_dbg}");
+    assert!(vault_dbg.contains("[REDACTED]"), "{vault_dbg}");
+
+    let extract_args = ExtractArgs {
+        id: SAMPLE_ID.to_owned(),
+        password: Some(dm_protocol::Redacted::new(pw_sentinel.to_owned())),
+        delete_archive: Some(false),
+    };
+    let extract_dbg = format!("{extract_args:?}");
+    assert!(!extract_dbg.contains(pw_sentinel), "{extract_dbg}");
+    assert!(extract_dbg.contains("[REDACTED]"), "{extract_dbg}");
+
+    let pp_view = dm_protocol::v1::PostProcSettingsView {
+        settings: dm_protocol::v1::PostProcSettingsDto::default(),
+        vault_configured: dm_protocol::v1::VaultConfiguredView {
+            virustotal_api_key: true,
+            webhooks: vec!["discord".to_owned()],
+            archive_passwords: vec!["default".to_owned()],
+            memory_only: false,
+        },
+    };
+    let pp_json = serde_json::to_string(&pp_view).unwrap();
+    assert!(!pp_json.contains(secret_sentinel));
+    assert!(!pp_json.contains(pw_sentinel));
+    assert!(!pp_json.contains("Authorization"));
+
+    // Power countdown one-shot arming guard: un-armed, mismatch, arm -> consume once -> refused.
+    let slot = Mutex::new(None);
+    assert!(matches!(
+        take_armed_power_action(&slot, "shutdown"),
+        Err(CommandError::Validation { .. })
+    ));
+    *slot.lock().unwrap() = Some(dm_protocol::v1::SessionPowerActionDto::Sleep);
+    assert!(matches!(
+        take_armed_power_action(&slot, "shutdown"),
+        Err(CommandError::Validation { .. })
+    ));
+    assert_eq!(
+        take_armed_power_action(&slot, "sleep").unwrap(),
+        dm_platform::SystemPowerAction::Sleep
+    );
+    assert!(matches!(
+        take_armed_power_action(&slot, "sleep"),
+        Err(CommandError::Validation { .. })
+    ));
+}

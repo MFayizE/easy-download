@@ -2741,7 +2741,11 @@ impl DaemonService for DaemonServiceAdapter {
         req: dm_protocol::v1::ExtractDownloadRequest,
     ) -> BoxFuture<'_, Result<dm_protocol::v1::ExtractDownloadResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
-        Box::pin(async move { mgr.postproc.extract_download(&mgr.store, &id, req).await })
+        Box::pin(async move {
+            mgr.postproc
+                .extract_download(&mgr.store, Some(&mgr.verifier), &id, req)
+                .await
+        })
     }
 
     fn preview_download(

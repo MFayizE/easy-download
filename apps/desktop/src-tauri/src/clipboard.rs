@@ -8,8 +8,8 @@
 //!   zero userinfo/credentials, zero multi-line text).
 //! - Emits `"clipboard-url"` as a calm in-app toast prompt — **never** auto-enqueues!
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -39,11 +39,16 @@ pub fn filter_clipboard_url(raw: &str) -> Option<String> {
     Some(validated)
 }
 
-/// Manages a cancellable background Rust polling task for clipboard URL detection.
+/// Manages a cancellable background Rust polling thread for clipboard URL detection.
+///
+/// The thread exits immediately (dropping `arboard::Clipboard`) whenever disabled **or**
+/// parked on minimize-to-tray so tray-idle wakes `0` times per second.
 pub struct ClipboardMonitor {
     enabled: Arc<AtomicBool>,
-    last_seen: Arc<std::sync::Mutex<Option<String>>>,
+    parked: Arc<AtomicBool>,
+    last_seen: Arc<Mutex<Option<String>>>,
     running: Arc<AtomicBool>,
+    wake: Arc<(Mutex<u64>, Condvar)>,
 }
 
 impl Default for ClipboardMonitor {
@@ -57,8 +62,10 @@ impl ClipboardMonitor {
     pub fn new(initial_enabled: bool) -> Self {
         Self {
             enabled: Arc::new(AtomicBool::new(initial_enabled)),
-            last_seen: Arc::new(std::sync::Mutex::new(None)),
+            parked: Arc::new(AtomicBool::new(false)),
+            last_seen: Arc::new(Mutex::new(None)),
             running: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new((Mutex::new(0), Condvar::new())),
         }
     }
 
@@ -67,15 +74,46 @@ impl ClipboardMonitor {
         self.enabled.load(Ordering::SeqCst)
     }
 
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    fn signal_wake(&self) {
+        if let Ok(mut epoch) = self.wake.0.lock() {
+            *epoch = epoch.wrapping_add(1);
+            self.wake.1.notify_all();
+        }
+    }
+
+    /// Stops the polling thread immediately (dropping `arboard::Clipboard`) while keeping the
+    /// user's opt-in `enabled` preference intact for tray restore.
+    pub fn park(&self) {
+        self.parked.store(true, Ordering::SeqCst);
+        self.signal_wake();
+    }
+
+    /// Unparks and restarts the polling thread when the main window is shown/recreated and the
+    /// user opted into clipboard monitoring.
+    pub fn resume_if_enabled<R: Runtime>(&self, app: &AppHandle<R>) {
+        self.parked.store(false, Ordering::SeqCst);
+        if self.enabled.load(Ordering::SeqCst) {
+            self.ensure_task_started(app);
+        }
+    }
+
     pub fn set_enabled<R: Runtime>(&self, app: &AppHandle<R>, enabled: bool) {
         self.enabled.store(enabled, Ordering::SeqCst);
         if !enabled {
             if let Ok(mut g) = self.last_seen.lock() {
                 *g = None;
             }
+            self.signal_wake();
             return;
         }
-        self.ensure_task_started(app);
+        if !self.parked.load(Ordering::SeqCst) {
+            self.ensure_task_started(app);
+        }
     }
 
     fn ensure_task_started<R: Runtime>(&self, app: &AppHandle<R>) {
@@ -87,8 +125,10 @@ impl ClipboardMonitor {
             return;
         }
         let enabled = Arc::clone(&self.enabled);
+        let parked = Arc::clone(&self.parked);
         let last_seen = Arc::clone(&self.last_seen);
         let running = Arc::clone(&self.running);
+        let wake = Arc::clone(&self.wake);
         let handle = app.clone();
 
         std::thread::spawn(move || {
@@ -102,9 +142,19 @@ impl ClipboardMonitor {
                 *g = Some(u);
             }
 
-            while enabled.load(Ordering::SeqCst) {
-                std::thread::sleep(CLIPBOARD_POLL_INTERVAL);
-                if !enabled.load(Ordering::SeqCst) {
+            let mut last_gen = wake.0.lock().map_or(0, |g| *g);
+            while enabled.load(Ordering::SeqCst) && !parked.load(Ordering::SeqCst) {
+                if let Ok(guard) = wake.0.lock() {
+                    let res = wake
+                        .1
+                        .wait_timeout_while(guard, CLIPBOARD_POLL_INTERVAL, |g| *g == last_gen);
+                    if let Ok((g, _)) = res {
+                        last_gen = *g;
+                    }
+                } else {
+                    std::thread::sleep(CLIPBOARD_POLL_INTERVAL);
+                }
+                if !enabled.load(Ordering::SeqCst) || parked.load(Ordering::SeqCst) {
                     break;
                 }
                 let main_visible = handle
@@ -138,6 +188,7 @@ impl ClipboardMonitor {
                     let _ = handle.emit("clipboard-url", serde_json::json!({ "url": url }));
                 }
             }
+            drop(clipboard);
             running.store(false, Ordering::SeqCst);
         });
     }

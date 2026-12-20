@@ -75,6 +75,9 @@ pub struct AppState {
     pub verified_update: Mutex<Option<(String, String, Option<String>)>>,
     /// Rust-only opt-in clipboard URL monitor (strictly OFF by default).
     pub clipboard: ClipboardMonitor,
+    /// Armed session-only power action set ONLY when the daemon emits
+    /// `DownloadEvent::QueueDrainedPowerAction`. Cleared on `set_power_action("none")` or consume.
+    pub armed_power_countdown: Mutex<Option<dm_protocol::v1::SessionPowerActionDto>>,
 }
 
 impl AppState {
@@ -101,6 +104,7 @@ impl AppState {
             inspected_id: Arc::new(Mutex::new(None)),
             verified_update: Mutex::new(None),
             clipboard: ClipboardMonitor::new(initial_clipboard),
+            armed_power_countdown: Mutex::new(None),
         }
     }
 

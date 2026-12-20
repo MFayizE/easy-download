@@ -26,6 +26,45 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use crate::endpoint::IpcEndpoint;
 use crate::error::IpcError;
 
+/// Closed allowlist validator for sidecar names before constructing IPC URL paths.
+fn validate_sidecar_name(name: &str) -> Result<&str, IpcError> {
+    match name {
+        "yt-dlp" | "ffmpeg" | "7z" | "unrar" => Ok(name),
+        _ => Err(IpcError::Protocol(
+            "invalid sidecar name (expected yt-dlp, ffmpeg, 7z, or unrar)".to_owned(),
+        )),
+    }
+}
+
+/// Closed allowlist validator for vault secret kinds before constructing IPC URL paths.
+fn validate_vault_kind(kind: &str) -> Result<&str, IpcError> {
+    match kind {
+        "virustotal_api_key" | "webhook" | "archive_password" => Ok(kind),
+        _ => Err(IpcError::Protocol(
+            "invalid vault kind (expected virustotal_api_key, webhook, or archive_password)"
+                .to_owned(),
+        )),
+    }
+}
+
+/// Rejects empty values, traversal sequences, separators, query/fragment delimiters, or control
+/// characters before interpolating a resource ID into an IPC URL path.
+fn validate_path_segment_id(id: &str) -> Result<&str, IpcError> {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains("..")
+        || id.chars().any(|c| {
+            matches!(c, '/' | '\\' | '?' | '#' | '%') || c.is_control() || c.is_whitespace()
+        })
+    {
+        return Err(IpcError::Protocol(
+            "invalid download id path segment".to_owned(),
+        ));
+    }
+    Ok(id)
+}
+
 #[cfg(windows)]
 const ERROR_PIPE_BUSY: i32 = 231;
 
@@ -481,6 +520,7 @@ impl IpcClient {
         name: &str,
         req: &dm_protocol::v1::SidecarInstallRequest,
     ) -> Result<dm_protocol::v1::SidecarStatusDto, IpcError> {
+        let name = validate_sidecar_name(name)?;
         self.request_json(
             Method::POST,
             &format!("/v1/sidecars/{name}/install"),
@@ -494,6 +534,7 @@ impl IpcClient {
         name: &str,
         req: &dm_protocol::v1::SidecarApprovePathRequest,
     ) -> Result<dm_protocol::v1::SidecarStatusDto, IpcError> {
+        let name = validate_sidecar_name(name)?;
         self.request_json(
             Method::POST,
             &format!("/v1/sidecars/{name}/approve-path"),
@@ -503,6 +544,7 @@ impl IpcClient {
     }
 
     pub async fn remove_sidecar(&self, name: &str) -> Result<(), IpcError> {
+        let name = validate_sidecar_name(name)?;
         self.request_empty::<()>(Method::DELETE, &format!("/v1/sidecars/{name}"), None)
             .await
     }
@@ -528,6 +570,7 @@ impl IpcClient {
         id: &str,
         req: &dm_protocol::v1::ExtractDownloadRequest,
     ) -> Result<dm_protocol::v1::ExtractDownloadResponse, IpcError> {
+        let id = validate_path_segment_id(id)?;
         self.request_json(
             Method::POST,
             &format!("/v1/downloads/{id}/extract"),
@@ -540,6 +583,7 @@ impl IpcClient {
         &self,
         id: &str,
     ) -> Result<dm_protocol::v1::PreviewDownloadResponse, IpcError> {
+        let id = validate_path_segment_id(id)?;
         self.request_json::<(), _>(Method::POST, &format!("/v1/downloads/{id}/preview"), None)
             .await
     }
@@ -564,11 +608,13 @@ impl IpcClient {
         kind: &str,
         req: &dm_protocol::v1::VaultWriteRequest,
     ) -> Result<(), IpcError> {
+        let kind = validate_vault_kind(kind)?;
         self.request_empty(Method::POST, &format!("/v1/vault/{kind}"), Some(req))
             .await
     }
 
     pub async fn vault_delete(&self, kind: &str, label: Option<&str>) -> Result<(), IpcError> {
+        let kind = validate_vault_kind(kind)?;
         let mut url = url::Url::parse(&format!("http://localhost/v1/vault/{kind}"))
             .map_err(|e| IpcError::Protocol(e.to_string()))?;
         if let Some(l) = label {
@@ -706,6 +752,67 @@ fn decode_api_error(status: StatusCode, body: &Bytes) -> IpcError {
             code: dm_protocol::ErrorCode::InternalError,
             message: fallback,
             retryable: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_path_segment_id, validate_sidecar_name, validate_vault_kind};
+
+    #[test]
+    fn allowlists_reject_path_traversal_and_unknown_values() {
+        for ok in ["yt-dlp", "ffmpeg", "7z", "unrar"] {
+            assert_eq!(validate_sidecar_name(ok).ok(), Some(ok));
+        }
+        for bad in [
+            "",
+            "../ffmpeg",
+            "ffmpeg/install",
+            "yt-dlp\n",
+            "bash",
+            "sevenzip",
+            "YT-DLP",
+        ] {
+            assert!(
+                validate_sidecar_name(bad).is_err(),
+                "expected err for {bad:?}"
+            );
+        }
+
+        for ok in ["virustotal_api_key", "webhook", "archive_password"] {
+            assert_eq!(validate_vault_kind(ok).ok(), Some(ok));
+        }
+        for bad in [
+            "",
+            "../vault",
+            "webhook/foo",
+            "virustotal",
+            "token",
+            "WEBHOOK",
+        ] {
+            assert!(
+                validate_vault_kind(bad).is_err(),
+                "expected err for {bad:?}"
+            );
+        }
+
+        assert!(validate_path_segment_id("0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b").is_ok());
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../secret",
+            "abc/def",
+            "abc\\def",
+            "abc?x=1",
+            "abc%2fdef",
+            "a b",
+        ] {
+            assert!(
+                validate_path_segment_id(bad).is_err(),
+                "expected err for {bad:?}"
+            );
         }
     }
 }
