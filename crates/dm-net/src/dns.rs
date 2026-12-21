@@ -5,11 +5,16 @@ use std::time::Duration;
 use dm_core::error::NetError;
 use dm_core::traits::{BoxFuture, DnsResolver};
 use hickory_resolver::Resolver;
-use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig, ResolverOpts};
+use hickory_resolver::net::runtime::iocompat::AsyncIoTokioAsStd;
+use hickory_resolver::net::runtime::{
+    RuntimeProvider, TokioHandle, TokioRuntimeProvider, TokioTime,
+};
 use url::Url;
 
+use crate::connector::{dial_tcp_tuned, enforce_binding_policy};
 use crate::ssrf::validate_ip;
+use dm_platform::NetworkBindingPolicy;
 
 /// Default DNS lookup timeout (`10 s`).
 pub const DEFAULT_DNS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -59,13 +64,14 @@ impl DnsMode {
 
 /// Validates a DoH endpoint URL and its IP-literal bootstrap addresses.
 ///
-/// Rejects plaintext `http://`, missing host, embedded credentials, and empty
-/// `bootstrap_ips` so DoH never relies on recursive plaintext system DNS to
-/// bootstrap itself.
+/// Rejects plaintext `http://`, missing host, embedded credentials, empty
+/// `bootstrap_ips`, and non-public bootstrap IPs (unspecified, multicast,
+/// loopback, link-local, RFC1918) so DoH never relies on recursive plaintext
+/// system DNS or dials SSRF targets. Returns `(server_name, path, port)`.
 pub fn validate_doh_config(
     endpoint: &str,
     bootstrap_ips: &[IpAddr],
-) -> Result<(String, String), NetError> {
+) -> Result<(String, String, u16), NetError> {
     let trimmed = endpoint.trim();
     if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x1F || b == 0x7F) {
         return Err(NetError::InvalidUrl(
@@ -94,12 +100,21 @@ pub fn validate_doh_config(
             "DoH configuration requires at least one explicit bootstrap IP address".to_owned(),
         ));
     }
+    for &ip in bootstrap_ips {
+        validate_ip(ip, false)?;
+    }
+    let port = parsed.port().unwrap_or(443);
+    if port == 0 {
+        return Err(NetError::InvalidUrl(
+            "DoH endpoint port must be 1..=65535".to_owned(),
+        ));
+    }
     let path = if parsed.path().is_empty() || parsed.path() == "/" {
         "/dns-query".to_owned()
     } else {
         parsed.path().to_owned()
     };
-    Ok((server_name, path))
+    Ok((server_name, path, port))
 }
 
 /// Default OS-backed DNS resolver using `tokio::net::lookup_host`.
@@ -151,39 +166,126 @@ impl DnsResolver for SystemDnsResolver {
     }
 }
 
+/// Lightweight `hickory-resolver` runtime provider that binds DoH TCP sockets
+/// via [`dial_tcp_tuned`] and enforces the fail-closed [`NetworkBindingPolicy`].
+#[derive(Clone)]
+struct BoundTokioRuntimeProvider {
+    inner: TokioRuntimeProvider,
+    binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
+}
+
+impl RuntimeProvider for BoundTokioRuntimeProvider {
+    type Handle = TokioHandle;
+    type Timer = TokioTime;
+    type Udp = tokio::net::UdpSocket;
+    type Tcp = AsyncIoTokioAsStd<tokio::net::TcpStream>;
+
+    fn create_handle(&self) -> Self::Handle {
+        self.inner.create_handle()
+    }
+
+    fn connect_tcp(
+        &self,
+        server_addr: SocketAddr,
+        _bind_addr: Option<SocketAddr>,
+        timeout: Option<Duration>,
+    ) -> std::pin::Pin<
+        Box<dyn Send + std::future::Future<Output = Result<Self::Tcp, std::io::Error>>>,
+    > {
+        let policy = self
+            .binding_policy
+            .read()
+            .map_or_else(|_| NetworkBindingPolicy::default(), |g| g.clone());
+        let wait_for = timeout.unwrap_or(DEFAULT_DNS_TIMEOUT);
+        Box::pin(async move {
+            let active_nic = enforce_binding_policy(&policy)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+            let stream = dial_tcp_tuned(server_addr, active_nic.as_ref(), wait_for)
+                .await
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            Ok(AsyncIoTokioAsStd(stream))
+        })
+    }
+
+    fn bind_udp(
+        &self,
+        local_addr: SocketAddr,
+        server_addr: SocketAddr,
+    ) -> std::pin::Pin<
+        Box<dyn Send + std::future::Future<Output = Result<Self::Udp, std::io::Error>>>,
+    > {
+        let policy = self
+            .binding_policy
+            .read()
+            .map_or_else(|_| NetworkBindingPolicy::default(), |g| g.clone());
+        if policy.vpn_kill_switch && policy.bind_interface.is_some() {
+            return Box::pin(async move {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "UDP DNS disabled while VPN kill-switch & NIC binding are active",
+                ))
+            });
+        }
+        self.inner.bind_udp(local_addr, server_addr)
+    }
+}
+
 /// DNS-over-HTTPS resolver backed by `hickory-resolver 0.26.4` (`https-aws-lc-rs`,
 /// `rustls-platform-verifier`; zero `ring`, zero `h3-aws-lc-rs`).
 ///
 /// Every returned `SocketAddr` is validated by [`resolve_and_validate`] before
 /// dialing, maintaining identical anti-SSRF / anti-DNS-rebinding guarantees as
-/// [`SystemDnsResolver`].
+/// [`SystemDnsResolver`]. DoH TCP connections also honor [`NetworkBindingPolicy`].
 #[derive(Clone)]
 pub struct DohDnsResolver {
-    inner: Arc<Resolver<TokioRuntimeProvider>>,
+    inner: Arc<Resolver<BoundTokioRuntimeProvider>>,
     timeout: Duration,
 }
 
 impl DohDnsResolver {
     /// Builds a [`DohDnsResolver`] from a validated `https://` endpoint and
-    /// IP-literal bootstrap addresses.
+    /// IP-literal bootstrap addresses, bound to `binding_policy`.
     pub fn new(
         endpoint: &str,
         bootstrap_ips: &[IpAddr],
         timeout: Duration,
     ) -> Result<Self, NetError> {
-        let (server_name, path) = validate_doh_config(endpoint, bootstrap_ips)?;
+        Self::with_binding_policy(
+            endpoint,
+            bootstrap_ips,
+            timeout,
+            Arc::new(RwLock::new(NetworkBindingPolicy::default())),
+        )
+    }
+
+    pub fn with_binding_policy(
+        endpoint: &str,
+        bootstrap_ips: &[IpAddr],
+        timeout: Duration,
+        binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
+    ) -> Result<Self, NetError> {
+        let (server_name, path, port) = validate_doh_config(endpoint, bootstrap_ips)?;
         let sni: Arc<str> = Arc::from(server_name.as_str());
         let query_path: Arc<str> = Arc::from(path.as_str());
 
         let name_servers = bootstrap_ips
             .iter()
-            .map(|&ip| NameServerConfig::https(ip, Arc::clone(&sni), Some(Arc::clone(&query_path))))
+            .map(|&ip| {
+                let mut conn =
+                    ConnectionConfig::https(Arc::clone(&sni), Some(Arc::clone(&query_path)));
+                conn.port = port;
+                NameServerConfig::new(ip, true, vec![conn])
+            })
             .collect();
         let config = ResolverConfig::from_name_servers(name_servers);
         let mut opts = ResolverOpts::default();
         opts.timeout = timeout.min(Duration::from_secs(30));
 
-        let resolver = Resolver::builder_with_config(config, TokioRuntimeProvider::default())
+        let provider = BoundTokioRuntimeProvider {
+            inner: TokioRuntimeProvider::default(),
+            binding_policy,
+        };
+        let resolver = Resolver::builder_with_config(config, provider)
             .with_options(opts)
             .build()
             .map_err(|e| NetError::Dns(format!("failed to initialize DoH resolver: {e}")))?;
@@ -235,17 +337,33 @@ struct SwitchableState {
 pub struct SwitchableDnsResolver {
     state: Arc<RwLock<SwitchableState>>,
     timeout: Duration,
+    binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
 }
 
 impl SwitchableDnsResolver {
     /// Wraps an initial resolver (typically [`SystemDnsResolver`]).
     pub fn new(initial: Arc<dyn DnsResolver>, mode: DnsMode, timeout: Duration) -> Self {
+        Self::with_binding_policy(
+            initial,
+            mode,
+            timeout,
+            Arc::new(RwLock::new(NetworkBindingPolicy::default())),
+        )
+    }
+
+    pub fn with_binding_policy(
+        initial: Arc<dyn DnsResolver>,
+        mode: DnsMode,
+        timeout: Duration,
+        binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
+    ) -> Self {
         Self {
             state: Arc::new(RwLock::new(SwitchableState {
                 mode,
                 resolver: initial,
             })),
             timeout,
+            binding_policy,
         }
     }
 
@@ -272,7 +390,12 @@ impl SwitchableDnsResolver {
             DnsMode::Doh {
                 endpoint,
                 bootstrap_ips,
-            } => Arc::new(DohDnsResolver::new(endpoint, bootstrap_ips, self.timeout)?),
+            } => Arc::new(DohDnsResolver::with_binding_policy(
+                endpoint,
+                bootstrap_ips,
+                self.timeout,
+                Arc::clone(&self.binding_policy),
+            )?),
         };
         let mut guard = self
             .state
@@ -373,10 +496,27 @@ mod tests {
         assert!(
             validate_doh_config("https://user:pw@cloudflare-dns.com/dns-query", &[ip]).is_err()
         );
-        let (host, path) =
+        let (host, path, port) =
             validate_doh_config("https://cloudflare-dns.com/dns-query", &[ip]).expect("valid DoH");
         assert_eq!(host, "cloudflare-dns.com");
         assert_eq!(path, "/dns-query");
+        assert_eq!(port, 443);
+        let (_, _, custom_port) =
+            validate_doh_config("https://dns.example.org:8443/custom", &[ip]).expect("custom port");
+        assert_eq!(custom_port, 8443);
+        // SSRF bootstrap IPs rejected unconditionally.
+        for bad_ip in [
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1)),
+        ] {
+            assert!(
+                validate_doh_config("https://dns.example.org/dns-query", &[bad_ip]).is_err(),
+                "bootstrap IP {bad_ip} must be rejected"
+            );
+        }
     }
 
     #[tokio::test]

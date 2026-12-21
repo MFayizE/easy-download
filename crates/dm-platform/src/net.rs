@@ -113,6 +113,7 @@ pub fn is_interface_up(nic: &NetworkInterface) -> bool {
             return info.ips.contains(&ip);
         }
         if let Some(idx) = nic.index
+            && idx != 0
             && (info.index == idx || info.ipv6_index == idx)
         {
             return true;
@@ -224,7 +225,7 @@ mod windows_net {
     use std::os::windows::io::RawSocket;
     use std::ptr;
 
-    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, ERROR_SUCCESS};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
         GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
@@ -243,11 +244,12 @@ mod windows_net {
     pub fn list_interfaces() -> Result<Vec<NetworkInterfaceInfo>, PlatformError> {
         let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
         let mut buf_len: u32 = 16 * 1024;
-        let mut buf: Vec<u8> = vec![0u8; buf_len as usize];
+        // 8-byte aligned backing allocation (`Vec<u64>`) avoids alignment UB when casting to `IP_ADAPTER_ADDRESSES_LH`.
+        let mut buf: Vec<u64> = vec![0u64; (buf_len as usize).div_ceil(8)];
 
         let mut rc = ERROR_BUFFER_OVERFLOW;
         for _ in 0..4 {
-            // SAFETY: `buf` is a writable allocation of `buf_len` bytes, aligned safely via `cast`.
+            // SAFETY: `buf` is a writable 8-byte-aligned allocation of at least `buf_len` bytes.
             rc = unsafe {
                 GetAdaptersAddresses(
                     u32::from(AF_UNSPEC),
@@ -260,7 +262,10 @@ mod windows_net {
             if rc != ERROR_BUFFER_OVERFLOW {
                 break;
             }
-            buf.resize(buf_len as usize, 0u8);
+            buf.resize((buf_len as usize).div_ceil(8), 0u64);
+        }
+        if rc == ERROR_NO_DATA {
+            return Ok(Vec::new());
         }
         if rc != ERROR_SUCCESS {
             return Err(PlatformError::Io(std::io::Error::from_raw_os_error(
@@ -428,7 +433,8 @@ mod unix_net {
                 let name = unsafe { CStr::from_ptr(ifa.ifa_name) }
                     .to_string_lossy()
                     .into_owned();
-                let is_up = (ifa.ifa_flags & (libc::IFF_UP as u32)) != 0;
+                let is_up = (ifa.ifa_flags & (libc::IFF_UP as u32)) != 0
+                    && (ifa.ifa_flags & (libc::IFF_RUNNING as u32)) != 0;
                 let is_loopback = (ifa.ifa_flags & (libc::IFF_LOOPBACK as u32)) != 0;
                 let entry = map.entry(name.clone()).or_insert_with(|| {
                     // SAFETY: `ifa_name` is a valid NUL-terminated C string.
@@ -486,6 +492,19 @@ mod unix_net {
         _is_ipv6: bool,
         nic: &NetworkInterface,
     ) -> Result<(), PlatformError> {
+        if nic.name.trim().is_empty() {
+            return Err(PlatformError::InvalidInput(
+                "interface name must not be empty (empty SO_BINDTODEVICE unbinds the socket!)"
+                    .to_owned(),
+            ));
+        }
+        if nic.name.len() >= libc::IFNAMSIZ {
+            return Err(PlatformError::InvalidInput(format!(
+                "interface name `{}` exceeds IFNAMSIZ ({})",
+                nic.name,
+                libc::IFNAMSIZ - 1
+            )));
+        }
         let cname = CString::new(nic.name.as_str())
             .map_err(|_| PlatformError::InvalidInput("interface name contains NUL".to_owned()))?;
         let bytes = cname.as_bytes_with_nul();
@@ -593,6 +612,43 @@ mod tests {
         let idx: u32 = 0x0102_0304;
         assert_eq!(windows_ipv4_unicast_if_value(idx), idx.to_be());
         assert_eq!(windows_ipv6_unicast_if_value(idx), idx);
+    }
+
+    #[test]
+    fn index_zero_never_matches_up_interface() {
+        let nic = NetworkInterface {
+            name: "ezdl-nonexistent-zero".to_owned(),
+            index: Some(0),
+            local_ip: None,
+        };
+        assert!(
+            !is_interface_up(&nic),
+            "Some(0) must never falsely match an IPv4-only or IPv6-only adapter"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_bind_rejects_empty_and_oversize_interface_names() {
+        use std::net::TcpListener;
+        use std::os::unix::io::AsRawFd as _;
+        let tcp = TcpListener::bind("127.0.0.1:0").expect("tcp");
+        assert!(
+            bind_raw_socket_to_interface(tcp.as_raw_fd(), false, &NetworkInterface::by_name(""))
+                .is_err()
+        );
+        assert!(
+            bind_raw_socket_to_interface(tcp.as_raw_fd(), false, &NetworkInterface::by_name("   "))
+                .is_err()
+        );
+        assert!(
+            bind_raw_socket_to_interface(
+                tcp.as_raw_fd(),
+                false,
+                &NetworkInterface::by_name("a".repeat(libc::IFNAMSIZ))
+            )
+            .is_err()
+        );
     }
 
     #[cfg(windows)]

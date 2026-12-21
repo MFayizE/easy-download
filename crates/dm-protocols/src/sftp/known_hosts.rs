@@ -357,10 +357,16 @@ fn decode_base64_std(input: &str) -> Option<Vec<u8>> {
             _ => None,
         }
     };
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.as_chunks::<4>().0 {
+    let chunks = bytes.as_chunks::<4>().0;
+    let last_idx = chunks.len().saturating_sub(1);
+    let mut out = Vec::with_capacity(chunks.len() * 3);
+    for (idx, chunk) in chunks.iter().enumerate() {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
+        let has_pad = chunk[2] == b'=' || chunk[3] == b'=';
+        if has_pad && idx != last_idx {
+            return None;
+        }
         let c = if chunk[2] == b'=' {
             None
         } else {
@@ -414,4 +420,20 @@ fn write_atomic_private(path: &Path, data: &[u8]) -> Result<(), std::io::Error> 
     }
     fs::rename(&tmp, path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod base64_tests {
+    use super::decode_base64_std;
+
+    #[test]
+    fn rejects_mid_stream_padding() {
+        assert_eq!(decode_base64_std("YWJj"), Some(b"abc".to_vec()));
+        assert_eq!(decode_base64_std("YWI="), Some(b"ab".to_vec()));
+        assert!(
+            decode_base64_std("YWI=YWJj").is_none(),
+            "non-final '=' padding must be rejected"
+        );
+        assert!(decode_base64_std("YQ==YWJj").is_none());
+    }
 }

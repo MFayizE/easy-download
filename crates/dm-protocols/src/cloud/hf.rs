@@ -180,9 +180,18 @@ pub async fn resolve_hf_uri(
     }
 
     if (200..300).contains(&resp.status) {
+        // Direct same-origin 200 OK (e.g. small non-LFS file in private repo):
+        // safe to retain Bearer token because `dm-net` strips Authorization on any cross-origin redirect.
+        let mut direct_headers = BTreeMap::new();
+        if let Some(tok) = hf_token {
+            direct_headers.insert(
+                "Authorization".to_owned(),
+                Redacted::new(format!("Bearer {}", tok.expose_secret())),
+            );
+        }
         return Ok(ResolvedCloudTarget {
             download_url: resolve_url,
-            headers: BTreeMap::new(),
+            headers: direct_headers,
             expected_sha256,
             xet_hash,
             expected_size,

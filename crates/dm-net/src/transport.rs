@@ -105,16 +105,17 @@ impl SecureHttpTransport {
         resolver: Arc<dyn DnsResolver>,
         config: TransportConfig,
     ) -> Result<Self, NetError> {
-        let dns = Arc::new(SwitchableDnsResolver::new(
-            resolver,
-            DnsMode::System,
-            config.timeouts.connect,
-        ));
         let initial_policy = NetworkBindingPolicy {
             bind_interface: config.nic.clone(),
             vpn_kill_switch: false,
         };
         let binding_policy = Arc::new(RwLock::new(initial_policy));
+        let dns = Arc::new(SwitchableDnsResolver::with_binding_policy(
+            resolver,
+            DnsMode::System,
+            config.timeouts.connect,
+            Arc::clone(&binding_policy),
+        ));
         let shared_resolver: Arc<dyn DnsResolver> = dns.clone();
         let h1_h2 = HyperH1H2Driver::new(
             Arc::clone(&shared_resolver),

@@ -566,3 +566,55 @@ fn m44_args_redact_secrets_and_responses_stay_clean() {
         Err(CommandError::Validation { .. })
     ));
 }
+
+#[test]
+fn m54_all_11_vault_kinds_and_phase5_dtos_never_leak_secrets() {
+    use ezdl_desktop_lib::commands::VaultSetArgs;
+    let sentinel = "p5_super_secret_token_999888777";
+    for kind in [
+        "virustotal_api_key",
+        "webhook",
+        "archive_password",
+        "s3_access_key",
+        "s3_secret_key",
+        "hf_token",
+        "github_token",
+        "ssh_private_key",
+        "ssh_passphrase",
+        "sftp_password",
+        "ftp_password",
+    ] {
+        let args = VaultSetArgs {
+            kind: kind.to_owned(),
+            secret: dm_protocol::Redacted::new(sentinel.to_owned()),
+            label: Some("lbl".to_owned()),
+        };
+        let dbg = format!("{args:?}");
+        assert!(!dbg.contains(sentinel), "{kind} leaked secret in Debug");
+        assert!(dbg.contains("[REDACTED]"));
+    }
+
+    let net_json = serde_json::to_string(&dm_protocol::v1::NetworkSettingsDto::default()).unwrap();
+    let iface_json = serde_json::to_string(&dm_protocol::v1::NetworkInterfaceDto {
+        name: "tun0".into(),
+        friendly_name: "VPN".into(),
+        index: 7,
+        ipv6_index: 7,
+        ips: vec!["10.8.0.2".into()],
+        is_up: true,
+        is_loopback: false,
+    })
+    .unwrap();
+    let sftp_json = serde_json::to_string(&dm_protocol::v1::SftpApproveHostKeyResponse {
+        host: "files.example.org".into(),
+        port: 22,
+        sha256_fingerprint: "SHA256:abc".into(),
+    })
+    .unwrap();
+    for s in [net_json, iface_json, sftp_json] {
+        assert!(!s.contains("Authorization"));
+        assert!(!s.contains("Bearer"));
+        assert!(!s.contains("daemon.token"));
+        assert!(!s.contains(r"\\.\pipe"));
+    }
+}

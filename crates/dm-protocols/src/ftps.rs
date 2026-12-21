@@ -8,9 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dm_core::error::NetError;
+use dm_core::traits::DnsResolver;
 use dm_net::connector::{
     TlsRootPolicy, build_rustls_client_config, dial_tcp_tuned, enforce_binding_policy,
 };
+use dm_net::dns::{SystemDnsResolver, resolve_and_validate};
 use dm_net::ssrf::validate_ip;
 use dm_platform::{NetworkBindingPolicy, OriginMetadata, PlatformError, apply_motw, probe_volume};
 use dm_protocol::{PARTIAL_FILE_EXTENSION, Redacted};
@@ -191,11 +194,30 @@ pub fn parse_ftp_url(raw: &str) -> Result<ParsedFtpUrl, FtpsError> {
 
 /// Downloads a file via implicit FTPS (`ftps://`) or explicit `AUTH TLS` (`ftp://`).
 /// Refuses plaintext `ftp://` unless `cfg.allow_plaintext_ftp == true`.
-#[allow(clippy::too_many_lines)]
 pub async fn download_ftps(
     raw_url: &str,
     dest_dir: &Path,
     cfg: FtpsDownloadConfig,
+    cancel: CancellationToken,
+) -> Result<FtpsDownloadReport, FtpsError> {
+    download_ftps_with_resolver(
+        raw_url,
+        dest_dir,
+        cfg,
+        Arc::new(SystemDnsResolver::default()),
+        cancel,
+    )
+    .await
+}
+
+/// Downloads a file via FTPS using a caller-provided [`DnsResolver`] (e.g. the
+/// daemon's hot-swappable `SwitchableDnsResolver` with DoH + all-IPs SSRF check).
+#[allow(clippy::too_many_lines)]
+pub async fn download_ftps_with_resolver(
+    raw_url: &str,
+    dest_dir: &Path,
+    cfg: FtpsDownloadConfig,
+    resolver: Arc<dyn DnsResolver>,
     cancel: CancellationToken,
 ) -> Result<FtpsDownloadReport, FtpsError> {
     let target = parse_ftp_url(raw_url)?;
@@ -207,24 +229,23 @@ pub async fn download_ftps(
     if cancel.is_cancelled() {
         return Err(FtpsError::Cancelled);
     }
+    // Enforce VPN kill-switch BEFORE DNS/DoH resolution (zero leaked packets when NIC is down).
     let active_nic = enforce_binding_policy(&cfg.network_binding)
         .map_err(|e| FtpsError::Protocol(e.to_string()))?;
 
-    // Connect-time SSRF validation.
-    let addrs: Vec<std::net::SocketAddr> =
-        tokio::net::lookup_host((target.host.as_str(), target.port))
-            .await
-            .map_err(|e| FtpsError::Protocol(format!("DNS resolve failed: {e}")))?
-            .collect();
-    let addr = addrs
-        .into_iter()
-        .find(|sa| validate_ip(sa.ip(), cfg.allow_private_network).is_ok())
-        .ok_or_else(|| {
-            FtpsError::SsrfBlocked(format!(
-                "FTP host {}:{} blocked by SSRF policy",
-                target.host, target.port
-            ))
-        })?;
+    // Single-resolve DoH-aware connect-time SSRF validation rejecting dual-record rebinding.
+    let addrs = resolve_and_validate(
+        resolver.as_ref(),
+        &target.host,
+        target.port,
+        cfg.allow_private_network,
+    )
+    .await
+    .map_err(|e| match e {
+        NetError::SsrfBlocked(msg) => FtpsError::SsrfBlocked(msg),
+        other => FtpsError::Protocol(format!("DNS resolve failed: {other}")),
+    })?;
+    let addr = addrs[0];
 
     fs::create_dir_all(dest_dir)?;
     let volume = probe_volume(dest_dir)?;
@@ -283,6 +304,36 @@ pub async fn download_ftps(
             }
         }
     };
+
+    // Guard passive data channel against hostile 227 PASV SSRF redirects AND NIC bypasses!
+    stream.set_passive_nat_workaround(true);
+    let data_nic = active_nic.clone();
+    let data_policy = cfg.network_binding.clone();
+    let data_allow_private = cfg.allow_private_network;
+    let data_timeout = cfg.connect_timeout.max(Duration::from_millis(100));
+    stream = stream.passive_stream_builder(move |data_addr| {
+        let nic = data_nic.clone();
+        let policy = data_policy.clone();
+        Box::pin(async move {
+            validate_ip(data_addr.ip(), data_allow_private).map_err(|e| {
+                suppaftp::FtpError::ConnectionError(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("FTPS passive data IP blocked by SSRF policy: {e}"),
+                ))
+            })?;
+            let _ = enforce_binding_policy(&policy).map_err(|e| {
+                suppaftp::FtpError::ConnectionError(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    e.to_string(),
+                ))
+            })?;
+            dial_tcp_tuned(data_addr, nic.as_ref(), data_timeout)
+                .await
+                .map_err(|e| {
+                    suppaftp::FtpError::ConnectionError(std::io::Error::other(e.to_string()))
+                })
+        })
+    });
 
     let effective_user = target.username.as_deref().unwrap_or(cfg.username.as_str());
     reject_ftp_crlf("username", effective_user)?;

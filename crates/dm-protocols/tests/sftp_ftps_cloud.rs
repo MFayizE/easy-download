@@ -101,13 +101,16 @@ fn aws_sigv4_matches_official_reference_test_vector() {
         "b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500"
     );
 
-    // Mixed-case, duplicate keys, and RFC 3986 space encoding (`%20`, never `+`).
+    // Mixed-case, duplicate keys, RFC 3986 space encoding (`%20`, never `+`), and literal `+` -> `%2B`!
     let tricky = url::Url::parse("https://example.amazonaws.com/?foo=Zoo&Bar=1&foo=aha&a%20b=c+d")
         .expect("tricky url");
     assert_eq!(
         canonicalize_query(&tricky),
-        "Bar=1&a%20b=c%20d&foo=Zoo&foo=aha"
+        "Bar=1&a%20b=c%2Bd&foo=Zoo&foo=aha"
     );
+    let plus_url =
+        url::Url::parse("https://example.amazonaws.com/?prefix=a+b&k=1%202").expect("plus url");
+    assert_eq!(canonicalize_query(&plus_url), "k=1%202&prefix=a%2Bb");
 }
 
 #[allow(clippy::too_many_lines)]
@@ -861,4 +864,134 @@ async fn huggingface_resolves_relative_302_location_without_forwarding_token() {
         res.headers.is_empty(),
         "hf_token must NOT be forwarded on relative 302 either"
     );
+}
+
+#[tokio::test]
+async fn huggingface_preserves_token_on_same_origin_direct_200() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind hf 200");
+    let addr = listener.local_addr().expect("addr");
+    let _task = tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let svc = service_fn(|_req: Request<Incoming>| async move {
+                Ok::<_, Infallible>(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .body(Full::new(Bytes::from_static(b"small-private-config")))
+                        .expect("200"),
+                )
+            });
+            let _ = AutoServerBuilder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(stream), svc)
+                .await;
+        }
+    });
+
+    let transport = SecureHttpTransport::new(TransportConfig::default()).expect("transport");
+    let res = resolve_hf_uri(
+        &transport,
+        "hf://org/private-repo/config.json",
+        Some(&format!("http://{addr}")),
+        Some(&Redacted::new("hf_direct_secret".to_owned())),
+        true,
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("direct 200 resolve");
+    assert_eq!(
+        res.headers
+            .get("Authorization")
+            .map(Redacted::expose_secret)
+            .map(String::as_str),
+        Some("Bearer hf_direct_secret")
+    );
+}
+
+#[tokio::test]
+async fn ftps_ignores_hostile_pasv_redirect_ip_and_honors_kill_switch() {
+    // Hostile mock FTP server whose `227 PASV` points to a canary listener on a DIFFERENT port
+    // (127.0.0.1:<canary>) — with `allow_plaintext_ftp = true` + `set_passive_nat_workaround(true)`
+    // the client ignores the foreign IP and connects strictly to the validated control peer IP.
+    let canary_listener = TcpListener::bind("127.0.0.1:0").await.expect("canary");
+    let canary_port = canary_listener.local_addr().expect("canary addr").port();
+
+    let ctrl_listener = TcpListener::bind("127.0.0.1:0").await.expect("ctrl");
+    let ctrl_addr = ctrl_listener.local_addr().expect("ctrl addr");
+    let _ctrl = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = ctrl_listener.accept().await {
+            let _ = sock.write_all(b"220 mock-ftp\r\n").await;
+            let mut buf = [0u8; 512];
+            while let Ok(n) = sock.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let line = String::from_utf8_lossy(&buf[..n]);
+                if line.starts_with("AUTH") {
+                    let _ = sock.write_all(b"500 nope\r\n").await;
+                    break;
+                } else if line.starts_with("USER") {
+                    let _ = sock.write_all(b"331 ok\r\n").await;
+                } else if line.starts_with("PASS") {
+                    let _ = sock.write_all(b"230 ok\r\n").await;
+                } else if line.starts_with("TYPE") {
+                    let _ = sock.write_all(b"200 ok\r\n").await;
+                } else if line.starts_with("SIZE") {
+                    let _ = sock.write_all(b"213 4\r\n").await;
+                } else if line.starts_with("PASV") {
+                    // Advertise a DIFFERENT host IP (169.254.169.254 IMDS!)
+                    let p1 = canary_port >> 8;
+                    let p2 = canary_port & 0xff;
+                    let _ = sock
+                        .write_all(format!("227 (169,254,169,254,{p1},{p2})\r\n").as_bytes())
+                        .await;
+                } else if line.starts_with("RETR") {
+                    let _ = sock.write_all(b"150 opening\r\n").await;
+                    if let Ok((mut ds, _)) = canary_listener.accept().await {
+                        let _ = ds.write_all(b"safe").await;
+                    }
+                    let _ = sock.write_all(b"226 done\r\n").await;
+                } else if line.starts_with("QUIT") {
+                    let _ = sock.write_all(b"221 bye\r\n").await;
+                    break;
+                }
+            }
+        }
+    });
+
+    let dir = TempDir::new().expect("tempdir");
+    // 1. Kill-switch with missing NIC fails closed BEFORE any DNS/TCP!
+    let ks_err = download_ftps(
+        &format!("ftp://127.0.0.1:{}/pub/data.bin", ctrl_addr.port()),
+        dir.path(),
+        FtpsDownloadConfig {
+            allow_private_network: true,
+            allow_plaintext_ftp: true,
+            network_binding: dm_platform::NetworkBindingPolicy {
+                bind_interface: Some(dm_platform::NetworkInterface::by_name(
+                    "ezdl-nonexistent-tun99",
+                )),
+                vpn_kill_switch: true,
+            },
+            ..FtpsDownloadConfig::default()
+        },
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("kill-switch must fail closed");
+    assert!(ks_err.to_string().contains("VPN kill-switch"));
+
+    // 2. Hostile PASV reply `169.254.169.254` is rewritten to validated control peer `127.0.0.1`!
+    let report = download_ftps(
+        &format!("ftp://127.0.0.1:{}/pub/data.bin", ctrl_addr.port()),
+        dir.path(),
+        FtpsDownloadConfig {
+            allow_private_network: true,
+            allow_plaintext_ftp: true,
+            ..FtpsDownloadConfig::default()
+        },
+        CancellationToken::new(),
+    )
+    .await
+    .expect("PASV NAT workaround must redirect hostile 169.254.169.254 back to control peer");
+    assert_eq!(std::fs::read(&report.final_path).expect("read"), b"safe");
 }

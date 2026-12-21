@@ -2228,7 +2228,7 @@ fn validate_vault_kind(raw: &str) -> Result<String, CommandError> {
         | "s3_secret_key" | "hf_token" | "github_token" | "ssh_private_key" | "ssh_passphrase"
         | "sftp_password" | "ftp_password" => Ok(raw.to_owned()),
         _ => Err(CommandError::Validation {
-            message: format!("Invalid vault secret kind `{raw}`."),
+            message: "Invalid vault secret kind.".to_owned(),
         }),
     }
 }
@@ -2535,8 +2535,14 @@ pub fn set_clipboard_monitor<R: Runtime>(
     Ok(args.enabled)
 }
 
+const MAX_OPENSSH_PUBKEY_BYTES: usize = 4096;
+const MAX_METALINK_INPUT_BYTES: usize = 1_048_576;
+const MAX_TORRENT_INPUT_BYTES: usize = 24 * 1024 * 1024;
+const MAX_TORRENT_SELECTED_FILES: usize = 50_000;
+const MAX_DOH_BOOTSTRAP_IPS: usize = 16;
+
 #[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApproveSftpHostKeyArgs {
     pub host: String,
     pub port: Option<u16>,
@@ -2544,7 +2550,7 @@ pub struct ApproveSftpHostKeyArgs {
 }
 
 #[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EnqueueMetalinkArgs {
     pub xml_or_url: String,
     pub dest_dir: Option<String>,
@@ -2552,7 +2558,7 @@ pub struct EnqueueMetalinkArgs {
 }
 
 #[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EnqueueTorrentArgs {
     pub magnet_or_torrent_b64: String,
     pub dest_dir: Option<String>,
@@ -2560,6 +2566,142 @@ pub struct EnqueueTorrentArgs {
     pub seed_ratio: Option<f64>,
     pub allow_lan_peers: Option<bool>,
     pub allow_private_network: Option<bool>,
+}
+
+pub fn validate_network_settings(
+    settings: &dm_protocol::v1::NetworkSettingsDto,
+) -> Result<(), CommandError> {
+    if let Some(ref ep) = settings.doh_endpoint {
+        let trimmed = ep.trim();
+        if !trimmed.is_empty() {
+            if trimmed.len() > 2048 || trimmed.bytes().any(|b| b <= 0x1F || b == 0x7F) {
+                return Err(CommandError::Validation {
+                    message: "DoH endpoint must be <= 2048 bytes with no control characters."
+                        .to_owned(),
+                });
+            }
+            let parsed = url::Url::parse(trimmed).map_err(|_| CommandError::Validation {
+                message: "DoH endpoint is not a valid URL.".to_owned(),
+            })?;
+            if parsed.scheme() != "https"
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+            {
+                return Err(CommandError::Validation {
+                    message: "DoH endpoint must use https:// without embedded credentials."
+                        .to_owned(),
+                });
+            }
+        }
+    }
+    if settings.doh_bootstrap_ips.len() > MAX_DOH_BOOTSTRAP_IPS {
+        return Err(CommandError::Validation {
+            message: "At most 16 DoH bootstrap IP addresses are allowed.".to_owned(),
+        });
+    }
+    for raw_ip in &settings.doh_bootstrap_ips {
+        let trimmed = raw_ip.trim();
+        if trimmed.parse::<std::net::IpAddr>().is_err() {
+            return Err(CommandError::Validation {
+                message: "DoH bootstrap IP entry must be a valid IPv4 or IPv6 literal.".to_owned(),
+            });
+        }
+    }
+    if let Some(ref nic) = settings.bind_interface {
+        let trimmed = nic.trim();
+        if trimmed.len() > 128 || trimmed.bytes().any(|b| b <= 0x1F || b == 0x7F) {
+            return Err(CommandError::Validation {
+                message: "Network interface selector must be <= 128 bytes with no control chars."
+                    .to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_approve_sftp_args(
+    args: ApproveSftpHostKeyArgs,
+) -> Result<dm_protocol::v1::SftpApproveHostKeyRequest, CommandError> {
+    let host = validate_small_string("host", &args.host)?;
+    let port = args.port.unwrap_or(22);
+    if port == 0 {
+        return Err(CommandError::Validation {
+            message: "SSH port must be between 1 and 65535.".to_owned(),
+        });
+    }
+    let key = args.key_openssh.trim();
+    if key.is_empty()
+        || key.len() > MAX_OPENSSH_PUBKEY_BYTES
+        || key.bytes().any(|b| b <= 0x1F || b == 0x7F)
+    {
+        return Err(CommandError::Validation {
+            message: "OpenSSH public key must be 1..=4096 bytes with no control characters."
+                .to_owned(),
+        });
+    }
+    Ok(dm_protocol::v1::SftpApproveHostKeyRequest {
+        host,
+        port,
+        key_openssh: key.to_owned(),
+    })
+}
+
+pub fn validate_metalink_args(
+    args: EnqueueMetalinkArgs,
+) -> Result<dm_protocol::v1::MetalinkEnqueueRequest, CommandError> {
+    let trimmed = args.xml_or_url.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_METALINK_INPUT_BYTES {
+        return Err(CommandError::Validation {
+            message: "Metalink XML or URL must be 1..=1048576 bytes.".to_owned(),
+        });
+    }
+    let dest_dir = args
+        .dest_dir
+        .as_deref()
+        .map(validate_display_path)
+        .transpose()?;
+    Ok(dm_protocol::v1::MetalinkEnqueueRequest {
+        xml_or_url: trimmed.to_owned(),
+        dest_dir,
+        allow_private_network: args.allow_private_network.unwrap_or(false),
+    })
+}
+
+pub fn validate_torrent_args(
+    args: EnqueueTorrentArgs,
+) -> Result<dm_protocol::v1::TorrentEnqueueRequest, CommandError> {
+    let trimmed = args.magnet_or_torrent_b64.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_TORRENT_INPUT_BYTES {
+        return Err(CommandError::Validation {
+            message: "Torrent payload must be non-empty and <= 24 MiB.".to_owned(),
+        });
+    }
+    if let Some(ref files) = args.selected_files
+        && files.len() > MAX_TORRENT_SELECTED_FILES
+    {
+        return Err(CommandError::Validation {
+            message: "Torrent selectedFiles exceeds 50000-file limit.".to_owned(),
+        });
+    }
+    let seed_ratio = args.seed_ratio.unwrap_or(0.0);
+    if !seed_ratio.is_finite() || seed_ratio < 0.0 {
+        return Err(CommandError::Validation {
+            message: "Torrent seedRatio must be a finite non-negative number.".to_owned(),
+        });
+    }
+    let dest_dir = args
+        .dest_dir
+        .as_deref()
+        .map(validate_display_path)
+        .transpose()?;
+    Ok(dm_protocol::v1::TorrentEnqueueRequest {
+        magnet_or_torrent_b64: trimmed.to_owned(),
+        dest_dir,
+        selected_files: args.selected_files,
+        seed_ratio,
+        allow_lan_peers: args.allow_lan_peers.unwrap_or(false),
+        allow_private_network: args.allow_private_network.unwrap_or(false),
+    })
 }
 
 #[tauri::command]
@@ -2577,6 +2719,7 @@ pub async fn update_network_settings(
     state: State<'_, AppState>,
     settings: dm_protocol::v1::NetworkSettingsDto,
 ) -> Result<dm_protocol::v1::NetworkSettingsDto, CommandError> {
+    validate_network_settings(&settings)?;
     with_client(&state.supervisor, move |c| async move {
         c.update_network_settings(&settings).await
     })
@@ -2598,12 +2741,7 @@ pub async fn approve_sftp_host_key(
     state: State<'_, AppState>,
     args: ApproveSftpHostKeyArgs,
 ) -> Result<dm_protocol::v1::SftpApproveHostKeyResponse, CommandError> {
-    let host = validate_small_string("host", &args.host)?;
-    let req = dm_protocol::v1::SftpApproveHostKeyRequest {
-        host,
-        port: args.port.unwrap_or(22),
-        key_openssh: args.key_openssh,
-    };
+    let req = validate_approve_sftp_args(args)?;
     with_client(&state.supervisor, move |c| async move {
         c.approve_sftp_host_key(&req).await
     })
@@ -2615,16 +2753,7 @@ pub async fn enqueue_metalink(
     state: State<'_, AppState>,
     args: EnqueueMetalinkArgs,
 ) -> Result<dm_protocol::v1::EnqueueResponse, CommandError> {
-    let dest_dir = args
-        .dest_dir
-        .as_deref()
-        .map(validate_display_path)
-        .transpose()?;
-    let req = dm_protocol::v1::MetalinkEnqueueRequest {
-        xml_or_url: args.xml_or_url,
-        dest_dir,
-        allow_private_network: args.allow_private_network.unwrap_or(false),
-    };
+    let req = validate_metalink_args(args)?;
     with_client(&state.supervisor, move |c| async move {
         c.enqueue_metalink(&req).await
     })
@@ -2636,21 +2765,126 @@ pub async fn enqueue_torrent(
     state: State<'_, AppState>,
     args: EnqueueTorrentArgs,
 ) -> Result<dm_protocol::v1::EnqueueResponse, CommandError> {
-    let dest_dir = args
-        .dest_dir
-        .as_deref()
-        .map(validate_display_path)
-        .transpose()?;
-    let req = dm_protocol::v1::TorrentEnqueueRequest {
-        magnet_or_torrent_b64: args.magnet_or_torrent_b64,
-        dest_dir,
-        selected_files: args.selected_files,
-        seed_ratio: args.seed_ratio.unwrap_or(0.0).max(0.0),
-        allow_lan_peers: args.allow_lan_peers.unwrap_or(false),
-        allow_private_network: args.allow_private_network.unwrap_or(false),
-    };
+    let req = validate_torrent_args(args)?;
     with_client(&state.supervisor, move |c| async move {
         c.enqueue_torrent(&req).await
     })
     .await
+}
+
+#[cfg(test)]
+mod phase5_validation_tests {
+    use super::*;
+
+    #[test]
+    fn phase5_args_reject_unknown_fields_and_invalid_values() {
+        assert!(
+            serde_json::from_str::<ApproveSftpHostKeyArgs>(
+                r#"{"host":"a.org","keyOpenssh":"ssh-ed25519 AAA","extra":1}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<EnqueueMetalinkArgs>(r#"{"xmlOrUrl":"<m/>","evil":true}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<EnqueueTorrentArgs>(r#"{"magnetOrTorrentB64":"abc","bogus":1}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<dm_protocol::v1::NetworkSettingsDto>(
+                r#"{"dns_mode":"system","rogue":1}"#
+            )
+            .is_err()
+        );
+
+        // validate_vault_kind MUST NOT echo untrusted input.
+        let sentinel = "EVIL_ECHO_SENTINEL_12345";
+        let err = validate_vault_kind(sentinel).unwrap_err();
+        let msg = serde_json::to_string(&err).unwrap();
+        assert!(
+            !msg.contains(sentinel),
+            "must not echo raw vault kind: {msg}"
+        );
+
+        // Port 0, control chars, oversize SSH key rejected.
+        assert!(
+            validate_approve_sftp_args(ApproveSftpHostKeyArgs {
+                host: "a.org".into(),
+                port: Some(0),
+                key_openssh: "ssh-ed25519 AAA".into(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_approve_sftp_args(ApproveSftpHostKeyArgs {
+                host: "a.org".into(),
+                port: Some(22),
+                key_openssh: "ssh-ed25519\nAAA".into(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_approve_sftp_args(ApproveSftpHostKeyArgs {
+                host: "a.org".into(),
+                port: Some(22),
+                key_openssh: "A".repeat(MAX_OPENSSH_PUBKEY_BYTES + 1),
+            })
+            .is_err()
+        );
+
+        // Oversize Metalink rejected.
+        assert!(
+            validate_metalink_args(EnqueueMetalinkArgs {
+                xml_or_url: "x".repeat(MAX_METALINK_INPUT_BYTES + 1),
+                dest_dir: None,
+                allow_private_network: None,
+            })
+            .is_err()
+        );
+
+        // NaN, Infinity, negative seed_ratio, oversize torrent payload rejected.
+        for bad_ratio in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1] {
+            assert!(
+                validate_torrent_args(EnqueueTorrentArgs {
+                    magnet_or_torrent_b64: "d8:announce".into(),
+                    dest_dir: None,
+                    selected_files: None,
+                    seed_ratio: Some(bad_ratio),
+                    allow_lan_peers: None,
+                    allow_private_network: None,
+                })
+                .is_err(),
+                "expected err for seed_ratio={bad_ratio}"
+            );
+        }
+        assert!(
+            validate_torrent_args(EnqueueTorrentArgs {
+                magnet_or_torrent_b64: "d8:announce".into(),
+                dest_dir: None,
+                selected_files: Some(vec![0; MAX_TORRENT_SELECTED_FILES + 1]),
+                seed_ratio: Some(0.0),
+                allow_lan_peers: None,
+                allow_private_network: None,
+            })
+            .is_err()
+        );
+
+        // Invalid DoH endpoint (plaintext http://) and >16 bootstrap IPs rejected.
+        assert!(
+            validate_network_settings(&dm_protocol::v1::NetworkSettingsDto {
+                doh_endpoint: Some("http://dns.example/dns-query".into()),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            validate_network_settings(&dm_protocol::v1::NetworkSettingsDto {
+                doh_bootstrap_ips: vec!["1.1.1.1".into(); MAX_DOH_BOOTSTRAP_IPS + 1],
+                ..Default::default()
+            })
+            .is_err()
+        );
+    }
 }

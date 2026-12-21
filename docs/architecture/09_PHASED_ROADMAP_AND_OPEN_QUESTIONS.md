@@ -109,13 +109,14 @@ flowchart LR
 
 ---
 
-### Phase 5 — Multi-Protocol & Developer / AI Cloud Drivers
+### Phase 5 — Multi-Protocol & Developer / AI Cloud Drivers *(Milestones 5.1–5.5 implemented — pending final Architect exit sign-off & archive)*
+- **Status (M5.5, 2026-12-21):** 12th acyclic crate `crates/dm-protocols` (`roxmltree 0.21.3` Metalink, modular `librqbit-*` BitTorrent + native BEP-19 WebSeed + BEP-27 + pad isolation + MOTW, pure-Rust `russh 0.66.2` / `russh-sftp 4.0.0` SFTP with app-owned `known_hosts` & TOFU, `suppaftp 13.1.0` FTPS with TLS default & passive-channel SSRF/NIC guards, zero-SDK S3 SigV4 / HF Hub LFS / GitHub Releases & LFS), `hickory-resolver 0.26.4` DoH with `BoundTokioRuntimeProvider`, cross-platform NIC binding & fail-closed VPN kill-switch, 11-kind write-only `SecretVault`, additive `/v1` IPC/CLI, and Desktop UI implemented (`librqbit-dht`, `librqbit-utp`, `librqbit-dualstack-sockets` deferred fail-closed to preserve zero-ignore `cargo audit --deny warnings`). Empirical baseline: `docs/benchmarks/phase-5-multi-protocol-baseline.md`.
 - **Entry Criteria:** Phase 1–4 `ProtocolDriver` & `DnsResolver` traits proven in production.
 - **JIT Gate:** Author Phase 5 OpenSpec proposal (`multi-protocol`).
 - **Concrete Deliverables:**
   - Multi-Mirror Swarming & Metalink (`.meta4` / `.metalink`) pulling chunks simultaneously from healthy mirrors.
-  - BitTorrent / Magnet / BEP-19 WebSeed driver (`librqbit 9.1.0`, `Apache-2.0`, re-verified at Phase 5 kickoff).
-  - `SFTP` / `FTPS`, `S3` / `R2` / `GCS` presigned & bucket driver, **Hugging Face Hub** (`hf://` parallel LFS chunking for 50 GB+ model weights), and **GitHub Releases / Git LFS** support.
+  - BitTorrent / Magnet / BEP-19 WebSeed driver (modular `librqbit-*` sub-crates, `Apache-2.0`; `dht`/`utp` deferred fail-closed for `RUSTSEC-2026-0293`/`0543`).
+  - `SFTP` / `FTPS`, `S3` / `R2` / `GCS` presigned & bucket driver, **Hugging Face Hub** (`hf://` LFS-compatible 302 CDN route with `X-Linked-Etag` SHA-256; native Xet CAS xorb reconstruction deferred), and **GitHub Releases / Git LFS** support.
   - Pluggable DNS-over-HTTPS (`hickory-resolver`) + cross-platform NIC binding (`SO_BINDTODEVICE` Linux / `IP_BOUND_IF` macOS / `IP_UNICAST_IF` Windows) with VPN interface kill-switch.
 - **Exit Criteria:** Integration & security tests (including `fuzz_metalink_xml`, `fuzz_torrent_bencode`, and VPN interface drop kill-switch) green.
 

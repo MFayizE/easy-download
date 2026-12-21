@@ -350,13 +350,28 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     arr
 }
 
-/// Canonicalizes a URL's query string per AWS SigV4 rules: parses `(k, v)`
-/// pairs, RFC 3986 encodes each component via [`aws_uri_encode`], sorts
-/// lexicographically by `(encoded_k, encoded_v)`, and joins with `&`.
+/// Canonicalizes a URL's query string per AWS SigV4 rules: splits raw
+/// `url.query()` on `&` and `split_once('=')`, percent-decodes `%XX` **only**
+/// (never treating literal `+` as space!), RFC 3986 encodes each component via
+/// [`aws_uri_encode`], sorts lexicographically by `(encoded_k, encoded_v)`, and
+/// joins with `&`.
 pub fn canonicalize_query(url: &Url) -> String {
-    let mut pairs: Vec<(String, String)> = url
-        .query_pairs()
-        .map(|(k, v)| (aws_uri_encode(&k), aws_uri_encode(&v)))
+    let Some(raw) = url.query() else {
+        return String::new();
+    };
+    if raw.is_empty() {
+        return String::new();
+    }
+    let mut pairs: Vec<(String, String)> = raw
+        .split('&')
+        .filter(|seg| !seg.is_empty())
+        .map(|seg| {
+            let (k, v) = seg.split_once('=').unwrap_or((seg, ""));
+            (
+                aws_uri_encode_bytes(&percent_decode_strict(k)),
+                aws_uri_encode_bytes(&percent_decode_strict(v)),
+            )
+        })
         .collect();
     pairs.sort();
     pairs
@@ -366,10 +381,43 @@ pub fn canonicalize_query(url: &Url) -> String {
         .join("&")
 }
 
+/// Decodes `%XX` hex escapes **only**, preserving literal `+` verbatim.
+fn percent_decode_strict(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+const fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// RFC 3986 encoding matching AWS SigV4 rules (`A-Z a-z 0-9 - _ . ~` unencoded).
 pub fn aws_uri_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
+    aws_uri_encode_bytes(input.as_bytes())
+}
+
+fn aws_uri_encode_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);
         } else {

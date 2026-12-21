@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dm_core::error::NetError;
+use dm_core::traits::DnsResolver;
 use dm_net::connector::{dial_tcp_tuned, enforce_binding_policy};
-use dm_net::ssrf::validate_ip;
+use dm_net::dns::{SystemDnsResolver, resolve_and_validate};
 use dm_platform::{NetworkBindingPolicy, OriginMetadata, PlatformError, apply_motw, probe_volume};
 use dm_protocol::{PARTIAL_FILE_EXTENSION, Redacted};
 use russh::client::{self, AuthResult, Config, Handler};
@@ -197,14 +199,30 @@ impl Handler for StrictHostKeyHandler {
 }
 
 /// Pure-Rust SFTP download client backed by `russh` + `russh-sftp`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SftpClient {
     known_hosts: KnownHostsStore,
+    resolver: Arc<dyn DnsResolver>,
+}
+
+impl std::fmt::Debug for SftpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SftpClient")
+            .field("known_hosts", &self.known_hosts)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SftpClient {
-    pub const fn new(known_hosts: KnownHostsStore) -> Self {
-        Self { known_hosts }
+    pub fn new(known_hosts: KnownHostsStore) -> Self {
+        Self::with_resolver(known_hosts, Arc::new(SystemDnsResolver::default()))
+    }
+
+    pub fn with_resolver(known_hosts: KnownHostsStore, resolver: Arc<dyn DnsResolver>) -> Self {
+        Self {
+            known_hosts,
+            resolver,
+        }
     }
 
     pub const fn known_hosts(&self) -> &KnownHostsStore {
@@ -231,21 +249,19 @@ impl SftpClient {
         let active_nic = enforce_binding_policy(&cfg.network_binding)
             .map_err(|e| SftpError::Protocol(e.to_string()))?;
 
-        // Single-resolve connect-time SSRF validation.
-        let addrs: Vec<std::net::SocketAddr> =
-            tokio::net::lookup_host((target.host.as_str(), target.port))
-                .await
-                .map_err(|e| SftpError::Protocol(format!("DNS resolve failed: {e}")))?
-                .collect();
-        let addr = addrs
-            .into_iter()
-            .find(|sa| validate_ip(sa.ip(), cfg.allow_private_network).is_ok())
-            .ok_or_else(|| {
-                SftpError::SsrfBlocked(format!(
-                    "SFTP host {}:{} blocked by SSRF policy",
-                    target.host, target.port
-                ))
-            })?;
+        // Single-resolve DoH-aware connect-time SSRF validation (rejects dual-record rebinding).
+        let addrs = resolve_and_validate(
+            self.resolver.as_ref(),
+            &target.host,
+            target.port,
+            cfg.allow_private_network,
+        )
+        .await
+        .map_err(|e| match e {
+            NetError::SsrfBlocked(msg) => SftpError::SsrfBlocked(msg),
+            other => SftpError::Protocol(format!("DNS resolve failed: {other}")),
+        })?;
+        let addr = addrs[0];
 
         fs::create_dir_all(dest_dir)?;
         let volume = probe_volume(dest_dir)?;

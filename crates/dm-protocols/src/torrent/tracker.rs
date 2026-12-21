@@ -6,7 +6,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use dm_core::error::NetError;
+use dm_core::traits::DnsResolver;
 use dm_net::SecureHttpTransport;
+use dm_net::dns::{SystemDnsResolver, resolve_and_validate};
 use dm_net::ssrf::validate_ip;
 use dm_protocol::v1::{Http3Mode, ProxySpec};
 use librqbit_bencode::{ByteBuf, from_bytes};
@@ -170,8 +172,19 @@ pub async fn announce_http_tracker(
 }
 
 /// Announces to a `udp://` tracker implementing BEP-15 (`connect` -> `announce`),
-/// enforcing SSRF checks on the resolved tracker address before sending any UDP packet.
+/// enforcing all-IPs SSRF checks via [`SystemDnsResolver`] before sending any UDP packet.
 pub async fn announce_udp_tracker(
+    req: &TrackerAnnounceRequest,
+    cancel: CancellationToken,
+) -> Result<(Vec<SocketAddr>, Option<u64>), TrackerError> {
+    let resolver = SystemDnsResolver::default();
+    announce_udp_tracker_with_resolver(&resolver, req, cancel).await
+}
+
+/// Announces to a `udp://` tracker using a caller-provided [`DnsResolver`]
+/// (e.g. the daemon's `SwitchableDnsResolver` with DoH + all-IPs SSRF parity).
+pub async fn announce_udp_tracker_with_resolver(
+    resolver: &dyn DnsResolver,
     req: &TrackerAnnounceRequest,
     cancel: CancellationToken,
 ) -> Result<(Vec<SocketAddr>, Option<u64>), TrackerError> {
@@ -188,16 +201,13 @@ pub async fn announce_udp_tracker(
         .port()
         .ok_or_else(|| TrackerError::InvalidUrl("missing UDP tracker port".to_owned()))?;
 
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+    let addrs = resolve_and_validate(resolver, host, port, req.allow_private_network)
         .await
-        .map_err(|e| TrackerError::Failure(format!("DNS resolve failed: {e}")))?
-        .collect();
-    let target = addrs
-        .into_iter()
-        .find(|sa| validate_ip(sa.ip(), req.allow_private_network).is_ok())
-        .ok_or_else(|| {
-            TrackerError::SsrfBlocked(format!("tracker {host}:{port} blocked by SSRF policy"))
+        .map_err(|e| match e {
+            NetError::SsrfBlocked(msg) => TrackerError::SsrfBlocked(msg),
+            other => TrackerError::Failure(format!("DNS resolve failed: {other}")),
         })?;
+    let target = addrs[0];
 
     let bind_addr: SocketAddr = if target.is_ipv4() {
         SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))

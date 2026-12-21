@@ -26,8 +26,8 @@ use tokio_util::sync::CancellationToken;
 use crate::torrent::layout::{PieceSpan, StagingPadGuard, build_layout, finalize_selected_files};
 use crate::torrent::metadata::{TorrentError, TorrentMetadata, sha1_bytes};
 use crate::torrent::tracker::{
-    TrackerAnnounceRequest, TrackerError, announce_http_tracker, announce_udp_tracker,
-    is_peer_ip_allowed,
+    TrackerAnnounceRequest, TrackerError, announce_http_tracker,
+    announce_udp_tracker_with_resolver, is_peer_ip_allowed,
 };
 use crate::torrent::webseed::{WebSeedClient, WebSeedError};
 
@@ -302,7 +302,12 @@ impl TorrentEngine {
                 if skip_udp_tracker {
                     continue;
                 }
-                announce_udp_tracker(&req, cancel.clone()).await
+                announce_udp_tracker_with_resolver(
+                    self.transport.resolver().as_ref(),
+                    &req,
+                    cancel.clone(),
+                )
+                .await
             } else {
                 announce_http_tracker(&self.transport, &req, cancel.clone()).await
             };

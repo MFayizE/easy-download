@@ -951,6 +951,7 @@ pub enum DnsModeDto {
 
 /// Network & VPN kill-switch settings persisted in SQLite `settings`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NetworkSettingsDto {
     #[serde(default)]
     pub dns_mode: DnsModeDto,

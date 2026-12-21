@@ -28,7 +28,7 @@ use dm_protocols::cloud::hf::resolve_hf_uri;
 use dm_protocols::cloud::s3::{
     SigV4Credentials, build_s3_endpoint_url, build_signed_s3_headers, parse_s3_uri,
 };
-use dm_protocols::ftps::{FtpsDownloadConfig, download_ftps};
+use dm_protocols::ftps::{FtpsDownloadConfig, download_ftps_with_resolver};
 use dm_protocols::metalink::{MultiMirrorSwarm, SwarmConfig, parse_metalink};
 use dm_protocols::sftp::{
     KnownHostsMode, KnownHostsStore, SftpAuth, SftpClient, SftpDownloadConfig,
@@ -540,7 +540,8 @@ impl DaemonProtocols {
                     "configure `ssh_private_key` or `sftp_password` in vault before SFTP downloads",
                 ));
             };
-            let client = SftpClient::new((*self.known_hosts).clone());
+            let client =
+                SftpClient::with_resolver((*self.known_hosts).clone(), self.transport.resolver());
             let report = client
                 .download(
                     raw_url,
@@ -566,7 +567,7 @@ impl DaemonProtocols {
             .ok()
             .flatten()
             .unwrap_or_else(|| Redacted::new("anonymous@example.com".to_owned()));
-        let report = download_ftps(
+        let report = download_ftps_with_resolver(
             raw_url,
             dest_dir,
             FtpsDownloadConfig {
@@ -575,6 +576,7 @@ impl DaemonProtocols {
                 network_binding: binding,
                 ..FtpsDownloadConfig::default()
             },
+            self.transport.resolver(),
             cancel,
         )
         .await
