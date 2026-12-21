@@ -145,6 +145,9 @@ pub struct TorrentDownloadConfig {
     /// Optional extra peer endpoints (still filtered by `allow_lan_peers`).
     pub extra_peers: Vec<SocketAddr>,
     pub peer_timeout: Duration,
+    /// Resume mode: staged `.edpart` pieces are re-hashed (SHA-1) and skipped when valid, so a
+    /// paused / crashed transfer continues instead of restarting. Never trusts file length alone.
+    pub resume: bool,
 }
 
 impl Default for TorrentDownloadConfig {
@@ -158,6 +161,7 @@ impl Default for TorrentDownloadConfig {
             origin_timestamp_secs: 0,
             extra_peers: Vec::new(),
             peer_timeout: DEFAULT_PEER_TIMEOUT,
+            resume: false,
         }
     }
 }
@@ -330,10 +334,31 @@ impl TorrentEngine {
             }
         }
 
+        let already_verified: Vec<bool> = if cfg.resume {
+            let probe = layout.staged_probe();
+            tokio::task::spawn_blocking(move || probe.verify())
+                .await
+                .map_err(|e| {
+                    TorrentEngineError::Io(std::io::Error::other(format!("resume verify: {e}")))
+                })?
+        } else {
+            Vec::new()
+        };
         let needed: Vec<PieceSpan> = layout.pieces.iter().filter(|p| p.needed).cloned().collect();
-        let mut queue: VecDeque<(PieceSpan, u32)> = needed.into_iter().map(|p| (p, 0)).collect();
-        let total_needed = queue.len() as u64;
+        let total_needed = needed.len() as u64;
         let mut verified_count = 0u64;
+        let mut queue: VecDeque<(PieceSpan, u32)> = VecDeque::with_capacity(needed.len());
+        for p in needed {
+            let done = already_verified
+                .get(usize::try_from(p.index).unwrap_or(usize::MAX))
+                .copied()
+                .unwrap_or(false);
+            if done {
+                verified_count = verified_count.saturating_add(1);
+            } else {
+                queue.push_back((p, 0));
+            }
+        }
         let mut bytes_from_webseeds = 0u64;
         let mut bytes_from_peers = 0u64;
         let mut evicted_webseeds: HashSet<usize> = HashSet::new();

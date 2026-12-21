@@ -823,3 +823,154 @@ proptest! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Phase 6 M6.1: dual-stack UDP tracker + piece-verified torrent resume
+// ---------------------------------------------------------------------------------------------
+
+/// Resolver returning a fixed address list (so a test can put an unreachable address first).
+struct FixedResolver(Vec<SocketAddr>);
+
+impl dm_core::traits::DnsResolver for FixedResolver {
+    fn resolve<'a>(
+        &'a self,
+        _host: &'a str,
+        _port: u16,
+    ) -> dm_core::traits::BoxFuture<'a, Result<Vec<SocketAddr>, dm_core::error::NetError>> {
+        let addrs = self.0.clone();
+        Box::pin(async move { Ok(addrs) })
+    }
+}
+
+#[tokio::test]
+async fn udp_tracker_announce_tries_every_validated_address_not_just_the_first() {
+    let peer = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 9), 6881));
+    let (live_addr, live_hits, _live) = spawn_mock_udp_tracker(peer).await;
+
+    // First candidate address accepts datagrams but never answers (a dead / filtered family).
+    let dead = UdpSocket::bind("127.0.0.1:0").await.expect("bind dead");
+    let dead_addr = dead.local_addr().expect("dead addr");
+    let dead_hits = Arc::new(AtomicUsize::new(0));
+    let dead_hits_s = Arc::clone(&dead_hits);
+    let _dead_task = tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        while dead.recv_from(&mut buf).await.is_ok() {
+            dead_hits_s.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let resolver = FixedResolver(vec![dead_addr, live_addr]);
+    let req = TrackerAnnounceRequest {
+        url: format!("udp://tracker.test:{}/announce", live_addr.port()),
+        info_hash: [7u8; 20],
+        peer_id: [8u8; 20],
+        port: 0,
+        uploaded: 0,
+        downloaded: 0,
+        left: 1,
+        event: Some("started"),
+        allow_private_network: true,
+        allow_lan_peers: true,
+        proxy: None,
+        http3_mode: Http3Mode::Disabled,
+    };
+    let (peers, interval) = dm_protocols::torrent::tracker::announce_udp_tracker_with_resolver(
+        &resolver,
+        &req,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("announce must fall through to the second validated address");
+    assert_eq!(peers, vec![peer]);
+    assert_eq!(interval, Some(60));
+    assert!(
+        dead_hits.load(Ordering::SeqCst) >= 1,
+        "the unreachable first address must actually have been tried"
+    );
+    assert!(
+        live_hits.load(Ordering::SeqCst) >= 2,
+        "connect + announce reached the live tracker"
+    );
+}
+
+#[tokio::test]
+async fn torrent_resume_skips_verified_staged_pieces_and_refetches_corrupt_ones() {
+    let piece_len = 16 * 1024;
+    let body = make_pattern(piece_len * 8, 5);
+    let mut routes = BTreeMap::new();
+    routes.insert("/res.bin".to_owned(), body.clone());
+    let (ws_addr, ws_hits, _ws) = spawn_http_file_server(routes, None).await;
+    let ws_url = format!("http://{ws_addr}/res.bin");
+    let (raw, _, _) = make_single_file_torrent("res.bin", &body, piece_len, false, &[], &[&ws_url]);
+    let meta = parse_torrent_bytes(&raw).expect("parse");
+
+    // Stage pieces 0..3 as a paused transfer would have left them, then corrupt piece 1.
+    let dir = TempDir::new().expect("tempdir");
+    let layout = dm_protocols::torrent::build_layout(&meta, dir.path(), None).expect("layout");
+    let mut pad = None;
+    for i in 0..3usize {
+        layout
+            .write_verified_piece(
+                (i * piece_len) as u64,
+                &body[i * piece_len..(i + 1) * piece_len],
+                &mut pad,
+            )
+            .expect("stage piece");
+    }
+    layout
+        .write_verified_piece(piece_len as u64, &vec![0xEE; piece_len], &mut pad)
+        .expect("corrupt piece 1");
+    let probe = layout.staged_probe().verify();
+    assert_eq!(
+        probe,
+        vec![true, false, true, false, false, false, false, false],
+        "probe must accept only intact staged pieces"
+    );
+
+    let transport = SecureHttpTransport::new(TransportConfig::default()).expect("transport");
+    let engine = TorrentEngine::new(transport);
+    let cfg = TorrentDownloadConfig {
+        network: TorrentNetworkPolicy {
+            allow_private_network: true,
+            allow_lan_peers: true,
+            http3_mode: Http3Mode::Disabled,
+            ..TorrentNetworkPolicy::default()
+        },
+        resume: true,
+        ..TorrentDownloadConfig::default()
+    };
+    let report = engine
+        .download(&meta, dir.path(), cfg.clone(), CancellationToken::new())
+        .await
+        .expect("resumed download");
+    assert_eq!(std::fs::read(&report.landed_files[0]).expect("final"), body);
+    assert_eq!(report.pieces_verified, 8, "reused pieces count as verified");
+    assert_eq!(
+        report.bytes_from_webseeds,
+        (6 * piece_len) as u64,
+        "only the corrupt piece 1 and the 5 never-staged pieces may be fetched"
+    );
+    assert!(ws_hits.load(Ordering::SeqCst) >= 1);
+
+    // Without `resume`, the same staged data is ignored and everything is fetched.
+    let dir2 = TempDir::new().expect("tempdir2");
+    let layout2 = dm_protocols::torrent::build_layout(&meta, dir2.path(), None).expect("layout2");
+    let mut pad2 = None;
+    layout2
+        .write_verified_piece(0, &body[..piece_len], &mut pad2)
+        .expect("stage");
+    let transport2 = SecureHttpTransport::new(TransportConfig::default()).expect("transport2");
+    let report2 = TorrentEngine::new(transport2)
+        .download(
+            &meta,
+            dir2.path(),
+            TorrentDownloadConfig {
+                resume: false,
+                ..cfg
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .expect("fresh download");
+    assert_eq!(report2.bytes_from_webseeds, body.len() as u64);
+}

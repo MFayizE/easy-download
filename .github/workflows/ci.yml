@@ -29,6 +29,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Clippy with the Phase 6 `remote` features (-D warnings)
+        run: cargo clippy --workspace --all-targets --features dm-daemon/remote,dm-cli/remote -- -D warnings
 
   msrv-check:
     name: MSRV 1.95.0 Check
@@ -45,6 +47,8 @@ jobs:
           key: msrv-1.95.0
       - name: Verify MSRV compilation
         run: cargo check --workspace --all-targets --locked
+      - name: Verify MSRV compilation with the Phase 6 `remote` features
+        run: cargo check --workspace --all-targets --locked --features dm-daemon/remote,dm-cli/remote
 
   boundary-audit:
     name: Architecture & Zero-ring Boundary Audit
@@ -123,6 +127,52 @@ jobs:
             done
           done
           echo "OK: zero zstd-sys/liblzma-sys/openssl/native-tls/ssh2/libssh2-sys/axum-extra on all 6 Tier-1 targets"
+      - name: Assert zero banned crates and a single h3 WITH the Phase 6 `remote` features on all 6 Tier-1 targets
+        run: |
+          set -euo pipefail
+          features="dm-daemon/remote,dm-cli/remote"
+          for target in \
+            x86_64-pc-windows-msvc \
+            aarch64-pc-windows-msvc \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin; do
+            for cdep in ring reqwest zstd-sys liblzma-sys openssl openssl-sys native-tls ssh2 libssh2-sys axum-extra; do
+              out="$(cargo tree --workspace --features "$features" --target "$target" -e normal,build -i "$cdep" 2>&1 || true)"
+              if echo "$out" | grep -qE "^${cdep} v[0-9]"; then
+                echo "::error::Forbidden crate '${cdep}' found in the remote-feature tree for target $target:"
+                echo "$out"
+                exit 1
+              fi
+            done
+            h3_count="$(cargo tree --workspace --features "$features" --target "$target" -e normal,build --prefix none | awk '$1=="h3" {print $1" "$2}' | sort -u | wc -l)"
+            if [ "$h3_count" -ne 1 ]; then
+              echo "::error::expected exactly one h3 version with remote features on $target, found $h3_count"
+              exit 1
+            fi
+            # The thin client may only gain rcgen/sha2 (certificate generation); never the daemon stack.
+            names="$(cargo tree -p dm-cli --features remote --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
+            for forbidden in rusqlite axum quinn dm-core dm-db dm-net dm-storage dm-postproc dm-protocols russh suppaftp hickory-resolver argon2 ring openssl; do
+              if grep -qx "$forbidden" <<<"$names"; then
+                echo "::error::Forbidden dependency '${forbidden}' leaked into dm-cli (remote) on ${target}"
+                exit 1
+              fi
+            done
+          done
+          echo "OK: zero banned crates, single h3 and an intact dm-cli boundary WITH remote features on all 6 Tier-1 targets"
+      - name: Assert the default ezdl-daemon dependency tree is unchanged by the remote stack
+        run: |
+          set -euo pipefail
+          target=x86_64-unknown-linux-gnu
+          cargo tree -p dm-daemon --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u > /tmp/default-crates.txt
+          diff -u .github/ci/dm-daemon-default-crates.txt /tmp/default-crates.txt \
+            || { echo "::error::default ezdl-daemon dependency set changed (Phase 6 baseline: .github/ci/dm-daemon-default-crates.txt)"; exit 1; }
+          cargo tree -p dm-daemon --features remote --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u > /tmp/remote-crates.txt
+          added="$(comm -13 /tmp/default-crates.txt /tmp/remote-crates.txt | tr '\n' ' ' | sed 's/ $//')"
+          echo "crates added by --features remote: ${added}"
+          [ "$added" = "password-hash phc" ] || { echo "::error::unexpected crates added by the remote feature: ${added}"; exit 1; }
+          echo "OK: default tree identical to the Phase 5 baseline (370 crates); remote adds only: ${added}"
       - name: Assert dm-cli thin-client boundary
         run: |
           set -euo pipefail
@@ -229,6 +279,60 @@ jobs:
       - name: Run workspace test suite
         run: cargo test --workspace --locked
 
+  # ---------------------------------------------------------------------------
+  # Phase 6 — Milestone 6.1: opt-in authenticated remote stack (`--features remote`)
+  # ---------------------------------------------------------------------------
+  remote-ci:
+    name: Remote Feature CI & Binary Size Budget
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: remote-ci
+      - name: Build ezdl-daemon and ezdl with the remote features
+        run: cargo build -p dm-daemon -p dm-cli --features dm-daemon/remote,dm-cli/remote --locked
+      - name: Test the remote stack (route policy, P1 auth, sessions, TLS, hostile suite, resume)
+        run: |
+          set -euo pipefail
+          cargo test -p dm-ipc --features remote --locked
+          cargo test -p dm-daemon --features remote --locked
+          cargo test -p dm-cli --features remote --locked
+          cargo test -p dm-db -p dm-platform -p dm-protocols --locked
+      - name: Default (no remote feature) daemon still opens zero TCP listeners
+        run: cargo test -p dm-daemon --locked --test m61_no_default_sockets
+      - name: Binary size budgets (Linux x64, --profile dist)
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile dist -p dm-daemon
+          default_size="$(stat -c %s target/dist/ezdl-daemon)"
+          echo "default ezdl-daemon (dist): ${default_size} bytes"
+          if [ "$default_size" -gt 23000000 ]; then
+            echo "::error::default ezdl-daemon is ${default_size} B, over the 23,000,000 B Phase 5 budget"
+            exit 1
+          fi
+          cp target/dist/ezdl-daemon /tmp/ezdl-daemon-default
+          cargo build --locked --profile dist -p dm-daemon --features remote
+          remote_size="$(stat -c %s target/dist/ezdl-daemon)"
+          echo "remote-enabled ezdl-daemon (dist): ${remote_size} bytes (delta $((remote_size - default_size)))"
+          if [ "$remote_size" -gt 24000000 ]; then
+            echo "::error::remote-enabled ezdl-daemon is ${remote_size} B, over the 24,000,000 B Phase 6 ceiling"
+            exit 1
+          fi
+          # The default binary must contain none of the remote-only surface.
+          for needle in "__Host-ezdl_session" "remote-key" "listen-remote"; do
+            if grep -c -F -- "$needle" /tmp/ezdl-daemon-default >/dev/null; then
+              echo "::error::default ezdl-daemon contains remote-only string '${needle}'"
+              exit 1
+            fi
+          done
+          echo "OK: default build carries no remote strings"
+
   fuzz-compile:
     name: Fuzz Targets Build Check
     runs-on: ubuntu-latest
@@ -246,7 +350,7 @@ jobs:
         with:
           workspaces: fuzz
           key: fuzz-nightly
-      - name: Compile all cargo-fuzz targets (Phases 1, 3, 4 & 5)
+      - name: Compile all 15 cargo-fuzz targets (Phases 1, 3, 4, 5 & 6)
         working-directory: fuzz
         run: cargo fuzz build --target x86_64-unknown-linux-gnu
 

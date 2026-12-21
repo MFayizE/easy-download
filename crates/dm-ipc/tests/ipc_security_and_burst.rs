@@ -44,6 +44,7 @@ impl DaemonService for MockDaemon {
                 portable,
                 uptime_ms: 42,
                 active_downloads: 0,
+                insecure: false,
             })
         })
     }

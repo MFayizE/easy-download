@@ -14,10 +14,13 @@ use windows_sys::Win32::Foundation::{
     GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1,
+    SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    DACL_SECURITY_INFORMATION, GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, GetDiskFreeSpaceExW, GetVolumeInformationW,
@@ -321,6 +324,75 @@ pub fn current_user_sid_string() -> Result<String, PlatformError> {
 pub fn build_current_user_sddl() -> Result<String, PlatformError> {
     let sid = current_user_sid_string()?;
     Ok(format!("D:(A;;GA;;;{sid})"))
+}
+
+/// Reads the DACL of `path` and returns `true` iff it grants access only to the current user,
+/// `SYSTEM`, `Administrators`, `Owner Rights` or `Creator Owner` (see
+/// [`crate::acl_check::sddl_dacl_is_owner_only`]).
+pub fn file_is_owner_only(path: &Path) -> Result<bool, PlatformError> {
+    let wide = to_wide_null(path.as_os_str())?;
+    let mut sd_ptr: *mut c_void = ptr::null_mut();
+
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path; every optional out-parameter we do not
+    // need is null (documented as allowed); `sd_ptr` is a valid stack out-pointer. On success
+    // Windows allocates the descriptor with `LocalAlloc`, which we hand to `LocalAllocGuard`.
+    let rc = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut sd_ptr,
+        )
+    };
+    if rc != 0 || sd_ptr.is_null() {
+        return Err(PlatformError::Win32 {
+            code: rc,
+            context: "GetNamedSecurityInfoW",
+        });
+    }
+    // SAFETY: `sd_ptr` was just allocated by `GetNamedSecurityInfoW` via `LocalAlloc`.
+    let _sd_guard = unsafe { LocalAllocGuard::from_raw(sd_ptr) };
+
+    let mut sddl_ptr: *mut u16 = ptr::null_mut();
+    // SAFETY: `sd_ptr` is the valid self-relative descriptor owned by `_sd_guard`;
+    // `sddl_ptr` is a valid stack out-pointer; the length out-parameter may be null.
+    let ok = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd_ptr,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &raw mut sddl_ptr,
+            ptr::null_mut(),
+        )
+    };
+    if ok == 0 || sddl_ptr.is_null() {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        return Err(PlatformError::Win32 {
+            code,
+            context: "ConvertSecurityDescriptorToStringSecurityDescriptorW",
+        });
+    }
+    // SAFETY: `sddl_ptr` was just allocated by the API above via `LocalAlloc`.
+    let sddl_guard = unsafe { LocalAllocGuard::from_raw(sddl_ptr.cast::<c_void>()) };
+
+    // SAFETY: the API returns a NUL-terminated UTF-16 string that stays valid until
+    // `sddl_guard` is dropped at the end of this function; we copy it before that.
+    let sddl = unsafe {
+        let mut len = 0usize;
+        while *sddl_ptr.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(sddl_ptr, len))
+    };
+    drop(sddl_guard);
+
+    let user_sid = current_user_sid_string()?;
+    Ok(crate::acl_check::sddl_dacl_is_owner_only(&sddl, &user_sid))
 }
 
 /// Exclusive Windows lockfile guard using `LockFileEx`.

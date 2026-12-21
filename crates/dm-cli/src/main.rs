@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "remote")]
+mod remote_cert;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, BufRead as _, Write as _};
@@ -14,8 +17,9 @@ use dm_protocol::Redacted;
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, ChecksumSpec, DnsModeDto, DownloadEvent, DownloadState,
     EnqueueRequest, FilePresence, MetalinkEnqueueRequest, PriorityMode, ProxyScheme, ProxySpec,
-    RefreshRequest, RelinkRequest, ResumeRequest, SftpApproveHostKeyRequest, ShutdownRequest,
-    TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest,
+    RefreshRequest, RelinkRequest, RemoteKeyCreateRequest, RemoteScope, ResumeRequest,
+    SftpApproveHostKeyRequest, ShutdownRequest, TorrentEnqueueRequest, VaultWriteRequest,
+    VerifyRequest,
 };
 
 #[derive(Debug, Parser)]
@@ -297,6 +301,67 @@ enum Commands {
         #[command(subcommand)]
         action: VaultAction,
     },
+
+    /// Manage the opt-in authenticated remote listener: API keys and its TLS certificate.
+    Remote {
+        #[command(subcommand)]
+        action: RemoteAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RemoteAction {
+    /// Create, list and revoke remote API keys (local IPC only; never reachable remotely).
+    Key {
+        #[command(subcommand)]
+        action: RemoteKeyAction,
+    },
+    /// Generate a self-signed TLS certificate for `ezdl-daemon --listen-remote`.
+    #[cfg(feature = "remote")]
+    Cert {
+        #[command(subcommand)]
+        action: RemoteCertAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RemoteKeyAction {
+    /// Create a key. The secret is printed exactly once and can never be shown again.
+    Create {
+        /// Human-readable label (for example `phone` or `nas-ui`).
+        #[arg(long)]
+        label: String,
+        /// Scope: `read` (default), `control` or `admin`.
+        #[arg(long, default_value = "read")]
+        scope: String,
+    },
+    /// List keys (ids, labels, scopes, timestamps — never secrets).
+    List,
+    /// Revoke a key by its 8-character id and evict every session it opened.
+    Revoke {
+        /// The `id8` shown by `create` / `list`.
+        id8: String,
+    },
+}
+
+#[cfg(feature = "remote")]
+#[derive(Debug, Subcommand)]
+enum RemoteCertAction {
+    /// Write a fresh ECDSA P-256 self-signed certificate + key and print its SHA-256 fingerprint.
+    Generate {
+        /// Where to write the PEM certificate.
+        #[arg(long)]
+        out_cert: PathBuf,
+        /// Where to write the PEM private key (owner-only permissions).
+        #[arg(long)]
+        out_key: PathBuf,
+        /// Subject alternative name (DNS name or IP). Repeatable; default `localhost`, `127.0.0.1`, `::1`.
+        #[arg(long = "san")]
+        sans: Vec<String>,
+        /// Overwrite existing output files.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -466,6 +531,14 @@ async fn run(cli: Cli, dirs: AppDirs) -> Result<(), String> {
     }
     if let Commands::NativeHost { action } = cli.command {
         return handle_native_host_cmd(action, &dirs, cli.json);
+    }
+    #[cfg(feature = "remote")]
+    if let Commands::Remote {
+        action: RemoteAction::Cert { action },
+    } = cli.command
+    {
+        // Pure local file generation: no daemon connection (and no autostart) is needed.
+        return remote_cert::handle(action, cli.json);
     }
 
     let client = connect_or_autostart(&dirs, !cli.no_autostart).await?;
@@ -918,6 +991,67 @@ async fn run(cli: Cli, dirs: AppDirs) -> Result<(), String> {
             }
             Ok(())
         }
+        Commands::Remote { action } => match action {
+            RemoteAction::Key { action } => match action {
+                RemoteKeyAction::Create { label, scope } => {
+                    let scope = RemoteScope::parse(&scope).ok_or_else(|| {
+                        format!("invalid scope `{scope}` (expected read|control|admin)")
+                    })?;
+                    let created = client
+                        .remote_key_create(&RemoteKeyCreateRequest { label, scope })
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    if cli.json {
+                        return print_json(&created);
+                    }
+                    println!("id:    {}", created.id8);
+                    println!("label: {}", created.label);
+                    println!("scope: {}", created.scope.as_str());
+                    println!("key:   {}", created.key.expose_secret());
+                    eprintln!(
+                        "Store this key now: it is shown exactly once and cannot be recovered."
+                    );
+                    Ok(())
+                }
+                RemoteKeyAction::List => {
+                    let list = client.remote_key_list().await.map_err(|e| e.to_string())?;
+                    if cli.json {
+                        return print_json(&list);
+                    }
+                    if list.items.is_empty() {
+                        println!("no remote keys");
+                    }
+                    for k in &list.items {
+                        let state = if k.revoked_at.is_some() {
+                            "revoked"
+                        } else {
+                            "active"
+                        };
+                        println!(
+                            "{}  {:<8} {:<7} {}  created={} last_used={}",
+                            k.id8,
+                            k.scope.as_str(),
+                            state,
+                            k.label,
+                            k.created_at,
+                            k.last_used_at
+                                .map_or_else(|| "never".to_owned(), |t| t.to_string()),
+                        );
+                    }
+                    Ok(())
+                }
+                RemoteKeyAction::Revoke { id8 } => {
+                    client
+                        .remote_key_revoke(&id8)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    println!("revoked remote key {id8}");
+                    Ok(())
+                }
+            },
+            #[cfg(feature = "remote")]
+            RemoteAction::Cert { .. } => unreachable!(),
+        },
         Commands::Daemon { .. } | Commands::NativeHost { .. } => unreachable!(),
         Commands::Sftp { action } => match action {
             SftpAction::ApproveHostKey {

@@ -477,3 +477,109 @@ proptest! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Phase 6 M6.1: piece-verified resume
+// ---------------------------------------------------------------------------------------------
+
+fn resume_swarm(resume: bool, keep_partial: bool) -> MultiMirrorSwarm {
+    let transport = SecureHttpTransport::new(TransportConfig::default()).expect("transport");
+    MultiMirrorSwarm::new(
+        transport,
+        SwarmConfig {
+            max_concurrency: 2,
+            allow_private_network: true,
+            http3_mode: Http3Mode::Disabled,
+            resume,
+            keep_partial,
+            ..SwarmConfig::default()
+        },
+    )
+}
+
+#[tokio::test]
+async fn resume_reuses_verified_pieces_refetches_corrupt_ones_and_accepts_landed_file() {
+    let piece_len = 16 * 1024;
+    let (data, piece_hashes, full_sha256) = make_fixture(piece_len, 8);
+    let mirror = spawn_mock_mirror(data.clone(), vec![]).await;
+    let url = mirror.url("/r.bin");
+    let xml = build_meta4(
+        "r.bin",
+        data.len(),
+        &full_sha256,
+        piece_len,
+        &piece_hashes,
+        &[&url],
+    );
+    let doc = parse_metalink_str(&xml).expect("parse");
+
+    // A paused transfer left a same-sized `.edpart`: pieces 0,1,2 intact except 1 (bit-rot),
+    // everything else zero-filled (never downloaded).
+    let dir = TempDir::new().expect("tempdir");
+    let part = dir.path().join("r.bin.edpart");
+    let mut staged = vec![0u8; data.len()];
+    staged[..3 * piece_len].copy_from_slice(&data[..3 * piece_len]);
+    staged[piece_len + 5] ^= 0xFF;
+    std::fs::write(&part, &staged).expect("stage");
+
+    let hits_before = mirror.hits.load(Ordering::SeqCst);
+    let report = resume_swarm(true, false)
+        .download(&doc.files[0], dir.path(), CancellationToken::new())
+        .await
+        .expect("resumed download");
+    assert_eq!(std::fs::read(&report.final_path).expect("final"), data);
+    assert_eq!(report.total_bytes, data.len() as u64);
+    let fetched_pieces: u64 = report.bytes_per_mirror.values().sum::<u64>() / piece_len as u64;
+    assert_eq!(
+        fetched_pieces, 6,
+        "pieces 0 and 2 are reused; corrupt piece 1 and pieces 3..8 are fetched"
+    );
+    assert!(mirror.hits.load(Ordering::SeqCst) > hits_before);
+
+    // The finished file is accepted by a repeated resume (verified) instead of `DestinationExists`.
+    let again = resume_swarm(true, false)
+        .download(&doc.files[0], dir.path(), CancellationToken::new())
+        .await
+        .expect("already-complete verified file");
+    assert_eq!(again.total_bytes, data.len() as u64);
+
+    // Without `resume` an existing destination is still a conflict.
+    let err = resume_swarm(false, true)
+        .download(&doc.files[0], dir.path(), CancellationToken::new())
+        .await
+        .expect_err("non-resume keeps the non-clobbering contract");
+    assert!(matches!(err, SwarmError::DestinationExists(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn keep_partial_preserves_edpart_on_cancel_but_default_discards_it() {
+    let piece_len = 16 * 1024;
+    let (data, piece_hashes, full_sha256) = make_fixture(piece_len, 4);
+    let mirror = spawn_mock_mirror(data.clone(), vec![]).await;
+    let url = mirror.url("/k.bin");
+    let xml = build_meta4(
+        "k.bin",
+        data.len(),
+        &full_sha256,
+        piece_len,
+        &piece_hashes,
+        &[&url],
+    );
+    let doc = parse_metalink_str(&xml).expect("parse");
+
+    for (keep, expect_left) in [(true, true), (false, false)] {
+        let dir = TempDir::new().expect("tempdir");
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = resume_swarm(false, keep)
+            .download(&doc.files[0], dir.path(), cancel)
+            .await
+            .expect_err("pre-cancelled");
+        assert!(matches!(err, SwarmError::Cancelled), "{err:?}");
+        assert_eq!(
+            dir.path().join("k.bin.edpart").exists(),
+            expect_left,
+            "keep_partial={keep}"
+        );
+    }
+}

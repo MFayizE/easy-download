@@ -169,6 +169,24 @@ enum WriteCmd {
         value_json: String,
         reply: oneshot::Sender<Result<(), DbError>>,
     },
+    DeleteSetting {
+        key: String,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    InsertRemoteKey {
+        row: Box<RemoteKeyRow>,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    RevokeRemoteKey {
+        id8: String,
+        now_ms: i64,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+    TouchRemoteKey {
+        id8: String,
+        now_ms: i64,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
     UpdatePostprocResult {
         id: String,
         postproc_status: Option<String>,
@@ -667,6 +685,26 @@ impl SqliteStore {
         .map_err(|e| DbError::Backend(format!("list_paused_ids_in_order panicked: {e}")))?
     }
 
+    /// Returns the `downloads.scheme` of row `id` (`None` when the row does not exist).
+    pub async fn get_download_scheme(&self, id: &str) -> Result<Option<String>, DbError> {
+        let reader = self.acquire_reader();
+        let id_owned = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            conn.query_row(
+                "SELECT scheme FROM downloads WHERE id = ?1",
+                params![id_owned],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| DbError::Backend(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("get_download_scheme panicked: {e}")))?
+    }
+
     /// Reads a JSON-encoded setting value from the `settings` table.
     pub async fn get_setting(&self, key: &str) -> Result<Option<String>, DbError> {
         let reader = self.acquire_reader();
@@ -700,6 +738,128 @@ impl SqliteStore {
             .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
         rx.await
             .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Deletes a setting key (no-op when absent).
+    pub async fn delete_setting(&self, key: &str) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::DeleteSetting {
+                key: key.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Inserts a remote API key row (Argon2id PHC verifier only; `id8` must be unique).
+    pub async fn insert_remote_key(&self, row: RemoteKeyRow) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::InsertRemoteKey {
+                row: Box::new(row),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Marks a key revoked. Returns `false` when the id is unknown or already revoked.
+    pub async fn revoke_remote_key(&self, id8: &str, now_ms: i64) -> Result<bool, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::RevokeRemoteKey {
+                id8: id8.to_owned(),
+                now_ms,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Records `last_used_at` for a key (callers throttle this to once per minute per key).
+    pub async fn touch_remote_key(&self, id8: &str, now_ms: i64) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::TouchRemoteKey {
+                id8: id8.to_owned(),
+                now_ms,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Fetches one remote key row by `id8` (revoked rows included).
+    pub async fn get_remote_key(&self, id8: &str) -> Result<Option<RemoteKeyRow>, DbError> {
+        let reader = self.acquire_reader();
+        let id = id8.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            conn.query_row(
+                "SELECT id8, label, scope, phc, created_at, last_used_at, revoked_at
+                 FROM remote_keys WHERE id8 = ?1",
+                params![id],
+                map_remote_key_row,
+            )
+            .optional()
+            .map_err(|e| DbError::Backend(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("get_remote_key panicked: {e}")))?
+    }
+
+    /// Lists all remote keys (newest first), revoked rows included.
+    pub async fn list_remote_keys(&self) -> Result<Vec<RemoteKeyRow>, DbError> {
+        let reader = self.acquire_reader();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id8, label, scope, phc, created_at, last_used_at, revoked_at
+                     FROM remote_keys ORDER BY created_at DESC, id8",
+                )
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            let rows = stmt
+                .query_map([], map_remote_key_row)
+                .map_err(|e| DbError::Backend(e.to_string()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            Ok(rows)
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("list_remote_keys panicked: {e}")))?
+    }
+
+    /// Number of non-revoked remote keys (the remote listener refuses to start at zero).
+    pub async fn count_active_remote_keys(&self) -> Result<u64, DbError> {
+        let reader = self.acquire_reader();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            conn.query_row(
+                "SELECT COUNT(*) FROM remote_keys WHERE revoked_at IS NULL",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|n| u64::try_from(n).unwrap_or(0))
+            .map_err(|e| DbError::Backend(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("count_active_remote_keys panicked: {e}")))?
     }
 
     /// Persists non-secret Phase 4 post-processing results on a download row.
@@ -1160,6 +1320,18 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
             reply,
         } => {
             let _ = reply.send(exec_set_setting(conn, &key, &value_json));
+        }
+        WriteCmd::DeleteSetting { key, reply } => {
+            let _ = reply.send(exec_delete_setting(conn, &key));
+        }
+        WriteCmd::InsertRemoteKey { row, reply } => {
+            let _ = reply.send(exec_insert_remote_key(conn, &row));
+        }
+        WriteCmd::RevokeRemoteKey { id8, now_ms, reply } => {
+            let _ = reply.send(exec_revoke_remote_key(conn, &id8, now_ms));
+        }
+        WriteCmd::TouchRemoteKey { id8, now_ms, reply } => {
+            let _ = reply.send(exec_touch_remote_key(conn, &id8, now_ms));
         }
         WriteCmd::UpdatePostprocResult {
             id,
@@ -1707,6 +1879,64 @@ fn exec_reset_progress_for_restart(conn: &mut Connection, id: &str) -> Result<()
     )
     .map_err(|e| DbError::Backend(e.to_string()))?;
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+/// One stored remote API key (Argon2id PHC verifier only; timestamps are epoch milliseconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteKeyRow {
+    pub id8: String,
+    pub label: String,
+    pub scope: String,
+    pub phc: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+}
+
+fn map_remote_key_row(row: &Row<'_>) -> rusqlite::Result<RemoteKeyRow> {
+    Ok(RemoteKeyRow {
+        id8: row.get(0)?,
+        label: row.get(1)?,
+        scope: row.get(2)?,
+        phc: row.get(3)?,
+        created_at: row.get(4)?,
+        last_used_at: row.get(5)?,
+        revoked_at: row.get(6)?,
+    })
+}
+
+fn exec_delete_setting(conn: &mut Connection, key: &str) -> Result<(), DbError> {
+    conn.execute("DELETE FROM settings WHERE key = ?1", params![key])
+        .map(|_| ())
+        .map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_insert_remote_key(conn: &mut Connection, row: &RemoteKeyRow) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO remote_keys (id8, label, scope, phc, created_at, last_used_at, revoked_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL)",
+        params![row.id8, row.label, row.scope, row.phc, row.created_at],
+    )
+    .map(|_| ())
+    .map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_revoke_remote_key(conn: &mut Connection, id8: &str, now_ms: i64) -> Result<bool, DbError> {
+    conn.execute(
+        "UPDATE remote_keys SET revoked_at = ?2 WHERE id8 = ?1 AND revoked_at IS NULL",
+        params![id8, now_ms],
+    )
+    .map(|n| n > 0)
+    .map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_touch_remote_key(conn: &mut Connection, id8: &str, now_ms: i64) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE remote_keys SET last_used_at = ?2 WHERE id8 = ?1",
+        params![id8, now_ms],
+    )
+    .map(|_| ())
+    .map_err(|e| DbError::Backend(e.to_string()))
 }
 
 fn exec_set_setting(conn: &mut Connection, key: &str, value_json: &str) -> Result<(), DbError> {

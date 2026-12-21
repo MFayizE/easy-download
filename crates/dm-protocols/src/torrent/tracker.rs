@@ -207,8 +207,27 @@ pub async fn announce_udp_tracker_with_resolver(
             NetError::SsrfBlocked(msg) => TrackerError::SsrfBlocked(msg),
             other => TrackerError::Failure(format!("DNS resolve failed: {other}")),
         })?;
-    let target = addrs[0];
+    // Try every SSRF-validated address in order; the first successful announce wins.
+    let mut last_err = TrackerError::Failure("no validated tracker address".to_owned());
+    for target in addrs {
+        if cancel.is_cancelled() {
+            return Err(TrackerError::Cancelled);
+        }
+        match announce_udp_to_target(target, req, &cancel).await {
+            Ok(done) => return Ok(done),
+            Err(TrackerError::Cancelled) => return Err(TrackerError::Cancelled),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
+}
 
+/// One BEP-15 `connect` + `announce` exchange with an already SSRF-validated `target`.
+async fn announce_udp_to_target(
+    target: SocketAddr,
+    req: &TrackerAnnounceRequest,
+    cancel: &CancellationToken,
+) -> Result<(Vec<SocketAddr>, Option<u64>), TrackerError> {
     let bind_addr: SocketAddr = if target.is_ipv4() {
         SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
     } else {
@@ -225,7 +244,7 @@ pub async fn announce_udp_tracker_with_resolver(
 
     let mut recv_buf = [0u8; 2048];
     sock.send(&connect_pkt).await?;
-    let n = recv_with_cancel_timeout(&sock, &mut recv_buf, &cancel).await?;
+    let n = recv_with_cancel_timeout(&sock, &mut recv_buf, cancel).await?;
     if n < 16 {
         return Err(TrackerError::Failure(
             "short BEP-15 connect reply".to_owned(),
@@ -263,7 +282,7 @@ pub async fn announce_udp_tracker_with_resolver(
     ann_pkt[96..98].copy_from_slice(&req.port.to_be_bytes());
 
     sock.send(&ann_pkt).await?;
-    let m = recv_with_cancel_timeout(&sock, &mut recv_buf, &cancel).await?;
+    let m = recv_with_cancel_timeout(&sock, &mut recv_buf, cancel).await?;
     if m < 20 {
         return Err(TrackerError::Failure(
             "short BEP-15 announce reply".to_owned(),

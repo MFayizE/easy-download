@@ -209,44 +209,109 @@ pub fn build_layout(
     })
 }
 
+/// Cheap snapshot of everything needed to re-verify staged pieces off the async runtime.
+#[derive(Debug, Clone)]
+pub struct StagedProbe {
+    pub files: Vec<LayoutFile>,
+    pub pad_path: PathBuf,
+    pub pieces: Vec<PieceSpan>,
+}
+
+impl StagedProbe {
+    /// Re-hashes every `needed` piece from the staged `.edpart` files (and the boundary pad file
+    /// when it survived); returns one flag per entry of `pieces`. A missing / short / corrupt
+    /// span simply yields `false` so that piece is fetched again — never an error.
+    #[must_use]
+    pub fn verify(&self) -> Vec<bool> {
+        self.pieces
+            .iter()
+            .map(|p| p.needed && self.piece_is_valid(p))
+            .collect()
+    }
+
+    fn piece_is_valid(&self, piece: &PieceSpan) -> bool {
+        let Ok(len) = usize::try_from(piece.length) else {
+            return false;
+        };
+        let mut buf = vec![0u8; len];
+        for slice in slices(&self.files, piece.start, len) {
+            let path = if slice.is_pad {
+                self.pad_path.clone()
+            } else {
+                self.files[slice.file_index].partial_path.clone()
+            };
+            let Ok(file) = File::open(&path) else {
+                return false;
+            };
+            let dst = &mut buf[slice.piece_offset..slice.piece_offset + slice.len];
+            let mut read = 0usize;
+            while read < dst.len() {
+                match dm_platform::read_at_offset(
+                    &file,
+                    slice.file_offset + read as u64,
+                    &mut dst[read..],
+                ) {
+                    Ok(0) | Err(_) => return false,
+                    Ok(n) => read += n,
+                }
+            }
+        }
+        crate::torrent::metadata::sha1_bytes(&buf) == piece.expected_sha1
+    }
+}
+
+/// Exact per-file slices of the byte range `[piece_start, piece_start + piece_len)`.
+fn slices(files: &[LayoutFile], piece_start: u64, piece_len: usize) -> Vec<FileSlice> {
+    let piece_end = piece_start.saturating_add(piece_len as u64);
+    let mut out = Vec::new();
+    for f in files {
+        if f.length == 0 {
+            continue;
+        }
+        let f_start = f.start_offset;
+        let f_end = f.start_offset.saturating_add(f.length);
+        if !ranges_overlap(piece_start, piece_end, f_start, f_end) {
+            continue;
+        }
+        let overlap_start = piece_start.max(f_start);
+        let overlap_end = piece_end.min(f_end);
+        let len_u64 = overlap_end.saturating_sub(overlap_start);
+        let Ok(len) = usize::try_from(len_u64) else {
+            continue;
+        };
+        let Ok(piece_offset) = usize::try_from(overlap_start.saturating_sub(piece_start)) else {
+            continue;
+        };
+        out.push(FileSlice {
+            file_index: f.index,
+            is_pad: !f.selected,
+            piece_offset,
+            file_offset: if f.selected {
+                overlap_start.saturating_sub(f_start)
+            } else {
+                overlap_start
+            },
+            len,
+        });
+    }
+    out
+}
+
 impl TorrentLayout {
+    /// Snapshot for [`StagedProbe::verify`] (run it inside `spawn_blocking`).
+    #[must_use]
+    pub fn staged_probe(&self) -> StagedProbe {
+        StagedProbe {
+            files: self.files.clone(),
+            pad_path: self.pad_path.clone(),
+            pieces: self.pieces.clone(),
+        }
+    }
+
     /// Computes exact per-file write slices for a verified piece, routing bytes
     /// belonging to unselected neighbor files strictly into the hidden staging pad.
     pub fn slices_for_piece(&self, piece_start: u64, piece_len: usize) -> Vec<FileSlice> {
-        let piece_end = piece_start.saturating_add(piece_len as u64);
-        let mut out = Vec::new();
-        for f in &self.files {
-            if f.length == 0 {
-                continue;
-            }
-            let f_start = f.start_offset;
-            let f_end = f.start_offset.saturating_add(f.length);
-            if !ranges_overlap(piece_start, piece_end, f_start, f_end) {
-                continue;
-            }
-            let overlap_start = piece_start.max(f_start);
-            let overlap_end = piece_end.min(f_end);
-            let len_u64 = overlap_end.saturating_sub(overlap_start);
-            let Ok(len) = usize::try_from(len_u64) else {
-                continue;
-            };
-            let Ok(piece_offset) = usize::try_from(overlap_start.saturating_sub(piece_start))
-            else {
-                continue;
-            };
-            out.push(FileSlice {
-                file_index: f.index,
-                is_pad: !f.selected,
-                piece_offset,
-                file_offset: if f.selected {
-                    overlap_start.saturating_sub(f_start)
-                } else {
-                    overlap_start
-                },
-                len,
-            });
-        }
-        out
+        slices(&self.files, piece_start, piece_len)
     }
 
     /// Writes a verified piece's bytes strictly into selected `.edpart` files

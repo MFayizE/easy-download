@@ -48,7 +48,7 @@ Local IPC (UDS / Named Pipe, OS ACL, file token) ──────────�
 2. **Failure bucket before cost:** the per-IP failure bucket is consulted *before* a permit is requested; a locked-out IP gets `429` + `Retry-After` and never reaches Argon2.
 3. **Bounded Argon2:** verification runs in `tokio::task::spawn_blocking` guarded by a global `Semaphore(4)`; permit acquisition has a bounded timeout (`2 s`) → `503` + `Retry-After: 1` (the failure is *not* charged to the caller's bucket). Parameters `m = 19 MiB, t = 2, p = 1` (floor; calibrated upward on target hardware by `S6.1`, never below the floor) `[UNV→S6.1]`.
 4. **Verified-key cache:** in-memory only, `<= 64` entries, `60 s` TTL, entry = `(SHA-256(full_raw_key), id8, scope, inserted_at)`. Lookup is a **linear scan of all entries with `subtle::ConstantTimeEq` and no early exit** (no hash-map timing on attacker input). Hit ⇒ skip Argon2 (microseconds, ARM-NAS polling for `ezdl tui` / API clients). Eviction: TTL, LRU at capacity, **immediate eviction on revoke** (`DELETE /v1/remote/keys/{id8}` clears matching `id8`), cleared on shutdown; never persisted. SQLite stores **only** Argon2id PHC verifiers.
-5. **Miss path:** unknown `id8` ⇒ run a dummy Argon2 against a fixed PHC so existence is not a timing oracle; wrong secret ⇒ same cost, same `401` body/status.
+5. **Miss path:** unknown `id8` ⇒ run a dummy Argon2 against a fixed PHC whose `(m, t, p)` are **exactly the parameters used for real keys** (built from the same constants, asserted equal by a unit test) so existence is not a timing oracle; wrong secret ⇒ same cost, same `401` body/status.
 
 ### 3.2 P2 — `rcgen` zero-`ring` pin (`ADR-027`)
 `rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }` (`ring` is in `default` `[SRC]`); `--features remote` is added to the 6-target zero-`ring`/banned-crate CI gate **and** to the `cargo audit`/`cargo deny` jobs.
@@ -78,7 +78,7 @@ For **every remote caller (any scope)**, these routes canonicalize each supplied
 
 ## 4. Remote Daemon: Listener, Fail-Closed Startup, Flags
 
-Flags (daemon): `--listen-remote <ADDR>`, `--tls-cert <PEM>`, `--tls-key <PEM>`, `--public-origin <URL>`, `--trust-proxy`, `--trusted-proxy-cidrs <CIDR,…>`, `--insecure-allow-plaintext-remote`, `--remote-admin`, `--remote-dest-root <DIR>`. Env equivalents take **paths**, never secret values.
+Flags (daemon): `--listen-remote <ADDR>`, `--tls-cert <PEM>`, `--tls-key <PEM>`, `--public-origin <URL>`, `--trust-proxy`, `--trusted-proxy-cidrs <CIDR,…>`, `--insecure-allow-plaintext-remote`, `--remote-admin`, `--remote-dest-root <DIR>`. Env equivalents take **paths**, never secret values. `--public-origin` (Architect ruling d) is normalized and **must be strict `https://host[:port]`** — no path, query, fragment, userinfo or trailing slash — whenever cookie login is enabled; anything else refuses to start.
 
 Startup refusals (exit non-zero, message names the flag): non-loopback bind w/o TLS and w/o `--insecure-allow-plaintext-remote`; loopback plaintext w/o `--trust-proxy`; key file readable by group/other (Unix mode check; Windows owner-only DACL check); unreadable/invalid PEM; **zero non-revoked API keys**; `--trust-proxy` + non-loopback bind w/o explicit CIDRs; `--public-origin` missing when cookie login is possible (HTTPS listener or trusted proxy) — in which case cookie login is simply disabled with a warning rather than refusing (Bearer remains).
 
@@ -90,7 +90,7 @@ Default-off proof: a default `ezdl-daemon` opens **no** TCP listen socket (integ
 
 - **Key format** `ezdl_<id8>_<secret43>` (`id8` = 8 chars base32/hex id, `secret43` = 43-char base64url of 32 random bytes from `getrandom`). SQLite table `remote_keys(id8 PK, label, scope, phc, created_at, last_used_at, revoked_at)`; only the Argon2id PHC verifier is stored. Keys are created/listed/revoked **only** through local IPC routes `/v1/remote/keys*` (`ezdl remote key create|list|revoke`); the secret is printed once.
 - **Bearer path** (CLI/TUI/API): `Authorization: Bearer ezdl_…` only; `?token=`/`?key=` in any URL ⇒ `400` and never logged.
-- **Cookie path** (Web UI, HTTPS or trusted-HTTPS-proxy only): `POST /v1/auth/session {"key":"…"}` → verify (P1) → new 256-bit session id → `Set-Cookie: __Host-ezdl_session=<id>; HttpOnly; Secure; SameSite=Strict; Path=/` and JSON `{ "scope": "...", "csrf": "<256-bit>", "expires_in": … }`. The CSRF value lives only in JS memory. Sessions: in-memory map keyed by `SHA-256(id)`, `<= 64`, idle `30 min`, absolute `12 h`, rotated on every login, cleared on shutdown/`DELETE /v1/auth/session`/key revoke.
+- **Cookie path** (Web UI, HTTPS or trusted-HTTPS-proxy only): `POST /v1/auth/session {"key":"…"}` → verify (P1) → new 256-bit session id → `Set-Cookie: __Host-ezdl_session=<id>; HttpOnly; Secure; SameSite=Strict; Path=/` and JSON `{ "scope": "...", "csrf": "<256-bit>", "expires_in": … }`. The CSRF value lives only in JS memory. Sessions: in-memory map keyed by `SHA-256(id)`, `<= 64`, idle `30 min`, absolute `12 h`, rotated on every login, cleared on shutdown/`DELETE /v1/auth/session`/key revoke. Every `SessionEntry` stores `key_id8: String`; `DELETE /v1/remote/keys/{id8}` immediately evicts **both** the verified-key cache entries **and every active session** whose `key_id8` matches. `remote_keys.last_used_at` is persisted at most **once per `60 s` per `id8`** (written on a cache miss / first use in the window) so polling never churns the SQLite WAL on NAS/SD storage.
 - **State-changing requests** (`POST|PUT|PATCH|DELETE`) on the cookie path require header `X-EZDL-CSRF` (constant-time equal to the session's value) **and** an exact `Origin` equal to `--public-origin`; Bearer-path requests are exempt (no ambient credential). **WebSocket** `/v1/events` upgrade: exact `Origin` (when present from a browser) + valid session cookie or Bearer, then subject to the P5 sub-caps.
 - **Rate limiting:** per-IP failure bucket 10/min burst → exponential lockout 1 min → 15 min cap (`429` + `Retry-After`); uniform `401 {"error":{"code":"UNAUTHORIZED"}}` for every credential failure; lockout state in memory (restart clears — documented). IP = `peer_addr`, or per P4 behind a trusted proxy.
 - **Never:** secret readback (`GET /v1/vault/*` stays unrouted/`405` everywhere), tokens in query strings, tokens in `localStorage`/`sessionStorage`, key/cookie material in logs (`Redacted<T>`), errors echoing input.
@@ -117,14 +117,16 @@ Classes: **public** (no credential; rate-limited) · **read** · **control** · 
 | `POST /v1/downloads` | control | `J`; `allow_private_network` forced `false`; `start_paused` ok |
 | `POST /v1/protocols/metalink` · `POST /v1/protocols/torrent` | control | `J`; private network forced `false` |
 | `POST /v1/media/inspect` · `POST /v1/media/enqueue` | control | `J` on enqueue; private network forced `false`; requires installed sidecar |
-| `POST /v1/downloads/{id}/pause` · `resume` · `cancel` · `refresh` · `verify` | control | |
+| `POST /v1/downloads/{id}/pause` · `resume` · `cancel` · `verify` | control | |
+| `POST /v1/downloads/{id}/refresh` | control | remote callers: `allow_private_network` forced `false` (the stored per-download private flag is ignored); new URL SSRF-validated |
 | `POST /v1/downloads/pause-all` · `resume-all` | control | |
 | `POST /v1/downloads/{id}/extract` | control | extraction target confined to the job's existing dest |
 | `DELETE /v1/downloads/{id}` | control | `delete_file=true` only if the file lies under `--remote-dest-root`, else `403` |
 | `PUT /v1/settings` | admin | `J` on `default_dest_dir` |
 | `POST /v1/rules` · `PUT /v1/rules/{id}` | admin | `J` |
-| `DELETE /v1/rules/{id}` · `PUT /v1/schedule` | admin | |
-| `POST /v1/downloads/{id}/relink` | admin | path must be under the root |
+| `DELETE /v1/rules/{id}` | admin | |
+| `PUT /v1/schedule` | admin | |
+| `POST /v1/downloads/{id}/relink` | admin | `J`: the target must be a **canonical regular file under `--remote-dest-root`**; symlinks/junctions escaping the root are refused (`400 DEST_OUTSIDE_ROOT`) |
 | `DELETE /v1/sidecars/{name}` · `POST /v1/sidecars/{name}/install` | admin | |
 | `GET /v1/postproc/settings` · `PUT /v1/postproc/settings` | admin | hooks/webhooks (argv execution) |
 | `GET /v1/network/settings` · `PUT /v1/network/settings` · `GET /v1/network/interfaces` | admin | host network details |
@@ -161,7 +163,7 @@ Plugin package: `plugin.toml` (id, version, kind ∈ {`post_processor`, `url_res
 Problem `[REPO]`: `resume` re-enters the HTTP lifecycle, so paused/failed Metalink, torrent, SFTP, FTPS and FTP downloads fail with an unsupported-scheme error.
 
 Design:
-1. **Non-secret resume descriptor** persisted at enqueue in SQLite `settings` key `dl_resume:{id}` (JSON, versioned): `{"kind":"sftp|ftps|ftp|metalink|torrent","dest_dir","allow_private_network","allow_lan_peers","selected_files","seed_ratio"}` plus, per kind: SFTP/FTPS/FTP → the **sanitized** `original_url` already stored in `downloads.original_url` (credential-free by the Phase 5 pre-insert validation); Metalink → the manifest XML (`<= 1 MiB`, userinfo stripped/rejected, stored in `dl_meta:{id}`); torrent → the `.torrent` bytes written to `<data>/resume/{id}.torrent` (`0600`, `<= 16 MiB`, SHA-256 recorded in the descriptor). **Never** credentials, vault values, cookies or tokens.
+1. **Non-secret resume descriptor** persisted at enqueue in SQLite `settings` key `dl_resume:{id}` (JSON, versioned): `{"kind":"sftp|ftps|ftp|metalink|torrent","dest_dir","allow_private_network","allow_lan_peers","selected_files","seed_ratio","username":Option<String>,"allow_plaintext_ftp":bool,"payload_sha256":Option<String>}` plus, per kind: SFTP/FTPS/FTP → the **sanitized** `original_url` already stored in `downloads.original_url` (it intentionally strips the `alice@` username, so the **non-secret `username`** is carried in the descriptor, together with `allow_plaintext_ftp`); Metalink → the manifest XML written to `<data>/resume/{id}.meta4` (`0600` on Unix, `<= 1 MiB`, userinfo stripped/rejected, SHA-256 in `payload_sha256`; never stored as a SQLite blob); torrent → the `.torrent` bytes written to `<data>/resume/{id}.torrent` (`0600`, `<= 16 MiB`, SHA-256 in `payload_sha256`). Both payload files are scrubbed on complete/cancel/delete and re-verified against `payload_sha256` before use. **Never** credentials, vault values, cookies or tokens.
 2. **Credentials at resume time** from `SecretVault` exactly as at first run (`run_direct_sftp_or_ftps`).
 3. **Dispatch:** `resume`/`resume_all` look up `downloads.scheme`; `metalink|torrent|sftp|ftps|ftp` build a `ProtocolJob` from the descriptor and call `start_protocol_job` (same `running` registry, kill-switch, cancel, shutdown paths); HTTP stays on `spawn_download_runner`.
 4. **Offsets:** SFTP/FTPS/FTP resume from the `.edpart` length (the clients already support `resume:true` / `resumed_from_offset` `[REPO]`); Metalink with piece hashes and torrent re-verify existing `.edpart`/staged data piece-by-piece and fetch only missing pieces; Metalink without piece hashes restarts that file from zero; `restart_from_zero` always deletes staged data first.

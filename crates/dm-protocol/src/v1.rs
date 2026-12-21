@@ -387,6 +387,15 @@ pub struct HealthResponse {
     pub portable: bool,
     pub uptime_ms: u64,
     pub active_downloads: u32,
+    /// `true` ONLY when the remote listener runs plaintext under
+    /// `--insecure-allow-plaintext-remote` (Phase 6, OQ-6.3). Omitted when `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub insecure: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Request payload for `POST /v1/daemon/shutdown`.
@@ -1035,6 +1044,103 @@ const fn default_shutdown_timeout_ms() -> u64 {
 
 fn default_filename_template() -> String {
     "{name}.{ext}".to_owned()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 6 — remote API keys & cookie sessions
+// ---------------------------------------------------------------------------------------------
+
+/// Scope granted to a remote API key (`read` < `control` < `admin`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteScope {
+    #[default]
+    Read,
+    Control,
+    Admin,
+}
+
+impl RemoteScope {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Control => "control",
+            Self::Admin => "admin",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "read" => Some(Self::Read),
+            "control" => Some(Self::Control),
+            "admin" => Some(Self::Admin),
+            _ => None,
+        }
+    }
+}
+
+/// `POST /v1/remote/keys` (local IPC only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteKeyCreateRequest {
+    pub label: String,
+    #[serde(default)]
+    pub scope: RemoteScope,
+}
+
+/// Response of key creation. `key` is the ONLY time the secret is ever shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteKeyCreateResponse {
+    pub id8: String,
+    pub label: String,
+    pub scope: RemoteScope,
+    #[serde(with = "crate::redacted::wire_secret")]
+    pub key: Redacted<String>,
+}
+
+/// Non-secret view of a stored remote key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteKeyView {
+    pub id8: String,
+    pub label: String,
+    pub scope: RemoteScope,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<i64>,
+}
+
+/// `GET /v1/remote/keys`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteKeyListResponse {
+    pub items: Vec<RemoteKeyView>,
+}
+
+/// `POST /v1/auth/session` request body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthSessionRequest {
+    #[serde(with = "crate::redacted::wire_secret")]
+    pub key: Redacted<String>,
+}
+
+/// `POST /v1/auth/session` response (the CSRF token lives only in client memory).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthSessionResponse {
+    pub scope: RemoteScope,
+    #[serde(with = "crate::redacted::wire_secret")]
+    pub csrf: Redacted<String>,
+    pub expires_in: u64,
+}
+
+/// `GET /v1/auth/session` response (no secrets).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthSessionInfo {
+    pub scope: RemoteScope,
+    pub expires_in: u64,
 }
 
 #[cfg(test)]

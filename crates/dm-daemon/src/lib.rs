@@ -8,6 +8,9 @@ pub mod orchestrator;
 pub mod postproc_api;
 pub mod protocols_api;
 pub mod recovery;
+#[cfg(feature = "remote")]
+pub mod remote_boot;
+pub mod resume;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,6 +42,9 @@ pub struct DaemonConfig {
     pub default_dest_dir: PathBuf,
     pub transport_config: TransportConfig,
     pub sqlite_synchronous_full: bool,
+    /// Opt-in authenticated remote listener (feature `remote`; `None` = local IPC only).
+    #[cfg(feature = "remote")]
+    pub remote: Option<dm_ipc::remote::RemoteArgs>,
 }
 
 impl DaemonConfig {
@@ -49,6 +55,8 @@ impl DaemonConfig {
             default_dest_dir,
             transport_config: TransportConfig::default(),
             sqlite_synchronous_full: false,
+            #[cfg(feature = "remote")]
+            remote: None,
         }
     }
 }
@@ -63,6 +71,8 @@ pub struct DaemonRuntime {
     pub shutdown: CancellationToken,
     _lock: SingleInstanceLock,
     server_task: Option<JoinHandle<Result<(), IpcError>>>,
+    #[cfg(feature = "remote")]
+    remote_task: Option<JoinHandle<Result<(), IpcError>>>,
 }
 
 impl DaemonRuntime {
@@ -79,6 +89,7 @@ impl DaemonRuntime {
 
     /// Boots the daemon with a caller-provided [`CoalescedPositionedStorage`]
     /// (used for deterministic `ENOSPC` and disk-fault injection tests).
+    #[allow(clippy::too_many_lines)]
     pub async fn start_with_storage(
         config: DaemonConfig,
         storage: Arc<CoalescedPositionedStorage>,
@@ -106,6 +117,12 @@ impl DaemonRuntime {
             reconciled_completed = rec_report.reconciled_completed.len(),
             "startup crash reconciliation completed"
         );
+
+        #[cfg(feature = "remote")]
+        let remote_boot = match config.remote.as_ref() {
+            Some(args) => Some(remote_boot::prepare(args, &config.default_dest_dir, &store).await?),
+            None => None,
+        };
 
         let transport = Arc::new(
             SecureHttpTransport::new(config.transport_config)
@@ -148,6 +165,36 @@ impl DaemonRuntime {
             .map_err(|e| format!("failed writing IPC bearer token: {e}"))?;
 
         let service: Arc<dyn DaemonService> = Arc::new(DaemonServiceAdapter(Arc::clone(&manager)));
+        #[cfg(feature = "remote")]
+        let (server_task, remote_task) = if let Some(boot) = remote_boot {
+            manager.set_remote_insecure(boot.state.cfg.insecure);
+            let local_router = dm_ipc::build_router_with_remote(
+                Arc::clone(&service),
+                token.clone(),
+                Arc::clone(&boot.state),
+            );
+            let local = tokio::spawn(dm_ipc::serve_ipc_router(
+                endpoint.clone(),
+                local_router,
+                shutdown.clone(),
+            ));
+            let remote = tokio::spawn(dm_ipc::remote::serve_remote(
+                boot.listener,
+                Arc::clone(&service),
+                boot.state,
+                shutdown.clone(),
+            ));
+            (local, Some(remote))
+        } else {
+            let local = tokio::spawn(serve_ipc(
+                endpoint.clone(),
+                token.clone(),
+                service,
+                shutdown.clone(),
+            ));
+            (local, None)
+        };
+        #[cfg(not(feature = "remote"))]
         let server_task = tokio::spawn(serve_ipc(
             endpoint.clone(),
             token.clone(),
@@ -163,6 +210,8 @@ impl DaemonRuntime {
             shutdown,
             _lock: lock,
             server_task: Some(server_task),
+            #[cfg(feature = "remote")]
+            remote_task,
         })
     }
 
@@ -174,6 +223,10 @@ impl DaemonRuntime {
             .drain_for_shutdown(GRACEFUL_SHUTDOWN_TIMEOUT)
             .await;
         if let Some(handle) = self.server_task.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+        }
+        #[cfg(feature = "remote")]
+        if let Some(handle) = self.remote_task.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
         }
         let _ = std::fs::remove_file(&self.token_path);

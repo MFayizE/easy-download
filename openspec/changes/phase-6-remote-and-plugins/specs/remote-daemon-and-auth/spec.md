@@ -58,9 +58,13 @@ Credential inputs over `256` bytes MUST be rejected before Argon2. Verification 
 - **WHEN** an `Authorization` value of `257` bytes is sent
 - **THEN** the request is rejected without invoking Argon2
 
-#### Scenario: Revocation evicts the cache immediately
-- **WHEN** a cached key is revoked via local IPC
-- **THEN** the very next remote request with that key receives `401`
+#### Scenario: Revocation evicts the cache and sessions immediately
+- **WHEN** a cached key with an active cookie session is revoked via local IPC
+- **THEN** the very next Bearer request AND the next cookie-session request both receive `401`
+
+#### Scenario: last_used_at writes are throttled
+- **WHEN** a client polls with a valid key every second for one minute
+- **THEN** `remote_keys.last_used_at` is written at most once
 
 #### Scenario: Argon2 saturation does not lock out cached clients
 - **WHEN** four Argon2 verifications are in flight and a cached valid key is presented

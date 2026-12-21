@@ -14,6 +14,7 @@ cargo-fuzz = true
 arbitrary = { version = "1.5.0", features = ["derive"] }
 dm-core = { path = "../crates/dm-core" }
 dm-db = { path = "../crates/dm-db" }
+dm-ipc = { path = "../crates/dm-ipc", default-features = false, features = ["remote"] }
 dm-native-host = { path = "../crates/dm-native-host" }
 dm-net = { path = "../crates/dm-net" }
 dm-postproc = { path = "../crates/dm-postproc" }
@@ -113,6 +114,20 @@ bench = false
 [[bin]]
 name = "fuzz_torrent_bencode"
 path = "fuzz_targets/fuzz_torrent_bencode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_remote_auth_header"
+path = "fuzz_targets/fuzz_remote_auth_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_cookie_header"
+path = "fuzz_targets/fuzz_cookie_header.rs"
 test = false
 doc = false
 bench = false

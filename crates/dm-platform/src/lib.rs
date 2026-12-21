@@ -6,6 +6,7 @@
 //! This is the ONLY crate in the workspace permitted to contain `unsafe` OS FFI.
 //! Every `unsafe` block carries an explicit `// SAFETY:` proof.
 
+pub mod acl_check;
 pub mod error;
 pub mod motw;
 pub mod net;
@@ -301,6 +302,23 @@ pub fn read_at_offset(file: &File, mut offset: u64, mut buf: &mut [u8]) -> std::
         buf = &mut buf[n..];
     }
     Ok(total)
+}
+
+/// Returns `true` iff `path` is readable only by the current user (plus the OS administrators):
+/// Unix `mode & 0o077 == 0`; Windows DACL contains only the current-user SID, `SYSTEM`,
+/// `Administrators`, `Owner Rights`/`Creator Owner` allow entries. Used to refuse TLS private
+/// keys that other local accounts could read (fail closed on any error).
+pub fn file_is_owner_only(path: &Path) -> Result<bool, PlatformError> {
+    #[cfg(windows)]
+    {
+        windows::file_is_owner_only(path)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let meta = std::fs::metadata(path)?;
+        Ok(meta.is_file() && meta.permissions().mode() & 0o077 == 0)
+    }
 }
 
 /// Atomically writes a secret runtime file (such as `daemon.token`) with

@@ -995,3 +995,160 @@ async fn ftps_ignores_hostile_pasv_redirect_ip_and_honors_kill_switch() {
     .expect("PASV NAT workaround must redirect hostile 169.254.169.254 back to control peer");
     assert_eq!(std::fs::read(&report.final_path).expect("read"), b"safe");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Phase 6 M6.1: `.edpart` offset resume for FTP(S) (`REST`) and SFTP (seek)
+// ---------------------------------------------------------------------------------------------
+
+/// Minimal plaintext FTP server with `SIZE` / `REST` / `RETR` support. Returns the control address
+/// and the offsets requested through `REST` (one entry per RETR).
+async fn spawn_rest_ftp_server(
+    payload: Arc<Vec<u8>>,
+) -> (SocketAddr, Arc<std::sync::Mutex<Vec<u64>>>) {
+    let ctrl = TcpListener::bind("127.0.0.1:0").await.expect("ctrl");
+    let addr = ctrl.local_addr().expect("ctrl addr");
+    let rests = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let rests_s = Arc::clone(&rests);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = ctrl.accept().await {
+            let payload = Arc::clone(&payload);
+            let rests = Arc::clone(&rests_s);
+            tokio::spawn(async move {
+                let data_l = TcpListener::bind("127.0.0.1:0").await.expect("data");
+                let data_port = data_l.local_addr().expect("data addr").port();
+                let _ = sock.write_all(b"220 mock-ftp\r\n").await;
+                let mut rest_off = 0u64;
+                let mut buf = [0u8; 512];
+                while let Ok(n) = sock.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let line = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let reply: String = if line.starts_with("AUTH") {
+                        "500 no tls\r\n".into()
+                    } else if line.starts_with("USER") {
+                        "331 ok\r\n".into()
+                    } else if line.starts_with("PASS") {
+                        "230 ok\r\n".into()
+                    } else if line.starts_with("TYPE") {
+                        "200 ok\r\n".into()
+                    } else if line.starts_with("SIZE") {
+                        format!("213 {}\r\n", payload.len())
+                    } else if let Some(off) = line.strip_prefix("REST") {
+                        rest_off = off.trim().parse().unwrap_or(0);
+                        "350 restarting\r\n".into()
+                    } else if line.starts_with("PASV") {
+                        format!(
+                            "227 Entering Passive Mode (127,0,0,1,{},{})\r\n",
+                            data_port >> 8,
+                            data_port & 0xff
+                        )
+                    } else if line.starts_with("RETR") {
+                        rests.lock().expect("rests").push(rest_off);
+                        let _ = sock.write_all(b"150 opening\r\n").await;
+                        if let Ok((mut ds, _)) = data_l.accept().await {
+                            let start = usize::try_from(rest_off).unwrap_or(payload.len());
+                            let _ = ds.write_all(&payload[start.min(payload.len())..]).await;
+                        }
+                        "226 done\r\n".into()
+                    } else if line.starts_with("QUIT") {
+                        let _ = sock.write_all(b"221 bye\r\n").await;
+                        break;
+                    } else {
+                        "502 nope\r\n".into()
+                    };
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                }
+            });
+        }
+    });
+    (addr, rests)
+}
+
+#[tokio::test]
+async fn ftp_resumes_from_edpart_offset_with_rest_and_restarts_when_disabled() {
+    let payload: Arc<Vec<u8>> = Arc::new((0..100_000u32).map(|i| (i % 251) as u8).collect());
+    let (addr, rests) = spawn_rest_ftp_server(Arc::clone(&payload)).await;
+    let url = format!("ftp://127.0.0.1:{}/pub/data.bin", addr.port());
+    let cfg = |resume: bool| FtpsDownloadConfig {
+        allow_private_network: true,
+        allow_plaintext_ftp: true,
+        resume,
+        ..FtpsDownloadConfig::default()
+    };
+
+    // A paused transfer left the first 40_000 bytes in `data.bin.edpart`.
+    let dir = TempDir::new().expect("tempdir");
+    std::fs::write(dir.path().join("data.bin.edpart"), &payload[..40_000]).expect("stage");
+    let report = download_ftps(&url, dir.path(), cfg(true), CancellationToken::new())
+        .await
+        .expect("resumed FTP download");
+    assert_eq!(report.resumed_from_offset, 40_000);
+    assert_eq!(std::fs::read(&report.final_path).expect("final"), *payload);
+    assert_eq!(*rests.lock().expect("rests"), vec![40_000]);
+
+    // `resume = false` (restart_from_zero) ignores the staged bytes and truncates them.
+    let dir2 = TempDir::new().expect("tempdir2");
+    std::fs::write(dir2.path().join("data.bin.edpart"), b"stale-garbage").expect("stage");
+    let report2 = download_ftps(&url, dir2.path(), cfg(false), CancellationToken::new())
+        .await
+        .expect("fresh FTP download");
+    assert_eq!(report2.resumed_from_offset, 0);
+    assert_eq!(
+        std::fs::read(&report2.final_path).expect("final2"),
+        *payload
+    );
+}
+
+#[tokio::test]
+async fn sftp_resumes_from_edpart_offset_and_truncates_when_resume_disabled() {
+    let key = make_test_ed25519_key(9);
+    let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
+    let (addr, _auth, _task) = spawn_mock_sftp_server(key.clone(), payload.clone()).await;
+    let url = format!("sftp://tester@127.0.0.1:{}/pub/data.bin", addr.port());
+
+    let dir = TempDir::new().expect("tempdir");
+    let store = KnownHostsStore::new(KnownHostsMode::Portable {
+        app_known_hosts: dir.path().join("kh"),
+    });
+    store
+        .approve_host_key(
+            "127.0.0.1",
+            addr.port(),
+            &key.public_key().to_openssh().expect("openssh"),
+        )
+        .expect("approve");
+    let client = SftpClient::new(store);
+    let cfg = |resume: bool| SftpDownloadConfig {
+        auth: SftpAuth::Password {
+            username: "tester".to_owned(),
+            password: Redacted::new("s3cret".to_owned()),
+        },
+        allow_private_network: true,
+        resume,
+        overwrite_existing: false,
+        connect_timeout: Duration::from_secs(5),
+        origin_timestamp_secs: 1_700_000_000,
+        network_binding: dm_platform::NetworkBindingPolicy::default(),
+    };
+
+    let dl1 = dir.path().join("dl1");
+    std::fs::create_dir_all(&dl1).expect("dl1");
+    std::fs::write(dl1.join("data.bin.edpart"), &payload[..70_000]).expect("stage");
+    let r1 = client
+        .download(&url, &dl1, cfg(true), CancellationToken::new())
+        .await
+        .expect("resumed sftp download");
+    assert_eq!(r1.resumed_from_offset, 70_000);
+    assert_eq!(std::fs::read(&r1.final_path).expect("final"), payload);
+
+    let dl2 = dir.path().join("dl2");
+    std::fs::create_dir_all(&dl2).expect("dl2");
+    std::fs::write(dl2.join("data.bin.edpart"), b"stale").expect("stage");
+    let r2 = client
+        .download(&url, &dl2, cfg(false), CancellationToken::new())
+        .await
+        .expect("fresh sftp download");
+    assert_eq!(r2.resumed_from_offset, 0);
+    assert_eq!(std::fs::read(&r2.final_path).expect("final2"), payload);
+}

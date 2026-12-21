@@ -195,6 +195,23 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 ";
 
+/// Forward-only Phase 6 migration (`v003_phase6_remote_keys`).
+///
+/// Stores ONLY Argon2id PHC verifiers for remote API keys; the key secret itself never enters
+/// SQLite. `created_at` / `last_used_at` / `revoked_at` are epoch milliseconds.
+pub const MIGRATION_V003_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS remote_keys (
+    id8          TEXT PRIMARY KEY,
+    label        TEXT NOT NULL,
+    scope        TEXT NOT NULL CHECK (scope IN ('read','control','admin')),
+    phc          TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    last_used_at INTEGER,
+    revoked_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_remote_keys_active ON remote_keys(revoked_at);
+";
+
 /// Forward-only Phase 4 migration (`v002_phase4_postproc`).
 ///
 /// Strictly nullable non-secret columns only — API keys, webhook URLs/tokens,

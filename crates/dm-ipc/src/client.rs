@@ -602,6 +602,32 @@ impl IpcClient {
             .await
     }
 
+    /// `POST /v1/remote/keys` (local-only): mints a remote API key; the secret is shown once.
+    pub async fn remote_key_create(
+        &self,
+        req: &dm_protocol::v1::RemoteKeyCreateRequest,
+    ) -> Result<dm_protocol::v1::RemoteKeyCreateResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/remote/keys", Some(req))
+            .await
+    }
+
+    /// `GET /v1/remote/keys` (local-only): non-secret key metadata.
+    pub async fn remote_key_list(
+        &self,
+    ) -> Result<dm_protocol::v1::RemoteKeyListResponse, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/remote/keys", None)
+            .await
+    }
+
+    /// `DELETE /v1/remote/keys/{id8}` (local-only): revokes a key and evicts its sessions.
+    pub async fn remote_key_revoke(&self, id8: &str) -> Result<(), IpcError> {
+        if id8.len() != 8 || !id8.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(IpcError::Protocol("invalid remote key id8".to_owned()));
+        }
+        self.request_empty::<()>(Method::DELETE, &format!("/v1/remote/keys/{id8}"), None)
+            .await
+    }
+
     pub async fn vault_set(
         &self,
         kind: &str,

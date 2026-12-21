@@ -20,7 +20,7 @@ use dm_core::traits::{
     RangeRequest, RouteInput, SegmentCheckpoint, SmartRouter as _, StorageBackend as _,
 };
 use dm_db::{NewDownloadRecord, ProbeMetadataUpdate, SqliteStore};
-use dm_ipc::{ApiError, BoxFuture, DaemonService};
+use dm_ipc::{ApiError, BoxFuture, DaemonService, RemoteKeyRecord};
 use dm_net::{SecureHttpTransport, validate_request_url};
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, DownloadDetail, DownloadEvent, DownloadProgressItem,
@@ -46,6 +46,7 @@ use crate::protocols_api::{
     DaemonProtocols, ProtocolFailure, ProtocolJob, ProtocolOutcome, apply_resolved_cloud_target,
     validate_direct_transfer_url,
 };
+use crate::resume::{self, ResumeDescriptor, ResumeKind};
 
 const SETTINGS_DB_KEY: &str = "global_settings_v1";
 const SCHEDULE_DB_KEY: &str = "schedule_config_v1";
@@ -130,6 +131,8 @@ pub struct DownloadManager {
     active_protocols: Arc<Mutex<HashMap<String, ProtocolKind>>>,
     pub postproc: Arc<DaemonPostProc>,
     pub protocols: Arc<DaemonProtocols>,
+    /// `true` only under `--insecure-allow-plaintext-remote` (reported by `/v1/health`).
+    remote_insecure: AtomicBool,
 }
 
 impl DownloadManager {
@@ -166,6 +169,10 @@ impl DownloadManager {
             _ => ScheduleConfig::default(),
         };
 
+        // `<data>/resume` sits next to `<data>/sidecars` (both under the app root directory).
+        let resume_dir = sidecars_dir
+            .parent()
+            .map_or_else(|| PathBuf::from("resume"), |root| root.join("resume"));
         let postproc = Arc::new(
             DaemonPostProc::new(&store, Arc::clone(&transport), sidecars_dir, portable).await,
         );
@@ -176,6 +183,7 @@ impl DownloadManager {
                 &config_dir,
                 default_dest_dir,
                 portable,
+                resume_dir,
             )
             .await,
         );
@@ -199,7 +207,13 @@ impl DownloadManager {
             active_protocols: Arc::new(Mutex::new(HashMap::new())),
             postproc,
             protocols,
+            remote_insecure: AtomicBool::new(false),
         }
+    }
+
+    /// Marks the daemon as serving a plaintext remote listener (`/v1/health` `insecure: true`).
+    pub fn set_remote_insecure(&self, insecure: bool) {
+        self.remote_insecure.store(insecure, Ordering::SeqCst);
     }
 
     /// Registers a non-HTTP transfer (Metalink, BitTorrent, direct SFTP/FTPS/FTP) in the same
@@ -265,6 +279,8 @@ impl DownloadManager {
                     warn!(download_id = %id, error = %err, "failed committing Completed row");
                     return;
                 }
+                // Terminal: the resume descriptor and manifest/torrent payload are no longer needed.
+                self.protocols.scrub_resume(&self.store, id).await;
                 self.emit_state_change(id, DownloadState::Running, DownloadState::Completed);
                 self.emit(DownloadEvent::Completed {
                     id: id.to_owned(),
@@ -286,6 +302,29 @@ impl DownloadManager {
                             .is_ok()
                     {
                         self.emit_state_change(id, DownloadState::Running, DownloadState::Paused);
+                    }
+                } else if code == ErrorCode::VpnKillSwitchTriggered {
+                    // Fail-closed kill-switch hit from inside the job (before the 1 s watcher):
+                    // park the transfer as Paused so it resumes once the interface is back.
+                    if self
+                        .store
+                        .update_state(
+                            id,
+                            DownloadState::Paused,
+                            false,
+                            Some(code),
+                            Some(message.clone()),
+                        )
+                        .await
+                        .is_ok()
+                    {
+                        self.emit_state_change(id, DownloadState::Running, DownloadState::Paused);
+                        let _ = self.events_tx.send(DownloadEvent::DownloadFailed {
+                            id: id.to_owned(),
+                            code,
+                            message,
+                            retryable: true,
+                        });
                     }
                 } else {
                     self.fail_download(id, DownloadState::Running, code, message, false)
@@ -493,6 +532,114 @@ impl DownloadManager {
         }
     }
 
+    /// Best-effort removal of the staged `.edpart` data of a non-HTTP download (called before its
+    /// descriptor is scrubbed, when the user asked to delete partial data).
+    async fn remove_staged_partials(&self, id: &str, dest_dir: &str, filename: &str) {
+        let Ok((desc, payload)) = resume::load(&self.store, self.protocols.resume_dir(), id).await
+        else {
+            return;
+        };
+        let target_dir = PathBuf::from(dest_dir);
+        let mut victims: Vec<PathBuf> = Vec::new();
+        let edpart = |name: &str| {
+            let mut p = target_dir.join(name).into_os_string();
+            p.push(".");
+            p.push(dm_protocol::PARTIAL_FILE_EXTENSION);
+            PathBuf::from(p)
+        };
+        let simple = |n: &str| !n.is_empty() && !n.contains(['/', '\\']) && n != "." && n != "..";
+        match (desc.kind, payload) {
+            (ResumeKind::Metalink, Some(bytes)) => {
+                if let Ok(doc) = dm_protocols::metalink::parse_metalink(&bytes) {
+                    for f in &doc.files {
+                        if simple(&f.name) {
+                            victims.push(edpart(&f.name));
+                        }
+                    }
+                }
+            }
+            (ResumeKind::Torrent, Some(bytes)) => {
+                if let Ok(meta) = dm_protocols::torrent::parse_torrent_bytes(&bytes)
+                    && let Ok(layout) = dm_protocols::torrent::build_layout(
+                        &meta,
+                        &target_dir,
+                        desc.selected_files.as_deref(),
+                    )
+                {
+                    victims.extend(layout.files.iter().map(|f| f.partial_path.clone()));
+                    victims.push(layout.pad_path.clone());
+                }
+            }
+            (ResumeKind::Sftp | ResumeKind::Ftps | ResumeKind::Ftp, _) if simple(filename) => {
+                victims.push(edpart(filename));
+            }
+            _ => {}
+        }
+        for v in victims {
+            let _ = std::fs::remove_file(v);
+        }
+    }
+
+    /// Resumes a Metalink / BitTorrent / SFTP / FTPS / FTP download from its persisted
+    /// descriptor inside the already-registered runner slot (so queueing, pause, cancel, delete,
+    /// kill-switch and shutdown behave exactly like a fresh protocol job).
+    ///
+    /// Credentials are fetched from the `SecretVault` only when the job body runs. A missing or
+    /// corrupt descriptor / payload fails the row with `INTERNAL_ERROR` instead of panicking.
+    async fn run_protocol_resume(
+        self: &Arc<Self>,
+        id: &str,
+        prev_state: DownloadState,
+        original_url: &str,
+        restart_from_zero: bool,
+        cancel: &CancellationToken,
+        pause_requested: &AtomicBool,
+    ) {
+        let loaded = resume::load(&self.store, self.protocols.resume_dir(), id).await;
+        let (desc, payload) = match loaded {
+            Ok(v) => v,
+            Err(err) => {
+                self.fail_download(
+                    id,
+                    prev_state,
+                    ErrorCode::InternalError,
+                    format!("cannot resume: {err}"),
+                    false,
+                )
+                .await;
+                return;
+            }
+        };
+        let job = match self.protocols.job_from_descriptor(
+            id,
+            &desc,
+            payload.as_deref(),
+            original_url,
+            Arc::clone(&self.postproc.processor.vault),
+            restart_from_zero,
+        ) {
+            Ok(job) => job,
+            Err(failure) => {
+                self.fail_download(id, prev_state, failure.code, failure.message, false)
+                    .await;
+                return;
+            }
+        };
+        if let Err(err) = self
+            .store
+            .update_state(id, DownloadState::Running, true, None, None)
+            .await
+        {
+            warn!(download_id = %id, error = %err, "failed transitioning protocol download to Running");
+            return;
+        }
+        self.emit_state_change(id, prev_state, DownloadState::Running);
+        let ProtocolJob { run, .. } = job;
+        let outcome = run(cancel.clone()).await;
+        self.finish_protocol_job(id, outcome, cancel, pause_requested)
+            .await;
+    }
+
     #[allow(clippy::too_many_lines)]
     async fn run_download_lifecycle(
         self: Arc<Self>,
@@ -504,6 +651,20 @@ impl DownloadManager {
         let Ok(detail) = self.store.get_download(id).await else {
             return;
         };
+        if let Ok(Some(scheme)) = self.store.get_download_scheme(id).await
+            && ResumeKind::from_scheme(&scheme).is_some()
+        {
+            self.run_protocol_resume(
+                id,
+                detail.summary.state,
+                &detail.summary.original_url,
+                restart_from_zero,
+                &cancel,
+                &pause_requested,
+            )
+            .await;
+            return;
+        }
         let settings = self.current_settings();
         let mut eph = self
             .ephemeral
@@ -1819,6 +1980,18 @@ enum TransferOutcome {
     },
 }
 
+fn remote_row_to_record(row: dm_db::RemoteKeyRow) -> Option<RemoteKeyRecord> {
+    Some(RemoteKeyRecord {
+        scope: dm_protocol::v1::RemoteScope::parse(&row.scope)?,
+        id8: row.id8,
+        label: row.label,
+        phc: row.phc,
+        created_at: row.created_at,
+        last_used_at: row.last_used_at,
+        revoked_at: row.revoked_at,
+    })
+}
+
 /// Local newtype adapter implementing [`DaemonService`] around `Arc<DownloadManager>`.
 #[derive(Clone)]
 pub struct DaemonServiceAdapter(pub Arc<DownloadManager>);
@@ -1838,6 +2011,7 @@ impl DaemonService for DaemonServiceAdapter {
                 portable: mgr.portable,
                 uptime_ms: u64::try_from(mgr.started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
                 active_downloads: active,
+                insecure: mgr.remote_insecure.load(Ordering::SeqCst),
             })
         })
     }
@@ -1892,6 +2066,11 @@ impl DaemonService for DaemonServiceAdapter {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
             let mut req = req;
+            if dm_ipc::caller::is_remote() {
+                // Remote callers: no private-network access, destination confined to the jail root.
+                req.allow_private_network = false;
+                req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+            }
             let trimmed_url = req.url.trim().to_owned();
             // Direct scheme dispatch for sftp://, ftps://, ftp:// using SecretVault credentials.
             if trimmed_url.starts_with("sftp://")
@@ -1907,10 +2086,19 @@ impl DaemonService for DaemonServiceAdapter {
                     .dest_dir
                     .as_deref()
                     .map_or_else(|| PathBuf::from(&settings.default_dest_dir), PathBuf::from);
-                let id = mgr
+                let id = uuid::Uuid::now_v7().to_string();
+                if let Some(kind) = ResumeKind::from_scheme(direct.scheme) {
+                    let mut desc = ResumeDescriptor::new(kind, &dest_dir);
+                    desc.allow_private_network = req.allow_private_network;
+                    desc.username.clone_from(&direct.username);
+                    mgr.protocols
+                        .persist_resume(&mgr.store, &id, desc, None)
+                        .await?;
+                }
+                let inserted = mgr
                     .store
                     .insert_download(NewDownloadRecord {
-                        id: None,
+                        id: Some(id.clone()),
                         state: DownloadState::Running,
                         scheme: direct.scheme.to_owned(),
                         original_url: direct.sanitized_origin,
@@ -1927,14 +2115,18 @@ impl DaemonService for DaemonServiceAdapter {
                         tags: req.tags.clone(),
                         notes: req.notes.clone().unwrap_or_default(),
                     })
-                    .await
-                    .map_err(db_to_api_error)?;
+                    .await;
+                if let Err(err) = inserted {
+                    mgr.protocols.scrub_resume(&mgr.store, &id).await;
+                    return Err(db_to_api_error(err));
+                }
                 mgr.start_protocol_job(mgr.protocols.direct_transfer_job(
                     id.clone(),
                     trimmed_url,
                     dest_dir,
                     Arc::clone(&mgr.postproc.processor.vault),
                     req.allow_private_network,
+                    false,
                 ));
                 return Ok(EnqueueResponse {
                     id,
@@ -2256,6 +2448,11 @@ impl DaemonService for DaemonServiceAdapter {
             let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
 
             mgr.scrub_ephemeral(&id);
+            if req.delete_partial {
+                mgr.remove_staged_partials(&id, &detail.summary.dest_dir, &detail.summary.filename)
+                    .await;
+            }
+            mgr.protocols.scrub_resume(&mgr.store, &id).await;
             if req.delete_partial
                 && let Some(tp) = temp_path
             {
@@ -2277,6 +2474,26 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<(), ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            if delete_file && dm_ipc::caller::is_remote() {
+                // Remote callers may only delete files that live inside the destination jail.
+                let mut targets: Vec<String> = Vec::new();
+                if let Ok((Some(tp), _)) = mgr.store.get_temp_path_and_block_cvs(&id).await {
+                    targets.push(tp.clone());
+                }
+                if let Ok(detail) = mgr.store.get_download(&id).await
+                    && let Some(fp) = detail.summary.final_path
+                {
+                    targets.push(fp);
+                }
+                if targets
+                    .iter()
+                    .any(|p| !dm_ipc::caller::path_allowed(Path::new(p)))
+                {
+                    let mut err = dm_ipc::caller::outside_root_error();
+                    err.status = http::StatusCode::FORBIDDEN;
+                    return Err(err);
+                }
+            }
             mgr.remove_from_queue(&id);
             let running = mgr.running.lock().ok().and_then(|mut m| m.remove(&id));
             if let Some(entry) = running {
@@ -2296,6 +2513,11 @@ impl DaemonService for DaemonServiceAdapter {
                 }
             }
             mgr.scrub_ephemeral(&id);
+            if delete_file && let Ok(d) = mgr.store.get_download(&id).await {
+                mgr.remove_staged_partials(&id, &d.summary.dest_dir, &d.summary.filename)
+                    .await;
+            }
+            mgr.protocols.scrub_resume(&mgr.store, &id).await;
             let deleted = mgr
                 .store
                 .delete_download(&id)
@@ -2342,6 +2564,10 @@ impl DaemonService for DaemonServiceAdapter {
                     == Some("true")
             {
                 eph.allow_private_network = true;
+            }
+            if dm_ipc::caller::is_remote() {
+                // The stored per-download private-network opt-in is never honoured remotely.
+                eph.allow_private_network = false;
             }
 
             let _ = validate_request_url(&req.new_url, eph.allow_private_network)
@@ -2459,6 +2685,9 @@ impl DaemonService for DaemonServiceAdapter {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
             let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
+            let mut req = req;
+            // Remote callers: the target must be a canonical regular file under the jail root.
+            req.new_path = dm_ipc::caller::jail_required_path(&req.new_path)?;
             let path = Path::new(&req.new_path);
             if !path.is_file() {
                 return Err(ApiError::bad_request(
@@ -2582,6 +2811,10 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<SettingsView, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            let mut patch = patch;
+            if let Some(dir) = patch.default_dest_dir.as_deref() {
+                patch.default_dest_dir = dm_ipc::caller::jail_optional_dir(Some(dir))?;
+            }
             let updated = {
                 let mut g = mgr
                     .settings
@@ -2636,6 +2869,7 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<RoutingRuleSpec, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            rule.target_dir = dm_ipc::caller::jail_required_path(&rule.target_dir)?;
             validate_rule_spec(&rule, &mgr.current_settings().default_dest_dir)?;
             let id = mgr
                 .store
@@ -2654,6 +2888,7 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<RoutingRuleSpec, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            rule.target_dir = dm_ipc::caller::jail_required_path(&rule.target_dir)?;
             validate_rule_spec(&rule, &mgr.current_settings().default_dest_dir)?;
             rule.id = Some(id.clone());
             let updated = mgr
@@ -2851,6 +3086,8 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            let mut req = req;
+            req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
             let settings = mgr.current_settings();
             let (exe, args) = mgr
                 .postproc
@@ -3007,6 +3244,11 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            let mut req = req;
+            if dm_ipc::caller::is_remote() {
+                req.allow_private_network = false;
+            }
+            req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
             let (resp, job) = mgr
                 .protocols
                 .enqueue_metalink(&mgr.store, req, mgr.shutdown_token.child_token())
@@ -3022,6 +3264,11 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            let mut req = req;
+            if dm_ipc::caller::is_remote() {
+                req.allow_private_network = false;
+            }
+            req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
             let (resp, job) = mgr.protocols.enqueue_torrent(&mgr.store, req).await?;
             mgr.start_protocol_job(job);
             Ok(resp)
@@ -3056,6 +3303,71 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<Vec<dm_protocol::v1::NetworkInterfaceDto>, ApiError>> {
         let prot = Arc::clone(&self.0.protocols);
         Box::pin(async move { prot.list_interfaces() })
+    }
+
+    fn remote_key_insert(&self, rec: RemoteKeyRecord) -> BoxFuture<'_, Result<(), ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            mgr.store
+                .insert_remote_key(dm_db::RemoteKeyRow {
+                    id8: rec.id8,
+                    label: rec.label,
+                    scope: rec.scope.as_str().to_owned(),
+                    phc: rec.phc,
+                    created_at: rec.created_at,
+                    last_used_at: None,
+                    revoked_at: None,
+                })
+                .await
+                .map_err(db_to_api_error)
+        })
+    }
+
+    fn remote_key_list(&self) -> BoxFuture<'_, Result<Vec<RemoteKeyRecord>, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            let rows = mgr
+                .store
+                .list_remote_keys()
+                .await
+                .map_err(db_to_api_error)?;
+            Ok(rows.into_iter().filter_map(remote_row_to_record).collect())
+        })
+    }
+
+    fn remote_key_revoke(&self, id8: String) -> BoxFuture<'_, Result<bool, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            mgr.store
+                .revoke_remote_key(&id8, now_epoch_ms())
+                .await
+                .map_err(db_to_api_error)
+        })
+    }
+
+    fn remote_key_lookup(
+        &self,
+        id8: String,
+    ) -> BoxFuture<'_, Result<Option<RemoteKeyRecord>, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            Ok(mgr
+                .store
+                .get_remote_key(&id8)
+                .await
+                .map_err(db_to_api_error)?
+                .and_then(remote_row_to_record))
+        })
+    }
+
+    fn remote_key_touch(&self, id8: String, now_ms: i64) -> BoxFuture<'_, Result<(), ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            mgr.store
+                .touch_remote_key(&id8, now_ms)
+                .await
+                .map_err(db_to_api_error)
+        })
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent> {

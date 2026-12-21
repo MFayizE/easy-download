@@ -33,20 +33,22 @@ use dm_protocols::ftps::{
     FtpsDownloadConfig, FtpsError, download_ftps_with_resolver, parse_ftp_url,
 };
 use dm_protocols::metalink::{
-    MAX_METALINK_BYTES, MultiMirrorSwarm, SwarmConfig, SwarmError, parse_metalink,
+    MAX_METALINK_BYTES, MetalinkFile, MultiMirrorSwarm, SwarmConfig, SwarmError, parse_metalink,
 };
 use dm_protocols::sftp::{
     KnownHostsMode, KnownHostsStore, SftpAuth, SftpClient, SftpDownloadConfig, SftpError,
     parse_sftp_url,
 };
 use dm_protocols::torrent::{
-    TorrentDownloadConfig, TorrentEngine, TorrentEngineError, TorrentNetworkPolicy,
-    parse_magnet_uri, parse_torrent_bytes,
+    TorrentDownloadConfig, TorrentEngine, TorrentEngineError, TorrentMetadata,
+    TorrentNetworkPolicy, parse_magnet_uri, parse_torrent_bytes,
 };
 use http::StatusCode;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use uuid::Uuid;
+
+use crate::resume::{self, ResumeDescriptor, ResumeKind};
 
 pub const NETWORK_SETTINGS_DB_KEY: &str = "network_settings_v1";
 
@@ -145,6 +147,9 @@ fn swarm_failure(e: &SwarmError) -> ProtocolFailure {
         SwarmError::Net(net) => net.to_error_code(),
         SwarmError::InvalidManifest(_) => ErrorCode::InvalidUrl,
         SwarmError::DestinationExists(_) => ErrorCode::Conflict,
+        // Mirror dials refused by the fail-closed kill-switch surface inside the aggregate
+        // "all mirrors exhausted" error; keep the precise code so the job is *paused*.
+        _ if e.to_string().contains("VPN kill-switch") => ErrorCode::VpnKillSwitchTriggered,
         _ => ErrorCode::InternalError,
     };
     ProtocolFailure {
@@ -201,6 +206,8 @@ pub struct DaemonProtocols {
     known_hosts: Arc<KnownHostsStore>,
     settings: RwLock<NetworkSettingsDto>,
     default_dest_dir: PathBuf,
+    /// `<data>/resume`: owner-only Metalink / `.torrent` payload files backing resume descriptors.
+    resume_dir: PathBuf,
 }
 
 impl DaemonProtocols {
@@ -210,6 +217,7 @@ impl DaemonProtocols {
         config_dir: &Path,
         default_dest_dir: PathBuf,
         portable: bool,
+        resume_dir: PathBuf,
     ) -> Self {
         let mode = if portable {
             AppMode::Portable(config_dir.to_path_buf())
@@ -232,7 +240,31 @@ impl DaemonProtocols {
             known_hosts,
             settings: RwLock::new(loaded),
             default_dest_dir,
+            resume_dir,
         }
+    }
+
+    /// Directory holding the persisted Metalink / `.torrent` payloads.
+    pub fn resume_dir(&self) -> &Path {
+        &self.resume_dir
+    }
+
+    /// Persists the non-secret resume descriptor (and optional manifest payload) for `id`.
+    pub async fn persist_resume(
+        &self,
+        store: &SqliteStore,
+        id: &str,
+        desc: ResumeDescriptor,
+        payload: Option<&[u8]>,
+    ) -> Result<(), ApiError> {
+        resume::persist(store, &self.resume_dir, id, desc, payload)
+            .await
+            .map_err(|e| ApiError::internal(format!("failed persisting resume descriptor: {e}")))
+    }
+
+    /// Deletes the descriptor + payload files of `id` (Completed / Cancelled / deleted).
+    pub async fn scrub_resume(&self, store: &SqliteStore, id: &str) {
+        resume::scrub(store, &self.resume_dir, id).await;
     }
 
     pub fn current_settings(&self) -> NetworkSettingsDto {
@@ -391,6 +423,10 @@ impl DaemonProtocols {
             .filter(|s| !s.trim().is_empty())
             .map_or_else(|| self.default_dest_dir.clone(), PathBuf::from);
         let id = Uuid::now_v7().to_string();
+        let mut desc = ResumeDescriptor::new(ResumeKind::Metalink, &dest_dir);
+        desc.allow_private_network = req.allow_private_network;
+        self.persist_resume(store, &id, desc, Some(&xml_bytes))
+            .await?;
         let origin_label = if input.starts_with("http") {
             input.to_owned()
         } else {
@@ -401,7 +437,7 @@ impl DaemonProtocols {
             .files
             .iter()
             .try_fold(0u64, |acc, f| f.size.map(|s| acc.saturating_add(s)));
-        store
+        if let Err(e) = store
             .insert_download(NewDownloadRecord {
                 id: Some(id.clone()),
                 state: DownloadState::Running,
@@ -421,18 +457,149 @@ impl DaemonProtocols {
                 notes: String::new(),
             })
             .await
-            .map_err(|e| ApiError::internal(e.to_string()))?;
+        {
+            self.scrub_resume(store, &id).await;
+            return Err(ApiError::internal(e.to_string()));
+        }
 
+        let job = self.metalink_job(
+            id.clone(),
+            doc.files,
+            dest_dir,
+            req.allow_private_network,
+            false,
+        );
+        Ok((
+            EnqueueResponse {
+                id,
+                state: DownloadState::Running,
+                dedup_warning: None,
+            },
+            job,
+        ))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub async fn enqueue_torrent(
+        &self,
+        store: &Arc<SqliteStore>,
+        req: TorrentEnqueueRequest,
+    ) -> Result<(EnqueueResponse, ProtocolJob), ApiError> {
+        if !req.seed_ratio.is_finite() || req.seed_ratio < 0.0 {
+            return Err(ApiError::bad_request(
+                ErrorCode::InvalidUrl,
+                "seed_ratio must be a finite number >= 0",
+            ));
+        }
+        // Bound the payload BEFORE any decode buffer is allocated.
+        if req.magnet_or_torrent_b64.len() > MAX_TORRENT_B64_BYTES {
+            return Err(ApiError::bad_request(
+                ErrorCode::PayloadTooLarge,
+                format!("torrent payload exceeds {MAX_TORRENT_B64_BYTES} bytes"),
+            ));
+        }
+        let input = req.magnet_or_torrent_b64.trim();
+        let (meta, raw_torrent) = if input.starts_with("magnet:") {
+            let magnet = parse_magnet_uri(input)
+                .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
+            let hash_label = magnet
+                .info_hash_v1
+                .as_ref()
+                .map_or_else(|| "v2".to_owned(), hex_prefix);
+            return Err(ApiError::bad_request(
+                ErrorCode::Conflict,
+                format!(
+                    "magnet parsed (info_hash={hash_label}..); metadata fetch requires BEP-9 peer discovery (upload .torrent file directly in M5.4)"
+                ),
+            ));
+        } else {
+            let raw = decode_base64_std(input).ok_or_else(|| {
+                ApiError::bad_request(ErrorCode::InvalidUrl, "invalid base64 .torrent payload")
+            })?;
+            let parsed = parse_torrent_bytes(&raw)
+                .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
+            (parsed, raw)
+        };
+        let dest_dir = req
+            .dest_dir
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(|| self.default_dest_dir.clone(), PathBuf::from);
+        let id = Uuid::now_v7().to_string();
+        let display_name = meta.name.clone();
+        let mut desc = ResumeDescriptor::new(ResumeKind::Torrent, &dest_dir);
+        desc.allow_private_network = req.allow_private_network;
+        desc.allow_lan_peers = req.allow_lan_peers;
+        desc.selected_files.clone_from(&req.selected_files);
+        desc.seed_ratio = req.seed_ratio;
+        self.persist_resume(store, &id, desc, Some(&raw_torrent))
+            .await?;
+
+        if let Err(e) = store
+            .insert_download(NewDownloadRecord {
+                id: Some(id.clone()),
+                state: DownloadState::Running,
+                scheme: "torrent".to_owned(),
+                original_url: meta.sanitized_origin_uri(),
+                referrer_url: None,
+                source_title: Some(display_name.clone()),
+                filename: display_name.clone(),
+                dest_dir: dest_dir.to_string_lossy().into_owned(),
+                final_path: None,
+                temp_path: None,
+                total_bytes: Some(meta.total_length),
+                priority_mode: PriorityMode::NormalSegmented,
+                expected_checksum: None,
+                category: "torrent".to_owned(),
+                tags: vec!["torrent".to_owned()],
+                notes: String::new(),
+            })
+            .await
+        {
+            self.scrub_resume(store, &id).await;
+            return Err(ApiError::internal(e.to_string()));
+        }
+
+        let cfg = self.torrent_config(
+            req.selected_files,
+            req.seed_ratio,
+            req.allow_private_network,
+            req.allow_lan_peers,
+            false,
+        );
+        let job = self.torrent_job(id.clone(), meta, dest_dir, cfg);
+        Ok((
+            EnqueueResponse {
+                id,
+                state: DownloadState::Running,
+                dedup_warning: None,
+            },
+            job,
+        ))
+    }
+
+    /// Builds the Metalink job. `resume` re-verifies an existing `.edpart` piece by piece (and
+    /// accepts an already-landed, fully verified file) instead of starting over.
+    fn metalink_job(
+        &self,
+        id: String,
+        files: Vec<MetalinkFile>,
+        dest_dir: PathBuf,
+        allow_private_network: bool,
+        resume: bool,
+    ) -> ProtocolJob {
         let coord = MultiMirrorSwarm::new(
             (*self.transport).clone(),
             SwarmConfig {
-                allow_private_network: req.allow_private_network,
+                allow_private_network,
+                resume,
+                // Paused / kill-switched / crashed transfers keep their `.edpart` for resume.
+                keep_partial: true,
                 ..SwarmConfig::default()
             },
         );
-        let files = doc.files;
-        let job = ProtocolJob {
-            id: id.clone(),
+        ProtocolJob {
+            id,
             run: Box::new(move |cancel| {
                 Box::pin(async move {
                     // Multi-file Metalinks are ONE download: aggregate every file, report once.
@@ -467,130 +634,158 @@ impl DaemonProtocols {
                     })
                 })
             }),
-        };
-        Ok((
-            EnqueueResponse {
-                id,
-                state: DownloadState::Running,
-                dedup_warning: None,
-            },
-            job,
-        ))
+        }
     }
 
-    #[allow(clippy::too_many_lines)]
-    pub async fn enqueue_torrent(
+    /// Torrent engine configuration from the *current* network settings (so a resume after a
+    /// kill-switch trip honours the live bind interface / kill-switch state).
+    fn torrent_config(
         &self,
-        store: &Arc<SqliteStore>,
-        req: TorrentEnqueueRequest,
-    ) -> Result<(EnqueueResponse, ProtocolJob), ApiError> {
-        if !req.seed_ratio.is_finite() || req.seed_ratio < 0.0 {
-            return Err(ApiError::bad_request(
-                ErrorCode::InvalidUrl,
-                "seed_ratio must be a finite number >= 0",
-            ));
-        }
-        // Bound the payload BEFORE any decode buffer is allocated.
-        if req.magnet_or_torrent_b64.len() > MAX_TORRENT_B64_BYTES {
-            return Err(ApiError::bad_request(
-                ErrorCode::PayloadTooLarge,
-                format!("torrent payload exceeds {MAX_TORRENT_B64_BYTES} bytes"),
-            ));
-        }
-        let input = req.magnet_or_torrent_b64.trim();
-        let meta = if input.starts_with("magnet:") {
-            let magnet = parse_magnet_uri(input)
-                .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
-            let hash_label = magnet
-                .info_hash_v1
-                .as_ref()
-                .map_or_else(|| "v2".to_owned(), hex_prefix);
-            return Err(ApiError::bad_request(
-                ErrorCode::Conflict,
-                format!(
-                    "magnet parsed (info_hash={hash_label}..); metadata fetch requires BEP-9 peer discovery (upload .torrent file directly in M5.4)"
-                ),
-            ));
-        } else {
-            let raw = decode_base64_std(input).ok_or_else(|| {
-                ApiError::bad_request(ErrorCode::InvalidUrl, "invalid base64 .torrent payload")
-            })?;
-            parse_torrent_bytes(&raw)
-                .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?
-        };
-        let dest_dir = req
-            .dest_dir
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map_or_else(|| self.default_dest_dir.clone(), PathBuf::from);
-        let id = Uuid::now_v7().to_string();
-        let display_name = meta.name.clone();
+        selected_files: Option<Vec<usize>>,
+        seed_ratio: f64,
+        allow_private_network: bool,
+        allow_lan_peers: bool,
+        resume: bool,
+    ) -> TorrentDownloadConfig {
         let net_settings = self.current_settings();
-
-        store
-            .insert_download(NewDownloadRecord {
-                id: Some(id.clone()),
-                state: DownloadState::Running,
-                scheme: "torrent".to_owned(),
-                original_url: meta.sanitized_origin_uri(),
-                referrer_url: None,
-                source_title: Some(display_name.clone()),
-                filename: display_name.clone(),
-                dest_dir: dest_dir.to_string_lossy().into_owned(),
-                final_path: None,
-                temp_path: None,
-                total_bytes: Some(meta.total_length),
-                priority_mode: PriorityMode::NormalSegmented,
-                expected_checksum: None,
-                category: "torrent".to_owned(),
-                tags: vec!["torrent".to_owned()],
-                notes: String::new(),
-            })
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-
-        let engine = TorrentEngine::new((*self.transport).clone());
-        let cfg = TorrentDownloadConfig {
-            selected_files: req.selected_files,
-            seed_ratio: req.seed_ratio,
+        TorrentDownloadConfig {
+            selected_files,
+            seed_ratio,
             network: TorrentNetworkPolicy {
                 bind_interface: net_settings.bind_interface,
                 vpn_kill_switch: net_settings.vpn_kill_switch,
-                allow_private_network: req.allow_private_network,
-                allow_lan_peers: req.allow_lan_peers,
+                allow_private_network,
+                allow_lan_peers,
                 ..TorrentNetworkPolicy::default()
             },
+            resume,
             ..TorrentDownloadConfig::default()
-        };
-        let job = ProtocolJob {
-            id: id.clone(),
+        }
+    }
+
+    fn torrent_job(
+        &self,
+        id: String,
+        meta: TorrentMetadata,
+        dest_dir: PathBuf,
+        cfg: TorrentDownloadConfig,
+    ) -> ProtocolJob {
+        let engine = TorrentEngine::new((*self.transport).clone());
+        ProtocolJob {
+            id,
             run: Box::new(move |cancel| {
                 Box::pin(async move {
                     let report = engine
                         .download(&meta, &dest_dir, cfg, cancel)
                         .await
                         .map_err(|e| torrent_failure(&e))?;
+                    // Landed sizes (not wire counters): a resumed transfer re-uses staged pieces.
+                    let landed_bytes = report
+                        .landed_files
+                        .iter()
+                        .filter_map(|p| std::fs::metadata(p).ok())
+                        .fold(0u64, |acc, m| acc.saturating_add(m.len()));
                     Ok(ProtocolSuccess {
                         final_path: report
                             .landed_files
                             .first()
                             .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
-                        total_bytes: report
-                            .bytes_from_webseeds
-                            .saturating_add(report.bytes_from_peers),
+                        total_bytes: if landed_bytes > 0 {
+                            landed_bytes
+                        } else {
+                            report
+                                .bytes_from_webseeds
+                                .saturating_add(report.bytes_from_peers)
+                        },
                         hash_hex: String::new(),
                     })
                 })
             }),
+        }
+    }
+
+    /// Rebuilds the job of a paused / failed / crash-recovered non-HTTP download from its
+    /// persisted descriptor. Credentials are read from `vault` only when the job runs.
+    ///
+    /// `restart_from_zero` discards staged `.edpart` data first (SFTP / FTPS / FTP) or disables
+    /// piece reuse (Metalink / BitTorrent).
+    ///
+    /// # Errors
+    /// [`ProtocolFailure`] (`INTERNAL_ERROR`) when the descriptor / payload is unusable.
+    pub fn job_from_descriptor(
+        self: &Arc<Self>,
+        id: &str,
+        desc: &ResumeDescriptor,
+        payload: Option<&[u8]>,
+        origin_url: &str,
+        vault: Arc<dyn SecretVault>,
+        restart_from_zero: bool,
+    ) -> Result<ProtocolJob, ProtocolFailure> {
+        let bad = |what: &str| ProtocolFailure {
+            code: ErrorCode::InternalError,
+            message: format!("cannot resume: {what}"),
         };
-        Ok((
-            EnqueueResponse {
-                id,
-                state: DownloadState::Running,
-                dedup_warning: None,
-            },
-            job,
-        ))
+        let dest_dir = PathBuf::from(&desc.dest_dir);
+        match desc.kind {
+            ResumeKind::Metalink => {
+                let bytes = payload.ok_or_else(|| bad("Metalink payload missing"))?;
+                let doc = parse_metalink(bytes).map_err(|e| bad(&e.to_string()))?;
+                Ok(self.metalink_job(
+                    id.to_owned(),
+                    doc.files,
+                    dest_dir,
+                    desc.allow_private_network,
+                    !restart_from_zero,
+                ))
+            }
+            ResumeKind::Torrent => {
+                let bytes = payload.ok_or_else(|| bad("torrent payload missing"))?;
+                let meta = parse_torrent_bytes(bytes).map_err(|e| bad(&e.to_string()))?;
+                let cfg = self.torrent_config(
+                    desc.selected_files.clone(),
+                    desc.seed_ratio,
+                    desc.allow_private_network,
+                    desc.allow_lan_peers,
+                    !restart_from_zero,
+                );
+                Ok(self.torrent_job(id.to_owned(), meta, dest_dir, cfg))
+            }
+            ResumeKind::Sftp | ResumeKind::Ftps | ResumeKind::Ftp => {
+                // `username` is stored exactly as it appeared in the (percent-encoded) URL
+                // userinfo, so it is re-inserted verbatim after the scheme separator.
+                let raw_url = match desc.username.as_deref().filter(|u| !u.is_empty()) {
+                    Some(user) => {
+                        if user
+                            .chars()
+                            .any(|c| matches!(c, '@' | '/' | ':' | '?' | '#') || c.is_control())
+                        {
+                            return Err(bad("stored username is malformed"));
+                        }
+                        let (scheme, rest) = origin_url
+                            .split_once("://")
+                            .ok_or_else(|| bad("stored URL invalid"))?;
+                        format!("{scheme}://{user}@{rest}")
+                    }
+                    None => origin_url.to_owned(),
+                };
+                let direct = validate_direct_transfer_url(&raw_url)
+                    .map_err(|e| bad(&e.envelope.error.message))?;
+                if restart_from_zero {
+                    let mut part = dest_dir.join(&direct.filename).into_os_string();
+                    part.push(".");
+                    part.push(dm_protocol::PARTIAL_FILE_EXTENSION);
+                    let _ = std::fs::remove_file(PathBuf::from(part));
+                }
+                Ok(self.direct_transfer_job(
+                    id.to_owned(),
+                    raw_url,
+                    dest_dir,
+                    vault,
+                    desc.allow_private_network,
+                    desc.allow_plaintext_ftp,
+                ))
+            }
+        }
     }
 
     /// Resolves `s3://`, `hf://`, or `gh://` into a signed/unauthenticated HTTPS URL + headers
@@ -672,6 +867,7 @@ impl DaemonProtocols {
         dest_dir: PathBuf,
         vault: Arc<dyn SecretVault>,
         allow_private_network: bool,
+        allow_plaintext_ftp: bool,
     ) -> ProtocolJob {
         let this = Arc::clone(self);
         ProtocolJob {
@@ -684,6 +880,7 @@ impl DaemonProtocols {
                             &dest_dir,
                             vault.as_ref(),
                             allow_private_network,
+                            allow_plaintext_ftp,
                             cancel,
                         )
                         .await?;
@@ -704,6 +901,7 @@ impl DaemonProtocols {
         dest_dir: &Path,
         vault: &dyn SecretVault,
         allow_private_network: bool,
+        allow_plaintext_ftp: bool,
         cancel: CancellationToken,
     ) -> Result<(PathBuf, u64), ProtocolFailure> {
         let binding = self.current_binding();
@@ -765,6 +963,7 @@ impl DaemonProtocols {
             FtpsDownloadConfig {
                 password: pw,
                 allow_private_network,
+                allow_plaintext_ftp,
                 network_binding: binding,
                 ..FtpsDownloadConfig::default()
             },
@@ -838,6 +1037,8 @@ pub struct ValidatedDirectUrl {
     pub sanitized_origin: String,
     /// Validated, traversal-free remote file name.
     pub filename: String,
+    /// Non-secret login name embedded in the URL (never a password).
+    pub username: Option<String>,
 }
 
 /// Synchronously validates a direct transfer URL **before** anything is written to SQLite:
@@ -850,6 +1051,7 @@ pub fn validate_direct_transfer_url(raw_url: &str) -> Result<ValidatedDirectUrl,
             scheme: "sftp",
             sanitized_origin: parsed.sanitized_origin_uri(),
             filename: parsed.filename,
+            username: parsed.username,
         });
     }
     if raw_url.starts_with("ftps://") || raw_url.starts_with("ftp://") {
@@ -859,6 +1061,7 @@ pub fn validate_direct_transfer_url(raw_url: &str) -> Result<ValidatedDirectUrl,
             scheme: if parsed.implicit_tls { "ftps" } else { "ftp" },
             sanitized_origin: parsed.sanitized_origin_uri(),
             filename: parsed.filename,
+            username: parsed.username,
         });
     }
     Err(ApiError::bad_request(

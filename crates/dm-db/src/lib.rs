@@ -20,4 +20,6 @@ pub use schema::{
     MIN_SAFE_SQLITE_VERSION_NUMBER, assert_safe_sqlite_version, sqlite_version_number,
     sqlite_version_string,
 };
-pub use store::{DbConfig, NewDownloadRecord, ProbeMetadataUpdate, SqliteStore, StoreOpenReport};
+pub use store::{
+    DbConfig, NewDownloadRecord, ProbeMetadataUpdate, RemoteKeyRow, SqliteStore, StoreOpenReport,
+};

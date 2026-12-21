@@ -30,6 +30,7 @@ const MAX_TRANSIENT_FAILURES_PER_MIRROR: u32 = 2;
 
 /// Configuration for [`MultiMirrorSwarm`].
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent feature switches, not a state machine
 pub struct SwarmConfig {
     /// Maximum concurrent piece transfers (`1..=8`, default `4`).
     pub max_concurrency: usize,
@@ -47,6 +48,13 @@ pub struct SwarmConfig {
     pub overwrite_existing: bool,
     /// Unix timestamp for OS MOTW metadata (`0` uses current wall-clock time).
     pub origin_timestamp_secs: u64,
+    /// Resume support: keep `.edpart` on cancel/failure, re-verify already-downloaded pieces
+    /// against the manifest hashes (skipping the good ones) and accept an already-complete,
+    /// verified destination file instead of failing with `DestinationExists`.
+    pub resume: bool,
+    /// Keep the `.edpart` when a transfer is cancelled / paused / fails (so a later `resume: true`
+    /// run can re-verify it) without changing how an existing destination file is treated.
+    pub keep_partial: bool,
 }
 
 impl Default for SwarmConfig {
@@ -60,6 +68,8 @@ impl Default for SwarmConfig {
             referrer_url: None,
             overwrite_existing: false,
             origin_timestamp_secs: 0,
+            resume: false,
+            keep_partial: false,
         }
     }
 }
@@ -155,24 +165,67 @@ enum PieceOutcome {
 /// RAII guard that removes `.edpart` on any early error or cancellation return.
 struct PartialFileGuard {
     path: Option<PathBuf>,
+    /// Keep the partial file when dropped early (pause / kill-switch / transient failure).
+    retain: bool,
 }
 
 impl PartialFileGuard {
-    const fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
+    const fn new(path: PathBuf, retain: bool) -> Self {
+        Self {
+            path: Some(path),
+            retain,
+        }
     }
 
     fn disarm(&mut self) {
         self.path = None;
     }
+
+    /// A non-recoverable inconsistency: the partial file must go even when resuming.
+    const fn discard(&mut self) {
+        self.retain = false;
+    }
 }
 
 impl Drop for PartialFileGuard {
     fn drop(&mut self) {
-        if let Some(ref p) = self.path {
+        if !self.retain
+            && let Some(ref p) = self.path
+        {
             let _ = fs::remove_file(p);
         }
     }
+}
+
+/// Re-hashes every piece already present in `path`; `true` = piece matches its manifest hash.
+fn verify_existing_pieces(
+    path: &Path,
+    algo: MetalinkHashAlgo,
+    piece_length: u64,
+    total_bytes: u64,
+    hashes: &[String],
+) -> Result<Vec<bool>, std::io::Error> {
+    let file = File::open(path)?;
+    let mut ok = Vec::with_capacity(hashes.len());
+    for (i, expected) in hashes.iter().enumerate() {
+        let start = (i as u64).saturating_mul(piece_length);
+        let end = start.saturating_add(piece_length).min(total_bytes);
+        let Ok(len) = usize::try_from(end.saturating_sub(start)) else {
+            ok.push(false);
+            continue;
+        };
+        let mut buf = vec![0u8; len];
+        let mut read = 0usize;
+        while read < len {
+            let n = dm_platform::read_at_offset(&file, start + read as u64, &mut buf[read..])?;
+            if n == 0 {
+                break;
+            }
+            read += n;
+        }
+        ok.push(read == len && algo.compute_hex(&buf).eq_ignore_ascii_case(expected));
+    }
+    Ok(ok)
 }
 
 /// Multi-mirror swarming coordinator backed by a single [`SecureHttpTransport`].
@@ -195,6 +248,41 @@ impl MultiMirrorSwarm {
     /// applying OS MOTW before rename, and exposing the file atomically via
     /// non-clobbering rename (unless `overwrite_existing == true`).
     #[allow(clippy::too_many_lines)]
+    /// Resume helper: an already-landed destination file of the exact declared size whose
+    /// full-file hash (when the manifest carries one) verifies is accepted as complete.
+    async fn already_complete(
+        &self,
+        file: &MetalinkFile,
+        final_path: &Path,
+    ) -> Result<Option<SwarmReport>, SwarmError> {
+        let meta = fs::metadata(final_path)?;
+        if !meta.is_file() || file.size != Some(meta.len()) {
+            return Ok(None);
+        }
+        let verified = if let Some(full_hash) = &file.preferred_hash {
+            let (path, algo) = (final_path.to_path_buf(), full_hash.algo);
+            let computed = tokio::task::spawn_blocking(move || algo.compute_file_hex(&path))
+                .await
+                .map_err(|e| SwarmError::Io(std::io::Error::other(format!("hash task: {e}"))))??;
+            if !computed.eq_ignore_ascii_case(&full_hash.hex) {
+                return Ok(None);
+            }
+            Some(full_hash.clone())
+        } else {
+            None
+        };
+        Ok(Some(SwarmReport {
+            final_path: final_path.to_path_buf(),
+            total_bytes: meta.len(),
+            piece_count: 0,
+            verified_full_hash: verified,
+            poisoned_mirrors: Vec::new(),
+            ssrf_blocked_mirrors: Vec::new(),
+            bytes_per_mirror: BTreeMap::new(),
+        }))
+    }
+
+    #[allow(clippy::too_many_lines)]
     pub async fn download(
         &self,
         file: &MetalinkFile,
@@ -211,6 +299,11 @@ impl MultiMirrorSwarm {
 
         let final_path = prepare_safe_target_path(dest_dir, &validated_name)?;
         if !self.config.overwrite_existing && fs::symlink_metadata(&final_path).is_ok() {
+            if self.config.resume
+                && let Some(done) = self.already_complete(file, &final_path).await?
+            {
+                return Ok(done);
+            }
             return Err(SwarmError::DestinationExists(final_path));
         }
         let part_path = make_partial_path(&final_path);
@@ -223,7 +316,10 @@ impl MultiMirrorSwarm {
             ))));
         }
 
-        let mut guard = PartialFileGuard::new(part_path.clone());
+        let mut guard = PartialFileGuard::new(
+            part_path.clone(),
+            self.config.resume || self.config.keep_partial,
+        );
         let mut poisoned_mirrors: Vec<String> = Vec::new();
         let mut ssrf_blocked_mirrors: Vec<String> = Vec::new();
         let mut bytes_per_mirror: BTreeMap<String, u64> = BTreeMap::new();
@@ -270,6 +366,7 @@ impl MultiMirrorSwarm {
                 .await
                 .map_err(|e| SwarmError::Io(std::io::Error::other(format!("hash task: {e}"))))??;
             if !computed.eq_ignore_ascii_case(&full_hash.hex) {
+                guard.discard();
                 return Err(SwarmError::FullFileHashMismatch {
                     algo,
                     expected: full_hash.hex.clone(),
@@ -339,13 +436,31 @@ impl MultiMirrorSwarm {
             ));
         }
 
+        // Piece-verified resume: reuse a same-sized `.edpart`, hash what is there, fetch the rest.
+        let reuse = self.config.resume
+            && fs::metadata(part_path).is_ok_and(|m| m.is_file() && m.len() == total_bytes);
         let part_file = OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
-            .truncate(true)
+            .truncate(!reuse)
             .open(part_path)?;
-        dm_platform::prepare_partial_file(&part_file, total_bytes, volume.fs_kind)?;
+        let mut already_verified = vec![false; pieces.hashes.len()];
+        if reuse {
+            let (p, algo, plen, hashes) = (
+                part_path.to_path_buf(),
+                pieces.algo,
+                pieces.piece_length,
+                pieces.hashes.clone(),
+            );
+            already_verified = tokio::task::spawn_blocking(move || {
+                verify_existing_pieces(&p, algo, plen, total_bytes, &hashes)
+            })
+            .await
+            .map_err(|e| SwarmError::Io(std::io::Error::other(format!("verify task: {e}"))))??;
+        } else {
+            dm_platform::prepare_partial_file(&part_file, total_bytes, volume.fs_kind)?;
+        }
 
         let mut mirrors: Vec<MirrorState> = file
             .mirrors
@@ -361,6 +476,7 @@ impl MultiMirrorSwarm {
             .hashes
             .iter()
             .enumerate()
+            .filter(|(i, _)| !already_verified.get(*i).copied().unwrap_or(false))
             .map(|(i, hex)| {
                 let idx = i as u64;
                 let start = idx.saturating_mul(pieces.piece_length);
@@ -376,8 +492,8 @@ impl MultiMirrorSwarm {
             })
             .collect();
 
-        let total_pieces = queue.len() as u64;
-        let mut completed_pieces = 0u64;
+        let total_pieces = pieces.hashes.len() as u64;
+        let mut completed_pieces = already_verified.iter().filter(|v| **v).count() as u64;
         let mut rr_cursor = 0usize;
         let mut first_healthy_mirror: Option<String> = None;
         let mut last_error = String::from("no healthy mirrors available");

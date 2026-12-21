@@ -1461,6 +1461,7 @@ mod tests {
                     portable: true,
                     uptime_ms: 10_000,
                     active_downloads: active,
+                    insecure: false,
                 })
             })
         }

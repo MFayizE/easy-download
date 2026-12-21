@@ -6,13 +6,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::Extension;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use axum::routing::MethodRouter;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use dm_protocol::v1::RemoteScope;
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
     EnqueueRequest, EnqueueResponse, ExtractDownloadRequest, ExtractDownloadResponse, FilePresence,
@@ -416,96 +419,305 @@ pub trait DaemonService: Send + Sync + 'static {
     fn list_network_interfaces(&self) -> BoxFuture<'_, Result<Vec<NetworkInterfaceDto>, ApiError>> {
         Box::pin(async { Err(ApiError::not_found("network interfaces not supported")) })
     }
+    /// Persists a freshly created remote API key row (Argon2id verifier only).
+    fn remote_key_insert(&self, _rec: RemoteKeyRecord) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("remote keys not supported")) })
+    }
+    /// Lists all remote keys (revoked included).
+    fn remote_key_list(&self) -> BoxFuture<'_, Result<Vec<RemoteKeyRecord>, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("remote keys not supported")) })
+    }
+    /// Revokes a key; `Ok(false)` when unknown or already revoked.
+    fn remote_key_revoke(&self, _id8: String) -> BoxFuture<'_, Result<bool, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("remote keys not supported")) })
+    }
+    /// Looks a key up by id for credential verification (revoked rows included).
+    fn remote_key_lookup(
+        &self,
+        _id8: String,
+    ) -> BoxFuture<'_, Result<Option<RemoteKeyRecord>, ApiError>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Records `last_used_at` (callers throttle to once per minute per key).
+    fn remote_key_touch(&self, _id8: String, _now_ms: i64) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Ok(()) })
+    }
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent>;
 }
 
+/// One stored remote API key (verifier only; timestamps are epoch milliseconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteKeyRecord {
+    pub id8: String,
+    pub label: String,
+    pub scope: RemoteScope,
+    pub phc: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+}
+
 #[derive(Clone)]
-struct AppState {
+pub(crate) struct AppState {
+    pub(crate) service: Arc<dyn DaemonService>,
+    pub(crate) token: BearerToken,
+    pub(crate) ws_slots: Arc<Semaphore>,
+    #[cfg(feature = "remote")]
+    pub(crate) remote: Option<Arc<crate::remote::RemoteState>>,
+}
+
+/// Holds the remote WebSocket sub-cap guard of one upgrade request (always present as an
+/// extension so the shared `/v1/events` handler needs no feature gating).
+#[derive(Clone, Default)]
+pub(crate) struct WsExtra {
+    guard: Arc<std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>>,
+}
+
+impl WsExtra {
+    #[cfg(feature = "remote")]
+    pub(crate) fn with(guard: crate::remote::RemoteWsGuard) -> Self {
+        Self {
+            guard: Arc::new(std::sync::Mutex::new(Some(Box::new(guard)))),
+        }
+    }
+
+    /// Moves the guard (if any) out so it lives exactly as long as the WebSocket connection.
+    fn take(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        self.guard.lock().ok().and_then(|mut g| g.take())
+    }
+}
+
+/// `(METHOD, route template)` pairs actually registered on the routers (test + policy source of truth).
+pub type RouteDecl = (&'static str, &'static str);
+
+struct Routes {
+    router: Router<AppState>,
+    decls: Vec<RouteDecl>,
+}
+
+impl Routes {
+    fn new() -> Self {
+        Self {
+            router: Router::new(),
+            decls: Vec::new(),
+        }
+    }
+
+    /// Registers `path` with the handlers in `mr`; `methods` MUST list exactly the methods `mr`
+    /// answers (a unit test proves declared == served for every route).
+    fn add(
+        mut self,
+        path: &'static str,
+        methods: &[&'static str],
+        mr: MethodRouter<AppState>,
+    ) -> Self {
+        self.router = self.router.route(path, mr);
+        self.decls.extend(methods.iter().map(|m| (*m, path)));
+        self
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn core_routes() -> Routes {
+    use axum::routing::{delete, put};
+    let r = Routes::new()
+        .add("/v1/health", &["GET"], get(handle_health))
+        .add("/v1/stats", &["GET"], get(handle_stats))
+        .add("/v1/daemon/shutdown", &["POST"], post(handle_shutdown))
+        .add(
+            "/v1/downloads",
+            &["POST", "GET"],
+            post(handle_enqueue).get(handle_list),
+        )
+        .add(
+            "/v1/downloads/{id}",
+            &["GET", "DELETE"],
+            get(handle_get_download).delete(handle_delete_download),
+        )
+        .add("/v1/downloads/{id}/pause", &["POST"], post(handle_pause))
+        .add("/v1/downloads/pause-all", &["POST"], post(handle_pause_all))
+        .add("/v1/downloads/{id}/resume", &["POST"], post(handle_resume))
+        .add(
+            "/v1/downloads/resume-all",
+            &["POST"],
+            post(handle_resume_all),
+        )
+        .add("/v1/downloads/{id}/cancel", &["POST"], post(handle_cancel))
+        .add(
+            "/v1/downloads/{id}/refresh",
+            &["POST"],
+            post(handle_refresh),
+        )
+        .add("/v1/downloads/{id}/relink", &["POST"], post(handle_relink))
+        .add("/v1/downloads/{id}/verify", &["POST"], post(handle_verify))
+        .add("/v1/history/search", &["GET"], get(handle_search))
+        .add(
+            "/v1/settings",
+            &["GET", "PUT"],
+            get(handle_get_settings).put(handle_update_settings),
+        )
+        .add(
+            "/v1/rules",
+            &["GET", "POST"],
+            get(handle_list_rules).post(handle_create_rule),
+        )
+        .add("/v1/rules/test", &["POST"], post(handle_test_rule))
+        .add(
+            "/v1/rules/{id}",
+            &["PUT", "DELETE"],
+            put(handle_update_rule).delete(handle_delete_rule),
+        )
+        .add(
+            "/v1/schedule",
+            &["GET", "PUT"],
+            get(handle_get_schedule).put(handle_update_schedule),
+        )
+        .add("/v1/sidecars", &["GET"], get(handle_list_sidecars))
+        .add(
+            "/v1/sidecars/{name}",
+            &["DELETE"],
+            delete(handle_remove_sidecar),
+        )
+        .add(
+            "/v1/sidecars/{name}/install",
+            &["POST"],
+            post(handle_install_sidecar),
+        )
+        .add(
+            "/v1/sidecars/{name}/approve-path",
+            &["POST"],
+            post(handle_approve_sidecar_path),
+        )
+        .add("/v1/media/inspect", &["POST"], post(handle_inspect_media))
+        .add("/v1/media/enqueue", &["POST"], post(handle_enqueue_media))
+        .add(
+            "/v1/downloads/{id}/extract",
+            &["POST"],
+            post(handle_extract_download),
+        )
+        .add(
+            "/v1/downloads/{id}/preview",
+            &["POST"],
+            post(handle_preview_download),
+        )
+        .add(
+            "/v1/postproc/settings",
+            &["GET", "PUT"],
+            get(handle_get_postproc_settings).put(handle_update_postproc_settings),
+        )
+        // Strictly write-only vault endpoint: NO GET handler registered!
+        .add(
+            "/v1/vault/{kind}",
+            &["POST", "DELETE"],
+            post(handle_vault_set).delete(handle_vault_delete),
+        )
+        .add("/v1/power-action", &["POST"], post(handle_set_power_action))
+        .add(
+            "/v1/protocols/metalink",
+            &["POST"],
+            post(handle_enqueue_metalink),
+        )
+        .add(
+            "/v1/protocols/torrent",
+            &["POST"],
+            post(handle_enqueue_torrent),
+        )
+        .add(
+            "/v1/sftp/approve-host-key",
+            &["POST"],
+            post(handle_approve_sftp_host_key),
+        )
+        .add(
+            "/v1/network/settings",
+            &["GET", "PUT"],
+            get(handle_get_network_settings).put(handle_update_network_settings),
+        )
+        .add(
+            "/v1/network/interfaces",
+            &["GET"],
+            get(handle_list_network_interfaces),
+        )
+        .add("/v1/events", &["GET"], get(handle_events_ws));
+    #[cfg(feature = "remote")]
+    let r = r
+        .add(
+            "/v1/remote/keys",
+            &["GET", "POST"],
+            get(handle_remote_key_list).post(handle_remote_key_create),
+        )
+        .add(
+            "/v1/remote/keys/{id8}",
+            &["DELETE"],
+            delete(handle_remote_key_revoke),
+        );
+    r
+}
+
+/// Routes that exist ONLY on the remote listener (cookie session management).
+#[cfg(feature = "remote")]
+fn remote_only_routes() -> Routes {
+    use axum::routing::delete;
+    Routes::new().add(
+        "/v1/auth/session",
+        &["POST", "GET", "DELETE"],
+        post(crate::remote::handle_login)
+            .get(crate::remote::handle_session_info)
+            .merge(delete(crate::remote::handle_logout)),
+    )
+}
+
+/// Every `(method, template)` the LOCAL router serves.
+#[must_use]
+pub fn local_route_decls() -> Vec<RouteDecl> {
+    core_routes().decls
+}
+
+/// Every `(method, template)` the REMOTE router can serve (core + remote-only routes).
+#[cfg(feature = "remote")]
+#[must_use]
+pub fn remote_route_decls() -> Vec<RouteDecl> {
+    let mut d = core_routes().decls;
+    d.extend(remote_only_routes().decls);
+    d
+}
+
+fn new_state(
     service: Arc<dyn DaemonService>,
     token: BearerToken,
-    ws_slots: Arc<Semaphore>,
+    #[cfg(feature = "remote")] remote: Option<Arc<crate::remote::RemoteState>>,
+) -> AppState {
+    AppState {
+        service,
+        token,
+        ws_slots: Arc::new(Semaphore::new(MAX_WS_SUBSCRIBERS)),
+        #[cfg(feature = "remote")]
+        remote,
+    }
 }
 
 /// Builds the authenticated `/v1/...` `axum::Router` enforcing constant-time
 /// bearer auth, unexpected-`Origin` rejection, and the `2 MiB` JSON body limit.
 pub fn build_router(service: Arc<dyn DaemonService>, token: BearerToken) -> Router {
-    let state = AppState {
-        service,
-        token,
-        ws_slots: Arc::new(Semaphore::new(MAX_WS_SUBSCRIBERS)),
-    };
+    #[cfg(feature = "remote")]
+    let state = new_state(service, token, None);
+    #[cfg(not(feature = "remote"))]
+    let state = new_state(service, token);
+    local_router(state)
+}
 
-    Router::new()
-        .route("/v1/health", get(handle_health))
-        .route("/v1/stats", get(handle_stats))
-        .route("/v1/daemon/shutdown", post(handle_shutdown))
-        .route("/v1/downloads", post(handle_enqueue).get(handle_list))
-        .route(
-            "/v1/downloads/{id}",
-            get(handle_get_download).delete(handle_delete_download),
-        )
-        .route("/v1/downloads/{id}/pause", post(handle_pause))
-        .route("/v1/downloads/pause-all", post(handle_pause_all))
-        .route("/v1/downloads/{id}/resume", post(handle_resume))
-        .route("/v1/downloads/resume-all", post(handle_resume_all))
-        .route("/v1/downloads/{id}/cancel", post(handle_cancel))
-        .route("/v1/downloads/{id}/refresh", post(handle_refresh))
-        .route("/v1/downloads/{id}/relink", post(handle_relink))
-        .route("/v1/downloads/{id}/verify", post(handle_verify))
-        .route("/v1/history/search", get(handle_search))
-        .route(
-            "/v1/settings",
-            get(handle_get_settings).put(handle_update_settings),
-        )
-        .route("/v1/rules", get(handle_list_rules).post(handle_create_rule))
-        .route("/v1/rules/test", post(handle_test_rule))
-        .route(
-            "/v1/rules/{id}",
-            axum::routing::put(handle_update_rule).delete(handle_delete_rule),
-        )
-        .route(
-            "/v1/schedule",
-            get(handle_get_schedule).put(handle_update_schedule),
-        )
-        .route("/v1/sidecars", get(handle_list_sidecars))
-        .route(
-            "/v1/sidecars/{name}",
-            axum::routing::delete(handle_remove_sidecar),
-        )
-        .route("/v1/sidecars/{name}/install", post(handle_install_sidecar))
-        .route(
-            "/v1/sidecars/{name}/approve-path",
-            post(handle_approve_sidecar_path),
-        )
-        .route("/v1/media/inspect", post(handle_inspect_media))
-        .route("/v1/media/enqueue", post(handle_enqueue_media))
-        .route("/v1/downloads/{id}/extract", post(handle_extract_download))
-        .route("/v1/downloads/{id}/preview", post(handle_preview_download))
-        .route(
-            "/v1/postproc/settings",
-            get(handle_get_postproc_settings).put(handle_update_postproc_settings),
-        )
-        // Strictly write-only vault endpoint: NO GET handler registered!
-        .route(
-            "/v1/vault/{kind}",
-            post(handle_vault_set).delete(handle_vault_delete),
-        )
-        .route("/v1/power-action", post(handle_set_power_action))
-        .route("/v1/protocols/metalink", post(handle_enqueue_metalink))
-        .route("/v1/protocols/torrent", post(handle_enqueue_torrent))
-        .route(
-            "/v1/sftp/approve-host-key",
-            post(handle_approve_sftp_host_key),
-        )
-        .route(
-            "/v1/network/settings",
-            get(handle_get_network_settings).put(handle_update_network_settings),
-        )
-        .route(
-            "/v1/network/interfaces",
-            get(handle_list_network_interfaces),
-        )
-        .route("/v1/events", get(handle_events_ws))
+/// Local router that can also revoke remote keys / sessions (daemon with `--listen-remote`).
+#[cfg(feature = "remote")]
+pub fn build_router_with_remote(
+    service: Arc<dyn DaemonService>,
+    token: BearerToken,
+    remote: Arc<crate::remote::RemoteState>,
+) -> Router {
+    local_router(new_state(service, token, Some(remote)))
+}
+
+fn local_router(state: AppState) -> Router {
+    core_routes()
+        .router
         .layer(DefaultBodyLimit::max(MAX_IPC_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -514,11 +726,31 @@ pub fn build_router(service: Arc<dyn DaemonService>, token: BearerToken) -> Rout
         .with_state(state)
 }
 
+/// Remote router: same handlers, separate middleware stack (never accepts the local file token).
+#[cfg(feature = "remote")]
+pub(crate) fn build_remote_router(
+    service: Arc<dyn DaemonService>,
+    token: BearerToken,
+    remote: Arc<crate::remote::RemoteState>,
+) -> Router {
+    let state = new_state(service, token, Some(remote));
+    let mut router = core_routes().router;
+    router = router.merge(remote_only_routes().router);
+    router
+        .layer(DefaultBodyLimit::max(MAX_IPC_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::remote::remote_middleware,
+        ))
+        .with_state(state)
+}
+
 async fn auth_and_origin_middleware(
     State(state): State<AppState>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
+    req.extensions_mut().insert(WsExtra::default());
     // Reject unexpected browser `Origin` headers (CSRF / DNS-rebinding defense).
     if req.headers().contains_key(http::header::ORIGIN) {
         return ApiError::new(
@@ -796,6 +1028,7 @@ struct EventsQuery {
 
 async fn handle_events_ws(
     State(state): State<AppState>,
+    Extension(extra): Extension<WsExtra>,
     Query(q): Query<EventsQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
@@ -814,7 +1047,11 @@ async fn handle_events_ws(
         .unwrap_or(DEFAULT_WS_INTERVAL_MS)
         .clamp(MIN_WS_INTERVAL_MS, MAX_WS_INTERVAL_MS);
     let rx = state.service.subscribe_events();
-    Ok(ws.on_upgrade(move |socket| drive_events_ws(socket, rx, interval_ms, permit)))
+    let hold = extra.take();
+    Ok(ws.on_upgrade(move |socket| async move {
+        drive_events_ws(socket, rx, interval_ms, permit).await;
+        drop(hold);
+    }))
 }
 
 async fn drive_events_ws(
@@ -975,6 +1212,91 @@ async fn handle_update_postproc_settings(
     ))
 }
 
+#[cfg(feature = "remote")]
+async fn handle_remote_key_create(
+    State(state): State<AppState>,
+    Json(req): Json<dm_protocol::v1::RemoteKeyCreateRequest>,
+) -> Result<(StatusCode, Json<dm_protocol::v1::RemoteKeyCreateResponse>), ApiError> {
+    let label = req.label.trim();
+    if label.is_empty() || label.chars().count() > 64 || label.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            "label must be 1..=64 characters without control characters",
+        ));
+    }
+    let generated =
+        crate::remote::keys::generate_key().map_err(|e| ApiError::internal(e.to_string()))?;
+    let secret = crate::remote::keys::parse_key(&generated.full)
+        .map(|p| p.secret.to_owned())
+        .ok_or_else(|| ApiError::internal("generated key failed self-check"))?;
+    let phc = tokio::task::spawn_blocking(move || crate::remote::keys::hash_secret(&secret))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let created_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    state
+        .service
+        .remote_key_insert(RemoteKeyRecord {
+            id8: generated.id8.clone(),
+            label: label.to_owned(),
+            scope: req.scope,
+            phc,
+            created_at,
+            last_used_at: None,
+            revoked_at: None,
+        })
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(dm_protocol::v1::RemoteKeyCreateResponse {
+            id8: generated.id8,
+            label: label.to_owned(),
+            scope: req.scope,
+            key: Redacted::new(generated.full),
+        }),
+    ))
+}
+
+#[cfg(feature = "remote")]
+async fn handle_remote_key_list(
+    State(state): State<AppState>,
+) -> Result<Json<dm_protocol::v1::RemoteKeyListResponse>, ApiError> {
+    let items = state
+        .service
+        .remote_key_list()
+        .await?
+        .into_iter()
+        .map(|r| dm_protocol::v1::RemoteKeyView {
+            id8: r.id8,
+            label: r.label,
+            scope: r.scope,
+            created_at: r.created_at,
+            last_used_at: r.last_used_at,
+            revoked_at: r.revoked_at,
+        })
+        .collect();
+    Ok(Json(dm_protocol::v1::RemoteKeyListResponse { items }))
+}
+
+#[cfg(feature = "remote")]
+async fn handle_remote_key_revoke(
+    State(state): State<AppState>,
+    AxumPath(id8): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    if !state.service.remote_key_revoke(id8.clone()).await? {
+        return Err(ApiError::not_found(
+            "remote key not found or already revoked",
+        ));
+    }
+    // Instant revocation: verified-key cache AND every cookie session issued from this key.
+    if let Some(remote) = &state.remote {
+        remote.revoke_key(&id8);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn handle_vault_set(
     State(state): State<AppState>,
     AxumPath(kind): AxumPath<String>,
@@ -1080,7 +1402,16 @@ pub async fn serve_ipc(
     service: Arc<dyn DaemonService>,
     shutdown: CancellationToken,
 ) -> Result<(), IpcError> {
-    let router = build_router(service, token);
+    serve_ipc_router(endpoint, build_router(service, token), shutdown).await
+}
+
+/// Serves an already-built local router (e.g. [`build_router_with_remote`]) over the OS-secured
+/// local IPC endpoint until `shutdown` is cancelled.
+pub async fn serve_ipc_router(
+    endpoint: IpcEndpoint,
+    router: Router,
+    shutdown: CancellationToken,
+) -> Result<(), IpcError> {
     match endpoint {
         #[cfg(windows)]
         IpcEndpoint::NamedPipe(pipe_name) => {
