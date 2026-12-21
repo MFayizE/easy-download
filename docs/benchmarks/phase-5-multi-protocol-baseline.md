@@ -1,6 +1,7 @@
 # Phase 5 Empirical Baseline — Multi-Protocol Drivers, AI/Cloud Resolvers, DoH & VPN Kill-Switch
 
 - **Implementation Commit (`M5.5`):** `a91bca8cad9c5a2982b8a80a76bacf997f3ac4fe`
+- **Final Phase 5 Exit Commit (`M5.6` 10/10 hardening, 7 fixes):** `5b3b03c` — CI [`50731738168`](https://github.com/MFayizE/easy-download/actions/runs/50731738168) **`21/21` GREEN** (one `macos-15-intel` runner `index.crates.io` DNS flake re-run); local gates: **264** root workspace tests, **62** desktop Rust, **72** desktop frontend (Vitest), **116** extension; `Cargo.lock` unchanged (0 crates added). The release sizes and RSS below were measured at `a91bca8`/`70e71b0`; the M5.6 delta is Rust-logic only (no new crates), so they remain the exit baseline.
 - **CI Run (`ci.yml`):** [`50721778519`](https://github.com/MFayizE/easy-download/actions/runs/50721778519) — **`21/21` GREEN** (zero-ignore `cargo audit --deny warnings` across `509` crate dependencies / `1,667` advisories; `cargo deny`: `advisories ok, bans ok, licenses ok, sources ok`)
 - **Live 6-Target Release Dry-Run (`release.yml`, `dry_run=true`):** [`50722696694`](https://github.com/MFayizE/easy-download/actions/runs/50722696694) — **All 6 Tier-1 builds + Extension Zips + `SHA256SUMS` + `latest.json` + Sigstore SLSA Provenance GREEN**
   - Rekor transparency log: `https://search.sigstore.dev?logIndex=4522410954`
