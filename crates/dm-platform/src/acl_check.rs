@@ -120,7 +120,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("key.pem");
         crate::write_secret_file_user_only(&path, b"secret").unwrap();
-        assert!(crate::file_is_owner_only(&path).unwrap());
+        let ok = crate::file_is_owner_only(&path).unwrap();
+        #[cfg(windows)]
+        assert!(
+            ok,
+            "expected owner-only DACL for user={}, got sddl={}",
+            crate::windows::current_user_sid_string().unwrap_or_default(),
+            crate::windows::file_dacl_sddl(&path).unwrap_or_default()
+        );
+        #[cfg(not(windows))]
+        assert!(ok);
         assert!(crate::file_is_owner_only(&dir.path().join("missing.pem")).is_err());
     }
 

@@ -1529,6 +1529,10 @@ fn s61_argon2_floor_parameters_calibration() {
         samples[0],
         samples[samples.len() - 1],
         samples.len(),
-        if cfg!(debug_assertions) { "debug" } else { "release" }
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        }
     );
 }

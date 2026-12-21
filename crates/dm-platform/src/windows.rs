@@ -320,16 +320,25 @@ pub fn current_user_sid_string() -> Result<String, PlatformError> {
         .map_err(|_| PlatformError::InvalidInput("Windows SID contained invalid UTF-16".to_owned()))
 }
 
-/// Builds the strict current-user SDDL string `D:(A;;GA;;;<USER_SID>)`.
+/// Builds the strict protected current-user SDDL string `D:P(A;;GA;;;<USER_SID>)`.
+/// The `P` (`SE_DACL_PROTECTED`) flag prevents NTFS from inheriting broader
+/// parent-directory ACEs (e.g. `Users` / `Authenticated Users`) onto secret files or pipes.
 pub fn build_current_user_sddl() -> Result<String, PlatformError> {
     let sid = current_user_sid_string()?;
-    Ok(format!("D:(A;;GA;;;{sid})"))
+    Ok(format!("D:P(A;;GA;;;{sid})"))
 }
 
 /// Reads the DACL of `path` and returns `true` iff it grants access only to the current user,
 /// `SYSTEM`, `Administrators`, `Owner Rights` or `Creator Owner` (see
 /// [`crate::acl_check::sddl_dacl_is_owner_only`]).
 pub fn file_is_owner_only(path: &Path) -> Result<bool, PlatformError> {
+    let sddl = file_dacl_sddl(path)?;
+    let user_sid = current_user_sid_string()?;
+    Ok(crate::acl_check::sddl_dacl_is_owner_only(&sddl, &user_sid))
+}
+
+/// Reads the DACL SDDL string for `path`.
+pub(crate) fn file_dacl_sddl(path: &Path) -> Result<String, PlatformError> {
     let wide = to_wide_null(path.as_os_str())?;
     let mut sd_ptr: *mut c_void = ptr::null_mut();
 
@@ -390,9 +399,7 @@ pub fn file_is_owner_only(path: &Path) -> Result<bool, PlatformError> {
         String::from_utf16_lossy(std::slice::from_raw_parts(sddl_ptr, len))
     };
     drop(sddl_guard);
-
-    let user_sid = current_user_sid_string()?;
-    Ok(crate::acl_check::sddl_dacl_is_owner_only(&sddl, &user_sid))
+    Ok(sddl)
 }
 
 /// Exclusive Windows lockfile guard using `LockFileEx`.
@@ -997,7 +1004,7 @@ mod tests {
         assert!(sid.starts_with("S-1-"), "unexpected SID: {sid}");
 
         let sddl = build_current_user_sddl().expect("build SDDL");
-        assert_eq!(sddl, format!("D:(A;;GA;;;{sid})"));
+        assert_eq!(sddl, format!("D:P(A;;GA;;;{sid})"));
 
         let sd = OwnedSecurityDescriptor::for_current_user().expect("create security descriptor");
         let sa = sd.as_security_attributes();

@@ -68,8 +68,10 @@ fn free_port() -> u16 {
 
 fn daemon_bin() -> PathBuf {
     // `EZDL_DAEMON_BIN` lets the S6.2 spike measure a `--profile dist` binary instead.
-    std::env::var_os("EZDL_DAEMON_BIN")
-        .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon")), PathBuf::from)
+    std::env::var_os("EZDL_DAEMON_BIN").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon")),
+        PathBuf::from,
+    )
 }
 
 /// Creates a key through the offline bootstrap subcommand; returns the full secret.
@@ -988,15 +990,16 @@ async fn plaintext_override_reports_insecure_warns_and_disables_cookie_login() {
 fn process_memory(pid: u32) -> (u64, u64) {
     #[cfg(windows)]
     {
-        let script = format!(
-            "$p = Get-Process -Id {pid}; \"$($p.WorkingSet64) $($p.PrivateMemorySize64)\""
-        );
+        let script =
+            format!("$p = Get-Process -Id {pid}; \"$($p.WorkingSet64) $($p.PrivateMemorySize64)\"");
         let out = Command::new("powershell")
             .args(["-NoProfile", "-Command", &script])
             .output()
             .expect("powershell");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let mut it = text.split_whitespace().map(|v| v.parse::<u64>().unwrap_or(0));
+        let mut it = text
+            .split_whitespace()
+            .map(|v| v.parse::<u64>().unwrap_or(0));
         (it.next().unwrap_or(0), it.next().unwrap_or(0))
     }
     #[cfg(target_os = "linux")]
@@ -1015,8 +1018,14 @@ fn process_memory(pid: u32) -> (u64, u64) {
     }
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().expect("ps");
-        let kb: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0);
+        let out = Command::new("ps")
+            .args(["-o", "rss=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps");
+        let kb: u64 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0);
         (kb * 1024, 0)
     }
 }
@@ -1042,7 +1051,11 @@ async fn s62_idle_memory_with_zero_and_sixty_four_sessions() {
     tokio::time::sleep(Duration::from_secs(5)).await;
     let pid = r.daemon.child.id();
     let (ws0, priv0) = median_memory(pid).await;
-    println!("S6.2 0 sessions : working set/RSS {:.2} MB, private {:.2} MB", ws0 as f64 / 1e6, priv0 as f64 / 1e6);
+    println!(
+        "S6.2 0 sessions : working set/RSS {:.2} MB, private {:.2} MB",
+        ws0 as f64 / 1e6,
+        priv0 as f64 / 1e6
+    );
 
     let origin = format!("https://localhost:{}", r.port);
     for i in 0..64 {
@@ -1060,6 +1073,13 @@ async fn s62_idle_memory_with_zero_and_sixty_four_sessions() {
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
     let (ws64, priv64) = median_memory(pid).await;
-    println!("S6.2 64 sessions: working set/RSS {:.2} MB, private {:.2} MB", ws64 as f64 / 1e6, priv64 as f64 / 1e6);
-    assert!(ws0 < 30_000_000 && ws64 < 30_000_000, "idle memory budget (< 30 MB) exceeded");
+    println!(
+        "S6.2 64 sessions: working set/RSS {:.2} MB, private {:.2} MB",
+        ws64 as f64 / 1e6,
+        priv64 as f64 / 1e6
+    );
+    assert!(
+        ws0 < 30_000_000 && ws64 < 30_000_000,
+        "idle memory budget (< 30 MB) exceeded"
+    );
 }
