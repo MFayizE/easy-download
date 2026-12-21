@@ -317,7 +317,7 @@ pub fn file_is_owner_only(path: &Path) -> Result<bool, PlatformError> {
     {
         use std::os::unix::fs::PermissionsExt as _;
         let meta = std::fs::metadata(path)?;
-        Ok(meta.is_file() && meta.permissions().mode() & 0o077 == 0)
+        Ok(meta.is_file() && meta.permissions().mode().trailing_zeros() >= 6)
     }
 }
 

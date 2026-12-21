@@ -42,7 +42,10 @@ pub fn sddl_dacl_is_owner_only(sddl: &str, user_sid: &str) -> bool {
         }
         saw_ace = true;
         let trustee = fields[5].trim();
+        // Windows abbreviates the built-in local Administrator RID (`-500`) as `LA` in SDDL.
+        let is_local_admin_self = trustee.eq_ignore_ascii_case("LA") && user_sid.ends_with("-500");
         let ok = trustee.eq_ignore_ascii_case(user_sid)
+            || is_local_admin_self
             || ALLOWED_ALIASES
                 .iter()
                 .any(|a| trustee.eq_ignore_ascii_case(a))
@@ -154,5 +157,12 @@ mod tests {
             &format!("D:(A;;FA;;;{})", ME.to_lowercase()),
             ME
         ));
+    }
+
+    #[test]
+    fn la_alias_matches_only_local_admin_rid_500() {
+        let admin_sid = "S-1-5-21-550492585-2127130952-1759354641-500";
+        assert!(sddl_dacl_is_owner_only("D:P(A;;FA;;;LA)", admin_sid));
+        assert!(!sddl_dacl_is_owner_only("D:P(A;;FA;;;LA)", ME));
     }
 }
