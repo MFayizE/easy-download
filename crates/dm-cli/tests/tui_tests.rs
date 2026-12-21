@@ -841,28 +841,58 @@ fn tui_in_a_real_pty_enters_and_leaves_the_alternate_screen_and_quits_on_q() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn script");
-    std::thread::sleep(Duration::from_millis(2500));
-    let mut stdin = child.stdin.take().expect("stdin");
-    stdin.write_all(b"q").expect("send q");
-    drop(stdin);
-    let start = Instant::now();
-    let out = loop {
-        if child.try_wait().unwrap().is_some() {
-            break child.wait_with_output().unwrap();
-        }
+    // Collect the pty output concurrently (the pipe must never fill up).
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let reader = {
+        use std::io::Read as _;
+        let mut stdout = child.stdout.take().expect("stdout");
+        let sink = std::sync::Arc::clone(&captured);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stdout.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                sink.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        })
+    };
+    let snapshot = || String::from_utf8_lossy(&captured.lock().unwrap()).into_owned();
+    // 1. Wait until the UI has actually drawn (it connected to the daemon and rendered).
+    let drawn_by = Instant::now() + Duration::from_secs(20);
+    while !snapshot().contains("EASY DOWNLOAD") {
         assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "the TUI did not quit on `q`"
+            Instant::now() < drawn_by,
+            "the TUI never drew its header; pty output so far: {:?}",
+            snapshot()
+        );
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the TUI exited early: {:?}",
+            snapshot()
         );
         std::thread::sleep(Duration::from_millis(100));
+    }
+    // 2. Press `q` (repeatedly: keystrokes typed before raw mode may be discarded) until it exits.
+    let mut stdin = child.stdin.take().expect("stdin");
+    let quit_by = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        let _ = stdin.write_all(b"q");
+        let _ = stdin.flush();
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        assert!(
+            Instant::now() < quit_by,
+            "the TUI did not quit on `q`; pty output: {:?}",
+            snapshot()
+        );
+        std::thread::sleep(Duration::from_millis(300));
     };
-    let screen = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "exit {:?}: {screen} {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
+    drop(stdin);
+    reader.join().unwrap();
+    let screen = snapshot();
+    assert!(status.success(), "exit {status:?}: {screen:?}");
     assert!(screen.contains("\u{1b}[?1049h"), "alternate screen entered");
     assert!(
         screen.contains("\u{1b}[?1049l"),
