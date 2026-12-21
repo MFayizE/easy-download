@@ -41,6 +41,8 @@ remote = [
     "dep:sha2",
     "dep:tokio-rustls",
 ]
+# Phase 6 M6.3: embed + serve apps/web (same origin, remote listener only). Default OFF.
+web-ui = ["remote"]
 server = [
     "dm-platform/tokio-ipc",
     "dep:axum",

@@ -251,6 +251,67 @@ pub struct DownloadDetailView {
     pub segments: Vec<SegmentViewDto>,
 }
 
+/// One BitTorrent peer (local IPC only; the daemon never sends addresses over the network).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerView {
+    pub addr: String,
+    pub bytes_downloaded: u64,
+    pub evicted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSeedView {
+    pub host: String,
+    pub bytes_downloaded: u64,
+    pub evicted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadPeersView {
+    pub id: String,
+    pub is_torrent: bool,
+    pub peer_count: u32,
+    pub peers: Vec<PeerView>,
+    pub peers_redacted: bool,
+    pub bytes_from_peers: u64,
+    pub bytes_from_webseeds: u64,
+    pub webseeds: Vec<WebSeedView>,
+}
+
+impl From<dm_protocol::v1::DownloadPeersResponse> for DownloadPeersView {
+    fn from(p: dm_protocol::v1::DownloadPeersResponse) -> Self {
+        Self {
+            id: p.id,
+            is_torrent: p.is_torrent,
+            peer_count: p.peer_count,
+            peers: p
+                .peers
+                .into_iter()
+                .map(|x| PeerView {
+                    addr: x.addr,
+                    bytes_downloaded: x.bytes_downloaded,
+                    evicted: x.evicted,
+                })
+                .collect(),
+            peers_redacted: p.peers_redacted,
+            bytes_from_peers: p.bytes_from_peers,
+            bytes_from_webseeds: p.bytes_from_webseeds,
+            webseeds: p
+                .webseeds
+                .into_iter()
+                .map(|w| WebSeedView {
+                    host: w.host,
+                    bytes_downloaded: w.bytes_downloaded,
+                    evicted: w.evicted,
+                })
+                .collect(),
+        }
+    }
+}
+
 impl From<DownloadDetail> for DownloadDetailView {
     fn from(d: DownloadDetail) -> Self {
         let final_path = d.summary.final_path.clone();
@@ -755,6 +816,16 @@ pub async fn get_detail_impl(
         .map(DownloadDetailView::from)
 }
 
+pub async fn get_peers_impl(
+    sup: &Supervisor,
+    args: IdArgs,
+) -> Result<DownloadPeersView, CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    with_client(sup, |c| async move { c.download_peers(&id).await })
+        .await
+        .map(DownloadPeersView::from)
+}
+
 pub async fn verify_impl(sup: &Supervisor, args: VerifyArgs) -> Result<VerifyView, CommandError> {
     let id = validate_download_id(&args.id)?.to_owned();
     let expected_hex = args
@@ -1122,6 +1193,14 @@ pub async fn get_download_detail(
     args: IdArgs,
 ) -> Result<DownloadDetailView, CommandError> {
     get_detail_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn get_download_peers(
+    state: State<'_, AppState>,
+    args: IdArgs,
+) -> Result<DownloadPeersView, CommandError> {
+    get_peers_impl(&state.supervisor, args).await
 }
 
 #[tauri::command]

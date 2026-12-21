@@ -354,7 +354,10 @@ fn expect(input: &[u8], tag: u8) -> Result<(&[u8], &[u8]), MalformedCertificate>
 ///                  signature, issuer, validity SEQUENCE { notBefore Time, notAfter Time }, ... } ... }
 /// ```
 pub fn parse_validity(cert_der: &[u8]) -> Result<Validity, MalformedCertificate> {
-    let (cert, _trailing) = expect(cert_der, TAG_SEQUENCE)?;
+    let (cert, trailing) = expect(cert_der, TAG_SEQUENCE)?;
+    if !trailing.is_empty() {
+        return Err(MalformedCertificate); // strict DER: nothing after the Certificate SEQUENCE
+    }
     let (tbs, _) = expect(cert, TAG_SEQUENCE)?;
     let mut rest = tbs;
     if rest.first() == Some(&TAG_VERSION) {
@@ -564,6 +567,10 @@ mod tests {
             assert!(parse_validity(&junk).is_err());
         }
         assert!(parse_validity(&[0x30, 0x00]).is_err());
+        // Trailing bytes after the outer SEQUENCE are refused (strict DER).
+        let mut junk_tail = vec![0x30, 0x00];
+        junk_tail.push(0x00);
+        assert!(parse_validity(&junk_tail).is_err());
         assert!(parse_validity(&[0x30, 0x02, 0x30, 0x00]).is_err());
     }
 }

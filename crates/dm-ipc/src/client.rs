@@ -30,6 +30,12 @@ use crate::remote_client::{RemoteTarget, validate_token};
 #[cfg(feature = "remote-client")]
 use crate::remote_tls::TlsPolicy;
 
+/// Budget for one remote HTTP request/response exchange after the TLS session is up. A server that
+/// stalls after the handshake fails cleanly instead of hanging `ezdl`. The WSS event stream is
+/// long-lived by design and is never bounded by this.
+#[cfg(feature = "remote-client")]
+const REMOTE_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Largest HTTP response body the client buffers (a hostile or buggy server cannot exhaust memory).
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -298,7 +304,7 @@ impl IpcClient {
         include_auth: bool,
     ) -> Result<(StatusCode, Bytes), IpcError> {
         let stream = self.connect_io().await?;
-        send_http1_over_stream(
+        let exchange = send_http1_over_stream(
             stream,
             self.host_header(),
             method,
@@ -310,8 +316,19 @@ impl IpcClient {
                 None
             },
             extra_headers,
-        )
-        .await
+        );
+        match &self.transport {
+            Transport::Local(_) => exchange.await,
+            #[cfg(feature = "remote-client")]
+            Transport::Remote(_) => tokio::time::timeout(REMOTE_RPC_TIMEOUT, exchange)
+                .await
+                .map_err(|_| {
+                    IpcError::Protocol(format!(
+                        "the remote server did not answer within {}s",
+                        REMOTE_RPC_TIMEOUT.as_secs()
+                    ))
+                })?,
+        }
     }
 
     async fn request_json<Req, Resp>(
@@ -427,6 +444,17 @@ impl IpcClient {
 
     pub async fn get_download(&self, id: &str) -> Result<DownloadDetail, IpcError> {
         self.request_json::<(), _>(Method::GET, &format!("/v1/downloads/{id}"), None)
+            .await
+    }
+
+    /// `GET /v1/downloads/{id}/peers`: swarm view. Remote callers receive `peers: []` and
+    /// `peers_redacted: true` (addresses are served over local IPC only).
+    pub async fn download_peers(
+        &self,
+        id: &str,
+    ) -> Result<dm_protocol::v1::DownloadPeersResponse, IpcError> {
+        let id = validate_path_segment_id(id)?;
+        self.request_json::<(), _>(Method::GET, &format!("/v1/downloads/{id}/peers"), None)
             .await
     }
 

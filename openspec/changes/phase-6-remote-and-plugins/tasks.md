@@ -34,12 +34,12 @@
 
 ## 3. Milestone 6.3 — `apps/web` (same-origin, embedded) + Peers View
 
-- [ ] `3.1` Scaffold `apps/web` (Design §7 exact pins, own lockfile, `npm ci --ignore-scripts`, no `@tauri-apps/*`), token parity (`check-token-parity.mjs`), `check-web-security.mjs` (`W-1`…`W-8`) with negative fixtures for every rule.
-- [ ] `3.2` Daemon feature `web-ui`: embed built assets (`include_bytes!` generated module, no new crate), serve with CSP/security headers (`img-src 'self'`), CSP header test, assets `<= 400 KB`, JS gzip `<= 120 KB`, CSS gzip `<= 20 KB`.
-- [ ] `3.3` UI: login (key posted once → cookie; CSRF in memory only), virtualized download list, add URL, pause/resume/cancel, live `/v1/events`, settings (admin-gated), logout; no `localStorage`/`sessionStorage`/`document.cookie`.
-- [ ] `3.4` `GET /v1/downloads/{id}/peers` (engine snapshot via `watch`; remote callers get counts + per-webseed host only, peer IPs local-only) + Web/Desktop peers panel.
-- [ ] `3.5` CI `web-ci` (check/lint/test/build/size/audit/`security`/`tokens:parity`), `web-e2e` (Playwright Chromium: login, list, pause, missing CSRF ⇒ `403`, cross-origin WS refused, login CSRF ⇒ `403`), reproducible `apps/web` build (double-build SHA-256); `docs/design/phase-6-web-supply-chain-audit.md` via `supply-chain-risk-auditor` on the real lockfile.
-- [ ] `3.6` **S6.6** Playwright Chromium + Firefox cookie/CSP behaviour.
+- [x] `3.1` Scaffold `apps/web` (Design §7 exact pins, own lockfile, `npm ci --ignore-scripts`, no `@tauri-apps/*`), token parity (`check-token-parity.mjs`), `check-web-security.mjs` (`W-1`…`W-8`) with negative fixtures for every rule.
+- [x] `3.2` Daemon feature `web-ui`: embed built assets (`include_bytes!` generated module, no new crate), serve with CSP/security headers (`img-src 'self'`), CSP header test, assets `<= 400 KB`, JS gzip `<= 120 KB`, CSS gzip `<= 20 KB`.
+- [x] `3.3` UI: login (key posted once → cookie; CSRF in memory only), virtualized download list, add URL, pause/resume/cancel, live `/v1/events`, settings (admin-gated), logout; no `localStorage`/`sessionStorage`/`document.cookie`.
+- [x] `3.4` `GET /v1/downloads/{id}/peers` (engine snapshot via `watch`; remote callers get counts + per-webseed host only, peer IPs local-only) + Web/Desktop peers panel.
+- [x] `3.5` CI `web-ci` (check/lint/test/build/size/audit/`security`/`tokens:parity`), `web-e2e` (Playwright Chromium: login, list, pause, missing CSRF ⇒ `403`, cross-origin WS refused, login CSRF ⇒ `403`), reproducible `apps/web` build (double-build SHA-256); `docs/design/phase-6-web-supply-chain-audit.md` via `supply-chain-risk-auditor` on the real lockfile.
+- [x] `3.6` **S6.6** Playwright Chromium + Firefox cookie/CSP behaviour.
 - **Exit 6.3:** `T32`, `T35` green; Playwright suite green; Desktop installers unchanged.
 
 ## 4. Milestone 6.4 — `ezdl tui`

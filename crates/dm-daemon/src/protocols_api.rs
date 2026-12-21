@@ -2,10 +2,10 @@
 //! `DoH`, `NIC binding`, fail-closed `VPN kill-switch`, and `SecretVault`-backed
 //! unified scheme dispatch for `sftp://`, `ftps://`, `ftp://`, `s3://`, `hf://`, `gh://`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dm_core::traits::BoxFuture;
@@ -40,10 +40,11 @@ use dm_protocols::sftp::{
     parse_sftp_url,
 };
 use dm_protocols::torrent::{
-    TorrentDownloadConfig, TorrentEngine, TorrentEngineError, TorrentMetadata,
+    PeerSnapshot, TorrentDownloadConfig, TorrentEngine, TorrentEngineError, TorrentMetadata,
     TorrentNetworkPolicy, parse_magnet_uri, parse_torrent_bytes,
 };
 use http::StatusCode;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -208,6 +209,8 @@ pub struct DaemonProtocols {
     default_dest_dir: PathBuf,
     /// `<data>/resume`: owner-only Metalink / `.torrent` payload files backing resume descriptors.
     resume_dir: PathBuf,
+    /// Live swarm view of each torrent job (`GET /v1/downloads/{id}/peers`).
+    peer_snapshots: Mutex<HashMap<String, watch::Receiver<PeerSnapshot>>>,
 }
 
 impl DaemonProtocols {
@@ -241,6 +244,7 @@ impl DaemonProtocols {
             settings: RwLock::new(loaded),
             default_dest_dir,
             resume_dir,
+            peer_snapshots: Mutex::new(HashMap::new()),
         }
     }
 
@@ -265,6 +269,32 @@ impl DaemonProtocols {
     /// Deletes the descriptor + payload files of `id` (Completed / Cancelled / deleted).
     pub async fn scrub_resume(&self, store: &SqliteStore, id: &str) {
         resume::scrub(store, &self.resume_dir, id).await;
+        self.forget_peer_snapshot(id);
+    }
+
+    /// Creates (or replaces) the live peer-snapshot channel of torrent job `id`.
+    pub fn register_peer_snapshot(&self, id: &str) -> watch::Sender<PeerSnapshot> {
+        let (tx, rx) = watch::channel(PeerSnapshot::default());
+        if let Ok(mut map) = self.peer_snapshots.lock() {
+            map.insert(id.to_owned(), rx);
+        }
+        tx
+    }
+
+    /// Latest swarm view of torrent job `id` (`None` before the job ever started).
+    #[must_use]
+    pub fn peer_snapshot(&self, id: &str) -> Option<PeerSnapshot> {
+        self.peer_snapshots
+            .lock()
+            .ok()
+            .and_then(|map| map.get(id).map(|rx| rx.borrow().clone()))
+    }
+
+    /// Drops the swarm view of a terminal / deleted download.
+    pub fn forget_peer_snapshot(&self, id: &str) {
+        if let Ok(mut map) = self.peer_snapshots.lock() {
+            map.remove(id);
+        }
     }
 
     pub fn current_settings(&self) -> NetworkSettingsDto {
@@ -668,8 +698,9 @@ impl DaemonProtocols {
         id: String,
         meta: TorrentMetadata,
         dest_dir: PathBuf,
-        cfg: TorrentDownloadConfig,
+        mut cfg: TorrentDownloadConfig,
     ) -> ProtocolJob {
+        cfg.snapshot = Some(self.register_peer_snapshot(&id));
         let engine = TorrentEngine::new((*self.transport).clone());
         ProtocolJob {
             id,

@@ -24,6 +24,8 @@ workspace = true
 default = []
 # Phase 6: opt-in authenticated TLS remote listener (default OFF; default daemon opens no TCP socket).
 remote = ["dm-ipc/remote"]
+# Phase 6 M6.3: embedded same-origin Web UI on the remote listener (needs a built apps/web/dist).
+web-ui = ["remote", "dm-ipc/web-ui"]
 
 [dependencies]
 blake3.workspace = true

@@ -14,6 +14,7 @@
     "allow-retry-daemon",
     "allow-list-downloads",
     "allow-get-download-detail",
+    "allow-get-download-peers",
     "allow-search-history",
     "allow-add-url",
     "allow-pause-download",

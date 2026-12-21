@@ -12,6 +12,8 @@ pub mod limiter;
 pub mod policy;
 pub mod sessions;
 pub mod tls;
+#[cfg(feature = "web-ui")]
+pub mod web_ui;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -396,6 +398,12 @@ pub(crate) async fn remote_middleware(
         );
     };
     let now = Instant::now();
+
+    // (0) the embedded Web UI (feature `web-ui`): static, same-origin, no credential, never /v1/*.
+    #[cfg(feature = "web-ui")]
+    if let Some(resp) = web_ui::serve(req.method(), req.uri().path()) {
+        return resp;
+    }
 
     // (1) credentials in URLs are refused outright and never logged.
     if req.uri().query().is_some_and(query_has_secret_param) {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-download-peers"
+description = "Enables the get_download_peers command without any pre-configured scope."
+commands.allow = ["get_download_peers"]
+
+[[permission]]
+identifier = "deny-get-download-peers"
+description = "Denies the get_download_peers command without any pre-configured scope."
+commands.deny = ["get_download_peers"]

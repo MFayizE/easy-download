@@ -332,3 +332,48 @@ describe("M2.5 RulesEditor, ScheduleEditor & SettingsModal", () => {
     await waitFor(() => expect(onOpen).toHaveBeenCalledTimes(1));
   });
 });
+
+describe("InspectorDrawer Peers tab (Phase 6 M6.3)", () => {
+  const noop = () => {};
+  it("loads and renders the swarm view, with web-seed hosts, only on the Peers tab", async () => {
+    const loadPeers = vi.fn(async (id: string) => ({
+      id,
+      isTorrent: true,
+      peerCount: 2,
+      peers: [{ addr: "203.0.113.7:6881", bytesDownloaded: 2048, evicted: false }],
+      peersRedacted: false,
+      bytesFromPeers: 2048,
+      bytesFromWebseeds: 1024,
+      webseeds: [{ host: "mirror.example.org", bytesDownloaded: 1024, evicted: false }],
+    }));
+    render(InspectorDrawer, {
+      open: true,
+      dock: "bottom",
+      heightPx: 260,
+      row: { ...baseRow },
+      detail: null,
+      liveSegments: null,
+      logs: [],
+      onClose: noop,
+      onHeightChange: noop,
+      onDockToggle: noop,
+      onPause: noop,
+      onResume: noop,
+      onRestartFromZero: noop,
+      onCancel: noop,
+      onOpenFile: noop,
+      onRevealInFolder: noop,
+      onVerify: async () => null,
+      onOpenRefresh: noop,
+      onOpenRelink: noop,
+      onDelete: noop,
+      onCopy: noop,
+      loadPeers,
+    });
+    expect(loadPeers).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("tab", { name: "Peers" }));
+    expect(await screen.findByText(/203\.0\.113\.7:6881/)).toBeTruthy();
+    expect(screen.getByText(/web seed mirror\.example\.org/)).toBeTruthy();
+    expect(loadPeers).toHaveBeenCalledWith(baseRow.id);
+  });
+});

@@ -9,6 +9,7 @@ const APP_COMMANDS: &[&str] = &[
     "retry_daemon",
     "list_downloads",
     "get_download_detail",
+    "get_download_peers",
     "search_history",
     "add_url",
     "pause_download",

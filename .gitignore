@@ -38,3 +38,6 @@ audit_*.txt
 m22_measure.ps1
 __pycache__/
 *.pyc
+
+test-results/
+playwright-report/

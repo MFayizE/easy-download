@@ -1,0 +1,276 @@
+// Phase 6 M6.3 `3.5` / `3.6` (S6.6): the real Web UI against a real daemon, Chromium and Firefox.
+import { createHash, randomBytes } from "node:crypto";
+import { expect, request as pwRequest, test } from "@playwright/test";
+
+const URL_BASE = process.env.E2E_URL;
+const KEY = process.env.E2E_KEY;
+const READ_KEY = process.env.E2E_READ_KEY;
+const SESSION_COOKIE = "__Host-ezdl_session";
+const LOCKED_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+test.beforeAll(() => {
+  expect(URL_BASE, "E2E_URL").toBeTruthy();
+  expect(KEY, "E2E_KEY").toBeTruthy();
+});
+
+async function signIn(page, key = KEY) {
+  await page.goto("/");
+  await page.getByLabel("API key").fill(key);
+  await page.getByRole("button", { name: "Sign in" }).click();
+}
+
+/** A browser-less API client that logs in like the UI does and keeps its cookie + CSRF value. */
+async function apiSession(key = KEY) {
+  const ctx = await pwRequest.newContext({ baseURL: URL_BASE, ignoreHTTPSErrors: true });
+  const res = await ctx.post("/v1/auth/session", {
+    headers: { Origin: URL_BASE, "Content-Type": "application/json" },
+    data: { key },
+  });
+  expect(res.status(), await res.text()).toBe(200);
+  const { csrf, scope } = await res.json();
+  return { ctx, csrf, scope };
+}
+
+// -------------------------------------------------------------------------------------------
+// Login, cookie, zero client-side storage, CSP (S6.6)
+// -------------------------------------------------------------------------------------------
+
+test("the shell carries the locked CSP and headers, and runs without a single CSP violation", async ({ page, browserName }) => {
+  const violations = [];
+  page.on("console", (m) => {
+    if (/content security policy|violates the following/i.test(m.text())) violations.push(m.text());
+  });
+  page.on("pageerror", (e) => violations.push(String(e)));
+  const res = await page.goto("/");
+  expect(res.status()).toBe(200);
+  const h = res.headers();
+  expect(h["content-security-policy"]).toBe(LOCKED_CSP);
+  expect(h["x-content-type-options"]).toBe("nosniff");
+  expect(h["referrer-policy"]).toBe("no-referrer");
+  expect(h["cross-origin-opener-policy"]).toBe("same-origin");
+  expect(h["cache-control"]).toBe("no-store");
+  await expect(page.getByLabel("API key")).toBeVisible();
+  await signIn(page);
+  await expect(page.getByRole("toolbar", { name: "Main toolbar" })).toBeVisible();
+  expect(violations, violations.join("\n")).toEqual([]);
+  console.log(`S6.6 ${browserName}: CSP enforced, 0 violations`);
+});
+
+test("login sets a hardened host-only cookie and leaves no secret in any browser storage", async ({ page, context, browserName }) => {
+  await signIn(page);
+  await expect(page.getByRole("toolbar", { name: "Main toolbar" })).toBeVisible();
+  const cookies = (await context.cookies()).filter((c) => c.name === SESSION_COOKIE);
+  expect(cookies.length).toBe(1);
+  const [c] = cookies;
+  expect(c.httpOnly).toBe(true);
+  expect(c.secure).toBe(true);
+  expect(c.sameSite).toBe("Strict");
+  expect(c.path).toBe("/");
+  expect(c.domain.startsWith("."), `host-only cookie (no Domain attribute), got ${c.domain}`).toBe(false);
+  const storage = await page.evaluate(() => ({
+    local: window.localStorage.length,
+    session: window.sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  expect(storage).toEqual({ local: 0, session: 0, cookie: "" });
+  // The API key never lingers in the DOM.
+  expect(await page.content()).not.toContain(KEY);
+  console.log(`S6.6 ${browserName}: cookie ${SESSION_COOKIE} httpOnly=${c.httpOnly} secure=${c.secure} sameSite=${c.sameSite} path=${c.path} domain=${c.domain}; localStorage=0 sessionStorage=0 document.cookie=""`);
+});
+
+test("a wrong key shows guidance and sets no session cookie", async ({ page, context }) => {
+  await signIn(page, "ezdl_aaaaaaaa_" + "b".repeat(43));
+  await expect(page.getByRole("alert")).toContainText("not accepted");
+  expect((await context.cookies()).filter((c) => c.name === SESSION_COOKIE)).toEqual([]);
+});
+
+// -------------------------------------------------------------------------------------------
+// Workspace: list, add, resume/cancel through CSRF-protected requests, live WSS, peers, logout
+// -------------------------------------------------------------------------------------------
+
+test("add, resume and cancel work through CSRF-protected POSTs and the list updates live over WSS", async ({ page, browserName }) => {
+  const sockets = [];
+  page.on("websocket", (ws) => sockets.push(ws));
+  const mutations = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET") mutations.push({ method: r.method(), url: r.url(), csrf: r.headers()["x-ezdl-csrf"] });
+  });
+  await signIn(page);
+  await expect(page.getByRole("toolbar", { name: "Main toolbar" })).toBeVisible();
+
+  // Live WSS on the same origin, authenticated by the cookie.
+  await expect.poll(() => sockets.length, { timeout: 15_000 }).toBeGreaterThan(0);
+  expect(sockets[0].url()).toBe(`${URL_BASE.replace("https:", "wss:")}/v1/events?interval_ms=250`);
+  await expect(page.getByRole("status", { name: /Live updates: live/ })).toBeVisible();
+
+  // Add (paused, so the test needs no network).
+  const name = `e2e-${browserName}-${Date.now()}.bin`;
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByLabel(/One URL per line/).fill(`https://example.com/${name}`);
+  await page.getByLabel("Add paused").check();
+  await page.getByRole("dialog", { name: "Add downloads" }).getByRole("button", { name: "Add", exact: true }).click();
+  const row = page.getByRole("row", { name: new RegExp(name.replace(".", "\\.")) });
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("Paused");
+
+  // Resume: a CSRF-protected POST answered 204, and the row leaves "Paused" without a reload.
+  await row.click();
+  const resumed = page.waitForResponse((r) => r.url().includes("/resume") && r.request().method() === "POST");
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  expect((await resumed).status()).toBe(204);
+  await expect(row).not.toContainText("Paused", { timeout: 20_000 });
+
+  // Cancel / Remove: more CSRF-protected requests.
+  const cancelBtn = page.getByRole("button", { name: "Cancel", exact: true });
+  if (await cancelBtn.isVisible()) {
+    const cancelled = page.waitForResponse((r) => r.url().includes("/cancel") && r.request().method() === "POST");
+    await cancelBtn.click();
+    expect((await cancelled).status()).toBe(204);
+  }
+  const removed = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/v1/downloads/"));
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  expect((await removed).status()).toBe(204);
+  await expect(row).toHaveCount(0);
+
+  // Every state-changing request the UI made (login excepted) carried the CSRF header.
+  const state = mutations.filter((m) => !m.url.endsWith("/v1/auth/session"));
+  expect(state.length).toBeGreaterThanOrEqual(3);
+  for (const m of state) expect(m.csrf, `${m.method} ${m.url}`).toBeTruthy();
+  console.log(`S6.6 ${browserName}: ${state.length} state-changing requests all carried X-EZDL-CSRF; WSS ${sockets[0].url()}`);
+});
+
+test("a read-only key sees the list but gets no control surface", async ({ page }) => {
+  await signIn(page, READ_KEY);
+  await expect(page.getByRole("toolbar", { name: "Main toolbar" })).toBeVisible();
+  await expect(page.getByText("view only")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Settings" })).toHaveCount(0);
+});
+
+test("logout clears the session cookie and the API refuses the old session", async ({ page, context }) => {
+  await signIn(page);
+  await expect(page.getByRole("toolbar", { name: "Main toolbar" })).toBeVisible();
+  const before = (await context.cookies()).filter((c) => c.name === SESSION_COOKIE);
+  expect(before.length).toBe(1);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByLabel("API key")).toBeVisible();
+  expect((await context.cookies()).filter((c) => c.name === SESSION_COOKIE)).toEqual([]);
+  // Replaying the old session cookie is refused: the server destroyed it.
+  const replay = await pwRequest.newContext({ baseURL: URL_BASE, ignoreHTTPSErrors: true, extraHTTPHeaders: { Cookie: `${SESSION_COOKIE}=${before[0].value}` } });
+  expect((await replay.get("/v1/health")).status()).toBe(401);
+  await replay.dispose();
+});
+
+// -------------------------------------------------------------------------------------------
+// Hostile requests (T32): CSRF, login CSRF, cross-site WebSocket hijacking
+// -------------------------------------------------------------------------------------------
+
+test("a state-changing request without (or with a wrong) X-EZDL-CSRF is a 403", async () => {
+  const { ctx } = await apiSession();
+  const noCsrf = await ctx.post("/v1/downloads/pause-all", { headers: { Origin: URL_BASE } });
+  expect(noCsrf.status()).toBe(403);
+  const wrong = await ctx.post("/v1/downloads/pause-all", { headers: { Origin: URL_BASE, "X-EZDL-CSRF": "0".repeat(64) } });
+  expect(wrong.status()).toBe(403);
+  await ctx.dispose();
+});
+
+test("a foreign (or missing) Origin on POST /v1/auth/session is a 403 (login CSRF)", async () => {
+  const ctx = await pwRequest.newContext({ baseURL: URL_BASE, ignoreHTTPSErrors: true });
+  for (const origin of ["https://evil.example", "http://localhost", `${URL_BASE}.evil.example`]) {
+    const res = await ctx.post("/v1/auth/session", { headers: { Origin: origin, "Content-Type": "application/json" }, data: { key: KEY } });
+    expect(res.status(), origin).toBe(403);
+  }
+  const noOrigin = await ctx.post("/v1/auth/session", { headers: { "Content-Type": "application/json" }, data: { key: KEY } });
+  expect(noOrigin.status()).toBe(403);
+  await ctx.dispose();
+});
+
+test("a WebSocket upgrade from a foreign Origin is refused even with a valid session cookie", async () => {
+  const { ctx } = await apiSession();
+  const upgrade = (origin) =>
+    ctx.get("/v1/events", {
+      headers: {
+        ...(origin ? { Origin: origin } : {}),
+        Connection: "Upgrade",
+        Upgrade: "websocket",
+        "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+      },
+      failOnStatusCode: false,
+      maxRedirects: 0,
+    });
+  expect((await upgrade("https://evil.example")).status()).toBe(403);
+  expect((await upgrade(`${URL_BASE}.evil.example`)).status()).toBe(403);
+  await ctx.dispose();
+});
+
+// -------------------------------------------------------------------------------------------
+// Peers: counts and webseed host only over the network
+// -------------------------------------------------------------------------------------------
+
+function bencode(v) {
+  if (Buffer.isBuffer(v)) return Buffer.concat([Buffer.from(`${v.length}:`), v]);
+  if (typeof v === "string") return bencode(Buffer.from(v));
+  if (typeof v === "number") return Buffer.from(`i${v}e`);
+  if (Array.isArray(v)) return Buffer.concat([Buffer.from("l"), ...v.map(bencode), Buffer.from("e")]);
+  const keys = Object.keys(v).sort();
+  return Buffer.concat([Buffer.from("d"), ...keys.flatMap((k) => [bencode(k), bencode(v[k])]), Buffer.from("e")]);
+}
+
+function tinyTorrent(name) {
+  const body = Buffer.alloc(16384, 7);
+  const info = { length: body.length, name, "piece length": 16384, pieces: createHash("sha1").update(body).digest() };
+  return bencode({ info, "url-list": [`https://example.com/${name}`] });
+}
+
+test("GET /v1/downloads/{id}/peers over HTTPS returns counts and webseed hosts, never peer addresses", async () => {
+  const { ctx, csrf } = await apiSession();
+  // An HTTP download: not a torrent.
+  const http = await ctx.post("/v1/downloads", {
+    headers: { Origin: URL_BASE, "X-EZDL-CSRF": csrf },
+    data: { url: "https://example.com/peers-http.bin", start_paused: true },
+  });
+  expect(http.status(), await http.text()).toBe(201);
+  const httpId = (await http.json()).id;
+  const plain = await (await ctx.get(`/v1/downloads/${httpId}/peers`)).json();
+  expect(plain).toMatchObject({ is_torrent: false, peer_count: 0, peers: [], webseeds: [] });
+
+  // A torrent (tiny, with a public web seed): remote callers get the redacted view.
+  const name = `peers-${Date.now()}.bin`;
+  const tor = await ctx.post("/v1/protocols/torrent", {
+    headers: { Origin: URL_BASE, "X-EZDL-CSRF": csrf },
+    data: { magnet_or_torrent_b64: tinyTorrent(name).toString("base64") },
+  });
+  expect(tor.status(), await tor.text()).toBeLessThan(300);
+  const torId = (await tor.json()).id;
+  const res = await ctx.get(`/v1/downloads/${torId}/peers`);
+  expect(res.status()).toBe(200);
+  const body = await res.json();
+  expect(body.is_torrent).toBe(true);
+  expect(body.peers).toEqual([]);
+  expect(body.peers_redacted).toBe(true);
+  expect(typeof body.peer_count).toBe("number");
+  expect(JSON.stringify(body)).not.toMatch(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d+/);
+  for (const w of body.webseeds) expect(w.host).toBe("example.com");
+  // Unknown id: 404.
+  expect((await ctx.get("/v1/downloads/00000000-0000-0000-0000-000000000000/peers")).status()).toBe(404);
+  await ctx.dispose();
+});
+
+test("the Peers tab in the UI shows the redaction notice for a torrent", async ({ page }) => {
+  const { ctx, csrf } = await apiSession();
+  const name = `ui-peers-${Date.now()}.bin`;
+  const tor = await ctx.post("/v1/protocols/torrent", {
+    headers: { Origin: URL_BASE, "X-EZDL-CSRF": csrf },
+    data: { magnet_or_torrent_b64: tinyTorrent(name).toString("base64") },
+  });
+  expect(tor.status()).toBeLessThan(300);
+  await ctx.dispose();
+  await signIn(page);
+  const row = page.getByRole("row", { name: new RegExp(name.split(".")[0]) });
+  await expect(row).toBeVisible({ timeout: 20_000 });
+  await row.click();
+  await page.getByRole("tab", { name: "Peers" }).click();
+  await expect(page.getByText(/Peer addresses are only visible to local clients/)).toBeVisible();
+});

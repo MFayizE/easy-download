@@ -1314,3 +1314,83 @@ fn s61_argon2_floor_parameters_calibration() {
         }
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// M6.3 `3.4`: GET /v1/downloads/{id}/peers - addresses are local-only (ruling c)
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn peers_are_full_over_local_ipc_and_redacted_over_the_remote_listener() {
+    use dm_ipc::{BearerToken, IpcClient, IpcEndpoint, serve_ipc};
+
+    let stack = start(DEFAULT_OPTS).await;
+    let (_, key) = make_key(&stack, RemoteScope::Read).await;
+
+    // Remote: counts + webseed host, never an address.
+    let mut c = Client::new(stack.addr);
+    let resp = c
+        .request(
+            "GET",
+            "/v1/downloads/abc/peers",
+            &[("Authorization", &bearer(&key))],
+            None,
+        )
+        .await;
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    let body = resp.text();
+    assert!(
+        !body.contains("203.0.113.7") && !body.contains("198.51.100.9"),
+        "{body}"
+    );
+    let json = resp.json();
+    assert_eq!(json["peers_redacted"], true);
+    assert_eq!(json["peers"].as_array().map(Vec::len), Some(0));
+    assert_eq!(json["peer_count"], 2);
+    assert_eq!(json["bytes_from_peers"], 4096);
+    assert_eq!(json["webseeds"][0]["host"], "mirror.example.org");
+    // Anonymous callers get nothing.
+    let anon = c.request("GET", "/v1/downloads/abc/peers", &[], None).await;
+    assert_eq!(anon.status, 401);
+
+    // Local IPC (same service): the full list.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dirs = dm_platform::resolve_app_dirs(Some(dir.path()), None).expect("dirs");
+    let endpoint = IpcEndpoint::from_app_dirs(&dirs).expect("endpoint");
+    let token = BearerToken::generate().expect("token");
+    let shutdown = CancellationToken::new();
+    let service: Arc<dyn dm_ipc::DaemonService> = stack.svc.clone();
+    tokio::spawn(serve_ipc(
+        endpoint.clone(),
+        token.clone(),
+        service,
+        shutdown.clone(),
+    ));
+    let local = IpcClient::new(endpoint, token.expose_secret());
+    let mut full = None;
+    for _ in 0..100 {
+        if let Ok(p) = local.download_peers("abc").await {
+            full = Some(p);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    shutdown.cancel();
+    let full = full.expect("local IPC answers");
+    assert!(!full.peers_redacted);
+    assert_eq!(full.peers.len(), 2);
+    assert_eq!(full.peers[0].addr, "203.0.113.7:6881");
+}
+
+/// Default (no `web-ui`) builds embed and serve nothing: `/` is just an unknown route.
+#[cfg(not(feature = "web-ui"))]
+#[tokio::test]
+async fn default_build_serves_no_web_ui() {
+    let stack = start(DEFAULT_OPTS).await;
+    let mut c = Client::new(stack.addr);
+    for path in ["/", "/index.html", "/assets/app.js", "/favicon.svg"] {
+        let r = c.request("GET", path, &[], None).await;
+        assert_eq!(r.status, 404, "{path}");
+        assert!(r.header("content-security-policy").is_none(), "{path}");
+        assert!(!r.text().contains("<div id=\"app\">"), "{path}");
+    }
+}

@@ -7,7 +7,7 @@
 //! - Fail-closed VPN kill-switch UDP policy (`T28`)
 //! - Partial `selected_files` boundary pad isolation + unconditional OS MOTW (`T24`)
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,6 +20,7 @@ use librqbit_core::hash_id::Id20;
 use librqbit_peer_protocol::extended::PeerExtendedMessageIds;
 use librqbit_peer_protocol::{Handshake, MAX_MSG_LEN, Message, Request as PeerRequest};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -38,6 +39,49 @@ const PEER_BLOCK_SIZE: u32 = 16 * 1024;
 const DEFAULT_PEER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Minimum spacing between in-download VPN kill-switch re-validations.
 const KILL_SWITCH_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Most peers a [`PeerSnapshot`] lists (a swarm can be far larger; the view is for humans).
+pub const MAX_SNAPSHOT_PEERS: usize = 256;
+
+/// One peer in a [`PeerSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerSnap {
+    pub addr: SocketAddr,
+    /// Verified payload bytes received from this peer.
+    pub bytes: u64,
+    pub evicted: bool,
+}
+
+/// One BEP-19 web seed in a [`PeerSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebSeedSnap {
+    /// Host (and non-default port) only: the URL path may carry signed tokens.
+    pub host: String,
+    pub bytes: u64,
+    pub evicted: bool,
+}
+
+/// Live swarm view published through [`TorrentDownloadConfig::snapshot`] while a download runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeerSnapshot {
+    /// Total peers known (may exceed `peers.len()`, which is capped at [`MAX_SNAPSHOT_PEERS`]).
+    pub peer_count: u32,
+    pub peers: Vec<PeerSnap>,
+    pub webseeds: Vec<WebSeedSnap>,
+    pub bytes_from_peers: u64,
+    pub bytes_from_webseeds: u64,
+}
+
+/// Host (+ explicit port) of a web-seed URL, without scheme, userinfo, path or query.
+#[must_use]
+pub fn webseed_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+        .to_owned()
+}
 
 /// Network and privacy controls for a BitTorrent download.
 #[allow(clippy::struct_excessive_bools)]
@@ -148,6 +192,9 @@ pub struct TorrentDownloadConfig {
     /// Resume mode: staged `.edpart` pieces are re-hashed (SHA-1) and skipped when valid, so a
     /// paused / crashed transfer continues instead of restarting. Never trusts file length alone.
     pub resume: bool,
+    /// When set, the engine publishes a live [`PeerSnapshot`] here (initial value after peer
+    /// discovery, then after every verified / evicted source event).
+    pub snapshot: Option<watch::Sender<PeerSnapshot>>,
 }
 
 impl Default for TorrentDownloadConfig {
@@ -162,6 +209,7 @@ impl Default for TorrentDownloadConfig {
             extra_peers: Vec::new(),
             peer_timeout: DEFAULT_PEER_TIMEOUT,
             resume: false,
+            snapshot: None,
         }
     }
 }
@@ -210,7 +258,7 @@ enum PieceResult {
     Verified {
         start: u64,
         bytes: Vec<u8>,
-        from_webseed: bool,
+        source: Source,
     },
     PoisonedWebSeed {
         piece: PieceSpan,
@@ -363,6 +411,8 @@ impl TorrentEngine {
         let mut bytes_from_peers = 0u64;
         let mut evicted_webseeds: HashSet<usize> = HashSet::new();
         let mut evicted_peers: HashSet<SocketAddr> = HashSet::new();
+        let mut peer_bytes: HashMap<SocketAddr, u64> = HashMap::new();
+        let mut webseed_bytes: Vec<u64> = vec![0; meta.webseeds.len()];
         let mut pad_guard: Option<StagingPadGuard> = None;
 
         let max_eff_conc = cfg.max_concurrency.clamp(1, HARD_MAX_CONCURRENCY).min(
@@ -383,6 +433,19 @@ impl TorrentEngine {
             cfg.network.http3_mode,
         );
 
+        publish_snapshot(
+            cfg.snapshot.as_ref(),
+            &SwarmView {
+                peers: &peers,
+                evicted_peers: &evicted_peers,
+                peer_bytes: &peer_bytes,
+                webseeds: &meta.webseeds,
+                evicted_webseeds: &evicted_webseeds,
+                webseed_bytes: &webseed_bytes,
+                bytes_from_peers,
+                bytes_from_webseeds,
+            },
+        );
         let mut last_kill_switch_check = std::time::Instant::now();
         while verified_count < total_needed {
             if cancel.is_cancelled() {
@@ -457,18 +520,28 @@ impl TorrentEngine {
                 TorrentEngineError::Io(std::io::Error::other(format!("worker: {e}")))
             })?;
 
+            let publish_after =
+                !matches!(result, PieceResult::Failed { .. } | PieceResult::Cancelled);
             match result {
                 PieceResult::Verified {
                     start,
                     bytes,
-                    from_webseed,
+                    source,
                 } => {
                     layout.write_verified_piece(start, &bytes, &mut pad_guard)?;
-                    if from_webseed {
-                        bytes_from_webseeds =
-                            bytes_from_webseeds.saturating_add(bytes.len() as u64);
-                    } else {
-                        bytes_from_peers = bytes_from_peers.saturating_add(bytes.len() as u64);
+                    let len = bytes.len() as u64;
+                    match source {
+                        Source::WebSeed { idx, .. } => {
+                            bytes_from_webseeds = bytes_from_webseeds.saturating_add(len);
+                            if let Some(slot) = webseed_bytes.get_mut(idx) {
+                                *slot = slot.saturating_add(len);
+                            }
+                        }
+                        Source::Peer(addr) => {
+                            bytes_from_peers = bytes_from_peers.saturating_add(len);
+                            let slot = peer_bytes.entry(addr).or_insert(0);
+                            *slot = slot.saturating_add(len);
+                        }
                     }
                     verified_count = verified_count.saturating_add(1);
                 }
@@ -525,6 +598,21 @@ impl TorrentEngine {
                     return Err(TorrentEngineError::Cancelled);
                 }
             }
+            if publish_after {
+                publish_snapshot(
+                    cfg.snapshot.as_ref(),
+                    &SwarmView {
+                        peers: &peers,
+                        evicted_peers: &evicted_peers,
+                        peer_bytes: &peer_bytes,
+                        webseeds: &meta.webseeds,
+                        evicted_webseeds: &evicted_webseeds,
+                        webseed_bytes: &webseed_bytes,
+                        bytes_from_peers,
+                        bytes_from_webseeds,
+                    },
+                );
+            }
         }
 
         // OD-5.4: default seed_ratio == 0.0 stops immediately at 100% without seeding.
@@ -558,6 +646,53 @@ impl TorrentEngine {
             stopped_seeding_immediately,
         })
     }
+}
+
+/// Borrowed view of the engine's swarm bookkeeping.
+struct SwarmView<'a> {
+    peers: &'a [SocketAddr],
+    evicted_peers: &'a HashSet<SocketAddr>,
+    peer_bytes: &'a HashMap<SocketAddr, u64>,
+    webseeds: &'a [String],
+    evicted_webseeds: &'a HashSet<usize>,
+    webseed_bytes: &'a [u64],
+    bytes_from_peers: u64,
+    bytes_from_webseeds: u64,
+}
+
+/// Publishes the current swarm view (no-op without a subscriber channel).
+fn publish_snapshot(tx: Option<&watch::Sender<PeerSnapshot>>, v: &SwarmView<'_>) {
+    let Some(tx) = tx else { return };
+    let mut peers: Vec<PeerSnap> = v
+        .peers
+        .iter()
+        .map(|addr| PeerSnap {
+            addr: *addr,
+            bytes: v.peer_bytes.get(addr).copied().unwrap_or(0),
+            evicted: v.evicted_peers.contains(addr),
+        })
+        .collect();
+    // Most useful first: peers that actually delivered data, then the rest.
+    peers.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.addr.cmp(&b.addr)));
+    let peer_count = u32::try_from(peers.len()).unwrap_or(u32::MAX);
+    peers.truncate(MAX_SNAPSHOT_PEERS);
+    let webseeds = v
+        .webseeds
+        .iter()
+        .enumerate()
+        .map(|(idx, url)| WebSeedSnap {
+            host: webseed_host(url),
+            bytes: v.webseed_bytes.get(idx).copied().unwrap_or(0),
+            evicted: v.evicted_webseeds.contains(&idx),
+        })
+        .collect();
+    tx.send_replace(PeerSnapshot {
+        peer_count,
+        peers,
+        webseeds,
+        bytes_from_peers: v.bytes_from_peers,
+        bytes_from_webseeds: v.bytes_from_webseeds,
+    });
 }
 
 fn pick_source(
@@ -629,7 +764,7 @@ fn spawn_source_worker(
                     Ok(bytes) => PieceResult::Verified {
                         start: piece.start,
                         bytes,
-                        from_webseed: true,
+                        source: Source::WebSeed { idx, base_url },
                     },
                     Err(WebSeedError::HashMismatch { .. }) => PieceResult::PoisonedWebSeed {
                         piece,
@@ -673,7 +808,7 @@ fn spawn_source_worker(
                     Ok(Ok(bytes)) => PieceResult::Verified {
                         start: piece.start,
                         bytes,
-                        from_webseed: false,
+                        source: Source::Peer(addr),
                     },
                     Ok(Err(PeerFetchErr::Cancelled)) => PieceResult::Cancelled,
                     Ok(Err(PeerFetchErr::HashMismatch)) => PieceResult::PoisonedPeer {

@@ -221,6 +221,39 @@ impl DaemonService for MockDaemon {
         self.touches.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
+    fn download_peers(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::DownloadPeersResponse, ApiError>> {
+        use dm_protocol::v1::{DownloadPeersResponse, PeerInfoView, WebSeedStatusView};
+        Box::pin(async move {
+            Ok(DownloadPeersResponse {
+                id,
+                is_torrent: true,
+                peer_count: 2,
+                peers: vec![
+                    PeerInfoView {
+                        addr: "203.0.113.7:6881".to_owned(),
+                        bytes_downloaded: 4096,
+                        evicted: false,
+                    },
+                    PeerInfoView {
+                        addr: "198.51.100.9:51413".to_owned(),
+                        bytes_downloaded: 0,
+                        evicted: true,
+                    },
+                ],
+                peers_redacted: false,
+                bytes_from_peers: 4096,
+                bytes_from_webseeds: 1024,
+                webseeds: vec![WebSeedStatusView {
+                    host: "mirror.example.org".to_owned(),
+                    bytes_downloaded: 1024,
+                    evicted: false,
+                }],
+            })
+        })
+    }
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent> {
         self.tx.subscribe()
     }

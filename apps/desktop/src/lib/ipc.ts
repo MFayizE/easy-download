@@ -7,6 +7,7 @@ import type {
   ConnectionState,
   DiscreteEventView,
   DownloadDetailView,
+  DownloadPeersView,
   DownloadListView,
   DownloadState,
   ExtractDownloadResponse,
@@ -67,6 +68,8 @@ export const api = {
     invoke<void>("cancel_download", { args: { id, deletePartial } }),
   deleteDownload: (id: string, deleteFile = false) =>
     invoke<void>("delete_download", { args: { id, deleteFile } }),
+  getDownloadPeers: (id: string) =>
+    invoke<DownloadPeersView>("get_download_peers", { args: { id } }),
   getDownloadDetail: (id: string) => invoke<DownloadDetailView>("get_download_detail", { args: { id } }),
   verifyDownload: (args: { id: string; algo?: ChecksumAlgo; expectedHex?: string }) =>
     invoke<VerifyView>("verify_download", { args }),

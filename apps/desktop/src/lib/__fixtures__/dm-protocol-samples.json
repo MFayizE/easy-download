@@ -213,5 +213,18 @@
     "path": "D:/Downloads/video.mp4",
     "mime_type": "video/mp4",
     "is_partial": false
+  },
+  "peers": {
+    "id": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6d",
+    "is_torrent": true,
+    "peer_count": 2,
+    "peers": [
+      { "addr": "203.0.113.7:6881", "bytes_downloaded": 1048576, "evicted": false },
+      { "addr": "198.51.100.9:51413", "bytes_downloaded": 0, "evicted": true }
+    ],
+    "peers_redacted": false,
+    "bytes_from_peers": 1048576,
+    "bytes_from_webseeds": 524288,
+    "webseeds": [{ "host": "mirror.example.org", "bytes_downloaded": 524288, "evicted": false }]
   }
 }

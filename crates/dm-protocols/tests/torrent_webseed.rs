@@ -974,3 +974,59 @@ async fn torrent_resume_skips_verified_staged_pieces_and_refetches_corrupt_ones(
         .expect("fresh download");
     assert_eq!(report2.bytes_from_webseeds, body.len() as u64);
 }
+
+#[tokio::test]
+async fn engine_publishes_a_live_peer_and_webseed_snapshot_with_host_only_webseeds() {
+    let piece_len = 16 * 1024;
+    let body = make_pattern(piece_len * 6, 9);
+    let mut routes = BTreeMap::new();
+    routes.insert("/snap.bin".to_owned(), body.clone());
+    let (ws_addr, _hits, _ws) = spawn_http_file_server(routes, None).await;
+    // A path with a token-looking segment: the snapshot must expose the host only.
+    let ws_url = format!("http://{ws_addr}/snap.bin");
+    let (raw, _, _) =
+        make_single_file_torrent("snap.bin", &body, piece_len, false, &[], &[&ws_url]);
+    let meta = parse_torrent_bytes(&raw).expect("parse");
+    let dir = TempDir::new().expect("tempdir");
+
+    let (tx, rx) = tokio::sync::watch::channel(dm_protocols::torrent::PeerSnapshot::default());
+    let cfg = TorrentDownloadConfig {
+        network: TorrentNetworkPolicy {
+            allow_private_network: true,
+            allow_lan_peers: true,
+            http3_mode: Http3Mode::Disabled,
+            ..TorrentNetworkPolicy::default()
+        },
+        snapshot: Some(tx),
+        ..TorrentDownloadConfig::default()
+    };
+    let transport = SecureHttpTransport::new(TransportConfig::default()).expect("transport");
+    let report = TorrentEngine::new(transport)
+        .download(&meta, dir.path(), cfg, CancellationToken::new())
+        .await
+        .expect("download");
+    assert_eq!(std::fs::read(&report.landed_files[0]).expect("final"), body);
+
+    let snap = rx.borrow().clone();
+    assert_eq!(snap.bytes_from_webseeds, body.len() as u64);
+    assert_eq!(snap.bytes_from_peers, 0);
+    assert_eq!(snap.webseeds.len(), 1);
+    assert_eq!(snap.webseeds[0].host, ws_addr.to_string(), "host only");
+    assert_eq!(snap.webseeds[0].bytes, body.len() as u64);
+    assert!(!snap.webseeds[0].evicted);
+    assert!(!snap.webseeds[0].host.contains("snap.bin"));
+}
+
+#[test]
+fn webseed_host_strips_scheme_userinfo_path_and_query() {
+    use dm_protocols::torrent::webseed_host;
+    assert_eq!(
+        webseed_host("https://cdn.example.org/a/b?token=SECRET"),
+        "cdn.example.org"
+    );
+    assert_eq!(
+        webseed_host("http://user:pw@mirror.example:8080/x"),
+        "mirror.example:8080"
+    );
+    assert_eq!(webseed_host("mirror.example/x"), "mirror.example");
+}

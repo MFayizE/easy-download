@@ -45,6 +45,7 @@ pub fn classify(method: &str, template: &str) -> Option<RouteClass> {
         ("GET" | "DELETE", "/v1/auth/session") => Read,
         // ---- read ----
         ("GET", "/v1/health" | "/v1/stats" | "/v1/downloads" | "/v1/downloads/{id}") => Read,
+        ("GET", "/v1/downloads/{id}/peers") => Read,
         ("GET", "/v1/history/search" | "/v1/rules" | "/v1/schedule" | "/v1/settings") => Read,
         ("GET", "/v1/sidecars" | "/v1/events") => Read,
         ("POST", "/v1/rules/test") => Read,
@@ -99,6 +100,7 @@ pub const POLICY_ROWS: &[(&str, &str)] = &[
     ("GET", "/v1/stats"),
     ("GET", "/v1/downloads"),
     ("GET", "/v1/downloads/{id}"),
+    ("GET", "/v1/downloads/{id}/peers"),
     ("GET", "/v1/history/search"),
     ("GET", "/v1/rules"),
     ("GET", "/v1/schedule"),

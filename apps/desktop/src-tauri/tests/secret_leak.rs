@@ -13,11 +13,11 @@ use ezdl_desktop_lib::commands::{
     AdaptiveThrottleDto, AddUrlArgs, CancelArgs, CommandError, DeleteArgs, IdArgs,
     ListDownloadsArgs, RefreshArgs, RelinkArgs, RoutingRuleDto, RuleTestArgs, ScheduleConfigDto,
     SearchHistoryArgs, SettingsPatchDto, UpdateRuleArgs, VerifyArgs, add_url_impl, cancel_impl,
-    create_rule_impl, delete_impl, get_detail_impl, get_schedule_impl, get_settings_impl,
-    health_impl, list_downloads_impl, list_rules_impl, pause_all_impl, pause_impl, portable_status,
-    refresh_impl, relink_impl, resume_all_impl, search_history_impl, stats_impl,
-    test_routing_rule_impl, update_rule_impl, update_schedule_impl, update_settings_impl,
-    verify_impl,
+    create_rule_impl, delete_impl, get_detail_impl, get_peers_impl, get_schedule_impl,
+    get_settings_impl, health_impl, list_downloads_impl, list_rules_impl, pause_all_impl,
+    pause_impl, portable_status, refresh_impl, relink_impl, resume_all_impl, search_history_impl,
+    stats_impl, test_routing_rule_impl, update_rule_impl, update_schedule_impl,
+    update_settings_impl, verify_impl,
 };
 use ezdl_desktop_lib::daemon::{ConnectionState, Supervisor, public_reason};
 use ezdl_desktop_lib::state::PortableInfo;
@@ -123,6 +123,20 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
                     DeleteArgs {
                         id: SAMPLE_ID.into(),
                         delete_file: Some(false),
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "get_download_peers",
+            serde_json::to_string(
+                &get_peers_impl(
+                    &sup,
+                    IdArgs {
+                        id: SAMPLE_ID.into(),
                     },
                 )
                 .await

@@ -3,6 +3,7 @@
   import type {
     ChecksumAlgo,
     DownloadDetailView,
+    DownloadPeersView,
     DownloadRow,
     InspectedSegmentsPayload,
     VerifyView,
@@ -10,7 +11,7 @@
   import Icon from "./Icon.svelte";
   import SegmentMap from "./SegmentMap.svelte";
 
-  export type InspectorTab = "overview" | "segments" | "log" | "rules";
+  export type InspectorTab = "overview" | "segments" | "peers" | "log" | "rules";
 
   let {
     open,
@@ -36,6 +37,7 @@
     onCopy,
     onExtract,
     onPreviewMedia,
+    loadPeers,
   }: {
     open: boolean;
     dock: "bottom" | "right";
@@ -64,6 +66,8 @@
     onCopy: (text: string, label: string) => void;
     onExtract?: (id: string) => void;
     onPreviewMedia?: (id: string) => void;
+    /** Fetches the swarm view; the Peers tab polls it while it is open. */
+    loadPeers?: (id: string) => Promise<DownloadPeersView>;
   } = $props();
 
   let activeTab = $state<InspectorTab>("overview");
@@ -74,6 +78,36 @@
   let verifyOpen = $state(false);
   let verifying = $state(false);
   let dragging = $state<{ startY: number; startH: number } | null>(null);
+
+  let peersView = $state<DownloadPeersView | null>(null);
+  let peersError = $state<string | null>(null);
+
+  // Poll the swarm view only while the Peers tab is the visible one.
+  $effect(() => {
+    const id = open && activeTab === "peers" ? (detail?.summary ?? row)?.id : undefined;
+    const load = loadPeers;
+    if (!id || !load) {
+      return;
+    }
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const next = await load(id);
+        if (!cancelled) {
+          peersView = next;
+          peersError = null;
+        }
+      } catch {
+        if (!cancelled) peersError = "Peers are unavailable right now.";
+      }
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  });
 
   let effectiveRow = $derived(detail?.summary ?? row);
   let segmentsToRender = $derived(
@@ -333,6 +367,7 @@
       {#each [
         { id: "overview", label: "Overview" },
         { id: "segments", label: "Segments" },
+        { id: "peers", label: "Peers" },
         { id: "log", label: "Log" },
         { id: "rules", label: "Rules" },
       ] as tab (tab.id)}
@@ -466,6 +501,37 @@
           onSelectSegment={(id) => (selectedSegId = id)}
           onCopyRange={(range) => onCopy(range, "segment range")}
         />
+      {:else if activeTab === "peers"}
+        {#if peersError}
+          <div class="muted">{peersError}</div>
+        {:else if !peersView || peersView.id !== effectiveRow.id}
+          <div class="muted">Loading peers…</div>
+        {:else if !peersView.isTorrent}
+          <div class="muted">Peers are only shown for BitTorrent downloads.</div>
+        {:else}
+          <p class="hint">
+            {peersView.peerCount} peers · {formatBytes(peersView.bytesFromPeers)} from peers ·
+            {formatBytes(peersView.bytesFromWebseeds)} from web seeds
+          </p>
+          {#if peersView.webseeds.length > 0}
+            <ul class="log-list">
+              {#each peersView.webseeds as w (w.host)}
+                <li class="mono">
+                  web seed {w.host} · {formatBytes(w.bytesDownloaded)}{w.evicted ? " · evicted" : ""}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#if peersView.peers.length > 0}
+            <ul class="log-list" aria-label="Peers">
+              {#each peersView.peers as p (p.addr)}
+                <li class="mono">
+                  {p.addr} · {formatBytes(p.bytesDownloaded)}{p.evicted ? " · evicted" : ""}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        {/if}
       {:else if activeTab === "log"}
         {#if logs.length === 0}
           <div class="muted">No events recorded for this download in this session.</div>

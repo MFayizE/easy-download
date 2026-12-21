@@ -11,8 +11,9 @@ pub mod tracker;
 pub mod webseed;
 
 pub use engine::{
-    EffectiveDiscoveryPolicy, TorrentDownloadConfig, TorrentDownloadReport, TorrentEngine,
-    TorrentEngineError, TorrentNetworkPolicy,
+    EffectiveDiscoveryPolicy, MAX_SNAPSHOT_PEERS, PeerSnap, PeerSnapshot, TorrentDownloadConfig,
+    TorrentDownloadReport, TorrentEngine, TorrentEngineError, TorrentNetworkPolicy, WebSeedSnap,
+    webseed_host,
 };
 pub use layout::{
     FileSlice, LayoutFile, PieceSpan, StagingPadGuard, TorrentLayout, build_layout,

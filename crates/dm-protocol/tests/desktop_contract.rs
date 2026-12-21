@@ -1,7 +1,7 @@
 use dm_protocol::v1::{
-    DownloadDetail, DownloadEvent, DownloadStatsResponse, HealthResponse, ListDownloadsResponse,
-    MediaInspectResponse, PostProcSettingsView, PreviewDownloadResponse, RuleTestResponse,
-    ScheduleConfig, SearchResponse, SidecarStatusDto,
+    DownloadDetail, DownloadEvent, DownloadPeersResponse, DownloadStatsResponse, HealthResponse,
+    ListDownloadsResponse, MediaInspectResponse, PostProcSettingsView, PreviewDownloadResponse,
+    RuleTestResponse, ScheduleConfig, SearchResponse, SidecarStatusDto,
 };
 use serde::Deserialize;
 
@@ -23,6 +23,7 @@ struct ContractBundle {
     #[serde(rename = "postprocSettings")]
     postproc_settings: PostProcSettingsView,
     preview: PreviewDownloadResponse,
+    peers: DownloadPeersResponse,
 }
 
 #[test]
@@ -72,4 +73,6 @@ fn desktop_contract_fixtures_match_rust_dm_protocol() {
     let _ = serde_json::to_string(&bundle.media_inspect).expect("re-serialize mediaInspect");
     let _ = serde_json::to_string(&bundle.postproc_settings).expect("re-serialize postproc");
     let _ = serde_json::to_string(&bundle.preview).expect("re-serialize preview");
+    assert!(bundle.peers.is_torrent && bundle.peers.peer_count > 0);
+    let _ = serde_json::to_string(&bundle.peers).expect("re-serialize peers");
 }

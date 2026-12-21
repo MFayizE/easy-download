@@ -1299,3 +1299,117 @@ mod tests {
         assert_eq!(parsed_evt, rule_evt);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Peers view (`GET /v1/downloads/{id}/peers`, Phase 6 M6.3)
+// ---------------------------------------------------------------------------------------------
+
+/// One BitTorrent peer. Only ever present for LOCAL callers: remote callers never receive peer
+/// addresses (they are other people's IP addresses).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerInfoView {
+    /// `ip:port` of the peer.
+    pub addr: String,
+    /// Verified payload bytes received from this peer.
+    pub bytes_downloaded: u64,
+    /// `true` once the peer was evicted (poisoned piece or SSRF-blocked address).
+    pub evicted: bool,
+}
+
+/// One BEP-19 WebSeed, identified by host only (the URL path may carry signed tokens).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSeedStatusView {
+    /// Host (and port, when not default) of the web seed.
+    pub host: String,
+    /// Verified payload bytes received from this web seed.
+    pub bytes_downloaded: u64,
+    /// `true` once the web seed was evicted (poisoned piece or SSRF-blocked address).
+    pub evicted: bool,
+}
+
+/// `GET /v1/downloads/{id}/peers` response.
+///
+/// * local IPC callers: `peers` is populated;
+/// * remote callers: `peers` is empty and `peers_redacted` is `true`; only `peer_count`, the byte
+///   totals and the per-webseed `host` are exposed.
+/// * non-torrent downloads: `is_torrent = false` with zero counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadPeersResponse {
+    pub id: String,
+    pub is_torrent: bool,
+    pub peer_count: u32,
+    #[serde(default)]
+    pub peers: Vec<PeerInfoView>,
+    #[serde(default)]
+    pub peers_redacted: bool,
+    pub bytes_from_peers: u64,
+    pub bytes_from_webseeds: u64,
+    #[serde(default)]
+    pub webseeds: Vec<WebSeedStatusView>,
+}
+
+impl DownloadPeersResponse {
+    /// Response for a download that is not a torrent.
+    #[must_use]
+    pub fn not_torrent(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            is_torrent: false,
+            peer_count: 0,
+            peers: Vec::new(),
+            peers_redacted: false,
+            bytes_from_peers: 0,
+            bytes_from_webseeds: 0,
+            webseeds: Vec::new(),
+        }
+    }
+
+    /// Strips every peer address (remote callers): counts, totals and web-seed hosts stay.
+    #[must_use]
+    pub fn redacted(mut self) -> Self {
+        self.peers.clear();
+        self.peers_redacted = true;
+        self
+    }
+}
+
+#[cfg(test)]
+mod peers_tests {
+    use super::*;
+
+    #[test]
+    fn redaction_removes_every_peer_address_but_keeps_counts_and_webseed_hosts() {
+        let full = DownloadPeersResponse {
+            id: "x".into(),
+            is_torrent: true,
+            peer_count: 2,
+            peers: vec![
+                PeerInfoView {
+                    addr: "203.0.113.7:6881".into(),
+                    bytes_downloaded: 10,
+                    evicted: false,
+                },
+                PeerInfoView {
+                    addr: "198.51.100.9:51413".into(),
+                    bytes_downloaded: 0,
+                    evicted: true,
+                },
+            ],
+            peers_redacted: false,
+            bytes_from_peers: 10,
+            bytes_from_webseeds: 5,
+            webseeds: vec![WebSeedStatusView {
+                host: "mirror.example".into(),
+                bytes_downloaded: 5,
+                evicted: false,
+            }],
+        };
+        let r = full.clone().redacted();
+        assert!(r.peers.is_empty() && r.peers_redacted);
+        assert_eq!((r.peer_count, r.bytes_from_peers), (2, 10));
+        assert_eq!(r.webseeds, full.webseeds);
+        let json = serde_json::to_string(&r).expect("serialize");
+        assert!(!json.contains("203.0.113.7") && !json.contains("198.51.100.9"));
+        assert!(!DownloadPeersResponse::not_torrent("y").is_torrent);
+    }
+}

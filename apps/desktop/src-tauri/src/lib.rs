@@ -121,6 +121,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::retry_daemon,
             commands::list_downloads,
             commands::get_download_detail,
+            commands::get_download_peers,
             commands::search_history,
             commands::add_url,
             commands::pause_download,

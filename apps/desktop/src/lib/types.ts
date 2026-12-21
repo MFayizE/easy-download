@@ -174,6 +174,29 @@ export interface SegmentViewDto {
   speedBps: number;
 }
 
+export interface PeerView {
+  addr: string;
+  bytesDownloaded: number;
+  evicted: boolean;
+}
+
+export interface WebSeedView {
+  host: string;
+  bytesDownloaded: number;
+  evicted: boolean;
+}
+
+export interface DownloadPeersView {
+  id: string;
+  isTorrent: boolean;
+  peerCount: number;
+  peers: PeerView[];
+  peersRedacted: boolean;
+  bytesFromPeers: number;
+  bytesFromWebseeds: number;
+  webseeds: WebSeedView[];
+}
+
 export interface DownloadDetailView {
   summary: DownloadRow;
   finalPath: string | null;

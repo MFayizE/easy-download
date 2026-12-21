@@ -1231,6 +1231,7 @@
         detail={inspectedDetail}
         liveSegments={inspectedSegments}
         logs={inspectedLogs}
+        loadPeers={(id) => api.getDownloadPeers(id)}
         onClose={() => {
           drawerOpen = false;
           persistPrefs({ drawerOpen: false });

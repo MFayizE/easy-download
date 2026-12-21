@@ -264,6 +264,14 @@ pub trait DaemonService: Send + Sync + 'static {
         cursor: Option<String>,
     ) -> BoxFuture<'_, Result<ListDownloadsResponse, ApiError>>;
     fn get_download(&self, id: String) -> BoxFuture<'_, Result<DownloadDetail, ApiError>>;
+    /// Swarm view of a download (unredacted: the HTTP handler redacts it for remote callers).
+    /// The default answers "not a torrent" so services that never run torrents need no code.
+    fn download_peers(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::DownloadPeersResponse, ApiError>> {
+        Box::pin(async move { Ok(dm_protocol::v1::DownloadPeersResponse::not_torrent(id)) })
+    }
     fn pause(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>>;
     fn pause_all(&self) -> BoxFuture<'_, Result<u32, ApiError>>;
     fn resume(&self, id: String, req: ResumeRequest) -> BoxFuture<'_, Result<(), ApiError>>;
@@ -534,6 +542,7 @@ fn core_routes() -> Routes {
             &["GET", "DELETE"],
             get(handle_get_download).delete(handle_delete_download),
         )
+        .add("/v1/downloads/{id}/peers", &["GET"], get(handle_peers))
         .add("/v1/downloads/{id}/pause", &["POST"], post(handle_pause))
         .add("/v1/downloads/pause-all", &["POST"], post(handle_pause_all))
         .add("/v1/downloads/{id}/resume", &["POST"], post(handle_resume))
@@ -835,6 +844,20 @@ async fn handle_get_download(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<DownloadDetail>, ApiError> {
     Ok(Json(state.service.get_download(id).await?))
+}
+
+/// `GET /v1/downloads/{id}/peers`. Peer addresses are other people's IPs: they are served to the
+/// local OS-secured IPC caller only, never over the network (design ruling c).
+async fn handle_peers(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<dm_protocol::v1::DownloadPeersResponse>, ApiError> {
+    let full = state.service.download_peers(id).await?;
+    Ok(Json(if crate::caller::is_remote() {
+        full.redacted()
+    } else {
+        full
+    }))
 }
 
 async fn handle_pause(

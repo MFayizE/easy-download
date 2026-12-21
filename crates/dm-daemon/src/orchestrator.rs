@@ -2268,6 +2268,51 @@ impl DaemonService for DaemonServiceAdapter {
         })
     }
 
+    fn download_peers(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::DownloadPeersResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            let scheme = mgr
+                .store
+                .get_download_scheme(&id)
+                .await
+                .map_err(db_to_api_error)?
+                .ok_or_else(|| ApiError::not_found(format!("download `{id}` not found")))?;
+            if scheme != "torrent" {
+                return Ok(dm_protocol::v1::DownloadPeersResponse::not_torrent(id));
+            }
+            let snap = mgr.protocols.peer_snapshot(&id).unwrap_or_default();
+            Ok(dm_protocol::v1::DownloadPeersResponse {
+                id,
+                is_torrent: true,
+                peer_count: snap.peer_count,
+                peers: snap
+                    .peers
+                    .iter()
+                    .map(|p| dm_protocol::v1::PeerInfoView {
+                        addr: p.addr.to_string(),
+                        bytes_downloaded: p.bytes,
+                        evicted: p.evicted,
+                    })
+                    .collect(),
+                peers_redacted: false,
+                bytes_from_peers: snap.bytes_from_peers,
+                bytes_from_webseeds: snap.bytes_from_webseeds,
+                webseeds: snap
+                    .webseeds
+                    .iter()
+                    .map(|w| dm_protocol::v1::WebSeedStatusView {
+                        host: w.host.clone(),
+                        bytes_downloaded: w.bytes,
+                        evicted: w.evicted,
+                    })
+                    .collect(),
+            })
+        })
+    }
+
     fn get_download(&self, id: String) -> BoxFuture<'_, Result<DownloadDetail, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {

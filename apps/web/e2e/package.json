@@ -1,0 +1,17 @@
+{
+  "name": "ezdl-web-e2e",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Playwright (Chromium + Firefox) end-to-end suite for the embedded Web UI against a real ezdl-daemon --features remote,web-ui over HTTPS (spike S6.6).",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

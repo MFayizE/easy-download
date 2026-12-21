@@ -1195,3 +1195,31 @@ async fn s62_idle_memory_with_zero_and_sixty_four_sessions() {
         "idle memory budget (< 30 MB) exceeded"
     );
 }
+
+/// Phase 6 M6.3: the real daemon serves the embedded Web UI only when built with `web-ui`.
+#[tokio::test]
+async fn web_ui_is_served_only_by_a_web_ui_build_with_the_locked_csp() {
+    let r = start_remote("read", &[]).await;
+    let resp = tls_request(&r.pki, r.port, "GET", "/", &[], None).await;
+    #[cfg(feature = "web-ui")]
+    {
+        assert_eq!(resp.status, 200, "{resp:?}");
+        assert!(
+            resp.headers.contains("default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+            "{}",
+            resp.headers
+        );
+        assert!(resp.body.contains("<div id=\"app\">"));
+        // The API is still deny-by-default behind it.
+        let health = tls_request(&r.pki, r.port, "GET", "/v1/health", &[], None).await;
+        assert_eq!(health.status, 401);
+    }
+    #[cfg(not(feature = "web-ui"))]
+    {
+        assert_eq!(
+            resp.status, 404,
+            "default daemon must serve no UI: {resp:?}"
+        );
+        assert!(!resp.body.contains("<div id=\"app\">"));
+    }
+}

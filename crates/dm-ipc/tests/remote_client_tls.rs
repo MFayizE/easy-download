@@ -605,3 +605,36 @@ async fn invalid_remote_arguments_are_refused_before_any_socket_is_opened() {
     assert!(!format!("{c:?}").contains("SECRETSENTINEL"));
     assert!(c.endpoint().is_none());
 }
+
+/// M6.3 Part A.2: a server that completes the TLS handshake and then goes silent must fail the RPC
+/// after 30 s instead of hanging the CLI forever.
+#[tokio::test]
+async fn remote_rpc_that_stalls_after_the_handshake_times_out_after_30_seconds() {
+    let pki = valid_pki();
+    let cfg = load_server_config(pki.cert_pem.as_bytes(), pki.key_pem.as_bytes()).expect("config");
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let acceptor = tokio_rustls::TlsAcceptor::from(cfg);
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = tcp.accept().await {
+            if let Ok(tls) = acceptor.accept(sock).await {
+                held.push(tls); // never read, never answer
+            }
+        }
+    });
+    let c = IpcClient::connect_remote(
+        &format!("https://127.0.0.1:{port}"),
+        Redacted::new("ezdl_abcd1234_0123456789".to_owned()),
+        TlsPolicy::PinnedLeaf(pki.pin),
+    )
+    .expect("client");
+    let started = std::time::Instant::now();
+    let err = c.health().await.expect_err("stalled server must time out");
+    let took = started.elapsed();
+    assert!(text(&err).contains("did not answer within 30s"), "{err}");
+    assert!(
+        took >= Duration::from_secs(29) && took < Duration::from_secs(45),
+        "took {took:?}"
+    );
+}
