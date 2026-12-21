@@ -76,6 +76,7 @@ openssl-probe
 pem
 percent-encoding
 pin-project-lite
+pkg-config
 potential_utf
 powerfmt
 ppv-lite86
