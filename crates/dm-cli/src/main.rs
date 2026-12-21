@@ -11,6 +11,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use dm_cli::tui::sanitize::sanitize_terminal_text as clean;
 use dm_ipc::{IpcClient, IpcError};
 use dm_platform::{AppDirs, AppMode, resolve_app_dirs};
 use dm_protocol::Redacted;
@@ -235,6 +236,18 @@ enum Commands {
         /// Skip the BLAKE3 content check before re-linking (the file is trusted as-is).
         #[arg(long)]
         skip_blake3: bool,
+    },
+
+    /// Interactive terminal UI over the local daemon, or over `--remote` (refuses to run without a
+    /// terminal; use `list --json` / `status --watch` in scripts).
+    #[cfg(feature = "tui")]
+    Tui,
+
+    /// Show the swarm view of a BitTorrent download: peer count, byte totals and web seeds
+    /// (peer addresses are only returned to local clients, never over `--remote`).
+    Peers {
+        /// Download ID.
+        id: String,
     },
 
     /// Show daemon status or live single-download progress.
@@ -512,6 +525,15 @@ enum DaemonAction {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    // `ezdl tui` must not touch the daemon, spawn anything or write an escape sequence unless both
+    // stdin and stdout are terminals.
+    #[cfg(feature = "tui")]
+    if matches!(cli.command, Commands::Tui)
+        && let Err(e) = dm_cli::tui::require_tty()
+    {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
     let remote_client = match prepare_remote(&cli) {
         Ok(client) => client,
         Err(msg) => {
@@ -541,9 +563,58 @@ async fn main() -> ExitCode {
             } else {
                 &msg
             };
-            eprintln!("error: {msg}");
+            // Server-supplied error text must never reach the terminal raw.
+            eprintln!("error: {}", clean(msg));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `host[:port]` of a validated `--remote` URL (display only).
+#[cfg(feature = "tui")]
+fn remote_host(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str().map(|h| {
+                u.port()
+                    .map_or_else(|| h.to_owned(), |p| format!("{h}:{p}"))
+            })
+        })
+        .unwrap_or_else(|| "remote".to_owned())
+}
+
+/// Human table of `ezdl peers`. Every server-supplied string goes through the sanitizer.
+fn print_peers(p: &dm_protocol::v1::DownloadPeersResponse) {
+    if !p.is_torrent {
+        println!("{}  not a BitTorrent download", clean(&p.id));
+        return;
+    }
+    println!(
+        "{}  peers={}  from peers {} B  from web seeds {} B",
+        clean(&p.id),
+        p.peer_count,
+        p.bytes_from_peers,
+        p.bytes_from_webseeds
+    );
+    for w in &p.webseeds {
+        println!(
+            "  web seed  {:<40}  {:>12} B{}",
+            clean(&w.host),
+            w.bytes_downloaded,
+            if w.evicted { "  evicted" } else { "" }
+        );
+    }
+    for peer in &p.peers {
+        println!(
+            "  peer      {:<40}  {:>12} B{}",
+            clean(&peer.addr),
+            peer.bytes_downloaded,
+            if peer.evicted { "  evicted" } else { "" }
+        );
+    }
+    if p.peers_redacted {
+        println!("  (peer IPs are visible to local clients only)");
     }
 }
 
@@ -809,7 +880,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                             println!(
                                 "completed {} -> {} ({} bytes, blake3={})",
                                 d.summary.id,
-                                d.summary.final_path.as_deref().unwrap_or("-"),
+                                clean(d.summary.final_path.as_deref().unwrap_or("-")),
                                 d.summary.downloaded_bytes,
                                 d.summary.computed_blake3.as_deref().unwrap_or("-")
                             );
@@ -832,8 +903,8 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                             eprintln!(
                                 "warning: duplicate ({}) matches existing {} ({})",
                                 dup.match_kind,
-                                dup.existing_id,
-                                dup.final_path.as_deref().unwrap_or("-")
+                                clean(&dup.existing_id),
+                                clean(dup.final_path.as_deref().unwrap_or("-"))
                             );
                         }
                     }
@@ -959,8 +1030,32 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
             } else if !cli.quiet {
                 println!(
                     "relinked {} -> {} ({:?})",
-                    resp.id, resp.final_path, resp.file_presence
+                    resp.id,
+                    clean(&resp.final_path),
+                    resp.file_presence
                 );
+            }
+            Ok(())
+        }
+        #[cfg(feature = "tui")]
+        Commands::Tui => {
+            let origin = match cli.remote.as_deref() {
+                Some(url) => dm_cli::tui::app::Origin::Remote(remote_host(url)),
+                None => dm_cli::tui::app::Origin::Local,
+            };
+            dm_cli::tui::run(client, origin)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        Commands::Peers { id } => {
+            let peers = client
+                .download_peers(&id)
+                .await
+                .map_err(|e| e.to_string())?;
+            if cli.json {
+                print_json(&peers)?;
+            } else {
+                print_peers(&peers);
             }
             Ok(())
         }
@@ -1007,7 +1102,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                             .summary
                             .total_bytes
                             .map_or_else(|| "?".to_owned(), |v| v.to_string()),
-                        detail.summary.filename
+                        clean(&detail.summary.filename)
                     );
                 }
             } else {
@@ -1050,7 +1145,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                             item.state,
                             item.file_presence,
                             item.downloaded_bytes,
-                            item.filename
+                            clean(&item.filename)
                         );
                     }
                 }
@@ -1077,8 +1172,8 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                             "{}  {:<10?}  {}  ({})",
                             item.id,
                             item.file_presence,
-                            item.filename,
-                            item.final_path.as_deref().unwrap_or("-")
+                            clean(&item.filename),
+                            clean(item.final_path.as_deref().unwrap_or("-"))
                         );
                     }
                 }

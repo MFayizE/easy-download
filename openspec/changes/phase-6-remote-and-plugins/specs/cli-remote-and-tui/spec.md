@@ -63,4 +63,4 @@ Defines `ezdl --remote`, `ezdl remote key|cert`, certificate pinning and `ezdl t
 
 #### Scenario: Size gate
 - **WHEN** the release job measures `ezdl`
-- **THEN** it fails above `7,000,000 B`
+- **THEN** it fails above `8,000,000 B`

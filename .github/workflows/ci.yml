@@ -99,7 +99,7 @@ jobs:
             aarch64-apple-darwin \
             x86_64-apple-darwin; do
             names="$(cargo tree -p dm-core --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
-            for forbidden in hyper quinn rusqlite axum windows-sys reqwest dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver ssh2 libssh2-sys axum-extra zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core openssl openssl-sys native-tls ring zstd-sys liblzma-sys; do
+            for forbidden in ratatui crossterm hyper quinn rusqlite axum windows-sys reqwest dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver ssh2 libssh2-sys axum-extra zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core openssl openssl-sys native-tls ring zstd-sys liblzma-sys; do
               if grep -qx "$forbidden" <<<"$names"; then
                 echo "::error::Forbidden dependency '${forbidden}' leaked into dm-core on ${target}"
                 exit 1
@@ -162,6 +162,30 @@ jobs:
             done
           done
           echo "OK: zero banned crates, single h3 and an intact dm-cli boundary WITH remote features on all 6 Tier-1 targets"
+      - name: Assert ratatui / crossterm never leak outside dm-cli (daemon, ipc, core, native host, db, net, storage, postproc, protocols)
+        run: |
+          set -euo pipefail
+          for target in \
+            x86_64-pc-windows-msvc \
+            aarch64-pc-windows-msvc \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin; do
+            for pkg in dm-core dm-daemon dm-ipc dm-native-host dm-protocol dm-platform dm-net dm-db dm-storage dm-postproc dm-protocols; do
+              features=""
+              [ "$pkg" = "dm-daemon" ] && features="--features remote,web-ui"
+              names="$(cargo tree -p "$pkg" $features --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
+              grep -qx "$pkg" <<<"$names" || { echo "::error::vacuous tree for $pkg on $target"; exit 1; }
+              for tui in ratatui ratatui-core ratatui-widgets ratatui-crossterm crossterm; do
+                if grep -qx "$tui" <<<"$names"; then
+                  echo "::error::terminal-UI crate '${tui}' leaked into ${pkg} on ${target}"
+                  exit 1
+                fi
+              done
+            done
+          done
+          echo "OK: ratatui / crossterm appear only in dm-cli on all 6 Tier-1 targets"
       - name: Assert the default ezdl-daemon dependency tree is unchanged by the remote stack
         run: |
           set -euo pipefail
@@ -205,6 +229,19 @@ jobs:
                   *) echo "::error::unexpected workspace crate '${ws}' in dm-cli ${flags} on ${target}"; exit 1 ;;
                 esac
               done
+              # Phase 6 M6.4: the terminal UI exists only in the released build; the thin build has none.
+              if [ -n "$flags" ]; then
+                for tui in ratatui ratatui-core ratatui-widgets ratatui-crossterm crossterm; do
+                  if grep -qx "$tui" <<<"$names"; then
+                    echo "::error::'${tui}' leaked into the thin dm-cli ${flags} on ${target}"
+                    exit 1
+                  fi
+                done
+              else
+                for must in ratatui crossterm; do
+                  grep -qx "$must" <<<"$names" || { echo "::error::expected ${must} in the released dm-cli tree on ${target}"; exit 1; }
+                done
+              fi
               # The remote client rides on the platform's TLS stack: rustls + aws-lc (never ring/openssl).
               if [ -z "$flags" ]; then
                 for must in rustls tokio-rustls rustls-platform-verifier aws-lc-rs subtle; do
@@ -371,7 +408,7 @@ jobs:
             exit 1
           fi
           # The default binary must contain none of the remote-only surface.
-          for needle in "__Host-ezdl_session" "remote-key" "listen-remote"; do
+          for needle in "__Host-ezdl_session" "remote-key" "listen-remote" "ratatui" "crossterm"; do
             if grep -c -F -- "$needle" /tmp/ezdl-daemon-default >/dev/null; then
               echo "::error::default ezdl-daemon contains remote-only string '${needle}'"
               exit 1
@@ -391,19 +428,26 @@ jobs:
           # Phase 6 M6.2: the released thin client (remote client enabled) stays small.
           cargo build --locked --profile dist -p dm-cli
           ezdl_size="$(stat -c %s target/dist/ezdl)"
-          echo "released ezdl (dist, remote client enabled): ${ezdl_size} bytes"
-          if [ "$ezdl_size" -gt 7000000 ]; then
-            echo "::error::ezdl is ${ezdl_size} B, over the 7,000,000 B Phase 6 budget"
+          echo "released ezdl (dist, remote + tui): ${ezdl_size} bytes"
+          if [ "$ezdl_size" -gt 8000000 ]; then
+            echo "::error::ezdl is ${ezdl_size} B, over the 8,000,000 B Phase 6 budget (remote + tui)"
             exit 1
           fi
           cargo build --locked --profile dist -p dm-cli --no-default-features
           thin_size="$(stat -c %s target/dist/ezdl)"
           echo "thin ezdl (dist, --no-default-features): ${thin_size} bytes"
+          # The thin binary carries no terminal-UI code at all.
+          for needle in "ratatui" "crossterm"; do
+            if grep -c -F -- "$needle" target/dist/ezdl >/dev/null; then
+              echo "::error::thin ezdl contains '${needle}'"
+              exit 1
+            fi
+          done
           # The daemon sizes above were measured with `-p dm-daemon` alone; re-assert nothing leaked in.
           cargo build --locked --profile dist -p dm-daemon
           final_default="$(stat -c %s target/dist/ezdl-daemon)"
           [ "$final_default" -le 23000000 ] || { echo "::error::default ezdl-daemon grew to ${final_default} B"; exit 1; }
-          echo "OK: ezdl ${ezdl_size} B <= 7,000,000 B; default ezdl-daemon ${final_default} B <= 23,000,000 B"
+          echo "OK: ezdl (remote + tui) ${ezdl_size} B <= 8,000,000 B; thin ${thin_size} B; default ezdl-daemon ${final_default} B <= 23,000,000 B"
 
   # ---------------------------------------------------------------------------
   # Phase 6 — Milestone 6.3: remote Web UI (`apps/web`), fork-PR safe (no secrets, read-only token)
@@ -657,7 +701,7 @@ jobs:
             done
             # Note: `flate2` is reached solely through `tauri-macros -> tauri-codegen -> png/ico`
             # (compile-time icon embedding, NOT via dm-postproc).
-            for forbidden in dm-core dm-db dm-net dm-storage dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver ssh2 libssh2-sys axum-extra zip sevenz-rust2 tar bzip2 ruzstd lzma-rust2 keyring-core tauri-plugin-http tauri-plugin-updater; do
+            for forbidden in ratatui crossterm dm-core dm-db dm-net dm-storage dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver ssh2 libssh2-sys axum-extra zip sevenz-rust2 tar bzip2 ruzstd lzma-rust2 keyring-core tauri-plugin-http tauri-plugin-updater; do
               if grep -qx "$forbidden" <<<"$names"; then
                 echo "::error::Forbidden dependency '${forbidden}' leaked into ezdl-desktop on ${target}"
                 exit 1
@@ -697,7 +741,7 @@ jobs:
       - name: Assert dm-native-host dependency boundary on all 6 Tier-1 targets
         run: |
           set -euo pipefail
-          banned="ring reqwest openssl openssl-sys native-tls ssh2 libssh2-sys axum-extra rusqlite rustls axum hyper-rustls aws-lc-rs tauri wry clap dm-core dm-db dm-net dm-storage dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core"
+          banned="ratatui crossterm ring reqwest openssl openssl-sys native-tls ssh2 libssh2-sys axum-extra rusqlite rustls axum hyper-rustls aws-lc-rs tauri wry clap dm-core dm-db dm-net dm-storage dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core"
           for target in \
             x86_64-pc-windows-msvc \
             aarch64-pc-windows-msvc \

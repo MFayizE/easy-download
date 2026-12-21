@@ -254,6 +254,16 @@ async fn the_ui_never_shadows_the_api_and_non_read_methods_are_not_served() {
     let unknown = request(stack.addr, "GET", "/v1/definitely-not-a-route").await;
     assert_eq!(unknown.status, 404);
     assert!(String::from_utf8_lossy(&unknown.body).contains("error"));
+    // Credentials in the URL are a 400 even where the Web UI would otherwise answer.
+    for path in [
+        "/?token=abc",
+        "/index.html?key=abc",
+        "/assets/x.js?api_key=abc",
+    ] {
+        let r = request(stack.addr, "GET", path).await;
+        assert_eq!(r.status, 400, "{path}");
+        assert!(r.header("content-security-policy").is_none(), "{path}");
+    }
     // Only GET/HEAD reach the embedded table.
     for method in ["POST", "PUT", "DELETE"] {
         let r = request(stack.addr, method, "/").await;

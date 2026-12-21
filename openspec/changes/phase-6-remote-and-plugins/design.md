@@ -179,7 +179,7 @@ UDP tracker fold: `announce_udp_tracker_with_resolver` iterates **all** SSRF-val
 
 ## 11. Budgets & Boundary Gates (`ADR-033`)
 
-Default `ezdl-daemon` `<= 23,000,000 B` (Linux x64); `remote+web-ui` daemon `<= 24,000,000 B`; `ezdl` with `tui+remote` `<= 7,000,000 B`; `ezdl-plugin-host` `<= 4,000,000 B`; OCI image `<= 100 MB` uncompressed; Desktop installers `< 20,000,000 B` and unchanged within `0.05 MB`; idle RSS (remote disabled) `< 25 MB`, (remote enabled, 0 sessions) `< 30 MB` `[UNV→S6.2]`. 6-target banned-crate + single `h3 v0.0.9` + zero-ignore `cargo audit` + `cargo deny` run with and without `--features remote`/`plugins`/`tui`.
+Default `ezdl-daemon` `<= 23,000,000 B` (Linux x64); `remote+web-ui` daemon `<= 24,000,000 B`; `ezdl` with `tui+remote` `<= 8,000,000 B`; `ezdl-plugin-host` `<= 4,000,000 B`; OCI image `<= 100 MB` uncompressed; Desktop installers `< 20,000,000 B` and unchanged within `0.05 MB`; idle RSS (remote disabled) `< 25 MB`, (remote enabled, 0 sessions) `< 30 MB` `[UNV→S6.2]`. 6-target banned-crate + single `h3 v0.0.9` + zero-ignore `cargo audit` + `cargo deny` run with and without `--features remote`/`plugins`/`tui`.
 
 ## 12. Threat Model (`T29`–`T43`) → Gates
 

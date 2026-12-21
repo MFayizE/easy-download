@@ -1,6 +1,6 @@
-# Phase 6 Empirical Baseline — Remote Daemon, Auth, `ezdl --remote` & Web UI (Milestones 6.1–6.3)
+# Phase 6 Empirical Baseline — Remote Daemon, Auth, `ezdl --remote`, Web UI & TUI (Milestones 6.1–6.4)
 
-> **Status:** Milestone 6.1 (remote listener, API keys, sessions/CSRF, scope table, P4 proxy trust, P6 destination jail, non-HTTP resume, UDP tracker dual-stack fallback) Milestone 6.2 (`ezdl --remote` HTTPS + WSS client, P7 `--pin-sha256`, spike `S6.5`) and Milestone 6.3 (`apps/web` embedded Web UI, peers view, spike `S6.6`). Later milestones (6.4–6.7) will append `ezdl tui`, OCI image sizes, container `SIGTERM` timing, and WASM plugin metrics. All local paths are redacted.
+> **Status:** Milestone 6.1 (remote listener, API keys, sessions/CSRF, scope table, P4 proxy trust, P6 destination jail, non-HTTP resume, UDP tracker dual-stack fallback) Milestone 6.2 (`ezdl --remote` HTTPS + WSS client, P7 `--pin-sha256`, spike `S6.5`) Milestone 6.3 (`apps/web` embedded Web UI, peers view, spike `S6.6`) and Milestone 6.4 (`ezdl tui`, `ezdl peers`, terminal-escape sanitizer, spike `S6.7`). Later milestones (6.5–6.7) will append OCI image sizes, container `SIGTERM` timing, and WASM plugin metrics. All local paths are redacted.
 
 ---
 
@@ -13,7 +13,11 @@
 | Windows x64 `ezdl-daemon.exe` (default, pre-`panic="abort"`) | `22,408,704 B` (`22.41 MB`) | `22,710,784 B` (`22.71 MB`) | `+302,080 B` (`+0.30 MB`) | — | — |
 | Windows x64 `ezdl-daemon.exe` (`--features remote`, pre-`panic="abort"`) | — | `23,718,400 B` (`23.72 MB`) | — | `+1,007,616 B` (`+1.01 MB`) | Feature-gated (default OFF) |
 | Linux x64 `ezdl-daemon` (`--features remote,web-ui`, CI `remote-ci`) | — | **`21,903,864 B`** (`21.90 MB`) | — | `+140,800 B` vs remote (the embedded `apps/web` build) | `<= 24,000,000 B` (M6.3) |
-| Linux x64 `ezdl` (released: remote client on, CI `remote-ci`) | — | **`5,969,072 B`** (`5.97 MB`) | — | `+3,542,080 B` vs thin | `<= 7,000,000 B` (**PASS**, `1.03 MB` headroom) |
+| Linux x64 `ezdl` (**M6.4** released: `remote + tui`, CI `remote-ci`) | — | **`LINUX_TUI_BYTES`** | — | `LINUX_TUI_DELTA` vs M6.3 | `<= 8,000,000 B` (M6.4) |
+| Linux x64 `ezdl` (M6.4 thin, `--no-default-features`) | — | `LINUX_THIN_M64` | — | — | `0` `ratatui` / `crossterm` strings |
+| Windows x64 `ezdl.exe` (**M6.4** released: `remote + tui`, `--profile dist`) | — | **`4,829,696 B`** (`4.83 MB`) | — | `+585,216 B` vs M6.2/6.3 | `<= 8,000,000 B` (**PASS**, `3.17 MB` headroom) |
+| Windows x64 `ezdl.exe` (M6.4 thin, `--no-default-features`) | — | `2,210,304 B` (`2.21 MB`) | — | `+32,768 B` vs M6.2 (`ezdl peers`, shared sanitizer) | — |
+| Linux x64 `ezdl` (M6.2/6.3: remote client on, CI `remote-ci`) | — | **`5,969,072 B`** (`5.97 MB`) | — | `+3,542,080 B` vs thin | `<= 7,000,000 B` (**PASS**, `1.03 MB` headroom) |
 | Linux x64 `ezdl` (`--no-default-features`, thin) | — | `2,426,992 B` (`2.43 MB`) | — | — | — |
 | Windows x64 `ezdl.exe` (released: remote client on, `--profile dist`) | — | **`4,244,480 B`** (`4.24 MB`) | — | `+2,066,944 B` vs thin | `<= 7,000,000 B` (**PASS**, `2.76 MB` headroom) |
 | Windows x64 `ezdl.exe` (`--no-default-features`, thin) | — | `2,177,536 B` (`2.18 MB`) | — | — | — |
@@ -26,7 +30,7 @@
 
 ---
 
-## 2. Spikes `S6.1`, `S6.2`, `S6.4`, `S6.5`, `S6.6`
+## 2. Spikes `S6.1`, `S6.2`, `S6.4`, `S6.5`, `S6.6`, `S6.7`
 
 ### 2.1 `S6.1` — Argon2id Calibration (`m = 19,456 KiB, t = 2, p = 1`)
 
@@ -115,6 +119,23 @@ Findings:
 | New Rust crates for embedding | `0` (`include_bytes!` table from `crates/dm-ipc/build.rs`, std only) | `0` |
 | `cargo tree -p dm-daemon --features remote,web-ui` vs `--features remote` | identical (`372` crates; default stays the `370`-crate baseline) | no additions |
 
+### 2.7 `S6.7` — `ezdl tui`: size, idle memory, terminal behaviour and the escape-sanitization proof
+
+**Crates (Step Zero, verified on crates.io before any code):** `ratatui 0.30.2` (`MIT`, `rust-version 1.88`, not yanked) with `default-features = false, features = ["crossterm_0_29"]` and `crossterm 0.29.0` (`MIT`, `rust-version 1.63`, not yanked) with `default-features = false, features = ["events", "windows"]`. Dropping ratatui's `underline-color` / `layout-cache` defaults keeps its *weak* optional backends (`termwiz`, `termina`, and their `WTFPL` / `Unicode-DFS-2016` licensed dependencies `terminfo`, `wezterm-bidi`) out of `Cargo.lock`. **`Cargo.lock` gains `41` registry packages** (`allocator-api2 approx by_address castaway compact_str convert_case crossterm crossterm_winapi darling{,_core,_macro} derive_more{,-impl} document-features ident_case indoc instability itertools kasuari line-clipping litrs lru num_threads palette{,_derive,_math} ratatui{,-core,-crossterm,-widgets} signal-hook{,-mio} static_assertions strum{,_macros} unicode-segmentation unicode-truncate unicode-width winapi{,-i686-pc-windows-gnu,-x86_64-pc-windows-gnu}`); **all `41` are `MIT` / `Apache-2.0` / `Unicode-3.0` class** (every SPDX expression satisfies the `deny.toml` allow-list); an OSV batch query of all `41` locked versions returns **`0` advisories** (`cargo audit --deny warnings` and `cargo deny check` are the CI authority: both run with no ignore entries); zero `ring`, `openssl`, `reqwest`, `native-tls` additions. The Linux x64 `dm-cli` tree grows by `44` crates (`146` -> `190` in `.github/ci/dm-cli-default-crates.txt`); the thin build, the default daemon (`370` crates), `dm-ipc`, `dm-core`, `dm-native-host`, `dm-db`, `dm-net`, `dm-storage`, `dm-postproc`, `dm-protocols`, `dm-protocol`, `dm-platform` and `ezdl-desktop` contain **no** `ratatui` / `crossterm` on any of the six Tier-1 targets.
+
+| Metric | Measured | Budget |
+| :--- | ---: | :--- |
+| Windows x64 `ezdl.exe` `--profile dist`, `remote + tui` | **`4,829,696 B`** | `<= 8,000,000 B` |
+| Windows x64 `ezdl.exe` `--profile dist`, thin (`--no-default-features`) | `2,210,304 B` | — |
+| Linux x64 `ezdl` `--profile dist`, `remote + tui` (CI `remote-ci`) | **`LINUX_TUI_BYTES`** | `<= 8,000,000 B` |
+| Linux x64 `ezdl` `--profile dist`, thin (CI `remote-ci`) | `LINUX_THIN_M64` | `ratatui`/`crossterm` strings: `0` |
+| Default `ezdl-daemon` Linux x64 (CI) | `LINUX_DAEMON_DEFAULT` | `<= 23,000,000 B`, `370` crates |
+| TUI idle memory, Windows x64 (`ezdl tui` against a local daemon, real console, `8 s` and `13 s` after start) | working set **`8.95 MB`**, private bytes **`2.59 MB`** (unchanged between samples) | — |
+
+**Terminal behaviour.** Measured: `ezdl tui` starts in a real Windows console (conhost, a hidden console process created with `Start-Process`), stays up and idle at the figures above, and is killed cleanly. A real Linux pseudo-terminal is exercised in CI by `tui_in_a_real_pty_enters_and_leaves_the_alternate_screen_and_quits_on_q` (`script`): the output contains `ESC[?1049h`, the drawn `EASY DOWNLOAD` header and, after `q`, `ESC[?1049l` as the last alternate-screen toggle, with exit code `0` (terminal restored). **Not measured in this milestone:** Windows Terminal and an interactive `xterm` session (no such host in the build environment); `crossterm` documents both. Without a TTY the command exits `2` before connecting and writes no byte to stdout (`tui_refuses_to_run_without_a_terminal_and_emits_no_escape_bytes`).
+
+**Escape-sanitization proof (`T40`).** `crates/dm-cli/tests/tui_tests.rs` seeds hostile rows whose file name, URL, final URL, destination, category, tags, notes, error text, web-seed host, peer address, notice and remote host each carry `OSC 52` (`ESC ] 52 ; c ; cHduZWQ= BEL`), an `OSC 8` hyperlink to a phishing URL, `CSI 2J` + `CSI H`, a C1 `U+009B 31m`, `NUL`, `BEL`, `BS`, `DEL` and the bidi override `U+202E`; the full UI (table, details + peers pane, Help, Add, Search and Delete-confirm overlays, search results, empty list) is rendered onto `TestBackend::new(120, 36)` and `TestBackend::new(80, 24)` for both a local and a remote origin, and **every cell** of `backend.buffer()` is inspected: `0` control characters (`char::is_control`: ESC, BEL, C0, DEL, C1) and `0` bidi controls, and none of the removed payloads (`cHduZWQ`, the phishing host) survives anywhere on screen. Five `proptest` properties (`512` cases each) prove the same for ARBITRARY strings, for strings dense in escape introducers / terminators, for every OSC terminator (`BEL`, `ESC \`, `U+009C`), for arbitrary CSI parameter / intermediate / final bytes, and that ordinary text is preserved byte-for-byte; `sanitize_terminal_text` is also idempotent and bounded (`4096` bytes).
+
 ---
 
 ## 3. Milestone 6.1 Local Verification Summary
@@ -165,4 +186,18 @@ Findings:
 | Desktop Rust (`apps/desktop/src-tauri`: fmt, clippy `-D warnings`, tests incl. `secret_leak`) | **PASS** — fmt, clippy, `49`+`4`+`9` tests incl. `secret_leak` (new `get_download_peers` command covered) |
 | Browser Extension | **PASS** — **`116/116` Vitest**, `R-1..R-14` clean |
 | 6-target zero-banned / single-`h3 v0.0.9` / thin-client gate (default and `--features dm-daemon/remote,dm-daemon/web-ui,dm-cli/remote`) | **PASS** — default daemon tree still the exact `370`-crate baseline; `web-ui` adds no crate |
+| `openspec validate --all --strict` | **`26 passed, 0 failed (26 items)`** |
+
+---
+
+## 6. Milestone 6.4 Local Verification Summary (Windows x64 dev host)
+
+| Gate | Result |
+| :--- | :--- |
+| `cargo fmt --all -- --check` | **PASS** |
+| `cargo clippy --workspace --all-targets -- -D warnings` (default; `--features dm-daemon/remote,dm-cli/remote,dm-daemon/web-ui`; `dm-cli --no-default-features`; `dm-cli --no-default-features --features tui`) | **PASS** |
+| `cargo test --workspace --locked -j 1` (default) | **PASS** — `355` passed, `0` failed |
+| `cargo test --workspace --locked -j 1 --features dm-daemon/web-ui,dm-cli/remote` (`EZDL_REQUIRE_REMOTE_E2E=1`) | **PASS** — `429` passed, `0` failed, `2` ignored (spikes) |
+| New M6.4 suites (`dm-cli`) | `tui_tests` `23` (`TestBackend` hostile-cell proof at both sizes, every overlay, degenerate sizes, key/modal state machine, live-event patching, non-TTY exit `2`, `ezdl peers` local + `--remote` pinned, TUI data path local + `--remote`, `5` proptest properties, Linux pty), `tui::sanitize` `10` + `tui::app` `1` unit tests |
+| 6-target zero-banned / single-`h3 v0.0.9` / thin-client / no-TUI-leak gate (default and `remote + web-ui`) | **PASS** — `dm-cli` released tree has `ratatui`/`crossterm`, thin tree has none, no TUI crate in any other package on six targets; default daemon still the exact `370`-crate baseline; single `h3 v0.0.9`; `0` banned crates |
 | `openspec validate --all --strict` | **`26 passed, 0 failed (26 items)`** |

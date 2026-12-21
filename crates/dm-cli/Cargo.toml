@@ -8,6 +8,10 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[lib]
+name = "dm_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "ezdl"
 path = "src/main.rs"
@@ -17,23 +21,28 @@ workspace = true
 
 [features]
 # The released CLI carries the remote client (`--remote`, `--token-env`, `--pin-sha256`).
-default = ["remote"]
+default = ["remote", "tui"]
 # Phase 6: `ezdl --remote <https-url>` (HTTPS + WSS client, platform verifier or pinned leaf) and
 # `ezdl remote cert generate` (self-signed TLS leaf for the remote listener).
 remote = ["dep:rcgen", "dep:sha2", "dm-ipc/remote-client"]
+# Phase 6 M6.4: `ezdl tui` terminal UI (ratatui + crossterm). `--no-default-features` is the thin CLI.
+tui = ["dep:ratatui", "dep:crossterm"]
 
 [dependencies]
 clap.workspace = true
+crossterm = { workspace = true, optional = true }
 dm-ipc = { workspace = true, default-features = false, features = ["client"] }
 dm-native-host.workspace = true
 dm-platform.workspace = true
 dm-protocol.workspace = true
 serde.workspace = true
 rcgen = { workspace = true, optional = true }
+ratatui = { workspace = true, optional = true }
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
 tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true

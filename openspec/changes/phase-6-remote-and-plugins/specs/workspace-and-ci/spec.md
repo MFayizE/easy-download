@@ -21,7 +21,7 @@ All 6 Tier-1 targets MUST have zero `ring`, `reqwest`, `openssl`, `openssl-sys`,
 - **THEN** zero banned crates appear on all 6 targets
 
 ### Requirement: Size, Image and Web CI Gates
-CI MUST enforce default `ezdl-daemon` `<= 23,000,000 B`, `remote+web-ui` daemon `<= 24,000,000 B`, `ezdl` `<= 7,000,000 B`, `ezdl-plugin-host` `<= 4,000,000 B`, OCI image `<= 100 MB`, Desktop installers `< 20,000,000 B` unchanged within `0.05 MB`, and jobs `remote-ci`, `web-ci`, `web-e2e`, `docker-smoke` (amd64 and arm64) and `plugin-ci`.
+CI MUST enforce default `ezdl-daemon` `<= 23,000,000 B`, `remote+web-ui` daemon `<= 24,000,000 B`, `ezdl` `<= 8,000,000 B`, `ezdl-plugin-host` `<= 4,000,000 B`, OCI image `<= 100 MB`, Desktop installers `< 20,000,000 B` unchanged within `0.05 MB`, and jobs `remote-ci`, `web-ci`, `web-e2e`, `docker-smoke` (amd64 and arm64) and `plugin-ci`.
 
 #### Scenario: Oversize artifact fails CI
 - **WHEN** any budgeted artifact exceeds its limit

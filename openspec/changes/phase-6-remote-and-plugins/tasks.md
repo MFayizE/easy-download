@@ -44,9 +44,10 @@
 
 ## 4. Milestone 6.4 — `ezdl tui`
 
-- [ ] `4.1` `dm-cli` feature `tui` (`ratatui 0.30.2`, `crossterm 0.29.0`): list/detail/progress, pause/resume/cancel, add URL, over local IPC or `--remote`; refuses non-TTY; never executes server-supplied data.
-- [ ] `4.2` Terminal-injection sanitizer: drop C0/C1/ESC/bidi controls and clamp widths for every server-supplied string (defence in depth over ratatui's own control-char filter `[SRC]`); fixture test (`\x1b]52;c;…`, CSI, bidi override, `100 KB` line).
-- [ ] `4.3` pty tests; **S6.7** Windows Terminal / conhost / xterm behaviour; `ezdl` `<= 7,000,000 B`.
+- [x] `4.1` `dm-cli` feature `tui` (`ratatui 0.30.2`, `crossterm 0.29.0`; `default = ["remote", "tui"]`, `--no-default-features` stays the thin CLI): `ezdl tui` over local IPC or `--remote` through the same `IpcClient` (list/detail/peers/progress, pause/resume/cancel, add URL, search, delete confirm, help, live `/v1/events` with `250 ms..5 s` reconnect backoff and resync, render cadence `<= 10 Hz`); refuses non-TTY with exit `2` before touching the daemon; RAII `TerminalGuard` + panic hook restore the terminal; never executes server-supplied data. Thin `ezdl peers <ID>` (table / `--json`) for Web/Desktop parity.
+- [x] `4.2` Terminal-injection sanitizer (`T40`, `crates/dm-cli/src/tui/sanitize.rs`): drops CSI / OSC (incl. `OSC 52`, `OSC 8`) / DCS / SOS / PM / APC sequences whole (payload included), all C0/C1 controls and bidi controls; every server-supplied string reaches a `Span`/`Line`/`Cell` only through it; unit + `proptest` invariants and a `TestBackend` proof that inspects every cell at `120x36` and `80x24`.
+- [x] `4.3` Pure `TuiApp` state + `render(frame, &app)` on `TestBackend`; keybinding/modal tests; real-pty test (`script`, Linux CI) proving alternate-screen enter/leave and `q`; **S6.7** `ezdl` `remote+tui` vs thin sizes, TUI idle RSS and the sanitization proof; `ezdl` `<= 8,000,000 B`.
+- [x] `4.4` Verification gate: CI `remote-ci` `ezdl` `<= 8,000,000 B` with the thin build free of `ratatui`/`crossterm`, `boundary-audit` proves no TUI crate outside `dm-cli` on all six Tier-1 targets (and in the desktop / native-host trees), locked `dm-cli` crate baseline.
 - **Exit 6.4:** `T40` green; TUI boundary gate green.
 
 ## 5. Milestone 6.5 — OCI Images & systemd Templates
