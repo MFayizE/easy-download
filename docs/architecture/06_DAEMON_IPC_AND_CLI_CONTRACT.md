@@ -202,9 +202,26 @@ Registration is **explicit and opt-in**: nothing is written at install time, fir
 Per-user targets: Windows `HKCU\Software\Google\Chrome\NativeMessagingHosts\dev.easydownload.native_host` (Chrome and Brave), `…\Microsoft\Edge\…`, `…\Mozilla\…`, `…\Chromium\…`; macOS `~/Library/Application Support/{Google/Chrome,Microsoft Edge,Mozilla,Chromium}/NativeMessagingHosts/`; Linux `~/.config/{google-chrome,microsoft-edge,chromium}/NativeMessagingHosts/` and `~/.mozilla/native-messaging-hosts/`; Brave on macOS/Linux per the M3.4 empirical result. Chromium manifests carry `allowed_origins`, Firefox manifests `allowed_extensions` (separate documents). Desktop exposes the same operations through four ACL'd commands `native_host_status`, `native_host_install_plan`, `native_host_install`, `native_host_uninstall`.
 
 ### 5.2 Phase 6 — Authenticated Remote Daemon Mode (Docker / NAS / Headless)
-- The **exact same** `axum::Router` from `dm-ipc` optionally binds a TLS TCP listener (`--listen-remote 0.0.0.0:8443 --tls-cert ... --tls-key ...`) when explicitly configured by the user.
-- Requires dedicated long-lived hashed API keys (Argon2id/SHA-256 verified, never the ephemeral local file token), strict CORS `Origin` allowlisting for the remote Web UI, and per-IP auth rate limiting.
-- `ezdl` supports `--remote https://nas.local:8443 --token-env EZDL_REMOTE_TOKEN` using the exact same `/v1/...` contract.
+- The **same handlers** (`build_router`) are served by an opt-in TLS TCP listener behind a **separate** auth/scope middleware stack: `--listen-remote <ADDR> --tls-cert <PEM> --tls-key <PEM> [--public-origin <URL>] [--trust-proxy] [--trusted-proxy-cidrs <CIDR,…>] [--insecure-allow-plaintext-remote] [--remote-admin] [--remote-dest-root <DIR>]`. A default daemon opens **no** TCP socket; the local IPC stack (file token, any `Origin` rejected) is unchanged. Startup is fail-closed: plaintext non-loopback, group/world-readable key, invalid PEM or **zero API keys** abort.
+- **Credentials:** long-lived `ezdl_<id8>_<secret43>` API keys (Argon2id PHC verifier in SQLite, shown once, scoped `read`/`control`/`admin`, revocable; never the local file token). `Authorization: Bearer` for CLI/TUI/API; cookie session for the Web UI: `POST /v1/auth/session` (exact `Origin` == `--public-origin`, JSON body) sets `__Host-ezdl_session` (`HttpOnly; Secure; SameSite=Strict; Path=/`), state-changing cookie requests need `X-EZDL-CSRF` + exact `Origin`; cookie login is disabled on plaintext listeners. Tokens in URLs are rejected (`400`).
+- **Cost control (P1):** `Authorization`/login input `> 256` bytes rejected before Argon2; per-IP failure bucket (`10/min` burst → lockout `1`–`15 min`, `429`); Argon2 in `spawn_blocking` behind `Semaphore(4)` (`503` on acquire timeout); verified-key cache (`<=64`, `60 s`, SHA-256-keyed, constant-time scan, evicted on revoke); uniform `401`.
+- **Trusted proxy (P4):** `X-Forwarded-*` honoured only from `--trusted-proxy-cidrs` (default `127.0.0.1/32, ::1/128`), client IP = right-to-left walk past trusted entries; `--trust-proxy` on a non-loopback bind requires explicit CIDRs.
+- **Destination jail (P6):** `--remote-dest-root` confines `dest_dir`/`default_dest_dir`/rule paths on `POST /v1/downloads`, `/v1/protocols/metalink`, `/v1/protocols/torrent`, `/v1/media/enqueue`, `PUT /v1/settings`, `POST|PUT /v1/rules` for every remote caller; `allow_private_network` forced `false`.
+- **WebSocket:** `/v1/events` re-checks `Origin` + credentials; remote subscribers `<= 8` total / `<= 4` per client inside `MAX_WS_SUBSCRIBERS = 32`.
+
+**Per-route scope table (deny-by-default; every router route must have a row — CI-enumerated).** Classes: `public` · `read` · `control` · `admin` (served only with `--remote-admin`) · `local-only` (never served remotely). `J` = destination jail.
+
+| Class | Routes |
+| :-- | :-- |
+| `public` | `POST /v1/auth/session` |
+| `read` | `GET|DELETE /v1/auth/session`, `GET /v1/health`, `/v1/stats`, `/v1/downloads`, `/v1/downloads/{id}`, `/v1/downloads/{id}/peers` (remote: counts + webseed hosts only), `/v1/history/search`, `/v1/rules`, `/v1/schedule`, `/v1/settings`, `/v1/sidecars`, `/v1/events` (WS); `POST /v1/rules/test` |
+| `control` | `POST /v1/downloads` (`J`), `/v1/protocols/metalink` (`J`), `/v1/protocols/torrent` (`J`), `/v1/media/inspect`, `/v1/media/enqueue` (`J`), `/v1/downloads/{id}/pause|resume|cancel|refresh|verify|extract`, `/v1/downloads/pause-all`, `/v1/downloads/resume-all`; `DELETE /v1/downloads/{id}` (`delete_file` only under the root) |
+| `admin` | `PUT /v1/settings` (`J`), `POST /v1/rules` (`J`), `PUT|DELETE /v1/rules/{id}` (`J` on PUT), `PUT /v1/schedule`, `POST /v1/downloads/{id}/relink`, `DELETE /v1/sidecars/{name}`, `POST /v1/sidecars/{name}/install`, `GET|PUT /v1/postproc/settings`, `GET|PUT /v1/network/settings`, `GET /v1/network/interfaces`, `POST /v1/sftp/approve-host-key` |
+| `local-only` | `POST /v1/sidecars/{name}/approve-path`, `POST /v1/downloads/{id}/preview`, `POST /v1/power-action`, `POST|DELETE /v1/vault/{kind}` (write-only; `GET` stays `405` everywhere), `POST /v1/daemon/shutdown`, `GET|POST /v1/remote/keys`, `DELETE /v1/remote/keys/{id8}` |
+
+**Phase 6 additive routes:** `POST|GET|DELETE /v1/auth/session` (remote), `GET /v1/downloads/{id}/peers` (`409` for non-torrent), `GET|POST /v1/remote/keys` + `DELETE /v1/remote/keys/{id8}` (local IPC only). **Non-HTTP `resume`:** `POST /v1/downloads/{id}/resume` and `resume-all` now resume Metalink/torrent/SFTP/FTPS/FTP downloads from non-secret resume descriptors (`dl_resume:{id}`; credentials re-read from the vault) via `start_protocol_job`.
+
+- `ezdl` supports `--remote https://nas.local:8443` with `EZDL_REMOTE_TOKEN` (or `--token-env <VAR>`; **no `--token` argv**), HTTPS-only, `rustls-platform-verifier` or `--pin-sha256 <hex>` (custom `ServerCertVerifier`: leaf SHA-256 + validity + delegated `verify_tls12/13_signature` to `aws-lc-rs`); there is **no** skip-verify flag.
 
 ---
 
@@ -220,7 +237,7 @@ Canonical binary names (locked in Stage 0B review to avoid POSIX `/bin/ed` colli
 - `--json` — Emit deterministic machine-readable JSON output (for scripting/CI/automation)
 - `--quiet` / `-q` — Suppress progress bars; output IDs/errors only
 - `--no-autostart` — Fail instead of auto-spawning `ezdl-daemon` if stopped
-- `--remote <URL>` *(Phase 6 hook)* — Target remote authenticated daemon
+- `--remote <https-URL>` *(Phase 6, feature `remote`)* — Target a remote authenticated daemon (`--token-env <VAR>` default `EZDL_REMOTE_TOKEN`, optional `--pin-sha256 <hex>`)
 
 ### Subcommands
 | Command | Description & Key Options |
@@ -228,6 +245,10 @@ Canonical binary names (locked in Stage 0B review to avoid POSIX `/bin/ed` colli
 | `ezdl add <URL...>` | Enqueue one or more URLs (supports `-` to read newline-separated URLs from `stdin`). Flags: `-o/--dir <PATH>`, `-f/--filename <NAME>`, `-H/--header <K:V>`, `--referer <URL>`, `--proxy <URL>`, `--checksum <ALGO:HEX>`, `--priority <normal\|sequential\|preview>`, `--max-conns <1..16>`, `--max-bps <RATE>`, `--allow-private-network`, `--paused`, `--wait` (block with live progress bar until complete). |
 | `ezdl pause <ID\|--all>` | Pause one or all active downloads cleanly (`dirty = 0`). |
 | `ezdl resume <ID\|--all>` | Resume paused or retryable failed downloads (`--restart` sets `restart_from_zero: true` to recover from `RemoteFileChanged` or `LocalFileCorrupted`). |
+| `ezdl remote key create --label <L> --scope read\|control\|admin` / `list` / `revoke <id8>` | *(Phase 6, local IPC only)* Manage remote API keys; the secret is printed once. |
+| `ezdl remote cert generate --out <DIR> [--san <NAME>…]` | *(Phase 6)* Self-signed TLS cert/key via `rcgen` (`aws_lc_rs`, zero `ring`); key `0600`; prints the SHA-256 fingerprint for `--pin-sha256`. |
+| `ezdl tui` | *(Phase 6, feature `tui`)* Terminal UI over local IPC or `--remote`; refuses non-TTY; all server strings sanitized. |
+| `ezdl plugin install\|list\|remove [--approve-sha256 <HEX>]` | *(Phase 6, M6.6)* Manage signed WASM plugins executed by the out-of-process `ezdl-plugin-host`. |
 | `ezdl cancel <ID>` | Cancel download and remove `.edpart` (`--keep-partial` optional). |
 | `ezdl refresh <ID> <NEW_URL>` | Trigger 1-Click Smart Refresh with a newly signed URL + optional `-H` headers. |
 | `ezdl relink <ID> <NEW_PATH>` | Update a `Missing` history entry to its relocated file path (verifying `BLAKE3` by default). |

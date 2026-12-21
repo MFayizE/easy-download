@@ -123,10 +123,12 @@ EASY DOWNLOAD/
 │   ├── dm-ipc/                   # Feature-gated (`server` / `client`) axum UDS/NamedPipe server & hyper/WS client
 │   ├── dm-daemon/                # Binary (`ezdl-daemon`) + library wiring dm-core, dm-net, dm-storage, dm-db, dm-ipc
 │   ├── dm-cli/                   # Thin CLI binary (`ezdl`) depending ONLY on dm-protocol + dm-ipc(client) + clap (+ dm-native-host lib for `ezdl native-host`)
-│   └── dm-native-host/           # (Phase 3, 10th crate) lib + `ezdl-native-host` bin: Native Messaging framing/protocol/sanitizer/registrar
+│   ├── dm-native-host/           # (Phase 3, 10th crate) lib + `ezdl-native-host` bin: Native Messaging framing/protocol/sanitizer/registrar
+│   └── dm-plugins/               # (Phase 6, 13th crate) PluginHost impl + `ezdl-plugin-host` bin (wasmi, out-of-process; NEVER in desktop/default daemon)
 ├── benches/                      # Reproducible local mock-server benchmark suite (Phase 1)
 ├── fuzz/                         # cargo-fuzz targets (URL, Content-Disposition, Range, templates, Metalink)
-└── apps/                         # Clients: desktop/ (Phase 2, own Cargo workspace + npm), extension/ (Phase 3, own npm lockfile, NO Rust), web/ (Phase 6)
+└── apps/                         # Clients: desktop/ (Phase 2, own Cargo workspace + npm), extension/ (Phase 3, own npm lockfile, NO Rust), web/ (Phase 6, own npm lockfile, NO Rust; embedded into the daemon behind feature `web-ui`)
+packaging/                    # (Phase 6) systemd unit templates; Dockerfile at repo root (digest-pinned distroless)
 ```
 
 ### 3.2 Crate Boundary & Acyclicity Invariants (Enforced in CI)
@@ -143,8 +145,16 @@ EASY DOWNLOAD/
 | `dm-daemon` | All `dm-*` crates | UI crates (`tauri`) | Composition root wiring adapters to `dm-core`; keeps headless daemon idle RSS `< 25 MB`. |
 | `dm-cli` | `dm-protocol`, `dm-ipc` (`client`), `dm-platform` (paths), `dm-native-host` (registrar lib, Phase 3) | `rusqlite`, `axum`, `quinn`, `dm-core`, `dm-db` | Tiny, fast-starting CLI binary (`< 5 MB`) with zero database or server bloat.
 | `dm-native-host` *(Phase 3)* | `dm-protocol`, `dm-ipc` (`client`), `dm-platform` | `ring`, `reqwest`, `openssl`, `openssl-sys`, `native-tls`, `rusqlite`, `rustls`, `axum`, `clap`, `tauri`, `dm-core`, `dm-db`, `dm-net`, `dm-storage` | Native Messaging shim (`ezdl-native-host`, `~1 MB`): strict length-prefixed JSON framing, closed typed protocol, header/URL sanitizer, caller verification, and the opt-in browser registrar. Measured prototype: `987,136 B`, 139 crates, 0 forbidden crates on all 6 Tier-1 targets. Also an *allowed* dependency of `dm-cli` and `apps/desktop` (registrar), never of `dm-daemon`. |
+| `dm-plugins` *(Phase 6, 13th crate)* | `dm-protocol`, `dm-core` (`PluginHost`/`PluginCapabilities` traits), `dm-platform`, `wasmi 2.0.6`, `aws-lc-rs` (Ed25519), `serde`, `serde_json`, `thiserror` | `ring`, `reqwest`, `openssl`, `openssl-sys`, `native-tls`, `rusqlite`, `axum`, `clap`, `tauri`, `dm-net`, `dm-storage`, `dm-db`; **and no crate listed in this table other than `dm-daemon` (feature `plugins`, default off) may depend on it** | Out-of-process WASM plugin host (`ezdl-plugin-host`, `<= 4 MB`): enforced `wasmi` limits, fuel/memory caps, zero WASI, framed-stdio protocol v1, signed plugins. `wasmi`/`dm-plugins` must be absent from `dm-core`, `dm-cli`, `dm-native-host`, `ezdl-desktop` and default `ezdl-daemon` trees (CI). |
 
 ---
+
+### 3.3 Phase 6 Additions (Remote Daemon, Web UI, Plugin Host)
+
+- **Remote listener:** `dm-ipc` feature `remote` adds a TLS `Listener` + remote auth/scope layer in front of the *same* `build_router` handlers; `dm-daemon` exposes it through `--listen-remote` (default off; a default daemon opens no TCP socket). The local IPC middleware stack is unchanged (file token, reject any `Origin`).
+- **`apps/web`:** Svelte 5 / Vite 8 client with its own lockfile, embedded into the daemon via `include_bytes!` behind feature `web-ui` (default off), served same-origin with a strict CSP.
+- **`ezdl-plugin-host`:** separate process (13th crate `dm-plugins`); never linked into `ezdl-desktop` or the default `ezdl-daemon`.
+- **Size/boundary budget (ADR-033):** default daemon `<= 23.0 MB`, remote+web daemon `<= 24.0 MB`, `ezdl` (tui+remote) `<= 7.0 MB`, plugin host `<= 4.0 MB`, OCI image `<= 100 MB`, Desktop installers `< 20 MB` unchanged.
 
 ## 4. Core Architectural Trait Boundaries (Phase 1 Contracts & Phase 2–6 Hooks)
 
@@ -187,7 +197,7 @@ All traits live in `dm-core::traits` (using native Rust 2024 async traits / `Pin
 ### 4.8 `SmartRouter`, `PostProcessor`, and `PluginHost` (Phase 1 Stubs/Rules -> Phases 2, 4, 6)
 - **`SmartRouter`:** Evaluates `(url, mime, size, filename)` against ordered rules to compute `(destination_dir, rendered_filename, category, priority_class)` and passes results through `dm-core::sanitize::sanitize_relative_path`.
 - **`PostProcessor`:** Ordered async pipeline executed after `finalize()` (Phase 1: checksum verification; Phase 4: safe auto-extraction, FFmpeg remux, webhooks/commands).
-- **`PluginHost` (Phase 6 boundary):** Capability-typed trait (`CapabilitySet { allowed_hosts, read_only_paths, max_memory_bytes, max_fuel }`) so WASM plugins can register extractors or post-hooks without raw ambient OS access.
+- **`PluginHost` (Phase 6 boundary):** Capability-typed trait (`PluginCapabilities { allowed_hosts, read_only_paths, max_memory_bytes, max_fuel }`) so WASM plugins can register extractors or post-hooks without raw ambient OS access. **Phase 6 realization (ADR-032):** the implementation lives in `crates/dm-plugins` and executes plugins in a **separate process** (`ezdl-plugin-host`, `wasmi 2.0.6`, `EnforcedLimits::strict()`, fuel + `StoreLimits`, zero WASI) reached over `dm-native-host`-grade framed stdio; the daemon links only the client half behind the default-off feature `plugins`.
 
 ---
 

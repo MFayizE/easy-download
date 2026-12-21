@@ -134,7 +134,13 @@
 | **`wxt`** | P3 | `github.com/wxt-dev/wxt` / `wxt.dev` | `0.21.5` | `MIT` | **ADOPT (Phase 3).** Unified Chromium MV3 + Firefox/Zen extension build with Native Messaging. |
 | **`yt-dlp` / `FFmpeg`** | P4 | `github.com/yt-dlp/yt-dlp` / `ffmpeg.org` | External | PyInstaller GPLv3+ / LGPL-GPL | **ISOLATE AS OPTIONAL EXTERNAL SIDECARS.** Never linked or bundled in core installer. |
 | **`librqbit`** | P5 | `github.com/ikatson/rqbit` / `docs.rs/librqbit` | `9.1.0` | `Apache-2.0` | **TENTATIVE ADOPT (Phase 5)** behind `ProtocolDriver` trait; re-verify BEP-19 WebSeed at Phase 5 kickoff. |
-| **`wasmtime` / `extism`** | P6 | `github.com/bytecodealliance/wasmtime` / `extism/extism` | `51.0.1` / `1.41.0` | `Apache-2.0 WITH LLVM-exception` / `BSD-3-Clause` | **PREFER `wasmtime` (Phase 6)** behind capability-gated `PluginHost` trait with memory/fuel limits. |
+| **`wasmi`** | P6 | `github.com/wasmi-labs/wasmi` | `2.0.6` | `MIT/Apache-2.0` | **ADOPT (Phase 6, ADR-032)** as the default plugin runtime: interpreter, 16 crates, hello binary `2.15 MB`, MSRV `1.86`, `0` advisories at 2.0.6 (2 historical) `[EMP/3P]`. Must set `EnforcedLimits::strict()` + `allow_start_fn(false)` (defaults enforce nothing). |
+| **`wasmtime`** | P6 fallback | `github.com/bytecodealliance/wasmtime` | `48.0.12` (LTS) / `52.0.0` | `Apache-2.0 WITH LLVM-exception` | **FALLBACK ONLY on the `48.x` LTS line (EOL 2028-08-20, MSRV `1.95.0`)** if spike `S6.10` proves `wasmi` too slow; hello binary `12.7 MB` (48) / `10.7 MB` (52); `52.x` needs rustc `1.98` > project MSRV; `137` all-time advisories (`54` RUSTSEC since 2026-06) `[EMP/3P]`. **`extism 1.42.0` REJECTED** (wraps wasmtime; we own the `PluginCapabilities` policy). |
+| **`tokio-rustls`** | P6 | `github.com/rustls/tokio-rustls` | `0.26.6` | `MIT OR Apache-2.0` | **ADOPT** for the remote TLS acceptor (`default-features = false`, `aws_lc_rs`, `tls12`); already locked; `0` advisories `[EMP]`. |
+| **`argon2` / `password-hash`** | P6 | `github.com/RustCrypto/password-hashes` | `0.6.0` / `0.6.1` | `MIT OR Apache-2.0` | **ADOPT** for API-key verifiers (`alloc`, `password-hash`; **no `rand` feature exists**); already locked via `ssh-key`; `0` advisories `[EMP]`. |
+| **`rcgen`** | P6 | `github.com/rustls/rcgen` | `0.14.12` | `MIT OR Apache-2.0` | **PROMOTE behind `remote`** for `ezdl remote cert generate`: `default-features = false, features = ["aws_lc_rs", "pem"]` (**default features include `ring`**) `[SRC]`. |
+| **`ratatui` / `crossterm`** | P6 | `github.com/ratatui/ratatui` / `crossterm-rs/crossterm` | `0.30.2` / `0.29.0` | `MIT` | **ADOPT in `dm-cli` feature `tui`** (`+268,800 B`; `0` advisories; ratatui-core filters control chars `[SRC]`). |
+| **`cookie`, `governor`, `tower_governor`, `tokio-rustls-acme`** | P6 | — | `0.18.4` / `0.10.4` / `0.8.0` / `0.11.0` | MIT-family | **REJECTED/DEFERRED:** hand-rolled `Set-Cookie` and keyed token bucket (0 new crates); ACME deferred (no outbound ACME in Phase 6). |
 
 ---
 
@@ -292,6 +298,39 @@
 ### ADR-016: Phase 3 Threat Model, Test Matrix, CI/Release Gates
 - **Status:** `ACCEPTED`
 - **Decision:** threats T1–T14 (see `07`); layered tests (Rust unit/property/fuzz, real-process integration, extension Vitest, static gate R-1..R-14, Playwright E2E, manual matrix); CI jobs `native-host-boundary`, `extension-ci`, `extension-reproducibility`, `native-host-release-ids`, extension E2E; `release.yml` ships the host as a Tauri `externalBin` and in portable archives plus `dist-chrome.zip`, `dist-firefox.zip`, deterministic `sources-firefox.zip`, provenance; installer gate unchanged (`< 20 MB`, AppImage `< 120 MB`).
+
+### ADR-027: Remote Listener = Second Transport for the Same Handlers (Opt-In, TLS-Only, Fail-Closed)
+- **Status:** `ACCEPTED` (Phase 6 Gate 1/2 approval)
+- **Decision:** `dm-ipc` feature `remote` + `dm-daemon` flags `--listen-remote`, `--tls-cert`, `--tls-key`, `--public-origin`, `--trust-proxy`, `--trusted-proxy-cidrs`, `--insecure-allow-plaintext-remote`, `--remote-admin`, `--remote-dest-root`. `tokio-rustls 0.26.6` over `rustls 0.23.49` (`aws_lc_rs`, no `ring`), ALPN `h2`/`http/1.1`, `10 s` handshake timeout, `256` connections. Separate middleware stack; local stack untouched. `rcgen 0.14.12` with `default-features = false, features = ["aws_lc_rs","pem"]`. Startup refusals: plaintext non-loopback, group/world-readable key, zero keys.
+- **Evidence `[EMP]`:** scratch listener `+491,520 B`, `0` new locked crates, `0` banned crates and single `h3 v0.0.9` on 6 targets, h2 served to curl.
+
+### ADR-028: Remote Authentication, Sessions, Scopes & Rate Limiting
+- **Status:** `ACCEPTED`
+- **Decision:** `ezdl_<id8>_<secret43>` keys with Argon2id PHC verifiers (SQLite), scopes `read`/`control`/`admin` + `local-only` class, deny-by-default static route table, P1 cost control (`>256`-byte pre-reject, `spawn_blocking` + `Semaphore(4)`, verified-key cache `<=64`/`60 s` with constant-time linear scan), uniform `401`, per-IP lockout, `__Host-ezdl_session` + `X-EZDL-CSRF` + exact `Origin` (login included), remote WS sub-caps `8`/`4` inside `32`, `--trusted-proxy-cidrs` right-to-left walk, `--remote-dest-root` jail on all path-bearing routes.
+- **Verification:** route-completeness + scope-matrix tests, brute-force/timing/CSRF/WS-origin/spoofed-XFF suites, `fuzz_remote_auth_header`, `fuzz_cookie_header`.
+
+### ADR-029: `apps/web` — Svelte 5 + Vite 8, Same-Origin Embedded, Strict CSP
+- **Status:** `ACCEPTED`
+- **Decision:** exact pins (svelte `5.61.1`, vite `8.4.4`, ts `~6.0.3`, vitest `5.1.2`), own lockfile, `npm ci --ignore-scripts`, CSP with `img-src 'self'`, `check-web-security.mjs` (`W-1`…`W-8`) + token parity, embedded via `include_bytes!` behind `web-ui`. Budgets JS gz `<=120 KB`, CSS gz `<=20 KB`. `[EMP]` scratch: `14.76 kB` gz, `npm audit` 0.
+
+### ADR-030: `ezdl --remote` / `ezdl tui`
+- **Status:** `ACCEPTED`
+- **Decision:** features `remote` (+`2.86 MB`) and `tui` (+`268,800 B`) in `dm-cli`; env-only token; HTTPS-only; `--pin-sha256` via a custom `ServerCertVerifier` that checks the leaf hash, validity and **delegates handshake signature verification** to `aws-lc-rs`; no skip-verify; TUI sanitizer. `dm-cli` thin-client boundary preserved (whitelisted TLS/TUI crates only).
+
+### ADR-031: Headless Packaging — Digest-Pinned Distroless OCI + systemd
+- **Status:** `ACCEPTED`
+- **Decision:** `gcr.io/distroless/cc-debian13:nonroot@sha256:<digest>` (arm64 CI binary needs `GLIBC_2.39`; `cc-debian12`/`debian:12-slim` fail, alpine/static fail `[EMP]`), `USER 65532:65532`, read-only rootfs, exec healthcheck `ezdl --portable /data status`, GHCR multi-arch on native runners with `actions/attest`, hardened systemd templates.
+- **Evidence `[EMP]`:** hardened run idle `2.85 MiB`, `SIGTERM` exit `0` in `475 ms`.
+
+### ADR-032: WASM Plugin SDK — Out-of-Process `wasmi` Host
+- **Status:** `ACCEPTED`
+- **Decision:** `crates/dm-plugins` (13th crate) + `ezdl-plugin-host`; `wasmi 2.0.6` with `EnforcedLimits::strict()`, `allow_start_fn(false)`, fuel + custom costs, `StoreLimits`, `.wasm <= 8 MiB`; zero WASI; `u32`-LE framed stdio v1; mediated `fetch`/`read_file`; Ed25519-signed, SHA-256-approved packages; `wasmtime 48.x` LTS only as a spike-gated fallback.
+
+### ADR-033: Phase 6 Size, Boundary & Feature-Gating Budget
+- **Status:** `ACCEPTED`
+- **Decision:** default `ezdl-daemon <= 23.0 MB`; `remote+web-ui <= 24.0 MB`; `ezdl <= 7.0 MB`; `ezdl-plugin-host <= 4.0 MB`; OCI `<= 100 MB`; Desktop installers `< 20 MB` unchanged within `0.05 MB`; idle RSS `< 25 MB` (remote off) / `< 30 MB` (remote on, `[UNV→S6.2]`); banned-crate/`h3`/`audit`/`deny` gates run with and without each new feature.
+
+> ADR-017…ADR-026 (Phases 4–5) are recorded in the archived OpenSpec change designs (`openspec/changes/archive/*-phase-4-*`, `*-phase-5-multi-protocol`).
 
 ---
 
