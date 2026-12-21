@@ -1,6 +1,6 @@
-# Phase 6 Empirical Baseline — Remote Daemon, Auth, `ezdl --remote`, Web UI & TUI (Milestones 6.1–6.4)
+# Phase 6 Empirical Baseline — Remote Daemon, Auth, `ezdl --remote`, Web UI, TUI & Container (Milestones 6.1–6.5)
 
-> **Status:** Milestone 6.1 (remote listener, API keys, sessions/CSRF, scope table, P4 proxy trust, P6 destination jail, non-HTTP resume, UDP tracker dual-stack fallback) Milestone 6.2 (`ezdl --remote` HTTPS + WSS client, P7 `--pin-sha256`, spike `S6.5`) Milestone 6.3 (`apps/web` embedded Web UI, peers view, spike `S6.6`) and Milestone 6.4 (`ezdl tui`, `ezdl peers`, terminal-escape sanitizer, spike `S6.7`). Later milestones (6.5–6.7) will append OCI image sizes, container `SIGTERM` timing, and WASM plugin metrics. All local paths are redacted.
+> **Status:** Milestone 6.1 (remote listener, API keys, sessions/CSRF, scope table, P4 proxy trust, P6 destination jail, non-HTTP resume, UDP tracker dual-stack fallback) Milestone 6.2 (`ezdl --remote` HTTPS + WSS client, P7 `--pin-sha256`, spike `S6.5`) Milestone 6.3 (`apps/web` embedded Web UI, peers view, spike `S6.6`) and Milestone 6.4 (`ezdl tui`, `ezdl peers`, terminal-escape sanitizer, spike `S6.7`). Milestone 6.5 (OCI image + systemd units, spike `S6.8`). Later milestones (6.6–6.7) will append OCI image sizes, container `SIGTERM` timing, and WASM plugin metrics. All local paths are redacted.
 
 ---
 
@@ -30,7 +30,7 @@
 
 ---
 
-## 2. Spikes `S6.1`, `S6.2`, `S6.4`, `S6.5`, `S6.6`, `S6.7`
+## 2. Spikes `S6.1`, `S6.2`, `S6.4`, `S6.5`, `S6.6`, `S6.7`, `S6.8`
 
 ### 2.1 `S6.1` — Argon2id Calibration (`m = 19,456 KiB, t = 2, p = 1`)
 
@@ -136,6 +136,41 @@ Findings:
 
 **Escape-sanitization proof (`T40`).** `crates/dm-cli/tests/tui_tests.rs` seeds hostile rows whose file name, URL, final URL, destination, category, tags, notes, error text, web-seed host, peer address, notice and remote host each carry `OSC 52` (`ESC ] 52 ; c ; cHduZWQ= BEL`), an `OSC 8` hyperlink to a phishing URL, `CSI 2J` + `CSI H`, a C1 `U+009B 31m`, `NUL`, `BEL`, `BS`, `DEL` and the bidi override `U+202E`; the full UI (table, details + peers pane, Help, Add, Search and Delete-confirm overlays, search results, empty list) is rendered onto `TestBackend::new(120, 36)` and `TestBackend::new(80, 24)` for both a local and a remote origin, and **every cell** of `backend.buffer()` is inspected: `0` control characters (`char::is_control`: ESC, BEL, C0, DEL, C1) and `0` bidi controls, and none of the removed payloads (`cHduZWQ`, the phishing host) survives anywhere on screen. Five `proptest` properties (`512` cases each) prove the same for ARBITRARY strings, for strings dense in escape introducers / terminators, for every OSC terminator (`BEL`, `ESC \`, `U+009C`), for arbitrary CSI parameter / intermediate / final bytes, and that ordinary text is preserved byte-for-byte; `sanitize_terminal_text` is also idempotent and bounded (`4096` bytes).
 
+### 2.8 `S6.8` — Distroless container: size, identity, no shell, hardened runtime, idle memory, `SIGTERM`
+
+Image: `docker/Dockerfile` (3 stages) -> `gcr.io/distroless/cc-debian13:nonroot`. Digests were resolved live from the registries on 2026-12-21 (multi-arch **index** digests, so one pin serves `linux/amd64` and `linux/arm64`):
+
+| Base image | Pinned digest | Platforms |
+| :--- | :--- | :--- |
+| `node:22-bookworm-slim` | `sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e` | amd64, arm64/v8, ... |
+| `rust:1.100-bookworm` (`rustc 1.100.1`) | `sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d` | amd64, arm64/v8, ... |
+| `gcr.io/distroless/cc-debian13:nonroot` | `sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd` | amd64, arm64/v8, arm/v7, s390x, ppc64le, riscv64 |
+
+Every Action added in this milestone is pinned by its 40-character commit SHA, each resolved with `gh api` from the project's latest release tag: `docker/setup-buildx-action` `v4.4.1` `f87e5991...`, `docker/build-push-action` `v7.4.0` `c3c9e263...`, `docker/setup-qemu-action` `v4.4.0` `99012661...`, `docker/login-action` `v4.8.0` `8aa5831f...`, `docker/metadata-action` `v6.2.0` `dc802804...` (`actions/attest` `v4.2.2` `1e69f48a...` was already pinned in `release.yml`).
+
+**glibc compatibility (S6.3).** The distroless runtime is Debian 13 (`libstdc++ 6.0.33`, glibc 2.41, `etc/ssl/certs/ca-certificates.crt` present, `/etc/passwd` has `nonroot:65532`, no `/bin/sh`). The Debian 12 builder (glibc 2.36) links `ezdl-daemon` and `ezdl` against `libc.so.6`, `libm.so.6`, `libgcc_s.so.1` only and the highest `GLIBC_` symbol version they need is **`2.34`** (measured in the build stage, which fails the build on any other shared library or any symbol above 2.41). Forward compatibility therefore holds on `amd64` and `arm64`; the `arm64` runtime base carries `libc.so.6` and `ld-linux-aarch64.so.1` (inspected). The `arm64` image itself is built and attested only by the release job (`publish-oci`, QEMU); `container-ci` runs the native `amd64` image.
+
+CI `container-ci` (Ubuntu runner, Docker, verbatim from run `50879365961`):
+
+| Measurement | Value | Budget |
+| :--- | :--- | :--- |
+| Image size (uncompressed) | **`21,317,705 B`** (`21.3 MB`) | `<= 60,000,000 B` |
+| `Config.User` | **`65532:65532`** | `65532:65532` |
+| `docker run --entrypoint /bin/sh` | fails: `OCI runtime create failed ... exec: "/bin/sh": stat /bin/sh: no such file or directory` (also no `/bin/bash`, `/busybox/sh`, `/usr/bin/sh`) | no shell |
+| Secret-looking text in `docker image inspect` / `docker history --no-trunc` | none | none |
+| Container flags | `--read-only --cap-drop=ALL --security-opt=no-new-privileges:true --tmpfs /tmp:size=64m,noexec,nosuid,nodev --user 65532:65532 --pids-limit 256 --memory 512m` | — |
+| Docker `HEALTHCHECK` (exec form, `ezdl daemon status` over the local socket) | **`healthy`** | healthy |
+| `docker exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart daemon status` | exit `0` | `0` |
+| `GET /` (embedded Web UI over HTTPS) | `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` + `nosniff` | exact locked CSP |
+| `GET /v1/health` anonymous / with the bootstrapped `control` Bearer key | **`401` / `200`** | `401` / `200` |
+| Idle container memory (`docker stats --no-stream`, 5 s after readiness) | **`22.68 MiB`** (`23,781,703 B`) | `< 30 MiB` |
+| `docker kill --signal=TERM` -> `docker wait` | exit code **`0`** after **`114 ms`** | `0` in `< 1 s` (hard limit `2 s`) |
+| `systemd-analyze verify` (both units) / `systemd-analyze security --offline` of `ezdl-daemon.service` | both parse / exposure level **`1.7` (OK)** | verify clean / `<= 3.0` |
+
+A first CI attempt of this job measured `22.36 MiB` and `137 ms`; the container-level figures are consistent across runs. On the Windows x64 dev host (Docker Desktop, WSL2) the same image reported `21,318,590 B`, idle `2.84 MiB` (the Docker Desktop VM does not charge the page cache of the bind-mounted layers the way the CI cgroup does), `SIGTERM` exit `0` in `960 ms`, `/bin/sh` absent, and `GET /` / bearer `/v1/health` / `docker exec ezdl remote key list` all as above - the full build-and-run loop (`docker build`, certificate in a volume, offline key bootstrap through `--entrypoint /usr/local/bin/ezdl-daemon`, hardened run) was exercised locally before CI.
+
+**Not measured in this milestone:** a native `arm64` container run (spike `S6.9`; the release job builds and attests `linux/arm64`, `container-ci` is `amd64`), a vulnerability scanner pass over the image (`trivy`/`grype` class; the distroless base and the dependency audit gates are the current controls), and a live `release.yml` tag publish (the image job is tag-only; the `workflow_dispatch` dry run skips it by design).
+
 ---
 
 ## 3. Milestone 6.1 Local Verification Summary
@@ -201,3 +236,14 @@ Findings:
 | New M6.4 suites (`dm-cli`) | `tui_tests` `23` (`TestBackend` hostile-cell proof at both sizes, every overlay, degenerate sizes, key/modal state machine, live-event patching, non-TTY exit `2`, `ezdl peers` local + `--remote` pinned, TUI data path local + `--remote`, `5` proptest properties, Linux pty), `tui::sanitize` `10` + `tui::app` `1` unit tests |
 | 6-target zero-banned / single-`h3 v0.0.9` / thin-client / no-TUI-leak gate (default and `remote + web-ui`) | **PASS** — `dm-cli` released tree has `ratatui`/`crossterm`, thin tree has none, no TUI crate in any other package on six targets; default daemon still the exact `370`-crate baseline; single `h3 v0.0.9`; `0` banned crates |
 | `openspec validate --all --strict` | **`26 passed, 0 failed (26 items)`** |
+
+---
+
+## 7. Milestone 6.5 Verification Summary
+
+| Gate | Result |
+| :--- | :--- |
+| `Cargo.lock` | **unchanged** (`0` new crates); default `ezdl-daemon` `370` crates / `21,118,968 B`, `dm-cli` `190` crates unchanged (no Rust change in this milestone) |
+| CI `container-ci` (new, job `25/25`) | **PASS** (policy lint, build, size/user/no-shell/no-secret, hardened live E2E, systemd) |
+| `openspec validate --all --strict` | **`26 passed, 0 failed (26 items)`** |
+| `release.yml` `workflow_dispatch` `dry_run: true` | **PASS** - run `50876915586` on `01450ee`: security gate, six platform builds, extension zips and checksums/attestation all green; `publish-oci` and the draft release **skipped** as designed (tag pushes only) |
