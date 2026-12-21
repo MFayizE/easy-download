@@ -699,8 +699,12 @@ jobs:
           # (`--user` needs a live user manager; the unit file itself is checked in system mode.)
           systemd-analyze verify --man=no "$PWD/$usr"
           echo "S6.8 systemd-analyze verify: both units parse"
-          systemd-analyze security --offline=true --no-pager --threshold=3 "$PWD/$sys" | tail -3
-          echo "S6.8 systemd exposure level of ezdl-daemon.service is at or below the 3.0 threshold"
+          out="$(systemd-analyze security --offline=true --no-pager "$PWD/$sys" 2>&1 || true)"
+          tail -4 <<<"$out"
+          level="$(grep -oE 'exposure level for [^:]+: [0-9.]+' <<<"$out" | grep -oE '[0-9.]+$' | tail -n1)"
+          echo "S6.8 systemd exposure level of ezdl-daemon.service: ${level:-unknown}"
+          awk -v l="${level:-}" 'BEGIN{ exit !(l != "" && l + 0 <= 3.0) }' \
+            || { echo "::error::systemd exposure level '${level:-unknown}' is not <= 3.0"; exit 1; }
           echo "OK: systemd units verified"
 
   fuzz-compile:
