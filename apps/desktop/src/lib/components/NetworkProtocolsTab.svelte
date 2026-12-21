@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from "../ipc";
+  import { buildBindOptions } from "../bindOptions";
   import type {
     DnsModeDto,
     NetworkInterfaceDto,
@@ -19,6 +20,7 @@
   let vpnKillSwitch = $state(false);
   let interfaces = $state<NetworkInterfaceDto[]>([]);
   let vault = $state<VaultConfiguredView | null>(null);
+  const bindOptions = $derived(buildBindOptions(interfaces, bindInterface));
 
   // Write-only credential inputs (never pre-filled from daemon!)
   let secretDrafts = $state<Record<string, string>>({});
@@ -200,11 +202,8 @@
       <label class="field">
         <span>Bind outbound traffic to interface</span>
         <select bind:value={bindInterface}>
-          <option value="">Default OS route</option>
-          {#each interfaces as iface (iface.name + ":" + iface.index)}
-            <option value={iface.name}>
-              {iface.friendly_name} ({iface.name}) {iface.is_up ? "[UP]" : "[DOWN]"}
-            </option>
+          {#each bindOptions as opt (opt.kind + ":" + opt.value)}
+            <option value={opt.value}>{opt.label}</option>
           {/each}
         </select>
       </label>
@@ -215,7 +214,9 @@
       </label>
       <p class="hint">
         Linux note: device binding via <code>SO_BINDTODEVICE</code> fails closed on <code>EPERM</code> — grant
-        <code>CAP_NET_RAW</code> to <code>ezdl-daemon</code> or bind a local adapter IP instead.
+        <code>CAP_NET_RAW</code> to <code>ezdl-daemon</code> or pick one of the adapter's local IP addresses
+        listed above instead. A saved target whose adapter is currently down stays listed as
+        <em>[OFFLINE / NOT FOUND]</em> so the armed kill-switch is never silently reset.
       </p>
 
       <div class="actions">

@@ -12,7 +12,7 @@ pub mod webseed;
 
 pub use engine::{
     EffectiveDiscoveryPolicy, TorrentDownloadConfig, TorrentDownloadReport, TorrentEngine,
-    TorrentNetworkPolicy,
+    TorrentEngineError, TorrentNetworkPolicy,
 };
 pub use layout::{
     FileSlice, LayoutFile, PieceSpan, StagingPadGuard, TorrentLayout, build_layout,

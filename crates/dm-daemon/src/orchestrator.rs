@@ -42,7 +42,10 @@ use tracing::{debug, info, warn};
 
 use crate::governor::{BandwidthGovernor, SystemSlotClock};
 use crate::postproc_api::DaemonPostProc;
-use crate::protocols_api::DaemonProtocols;
+use crate::protocols_api::{
+    DaemonProtocols, ProtocolFailure, ProtocolJob, ProtocolOutcome, apply_resolved_cloud_target,
+    validate_direct_transfer_url,
+};
 
 const SETTINGS_DB_KEY: &str = "global_settings_v1";
 const SCHEDULE_DB_KEY: &str = "schedule_config_v1";
@@ -196,6 +199,99 @@ impl DownloadManager {
             active_protocols: Arc::new(Mutex::new(HashMap::new())),
             postproc,
             protocols,
+        }
+    }
+
+    /// Registers a non-HTTP transfer (Metalink, BitTorrent, direct SFTP/FTPS/FTP) in the same
+    /// `running` registry as HTTP downloads, so `pause`, `pause_all`, `cancel`, `delete`,
+    /// [`Self::pause_active_for_kill_switch`] and [`Self::drain_for_shutdown`] all reach it, and
+    /// persists its terminal state when it ends.
+    fn start_protocol_job(self: &Arc<Self>, job: ProtocolJob) {
+        let ProtocolJob { id, run } = job;
+        let cancel = self.shutdown_token.child_token();
+        let pause_requested = Arc::new(AtomicBool::new(false));
+        let work = run(cancel.clone());
+        let mgr = Arc::clone(self);
+        let id_task = id.clone();
+        let cancel_task = cancel.clone();
+        let pause_task = Arc::clone(&pause_requested);
+
+        // Hold the registry lock across spawn + insert: the task removes its own entry as its
+        // last step and must never do so before the entry exists (stale-entry race).
+        let Ok(mut registry) = self.running.lock() else {
+            cancel.cancel();
+            return;
+        };
+        let handle = tokio::spawn(async move {
+            let outcome = work.await;
+            mgr.finish_protocol_job(&id_task, outcome, &cancel_task, &pause_task)
+                .await;
+            if let Ok(mut map) = mgr.running.lock() {
+                map.remove(&id_task);
+            }
+            if let Ok(mut bps) = mgr.active_bps.lock() {
+                bps.remove(&id_task);
+            }
+            mgr.scrub_ephemeral(&id_task);
+            mgr.drain_queue();
+        });
+        registry.insert(
+            id,
+            RunningTaskEntry {
+                cancel,
+                pause_requested,
+                handle,
+            },
+        );
+    }
+
+    async fn finish_protocol_job(
+        &self,
+        id: &str,
+        outcome: ProtocolOutcome,
+        cancel: &CancellationToken,
+        pause_requested: &AtomicBool,
+    ) {
+        match outcome {
+            Ok(done) => {
+                if let Err(err) = self.store.mark_finalizing(id, &done.hash_hex).await {
+                    warn!(download_id = %id, error = %err, "failed marking protocol download Finalizing");
+                }
+                if let Err(err) = self
+                    .store
+                    .mark_completed(id, &done.final_path, done.total_bytes, &done.hash_hex)
+                    .await
+                {
+                    warn!(download_id = %id, error = %err, "failed committing Completed row");
+                    return;
+                }
+                self.emit_state_change(id, DownloadState::Running, DownloadState::Completed);
+                self.emit(DownloadEvent::Completed {
+                    id: id.to_owned(),
+                    final_path: done.final_path,
+                    total_bytes: done.total_bytes,
+                    blake3_hex: done.hash_hex,
+                });
+            }
+            Err(ProtocolFailure { code, message }) => {
+                if cancel.is_cancelled() {
+                    // Stopped from outside (pause / kill-switch / shutdown / cancel / delete).
+                    // `pause_requested` => this task owns the `Paused` row; otherwise the
+                    // `cancel`/`delete` handler persists the terminal state itself.
+                    if pause_requested.load(Ordering::SeqCst)
+                        && self
+                            .store
+                            .update_state(id, DownloadState::Paused, false, None, None)
+                            .await
+                            .is_ok()
+                    {
+                        self.emit_state_change(id, DownloadState::Running, DownloadState::Paused);
+                    }
+                } else {
+                    self.fail_download(id, DownloadState::Running, code, message, false)
+                        .await;
+                }
+            }
         }
     }
 
@@ -1802,35 +1898,25 @@ impl DaemonService for DaemonServiceAdapter {
                 || trimmed_url.starts_with("ftps://")
                 || trimmed_url.starts_with("ftp://")
             {
+                // Validate synchronously BEFORE touching SQLite: control characters, embedded
+                // passwords, directory paths and traversal file names are rejected with `400`,
+                // and only the credential-free origin is ever persisted.
+                let direct = validate_direct_transfer_url(&trimmed_url)?;
                 let settings = mgr.current_settings();
                 let dest_dir = req
                     .dest_dir
                     .as_deref()
                     .map_or_else(|| PathBuf::from(&settings.default_dest_dir), PathBuf::from);
-                let scheme = trimmed_url
-                    .split_once("://")
-                    .map_or("sftp", |(s, _)| s)
-                    .to_owned();
-                let raw_name = url::Url::parse(&trimmed_url)
-                    .ok()
-                    .and_then(|u| {
-                        u.path()
-                            .rsplit('/')
-                            .next()
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                    })
-                    .unwrap_or_else(|| "download.bin".to_owned());
                 let id = mgr
                     .store
                     .insert_download(NewDownloadRecord {
                         id: None,
                         state: DownloadState::Running,
-                        scheme,
-                        original_url: trimmed_url.clone(),
+                        scheme: direct.scheme.to_owned(),
+                        original_url: direct.sanitized_origin,
                         referrer_url: req.referrer_url.clone(),
                         source_title: req.source_title.clone(),
-                        filename: raw_name,
+                        filename: direct.filename,
                         dest_dir: dest_dir.to_string_lossy().into_owned(),
                         final_path: None,
                         temp_path: None,
@@ -1843,48 +1929,13 @@ impl DaemonService for DaemonServiceAdapter {
                     })
                     .await
                     .map_err(db_to_api_error)?;
-                let mgr_c = Arc::clone(&mgr);
-                let id_c = id.clone();
-                let allow_priv = req.allow_private_network;
-                let cancel = mgr.shutdown_token.child_token();
-                tokio::spawn(async move {
-                    match mgr_c
-                        .protocols
-                        .run_direct_sftp_or_ftps(
-                            &trimmed_url,
-                            &dest_dir,
-                            mgr_c.postproc.processor.vault.as_ref(),
-                            allow_priv,
-                            cancel,
-                        )
-                        .await
-                    {
-                        Ok((final_path, total_bytes)) => {
-                            let _ = mgr_c.store.mark_finalizing(&id_c, "").await;
-                            let _ = mgr_c
-                                .store
-                                .mark_completed(
-                                    &id_c,
-                                    &final_path.to_string_lossy(),
-                                    total_bytes,
-                                    "",
-                                )
-                                .await;
-                        }
-                        Err(e) => {
-                            let _ = mgr_c
-                                .store
-                                .update_state(
-                                    &id_c,
-                                    DownloadState::Failed,
-                                    false,
-                                    Some(e.envelope.error.code),
-                                    Some(e.envelope.error.message),
-                                )
-                                .await;
-                        }
-                    }
-                });
+                mgr.start_protocol_job(mgr.protocols.direct_transfer_job(
+                    id.clone(),
+                    trimmed_url,
+                    dest_dir,
+                    Arc::clone(&mgr.postproc.processor.vault),
+                    req.allow_private_network,
+                ));
                 return Ok(EnqueueResponse {
                     id,
                     state: DownloadState::Running,
@@ -1896,7 +1947,7 @@ impl DaemonService for DaemonServiceAdapter {
                 || trimmed_url.starts_with("hf://")
                 || trimmed_url.starts_with("gh://")
             {
-                let (resolved_url, resolved_hdrs, fname_hint) = mgr
+                let resolved = mgr
                     .protocols
                     .resolve_cloud_uri(
                         &trimmed_url,
@@ -1905,13 +1956,7 @@ impl DaemonService for DaemonServiceAdapter {
                         mgr.shutdown_token.child_token(),
                     )
                     .await?;
-                req.url = resolved_url;
-                for (k, v) in resolved_hdrs {
-                    req.headers.entry(k).or_insert(v);
-                }
-                if req.filename.is_none() {
-                    req.filename = fname_hint;
-                }
+                apply_resolved_cloud_target(&mut req, resolved);
             }
             let parsed_url = validate_request_url(&req.url, req.allow_private_network)
                 .map_err(net_to_api_error)?;
@@ -2962,9 +3007,12 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
-            mgr.protocols
+            let (resp, job) = mgr
+                .protocols
                 .enqueue_metalink(&mgr.store, req, mgr.shutdown_token.child_token())
-                .await
+                .await?;
+            mgr.start_protocol_job(job);
+            Ok(resp)
         })
     }
 
@@ -2974,9 +3022,9 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
-            mgr.protocols
-                .enqueue_torrent(&mgr.store, req, mgr.shutdown_token.child_token())
-                .await
+            let (resp, job) = mgr.protocols.enqueue_torrent(&mgr.store, req).await?;
+            mgr.start_protocol_job(job);
+            Ok(resp)
         })
     }
 

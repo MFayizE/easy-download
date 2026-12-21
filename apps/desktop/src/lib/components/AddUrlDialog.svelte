@@ -55,7 +55,7 @@
       error = "Enter a download URL (http/https/sftp/ftps/ftp/s3/hf/gh).";
       return;
     }
-    if (!/^(https?|sftps?|ftps?|s3|hf|gh):\/\//i.test(trimmed)) {
+    if (!/^(https?|sftp|ftps?|s3|hf|gh):\/\//i.test(trimmed)) {
       error = "Supported schemes: http://, https://, sftp://, ftps://, ftp://, s3://, hf://, gh://.";
       return;
     }

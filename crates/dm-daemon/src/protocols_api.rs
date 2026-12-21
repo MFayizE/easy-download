@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dm_core::traits::MetadataStore as _;
+use dm_core::traits::BoxFuture;
 use dm_db::{NewDownloadRecord, SqliteStore};
 use dm_ipc::ApiError;
 use dm_net::{
@@ -18,24 +18,30 @@ use dm_net::{
 use dm_platform::{AppMode, NetworkBindingPolicy, NetworkInterface, list_network_interfaces};
 use dm_postproc::vault::{SecretKind, SecretVault};
 use dm_protocol::v1::{
-    DnsModeDto, DownloadState, EnqueueResponse, MetalinkEnqueueRequest, NetworkInterfaceDto,
-    NetworkSettingsDto, PriorityMode, SftpApproveHostKeyRequest, SftpApproveHostKeyResponse,
-    TorrentEnqueueRequest,
+    ChecksumAlgo, ChecksumSpec, DnsModeDto, DownloadState, EnqueueRequest, EnqueueResponse,
+    MetalinkEnqueueRequest, NetworkInterfaceDto, NetworkSettingsDto, PriorityMode,
+    SftpApproveHostKeyRequest, SftpApproveHostKeyResponse, TorrentEnqueueRequest,
 };
 use dm_protocol::{ErrorCode, Redacted};
+use dm_protocols::cloud::ResolvedCloudTarget;
 use dm_protocols::cloud::github::resolve_github_release_asset;
 use dm_protocols::cloud::hf::resolve_hf_uri;
 use dm_protocols::cloud::s3::{
     SigV4Credentials, build_s3_endpoint_url, build_signed_s3_headers, parse_s3_uri,
 };
-use dm_protocols::ftps::{FtpsDownloadConfig, download_ftps_with_resolver};
-use dm_protocols::metalink::{MultiMirrorSwarm, SwarmConfig, parse_metalink};
+use dm_protocols::ftps::{
+    FtpsDownloadConfig, FtpsError, download_ftps_with_resolver, parse_ftp_url,
+};
+use dm_protocols::metalink::{
+    MAX_METALINK_BYTES, MultiMirrorSwarm, SwarmConfig, SwarmError, parse_metalink,
+};
 use dm_protocols::sftp::{
-    KnownHostsMode, KnownHostsStore, SftpAuth, SftpClient, SftpDownloadConfig,
+    KnownHostsMode, KnownHostsStore, SftpAuth, SftpClient, SftpDownloadConfig, SftpError,
+    parse_sftp_url,
 };
 use dm_protocols::torrent::{
-    TorrentDownloadConfig, TorrentEngine, TorrentNetworkPolicy, parse_magnet_uri,
-    parse_torrent_bytes,
+    TorrentDownloadConfig, TorrentEngine, TorrentEngineError, TorrentNetworkPolicy,
+    parse_magnet_uri, parse_torrent_bytes,
 };
 use http::StatusCode;
 use tokio_util::sync::CancellationToken;
@@ -43,6 +49,151 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 pub const NETWORK_SETTINGS_DB_KEY: &str = "network_settings_v1";
+
+/// Hard cap on the base64 `.torrent` payload accepted from any IPC/CLI client (checked before
+/// any decode buffer is allocated).
+pub const MAX_TORRENT_B64_BYTES: usize = 24 * 1024 * 1024;
+/// Maximum `bind_interface` setting length (OS interface names and IP literals are far shorter).
+pub const MAX_BIND_INTERFACE_BYTES: usize = 128;
+
+/// Terminal result of a non-HTTP background transfer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolSuccess {
+    pub final_path: String,
+    pub total_bytes: u64,
+    pub hash_hex: String,
+}
+
+/// Failure of a non-HTTP background transfer, already mapped onto the stable error enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolFailure {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+pub type ProtocolOutcome = Result<ProtocolSuccess, ProtocolFailure>;
+
+/// A fully-prepared non-HTTP transfer (Metalink, BitTorrent, direct `sftp://`/`ftps://`/`ftp://`).
+///
+/// The daemon owns the lifecycle: the orchestrator mints the [`CancellationToken`], registers the
+/// task in `DownloadManager::running` (so pause / cancel / delete / kill-switch / shutdown reach
+/// it exactly like an HTTP download) and persists the terminal state from the returned
+/// [`ProtocolOutcome`].
+pub struct ProtocolJob {
+    pub id: String,
+    pub run: Box<dyn FnOnce(CancellationToken) -> BoxFuture<'static, ProtocolOutcome> + Send>,
+}
+
+impl std::fmt::Debug for ProtocolJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProtocolJob")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Formats `t` as an AWS SigV4 `x-amz-date` value (`YYYYMMDDTHHMMSSZ`, UTC) without any
+/// date/time crate. Times before the Unix epoch clamp to the epoch.
+#[must_use]
+pub fn format_amz_date_utc(t: SystemTime) -> String {
+    let secs = t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX / 2);
+    let rem = secs % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// Howard Hinnant's `civil_from_days`: days since 1970-01-01 -> proleptic Gregorian `(y, m, d)`.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097); // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    // `doy`/`mp` are bounded above, so these conversions cannot fail.
+    let day = u32::try_from(doy - (153 * mp + 2) / 5 + 1).unwrap_or(1); // [1, 31]
+    let month = u32::try_from(if mp < 10 { mp + 3 } else { mp - 9 }).unwrap_or(1); // [1, 12]
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// Validates the persisted/IPC `bind_interface` string (`<= 128` bytes, no control characters).
+fn validate_bind_interface(raw: &str) -> Result<(), ApiError> {
+    if raw.len() > MAX_BIND_INTERFACE_BYTES {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            format!("bind_interface must be at most {MAX_BIND_INTERFACE_BYTES} bytes"),
+        ));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            "bind_interface must not contain control characters",
+        ));
+    }
+    Ok(())
+}
+
+fn swarm_failure(e: &SwarmError) -> ProtocolFailure {
+    let code = match e {
+        SwarmError::Net(net) => net.to_error_code(),
+        SwarmError::InvalidManifest(_) => ErrorCode::InvalidUrl,
+        SwarmError::DestinationExists(_) => ErrorCode::Conflict,
+        _ => ErrorCode::InternalError,
+    };
+    ProtocolFailure {
+        code,
+        message: e.to_string(),
+    }
+}
+
+fn torrent_failure(e: &TorrentEngineError) -> ProtocolFailure {
+    let code = match e {
+        TorrentEngineError::KillSwitch(_) => ErrorCode::VpnKillSwitchTriggered,
+        _ => ErrorCode::InternalError,
+    };
+    ProtocolFailure {
+        code,
+        message: e.to_string(),
+    }
+}
+
+fn sftp_failure(e: &SftpError) -> ProtocolFailure {
+    let code = match e {
+        SftpError::KillSwitch(_) => ErrorCode::VpnKillSwitchTriggered,
+        SftpError::SsrfBlocked(_) => ErrorCode::SsrfBlocked,
+        SftpError::InvalidUrl(_) => ErrorCode::InvalidUrl,
+        SftpError::AuthFailed => ErrorCode::Unauthorized,
+        SftpError::UnknownHostKey { .. }
+        | SftpError::HostKeyMismatch { .. }
+        | SftpError::DestinationExists(_) => ErrorCode::Conflict,
+        _ => ErrorCode::InternalError,
+    };
+    ProtocolFailure {
+        code,
+        message: e.to_string(),
+    }
+}
+
+fn ftps_failure(e: &FtpsError) -> ProtocolFailure {
+    let code = match e {
+        FtpsError::KillSwitch(_) => ErrorCode::VpnKillSwitchTriggered,
+        FtpsError::SsrfBlocked(_) => ErrorCode::SsrfBlocked,
+        FtpsError::InvalidUrl(_) | FtpsError::UnsafeInput { .. } => ErrorCode::InvalidUrl,
+        FtpsError::TlsRequired(_) | FtpsError::DestinationExists(_) => ErrorCode::Conflict,
+        _ => ErrorCode::InternalError,
+    };
+    ProtocolFailure {
+        code,
+        message: e.to_string(),
+    }
+}
 
 /// Daemon-owned Phase 5 protocol, DoH, NIC binding, and SFTP `known_hosts` state.
 pub struct DaemonProtocols {
@@ -103,6 +254,9 @@ impl DaemonProtocols {
         store: &SqliteStore,
         dto: NetworkSettingsDto,
     ) -> Result<NetworkSettingsDto, ApiError> {
+        if let Some(raw) = dto.bind_interface.as_deref() {
+            validate_bind_interface(raw.trim())?;
+        }
         let clean = NetworkSettingsDto {
             dns_mode: dto.dns_mode,
             doh_endpoint: dto
@@ -177,13 +331,23 @@ impl DaemonProtocols {
         })
     }
 
+    /// Validates and records a Metalink download, returning the not-yet-running job for the
+    /// orchestrator to register in its task registry (`fetch_cancel` only bounds the optional
+    /// manifest fetch; the job receives its own token when registered).
     #[allow(clippy::too_many_lines)]
     pub async fn enqueue_metalink(
         &self,
         store: &Arc<SqliteStore>,
         req: MetalinkEnqueueRequest,
-        cancel: CancellationToken,
-    ) -> Result<EnqueueResponse, ApiError> {
+        fetch_cancel: CancellationToken,
+    ) -> Result<(EnqueueResponse, ProtocolJob), ApiError> {
+        // Bound the payload BEFORE trimming/copying it anywhere.
+        if req.xml_or_url.len() > MAX_METALINK_BYTES {
+            return Err(ApiError::bad_request(
+                ErrorCode::PayloadTooLarge,
+                format!("xml_or_url exceeds the {MAX_METALINK_BYTES}-byte Metalink limit"),
+            ));
+        }
         let input = req.xml_or_url.trim();
         if input.is_empty() {
             return Err(ApiError::bad_request(
@@ -201,8 +365,8 @@ impl DaemonProtocols {
                     None,
                     req.allow_private_network,
                     None,
-                    1024 * 1024,
-                    cancel.clone(),
+                    MAX_METALINK_BYTES,
+                    fetch_cancel,
                 )
                 .await
                 .map_err(|e| map_net_err(&e))?;
@@ -232,19 +396,24 @@ impl DaemonProtocols {
         } else {
             format!("metalink://{}", first_file.name)
         };
+        // Known only when every file declares a size.
+        let declared_total = doc
+            .files
+            .iter()
+            .try_fold(0u64, |acc, f| f.size.map(|s| acc.saturating_add(s)));
         store
             .insert_download(NewDownloadRecord {
                 id: Some(id.clone()),
-                state: DownloadState::Queued,
+                state: DownloadState::Running,
                 scheme: "metalink".to_owned(),
-                original_url: origin_label.clone(),
+                original_url: origin_label,
                 referrer_url: None,
                 source_title: Some(first_file.name.clone()),
                 filename: first_file.name.clone(),
                 dest_dir: dest_dir.to_string_lossy().into_owned(),
                 final_path: None,
                 temp_path: None,
-                total_bytes: first_file.size,
+                total_bytes: declared_total,
                 priority_mode: PriorityMode::NormalSegmented,
                 expected_checksum: None,
                 category: "metalink".to_owned(),
@@ -261,61 +430,73 @@ impl DaemonProtocols {
                 ..SwarmConfig::default()
             },
         );
-        let doc_owned = doc.clone();
-        let store_c = Arc::clone(store);
-        let id_c = id.clone();
-        tokio::spawn(async move {
-            let mut last_err = None;
-            for file in &doc_owned.files {
-                let res = coord.download(file, &dest_dir, cancel.clone()).await;
-                match res {
-                    Ok(report) => {
-                        let hash_hex = report
-                            .verified_full_hash
-                            .as_ref()
-                            .map_or("", |h| h.hex.as_str());
-                        let _ = store_c.mark_finalizing(&id_c, hash_hex).await;
-                        let _ = store_c
-                            .mark_completed(
-                                &id_c,
-                                &report.final_path.to_string_lossy(),
-                                report.total_bytes,
-                                hash_hex,
-                            )
-                            .await;
+        let files = doc.files;
+        let job = ProtocolJob {
+            id: id.clone(),
+            run: Box::new(move |cancel| {
+                Box::pin(async move {
+                    // Multi-file Metalinks are ONE download: aggregate every file, report once.
+                    let mut first_path: Option<String> = None;
+                    let mut first_hash = String::new();
+                    let mut total_bytes = 0u64;
+                    let file_count = files.len();
+                    for file in &files {
+                        let report = coord
+                            .download(file, &dest_dir, cancel.clone())
+                            .await
+                            .map_err(|e| swarm_failure(&e))?;
+                        total_bytes = total_bytes.saturating_add(report.total_bytes);
+                        if first_path.is_none() {
+                            first_path = Some(report.final_path.to_string_lossy().into_owned());
+                            first_hash = report
+                                .verified_full_hash
+                                .as_ref()
+                                .map(|h| h.hex.clone())
+                                .unwrap_or_default();
+                        }
                     }
-                    Err(e) => {
-                        last_err = Some(e.to_string());
-                        break;
-                    }
-                }
-            }
-            if let Some(msg) = last_err {
-                let _ = store_c
-                    .update_state(
-                        &id_c,
-                        DownloadState::Failed,
-                        false,
-                        Some(ErrorCode::InternalError),
-                        Some(msg),
-                    )
-                    .await;
-            }
-        });
-
-        Ok(EnqueueResponse {
-            id,
-            state: DownloadState::Queued,
-            dedup_warning: None,
-        })
+                    Ok(ProtocolSuccess {
+                        final_path: first_path.unwrap_or_default(),
+                        total_bytes,
+                        // A single full-file digest only describes a single-file Metalink.
+                        hash_hex: if file_count == 1 {
+                            first_hash
+                        } else {
+                            String::new()
+                        },
+                    })
+                })
+            }),
+        };
+        Ok((
+            EnqueueResponse {
+                id,
+                state: DownloadState::Running,
+                dedup_warning: None,
+            },
+            job,
+        ))
     }
 
+    #[allow(clippy::too_many_lines)]
     pub async fn enqueue_torrent(
         &self,
         store: &Arc<SqliteStore>,
         req: TorrentEnqueueRequest,
-        cancel: CancellationToken,
-    ) -> Result<EnqueueResponse, ApiError> {
+    ) -> Result<(EnqueueResponse, ProtocolJob), ApiError> {
+        if !req.seed_ratio.is_finite() || req.seed_ratio < 0.0 {
+            return Err(ApiError::bad_request(
+                ErrorCode::InvalidUrl,
+                "seed_ratio must be a finite number >= 0",
+            ));
+        }
+        // Bound the payload BEFORE any decode buffer is allocated.
+        if req.magnet_or_torrent_b64.len() > MAX_TORRENT_B64_BYTES {
+            return Err(ApiError::bad_request(
+                ErrorCode::PayloadTooLarge,
+                format!("torrent payload exceeds {MAX_TORRENT_B64_BYTES} bytes"),
+            ));
+        }
         let input = req.magnet_or_torrent_b64.trim();
         let meta = if input.starts_with("magnet:") {
             let magnet = parse_magnet_uri(input)
@@ -349,7 +530,7 @@ impl DaemonProtocols {
         store
             .insert_download(NewDownloadRecord {
                 id: Some(id.clone()),
-                state: DownloadState::Queued,
+                state: DownloadState::Running,
                 scheme: "torrent".to_owned(),
                 original_url: meta.sanitized_origin_uri(),
                 referrer_url: None,
@@ -369,11 +550,9 @@ impl DaemonProtocols {
             .map_err(|e| ApiError::internal(e.to_string()))?;
 
         let engine = TorrentEngine::new((*self.transport).clone());
-        let store_c = Arc::clone(store);
-        let id_c = id.clone();
         let cfg = TorrentDownloadConfig {
             selected_files: req.selected_files,
-            seed_ratio: req.seed_ratio.max(0.0),
+            seed_ratio: req.seed_ratio,
             network: TorrentNetworkPolicy {
                 bind_interface: net_settings.bind_interface,
                 vpn_kill_switch: net_settings.vpn_kill_switch,
@@ -383,53 +562,52 @@ impl DaemonProtocols {
             },
             ..TorrentDownloadConfig::default()
         };
-        tokio::spawn(async move {
-            match engine.download(&meta, &dest_dir, cfg, cancel).await {
-                Ok(report) => {
-                    let final_path = report
-                        .landed_files
-                        .first()
-                        .map_or_else(String::new, |p| p.to_string_lossy().into_owned());
-                    let total = report
-                        .bytes_from_webseeds
-                        .saturating_add(report.bytes_from_peers);
-                    let _ = store_c.mark_finalizing(&id_c, "").await;
-                    let _ = store_c.mark_completed(&id_c, &final_path, total, "").await;
-                }
-                Err(e) => {
-                    let _ = store_c
-                        .update_state(
-                            &id_c,
-                            DownloadState::Failed,
-                            false,
-                            Some(ErrorCode::InternalError),
-                            Some(e.to_string()),
-                        )
-                        .await;
-                }
-            }
-        });
-
-        Ok(EnqueueResponse {
-            id,
-            state: DownloadState::Queued,
-            dedup_warning: None,
-        })
+        let job = ProtocolJob {
+            id: id.clone(),
+            run: Box::new(move |cancel| {
+                Box::pin(async move {
+                    let report = engine
+                        .download(&meta, &dest_dir, cfg, cancel)
+                        .await
+                        .map_err(|e| torrent_failure(&e))?;
+                    Ok(ProtocolSuccess {
+                        final_path: report
+                            .landed_files
+                            .first()
+                            .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
+                        total_bytes: report
+                            .bytes_from_webseeds
+                            .saturating_add(report.bytes_from_peers),
+                        hash_hex: String::new(),
+                    })
+                })
+            }),
+        };
+        Ok((
+            EnqueueResponse {
+                id,
+                state: DownloadState::Running,
+                dedup_warning: None,
+            },
+            job,
+        ))
     }
 
     /// Resolves `s3://`, `hf://`, or `gh://` into a signed/unauthenticated HTTPS URL + headers
     /// using credentials pulled strictly from `SecretVault` (zero plaintext secrets in SQLite).
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// The returned [`ResolvedCloudTarget::expected_sha256`] (Hugging Face `X-Linked-Etag`, GitHub
+    /// asset `digest`) lets the caller arm automatic SHA-256 verification.
     pub async fn resolve_cloud_uri(
         &self,
         raw_url: &str,
         vault: &dyn SecretVault,
         allow_private_network: bool,
         cancel: CancellationToken,
-    ) -> Result<(String, BTreeMap<String, Redacted<String>>, Option<String>), ApiError> {
+    ) -> Result<ResolvedCloudTarget, ApiError> {
         if raw_url.starts_with("hf://") {
             let tok = vault.get(&SecretKind::HfToken).ok().flatten();
-            let resolved = resolve_hf_uri(
+            return resolve_hf_uri(
                 &self.transport,
                 raw_url,
                 None,
@@ -439,16 +617,11 @@ impl DaemonProtocols {
                 cancel,
             )
             .await
-            .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
-            return Ok((
-                resolved.download_url,
-                resolved.headers,
-                resolved.filename_hint,
-            ));
+            .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()));
         }
         if raw_url.starts_with("gh://") {
             let tok = vault.get(&SecretKind::GithubToken).ok().flatten();
-            let resolved = resolve_github_release_asset(
+            return resolve_github_release_asset(
                 &self.transport,
                 raw_url,
                 None,
@@ -458,12 +631,7 @@ impl DaemonProtocols {
                 cancel,
             )
             .await
-            .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
-            return Ok((
-                resolved.download_url,
-                resolved.headers,
-                resolved.filename_hint,
-            ));
+            .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()));
         }
         if raw_url.starts_with("s3://") {
             let ak = vault
@@ -486,25 +654,47 @@ impl DaemonProtocols {
                         "S3 secret key not configured in vault (`s3_secret_key`)",
                     )
                 })?;
-            let parsed = parse_s3_uri(raw_url)
-                .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
-            let url = build_s3_endpoint_url(&parsed, None, "us-east-1", allow_private_network)
-                .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
-            let creds = SigV4Credentials {
-                access_key_id: ak,
-                secret_access_key: sk,
-                session_token: None,
-                region: "us-east-1".to_owned(),
-                service: "s3".to_owned(),
-            };
-            let headers = build_signed_s3_headers(&url, &creds, "20261221T000000Z");
-            let fname = parsed.key.rsplit('/').next().map(str::to_owned);
-            return Ok((url.into(), headers, fname));
+            return resolve_s3_target(raw_url, ak, sk, allow_private_network, SystemTime::now());
         }
         Err(ApiError::bad_request(
             ErrorCode::InvalidUrl,
             "unsupported cloud scheme",
         ))
+    }
+
+    /// Builds the [`ProtocolJob`] for a direct `sftp://`, `ftps://`, or `ftp://` transfer. The
+    /// URL must already have passed [`validate_direct_transfer_url`]; credentials come from the
+    /// vault at run time and never touch SQLite.
+    pub fn direct_transfer_job(
+        self: &Arc<Self>,
+        id: String,
+        raw_url: String,
+        dest_dir: PathBuf,
+        vault: Arc<dyn SecretVault>,
+        allow_private_network: bool,
+    ) -> ProtocolJob {
+        let this = Arc::clone(self);
+        ProtocolJob {
+            id,
+            run: Box::new(move |cancel| {
+                Box::pin(async move {
+                    let (final_path, total_bytes) = this
+                        .run_direct_sftp_or_ftps(
+                            &raw_url,
+                            &dest_dir,
+                            vault.as_ref(),
+                            allow_private_network,
+                            cancel,
+                        )
+                        .await?;
+                    Ok(ProtocolSuccess {
+                        final_path: final_path.to_string_lossy().into_owned(),
+                        total_bytes,
+                        hash_hex: String::new(),
+                    })
+                })
+            }),
+        }
     }
 
     /// Runs a direct `sftp://`, `ftps://`, or `ftp://` transfer pulling credentials from `SecretVault`.
@@ -515,7 +705,7 @@ impl DaemonProtocols {
         vault: &dyn SecretVault,
         allow_private_network: bool,
         cancel: CancellationToken,
-    ) -> Result<(PathBuf, u64), ApiError> {
+    ) -> Result<(PathBuf, u64), ProtocolFailure> {
         let binding = self.current_binding();
         if raw_url.starts_with("sftp://") {
             let username = url::Url::parse(raw_url)
@@ -535,10 +725,12 @@ impl DaemonProtocols {
                     password: pw,
                 }
             } else {
-                return Err(ApiError::bad_request(
-                    ErrorCode::Unauthorized,
-                    "configure `ssh_private_key` or `sftp_password` in vault before SFTP downloads",
-                ));
+                return Err(ProtocolFailure {
+                    code: ErrorCode::Unauthorized,
+                    message:
+                        "configure `ssh_private_key` or `sftp_password` in vault before SFTP downloads"
+                            .to_owned(),
+                });
             };
             let client =
                 SftpClient::with_resolver((*self.known_hosts).clone(), self.transport.resolver());
@@ -558,7 +750,7 @@ impl DaemonProtocols {
                     cancel,
                 )
                 .await
-                .map_err(|e| ApiError::bad_request(ErrorCode::Conflict, e.to_string()))?;
+                .map_err(|e| sftp_failure(&e))?;
             return Ok((report.final_path, report.total_bytes));
         }
 
@@ -580,9 +772,99 @@ impl DaemonProtocols {
             cancel,
         )
         .await
-        .map_err(|e| ApiError::bad_request(ErrorCode::Conflict, e.to_string()))?;
+        .map_err(|e| ftps_failure(&e))?;
         Ok((report.final_path, report.total_bytes))
     }
+}
+
+/// Folds a resolved cloud target into the enqueue request: HTTPS URL, origin-scoped headers
+/// (caller headers win), file-name hint, and — unless the caller supplied their own checksum —
+/// the provider-published SHA-256 (Hugging Face `X-Linked-Etag`, GitHub asset `digest`) so
+/// `dm-core` verifies the finished file automatically.
+pub fn apply_resolved_cloud_target(req: &mut EnqueueRequest, resolved: ResolvedCloudTarget) {
+    req.url = resolved.download_url;
+    for (k, v) in resolved.headers {
+        req.headers.entry(k).or_insert(v);
+    }
+    if req.filename.is_none() {
+        req.filename = resolved.filename_hint;
+    }
+    if req.expected_checksum.is_none()
+        && let Some(hex) = resolved.expected_sha256
+    {
+        req.expected_checksum = Some(ChecksumSpec {
+            algo: ChecksumAlgo::Sha256,
+            hex,
+        });
+    }
+}
+
+/// Builds the SigV4-signed S3 request for `raw_url` using the supplied wall-clock `now`.
+fn resolve_s3_target(
+    raw_url: &str,
+    access_key: Redacted<String>,
+    secret_key: Redacted<String>,
+    allow_private_network: bool,
+    now: SystemTime,
+) -> Result<ResolvedCloudTarget, ApiError> {
+    let parsed = parse_s3_uri(raw_url)
+        .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
+    let url = build_s3_endpoint_url(&parsed, None, "us-east-1", allow_private_network)
+        .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
+    let creds = SigV4Credentials {
+        access_key_id: access_key,
+        secret_access_key: secret_key,
+        session_token: None,
+        region: "us-east-1".to_owned(),
+        service: "s3".to_owned(),
+    };
+    let headers = build_signed_s3_headers(&url, &creds, &format_amz_date_utc(now));
+    Ok(ResolvedCloudTarget {
+        download_url: url.into(),
+        headers,
+        expected_sha256: None,
+        xet_hash: None,
+        expected_size: None,
+        filename_hint: parsed.key.rsplit('/').next().map(str::to_owned),
+    })
+}
+
+/// Credential-free description of a validated direct `sftp://` / `ftps://` / `ftp://` URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedDirectUrl {
+    /// `sftp`, `ftps`, or `ftp`.
+    pub scheme: &'static str,
+    /// Origin URI safe to persist (no username, password, or query).
+    pub sanitized_origin: String,
+    /// Validated, traversal-free remote file name.
+    pub filename: String,
+}
+
+/// Synchronously validates a direct transfer URL **before** anything is written to SQLite:
+/// rejects control characters, embedded passwords, empty/directory paths and unsafe file names.
+pub fn validate_direct_transfer_url(raw_url: &str) -> Result<ValidatedDirectUrl, ApiError> {
+    if raw_url.starts_with("sftp://") {
+        let parsed = parse_sftp_url(raw_url)
+            .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
+        return Ok(ValidatedDirectUrl {
+            scheme: "sftp",
+            sanitized_origin: parsed.sanitized_origin_uri(),
+            filename: parsed.filename,
+        });
+    }
+    if raw_url.starts_with("ftps://") || raw_url.starts_with("ftp://") {
+        let parsed = parse_ftp_url(raw_url)
+            .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
+        return Ok(ValidatedDirectUrl {
+            scheme: if parsed.implicit_tls { "ftps" } else { "ftp" },
+            sanitized_origin: parsed.sanitized_origin_uri(),
+            filename: parsed.filename,
+        });
+    }
+    Err(ApiError::bad_request(
+        ErrorCode::InvalidUrl,
+        "unsupported direct-transfer scheme",
+    ))
 }
 
 /// Applies `NetworkSettingsDto` atomically onto `SecureHttpTransport` (`DoH` + `NIC` + kill-switch).
@@ -629,16 +911,10 @@ pub fn apply_network_settings_to_transport(
         .set_dns_mode(dns_mode)
         .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
 
-    let bind_interface = dto.bind_interface.as_deref().and_then(|raw| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            None
-        } else if let Ok(ip) = trimmed.parse::<IpAddr>() {
-            Some(NetworkInterface::by_local_ip(ip))
-        } else {
-            Some(NetworkInterface::by_name(trimmed))
-        }
-    });
+    let bind_interface = dto
+        .bind_interface
+        .as_deref()
+        .and_then(NetworkInterface::from_setting);
     transport.set_network_binding(NetworkBindingPolicy {
         bind_interface,
         vpn_kill_switch: dto.vpn_kill_switch,
@@ -663,15 +939,26 @@ pub fn spawn_vpn_kill_switch_watcher(
                 _ = interval.tick() => {
                     let policy = transport.network_binding();
                     if policy.vpn_kill_switch && policy.bind_interface.is_some() {
-                        if let Err(err) = policy.check_kill_switch() {
-                            if !tripped {
-                                tripped = true;
-                                warn!(error = %err, "VPN kill-switch triggered; pausing active downloads");
-                                on_trip(err.to_string());
+                        // `check_kill_switch` enumerates OS adapters synchronously
+                        // (`GetAdaptersAddresses` / `getifaddrs`): keep it off the async workers.
+                        let verdict = tokio::task::spawn_blocking(move || policy.check_kill_switch()).await;
+                        match verdict {
+                            Ok(Err(err)) => {
+                                if !tripped {
+                                    tripped = true;
+                                    warn!(error = %err, "VPN kill-switch triggered; pausing active downloads");
+                                    on_trip(err.to_string());
+                                }
                             }
-                        } else if tripped {
-                            tripped = false;
-                            info!("bound VPN interface recovered");
+                            Ok(Ok(())) => {
+                                if tripped {
+                                    tripped = false;
+                                    info!("bound VPN interface recovered");
+                                }
+                            }
+                            Err(join_err) => {
+                                warn!(error = %join_err, "kill-switch interface check did not complete");
+                            }
                         }
                     } else {
                         tripped = false;
@@ -701,7 +988,12 @@ fn hex_prefix(bytes: &[u8; 20]) -> String {
     s
 }
 
+/// Strict standard-alphabet base64 decoder: whitespace is ignored, `=` padding is accepted only
+/// in the final quantum, and the (already length-capped) input is never over-allocated.
 fn decode_base64_std(input: &str) -> Option<Vec<u8>> {
+    if input.len() > MAX_TORRENT_B64_BYTES {
+        return None;
+    }
     let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if clean.is_empty() || !clean.len().is_multiple_of(4) {
         return None;
@@ -716,8 +1008,10 @@ fn decode_base64_std(input: &str) -> Option<Vec<u8>> {
             _ => None,
         }
     };
-    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for chunk in clean.as_chunks::<4>().0 {
+    let quanta = clean.as_chunks::<4>().0;
+    let last = quanta.len().checked_sub(1)?;
+    let mut out = Vec::with_capacity(quanta.len() * 3);
+    for (i, chunk) in quanta.iter().enumerate() {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         let c = if chunk[2] == b'=' {
@@ -733,6 +1027,10 @@ fn decode_base64_std(input: &str) -> Option<Vec<u8>> {
         if c.is_none() && d.is_some() {
             return None;
         }
+        // `=` may only appear in the final quantum (no mid-stream padding).
+        if (c.is_none() || d.is_none()) && i != last {
+            return None;
+        }
         out.push((a << 2) | (b >> 4));
         if let Some(cv) = c {
             out.push((b << 4) | (cv >> 2));
@@ -742,4 +1040,246 @@ fn decode_base64_std(input: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn at(secs: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn amz_date_epoch_leap_days_century_and_known_instant() {
+        assert_eq!(format_amz_date_utc(at(0)), "19700101T000000Z");
+        assert_eq!(format_amz_date_utc(at(951_782_400)), "20000229T000000Z");
+        assert_eq!(format_amz_date_utc(at(1_709_164_800)), "20240229T000000Z");
+        // 2100 is NOT a leap year: the day after Feb 28 is Mar 1.
+        assert_eq!(format_amz_date_utc(at(4_107_456_000)), "21000228T000000Z");
+        assert_eq!(format_amz_date_utc(at(4_107_542_400)), "21000301T000000Z");
+        assert_eq!(format_amz_date_utc(at(1_797_824_709)), "20261221T034509Z");
+        // Last second of a day / year.
+        assert_eq!(format_amz_date_utc(at(86_399)), "19700101T235959Z");
+        assert_eq!(format_amz_date_utc(at(1_735_689_599)), "20241231T235959Z");
+        // Pre-epoch clamps instead of panicking.
+        assert_eq!(
+            format_amz_date_utc(UNIX_EPOCH - Duration::from_secs(5)),
+            "19700101T000000Z"
+        );
+    }
+
+    #[test]
+    fn amz_date_is_monotonic_and_well_formed_for_now() {
+        let s = format_amz_date_utc(SystemTime::now());
+        assert_eq!(s.len(), 16);
+        assert!(s.ends_with('Z') && s.as_bytes()[8] == b'T');
+        assert!(s[..8].bytes().all(|b| b.is_ascii_digit()));
+        assert!(
+            s.as_str() > "20260101T000000Z",
+            "clock must be real, got {s}"
+        );
+    }
+
+    #[test]
+    fn s3_signing_uses_the_supplied_wall_clock_not_a_constant() {
+        let now = at(1_797_824_709);
+        let t = resolve_s3_target(
+            "s3://bucket/dir/file.bin",
+            Redacted::new("AKIDEXAMPLE".to_owned()),
+            Redacted::new("secret".to_owned()),
+            false,
+            now,
+        )
+        .expect("resolve");
+        let date = t
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-amz-date"))
+            .map(|(_, v)| v.expose_secret().clone())
+            .expect("x-amz-date header");
+        assert_eq!(date, "20261221T034509Z");
+        let later = resolve_s3_target(
+            "s3://bucket/dir/file.bin",
+            Redacted::new("AKIDEXAMPLE".to_owned()),
+            Redacted::new("secret".to_owned()),
+            false,
+            at(1_797_824_710),
+        )
+        .expect("resolve later");
+        let auth_a = t
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+        let auth_b = later
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+        assert_ne!(
+            auth_a.map(|(_, v)| v.expose_secret().clone()),
+            auth_b.map(|(_, v)| v.expose_secret().clone()),
+            "a different instant must produce a different signature"
+        );
+        assert_eq!(t.filename_hint.as_deref(), Some("file.bin"));
+        assert!(t.expected_sha256.is_none());
+    }
+
+    fn bare_request(url: &str) -> EnqueueRequest {
+        EnqueueRequest {
+            url: url.to_owned(),
+            referrer_url: None,
+            source_title: None,
+            headers: BTreeMap::new(),
+            dest_dir: None,
+            filename: None,
+            priority_mode: PriorityMode::NormalSegmented,
+            expected_checksum: None,
+            proxy: None,
+            max_conns: None,
+            max_bps: None,
+            allow_private_network: false,
+            start_paused: false,
+            tags: Vec::new(),
+            notes: None,
+        }
+    }
+
+    fn target(sha: Option<&str>) -> ResolvedCloudTarget {
+        ResolvedCloudTarget {
+            download_url: "https://cdn.example/blob".to_owned(),
+            headers: BTreeMap::new(),
+            expected_sha256: sha.map(str::to_owned),
+            xet_hash: None,
+            expected_size: None,
+            filename_hint: Some("model.safetensors".to_owned()),
+        }
+    }
+
+    const HF_LIKE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn cloud_sha256_arms_expected_checksum_for_hf_and_github_targets() {
+        // `hf://` (X-Linked-Etag) and `gh://` (asset `digest: "sha256:..."`) both surface as
+        // `ResolvedCloudTarget::expected_sha256`; the daemon must turn that into a checksum spec.
+        for label in ["hf", "gh"] {
+            let mut req = bare_request(&format!("{label}://owner/repo/file"));
+            apply_resolved_cloud_target(&mut req, target(Some(HF_LIKE_SHA)));
+            assert_eq!(req.url, "https://cdn.example/blob", "{label}");
+            assert_eq!(
+                req.filename.as_deref(),
+                Some("model.safetensors"),
+                "{label}"
+            );
+            assert_eq!(
+                req.expected_checksum,
+                Some(ChecksumSpec {
+                    algo: ChecksumAlgo::Sha256,
+                    hex: HF_LIKE_SHA.to_owned()
+                }),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn caller_checksum_and_filename_take_precedence_and_missing_sha_stays_unset() {
+        let mut req = bare_request("gh://o/r/a");
+        req.filename = Some("mine.bin".to_owned());
+        req.expected_checksum = Some(ChecksumSpec {
+            algo: ChecksumAlgo::Blake3,
+            hex: "ab".repeat(32),
+        });
+        apply_resolved_cloud_target(&mut req, target(Some(HF_LIKE_SHA)));
+        assert_eq!(req.filename.as_deref(), Some("mine.bin"));
+        assert_eq!(
+            req.expected_checksum.as_ref().map(|c| c.algo),
+            Some(ChecksumAlgo::Blake3)
+        );
+
+        let mut plain = bare_request("s3://b/k");
+        apply_resolved_cloud_target(&mut plain, target(None));
+        assert!(
+            plain.expected_checksum.is_none(),
+            "S3 has no provider digest"
+        );
+    }
+
+    #[test]
+    fn base64_rejects_mid_stream_padding_and_non_canonical_shapes() {
+        assert_eq!(
+            decode_base64_std("TWFu").as_deref(),
+            Some(b"Man".as_slice())
+        );
+        assert_eq!(decode_base64_std("TWE=").as_deref(), Some(b"Ma".as_slice()));
+        assert_eq!(decode_base64_std("TQ==").as_deref(), Some(b"M".as_slice()));
+        assert_eq!(
+            decode_base64_std("TWFu\nTWE=").as_deref(),
+            Some(b"ManMa".as_slice())
+        );
+        // Padding before the final quantum must be rejected.
+        assert!(decode_base64_std("TQ==TWFu").is_none());
+        assert!(decode_base64_std("TWE=TWFu").is_none());
+        assert!(decode_base64_std("TQ==TQ==").is_none());
+        // `=` in the wrong slot, bad alphabet, bad length, empty.
+        assert!(decode_base64_std("T=Fu").is_none());
+        assert!(decode_base64_std("TW=u").is_none());
+        assert!(decode_base64_std("TW-u").is_none());
+        assert!(decode_base64_std("TWF").is_none());
+        assert!(decode_base64_std("").is_none());
+        assert!(decode_base64_std("====").is_none());
+    }
+
+    #[test]
+    fn base64_enforces_the_size_cap_before_allocating() {
+        let huge = "A".repeat(MAX_TORRENT_B64_BYTES + 4);
+        assert!(decode_base64_std(&huge).is_none());
+    }
+
+    #[test]
+    fn bind_interface_validation() {
+        assert!(validate_bind_interface("eth0").is_ok());
+        assert!(validate_bind_interface("10.8.0.2").is_ok());
+        assert!(validate_bind_interface(&"x".repeat(MAX_BIND_INTERFACE_BYTES)).is_ok());
+        assert!(validate_bind_interface(&"x".repeat(MAX_BIND_INTERFACE_BYTES + 1)).is_err());
+        assert!(validate_bind_interface("tun0\n").is_err());
+        assert!(validate_bind_interface("tun\u{0}0").is_err());
+        assert!(validate_bind_interface("tun\u{7f}").is_err());
+    }
+
+    #[test]
+    fn direct_urls_are_validated_and_credentials_never_survive() {
+        let ok = validate_direct_transfer_url("sftp://alice@host.example:2222/pub/file.bin")
+            .expect("sftp");
+        assert_eq!(ok.scheme, "sftp");
+        assert_eq!(ok.sanitized_origin, "sftp://host.example:2222/pub/file.bin");
+        assert_eq!(ok.filename, "file.bin");
+        let ftps = validate_direct_transfer_url("ftps://bob@host.example/a/b.iso").expect("ftps");
+        assert_eq!(
+            (ftps.scheme, ftps.sanitized_origin.as_str()),
+            ("ftps", "ftps://host.example/a/b.iso")
+        );
+        let ftp = validate_direct_transfer_url("ftp://host.example/a/b.iso").expect("ftp");
+        assert_eq!(ftp.scheme, "ftp");
+        for bad in [
+            "sftp://user:SUPERSECRET@example.com/file.bin",
+            "ftp://user:SUPERSECRET@example.com/file.bin",
+            "ftps://user:SUPERSECRET@example.com/file.bin",
+            "sftp://host/dir/",
+            "sftp://host/",
+            "sftp://host/a\r\nb.bin",
+            "ftp://host/a\0b.bin",
+            "sftp://host/%2e%2e",
+            "sftp://host/dir/..",
+            "http://host/file.bin",
+        ] {
+            let err = validate_direct_transfer_url(bad).expect_err(bad);
+            assert!(
+                !err.envelope.error.message.contains("SUPERSECRET"),
+                "error text must never echo credentials: {}",
+                err.envelope.error.message
+            );
+        }
+    }
 }

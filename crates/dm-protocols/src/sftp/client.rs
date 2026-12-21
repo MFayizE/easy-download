@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dm_core::error::NetError;
 use dm_core::traits::DnsResolver;
-use dm_net::connector::{dial_tcp_tuned, enforce_binding_policy};
+use dm_net::connector::{dial_first_available, enforce_binding_policy};
 use dm_net::dns::{SystemDnsResolver, resolve_and_validate};
 use dm_platform::{NetworkBindingPolicy, OriginMetadata, PlatformError, apply_motw, probe_volume};
 use dm_protocol::{PARTIAL_FILE_EXTENSION, Redacted};
@@ -121,6 +121,8 @@ pub enum SftpError {
     Platform(#[from] PlatformError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("VPN kill-switch triggered: {0}")]
+    KillSwitch(String),
     #[error("cancelled")]
     Cancelled,
 }
@@ -247,7 +249,7 @@ impl SftpClient {
             return Err(SftpError::Cancelled);
         }
         let active_nic = enforce_binding_policy(&cfg.network_binding)
-            .map_err(|e| SftpError::Protocol(e.to_string()))?;
+            .map_err(|e| SftpError::KillSwitch(e.to_string()))?;
 
         // Single-resolve DoH-aware connect-time SSRF validation (rejects dual-record rebinding).
         let addrs = resolve_and_validate(
@@ -261,7 +263,6 @@ impl SftpClient {
             NetError::SsrfBlocked(msg) => SftpError::SsrfBlocked(msg),
             other => SftpError::Protocol(format!("DNS resolve failed: {other}")),
         })?;
-        let addr = addrs[0];
 
         fs::create_dir_all(dest_dir)?;
         let volume = probe_volume(dest_dir)?;
@@ -274,8 +275,8 @@ impl SftpClient {
         part_os.push(PARTIAL_FILE_EXTENSION);
         let part_path = PathBuf::from(part_os);
 
-        let tcp = dial_tcp_tuned(
-            addr,
+        let tcp = dial_first_available(
+            &addrs,
             active_nic.as_ref(),
             cfg.connect_timeout.max(Duration::from_millis(100)),
         )

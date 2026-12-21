@@ -16,7 +16,7 @@ EASY DOWNLOAD (`ezdl`) already handles HTTP/1.1, HTTP/2, isolated HTTP/3, browse
 
 - **New 12th acyclic workspace crate `crates/dm-protocols`** (`unsafe_code = "deny"`, `unwrap_used = "deny"`, `MIT OR Apache-2.0`):
   - `metalink`: `roxmltree 0.21.3` (`<= 1 MiB` cap, XXE/Billion-Laughs safe).
-  - `torrent`: modular `librqbit-{bencode,buffers,core,peer-protocol,dht,utp,dualstack-sockets,sha1-wrapper}` (`sha1-ring` → `aws-lc-rs`), zero `reqwest`, zero `axum-extra`; custom `dm-net` HTTP/HTTPS tracker + BEP-15 UDP + native **BEP-19 WebSeed**.
+  - `torrent`: modular `librqbit-{bencode,buffers,core,peer-protocol,sha1-wrapper}` (`sha1-ring` → `aws-lc-rs`; `dht`/`utp`/`dualstack-sockets` deferred per `RUSTSEC-2026-0543`/`RUSTSEC-2026-0293`), zero `reqwest`, zero `axum-extra`; custom `dm-net` HTTP/HTTPS tracker + BEP-15 UDP + native **BEP-19 WebSeed**.
   - `sftp`: `russh 0.66.2` (`default-features = false`, `aws-lc-rs`) + `russh-sftp 4.0.0`, `known_hosts` + explicit TOFU fingerprint pinning.
   - `ftps`: `suppaftp 13.1.0` (`tokio-rustls-aws-lc-rs`), explicit TLS default + CRLF defense-in-depth.
   - `cloud`: zero-SDK AWS SigV4 (`hmac 0.13.0` + `sha2 0.11.3`), `hf://` resolver (`X-Xet-Hash` / LFS SHA-256), GitHub Releases asset `digest` + Git LFS Batch API.
@@ -29,7 +29,7 @@ EASY DOWNLOAD (`ezdl`) already handles HTTP/1.1, HTTP/2, isolated HTTP/3, browse
 
 ### New Capabilities (Draft)
 - `metalink-and-multi-mirror`: RFC 5854 `.meta4` / v3 `.metalink` safe XML parsing and multi-mirror chunk swarming with hash verification.
-- `bittorrent-and-webseed`: Modular `reqwest`-free BitTorrent + BEP-5 DHT + uTP + BEP-15 UDP + native BEP-19 WebSeed over `dm-net` with MOTW and safe paths.
+- `bittorrent-and-webseed`: Modular `reqwest`-free BitTorrent (DHT/uTP deferred) + BEP-15 UDP + native BEP-19 WebSeed over `dm-net` with MOTW and safe paths.
 - `sftp-and-ftps-drivers`: Pure-Rust SFTP (strict `known_hosts` / TOFU) and FTPS (explicit TLS default, CRLF guard) backed by `SecretVault`.
 - `cloud-and-ai-resolvers`: Zero-SDK AWS SigV4 (S3/R2/GCS), Hugging Face Hub (`hf://`), and GitHub Releases / Git LFS resolvers over `dm-net`.
 - `doh-and-vpn-killswitch`: `hickory-resolver` DoH with SSRF parity and cross-platform NIC binding with fail-closed kill-switch.

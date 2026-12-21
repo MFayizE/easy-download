@@ -45,3 +45,10 @@ When `info.private == Some(1)`, the engine MUST unconditionally disable DHT, PEX
 #### Scenario: Completed torrent stops seeding by default
 - **WHEN** a torrent reaches 100% completion with default settings (`seed_ratio = 0.0`)
 - **THEN** uploading stops immediately and the torrent transitions to `Completed`
+
+### Requirement: Interface Binding Parity and In-Flight Kill-Switch Re-Check
+The torrent engine MUST interpret `bind_interface` exactly like every other protocol driver (an IP literal binds by local IP, anything else by interface name), MUST enforce the binding policy before any tracker announce or peer/WebSeed dial, and MUST re-validate an armed kill-switch at most once per second while pieces are being fetched.
+
+#### Scenario: Local-IP binding and mid-transfer interface loss
+- **WHEN** `bind_interface` is an IP literal, or the bound adapter disappears mid-download while `vpn_kill_switch` is `true`
+- **THEN** peers are dialed from that local IP, and the transfer fails closed with a kill-switch error instead of dialing on the default route

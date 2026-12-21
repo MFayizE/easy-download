@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use dm_core::error::NetError;
 use dm_core::traits::DnsResolver;
 use dm_net::connector::{
-    TlsRootPolicy, build_rustls_client_config, dial_tcp_tuned, enforce_binding_policy,
+    TlsRootPolicy, build_rustls_client_config, dial_first_available, dial_tcp_tuned,
+    enforce_binding_policy,
 };
 use dm_net::dns::{SystemDnsResolver, resolve_and_validate};
 use dm_net::ssrf::validate_ip;
@@ -119,6 +120,8 @@ pub enum FtpsError {
     Platform(#[from] PlatformError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("VPN kill-switch triggered: {0}")]
+    KillSwitch(String),
     #[error("cancelled")]
     Cancelled,
 }
@@ -231,7 +234,7 @@ pub async fn download_ftps_with_resolver(
     }
     // Enforce VPN kill-switch BEFORE DNS/DoH resolution (zero leaked packets when NIC is down).
     let active_nic = enforce_binding_policy(&cfg.network_binding)
-        .map_err(|e| FtpsError::Protocol(e.to_string()))?;
+        .map_err(|e| FtpsError::KillSwitch(e.to_string()))?;
 
     // Single-resolve DoH-aware connect-time SSRF validation rejecting dual-record rebinding.
     let addrs = resolve_and_validate(
@@ -245,7 +248,6 @@ pub async fn download_ftps_with_resolver(
         NetError::SsrfBlocked(msg) => FtpsError::SsrfBlocked(msg),
         other => FtpsError::Protocol(format!("DNS resolve failed: {other}")),
     })?;
-    let addr = addrs[0];
 
     fs::create_dir_all(dest_dir)?;
     let volume = probe_volume(dest_dir)?;
@@ -258,8 +260,8 @@ pub async fn download_ftps_with_resolver(
     part_os.push(PARTIAL_FILE_EXTENSION);
     let part_path = PathBuf::from(part_os);
 
-    let tcp = dial_tcp_tuned(
-        addr,
+    let tcp = dial_first_available(
+        &addrs,
         active_nic.as_ref(),
         cfg.connect_timeout.max(Duration::from_millis(100)),
     )
@@ -290,8 +292,8 @@ pub async fn download_ftps_with_resolver(
                     return Err(FtpsError::TlsRequired(err.to_string()));
                 }
                 // Reconnect cleanly for explicit opt-in plaintext FTP (keeping NIC binding!).
-                let tcp2 = dial_tcp_tuned(
-                    addr,
+                let tcp2 = dial_first_available(
+                    &addrs,
                     active_nic.as_ref(),
                     cfg.connect_timeout.max(Duration::from_millis(100)),
                 )

@@ -36,6 +36,8 @@ const HARD_MAX_CONCURRENCY: usize = 8;
 const MAX_INFLIGHT_PIECE_BYTES: u64 = 32 * 1024 * 1024;
 const PEER_BLOCK_SIZE: u32 = 16 * 1024;
 const DEFAULT_PEER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Minimum spacing between in-download VPN kill-switch re-validations.
+const KILL_SWITCH_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Network and privacy controls for a BitTorrent download.
 #[allow(clippy::struct_excessive_bools)]
@@ -186,6 +188,8 @@ pub enum TorrentEngineError {
     },
     #[error("cancelled")]
     Cancelled,
+    #[error("VPN kill-switch triggered: {0}")]
+    KillSwitch(String),
     #[error("platform error: {0}")]
     Platform(#[from] dm_platform::PlatformError),
     #[error("I/O error: {0}")]
@@ -255,15 +259,12 @@ impl TorrentEngine {
                 .network
                 .bind_interface
                 .as_deref()
-                .map(NetworkInterface::by_name),
+                .and_then(NetworkInterface::from_setting),
             vpn_kill_switch: cfg.network.vpn_kill_switch,
         };
-        let active_nic = enforce_binding_policy(&binding_policy).map_err(|e| {
-            TorrentEngineError::SourcesExhausted {
-                piece_index: 0,
-                last_error: e.to_string(),
-            }
-        })?;
+        // Fail-closed BEFORE any tracker announce (HTTP/UDP) or peer/webseed dial.
+        let active_nic = enforce_binding_policy(&binding_policy)
+            .map_err(|e| TorrentEngineError::KillSwitch(e.to_string()))?;
         let discovery_policy = compute_effective_discovery(meta.is_private, &cfg.network, false);
         let peer_id = generate_peer_id();
 
@@ -357,10 +358,31 @@ impl TorrentEngine {
             cfg.network.http3_mode,
         );
 
+        let mut last_kill_switch_check = std::time::Instant::now();
         while verified_count < total_needed {
             if cancel.is_cancelled() {
                 in_flight.abort_all();
                 return Err(TorrentEngineError::Cancelled);
+            }
+            // Re-validate the armed kill-switch at most once per second before dialing more peers
+            // (OS adapter enumeration is synchronous, so it runs on the blocking pool).
+            if binding_policy.vpn_kill_switch
+                && binding_policy.bind_interface.is_some()
+                && last_kill_switch_check.elapsed() >= KILL_SWITCH_RECHECK_INTERVAL
+            {
+                last_kill_switch_check = std::time::Instant::now();
+                let policy = binding_policy.clone();
+                let verdict = tokio::task::spawn_blocking(move || enforce_binding_policy(&policy))
+                    .await
+                    .map_err(|e| {
+                        TorrentEngineError::Io(std::io::Error::other(format!(
+                            "kill-switch check: {e}"
+                        )))
+                    })?;
+                if let Err(e) = verdict {
+                    in_flight.abort_all();
+                    return Err(TorrentEngineError::KillSwitch(e.to_string()));
+                }
             }
 
             while in_flight.len() < max_eff_conc && !queue.is_empty() {

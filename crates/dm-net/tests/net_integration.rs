@@ -1321,3 +1321,39 @@ async fn vpn_kill_switch_blocks_missing_interface_with_zero_packets() {
         "VPN kill-switch must send ZERO packets onto default route"
     );
 }
+
+/// Regression (Phase 5 hardening): the DoH resolver built by `set_dns_mode` must share the
+/// transport's *live* binding policy, so a later `set_network_binding` immediately governs DoH
+/// sockets. Detached policy => this would dial 1.1.1.1 instead of failing closed.
+#[tokio::test]
+async fn doh_resolver_shares_live_binding_policy_with_transport() {
+    use dm_net::DnsMode;
+
+    let transport = SecureHttpTransport::new(TransportConfig::default()).expect("transport");
+    transport
+        .set_dns_mode(DnsMode::cloudflare())
+        .expect("enable DoH");
+    // Arm the kill-switch AFTER DoH was installed (live update, no transport rebuild).
+    transport.set_network_binding(dm_platform::NetworkBindingPolicy {
+        bind_interface: Some(dm_platform::NetworkInterface::by_name(
+            "ezdl-nonexistent-tun99",
+        )),
+        vpn_kill_switch: true,
+    });
+
+    let started = std::time::Instant::now();
+    let err = transport
+        .resolver()
+        .resolve("doh-kill-switch.example", 443)
+        .await
+        .expect_err("armed kill-switch must stop DoH lookups");
+    let text = err.to_string().to_ascii_lowercase();
+    assert!(
+        text.contains("kill-switch") || text.contains("kill switch"),
+        "DoH must fail closed on the kill-switch, got: {err}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "fail-closed must be immediate (no DoH dial attempt)"
+    );
+}

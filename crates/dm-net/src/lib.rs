@@ -15,7 +15,7 @@ pub mod transport;
 
 pub use connector::{
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_TLS_TIMEOUT, SecureRawConnector, TlsRootPolicy,
-    build_rustls_client_config, dial_tcp_tuned, enforce_binding_policy,
+    build_rustls_client_config, dial_first_available, dial_tcp_tuned, enforce_binding_policy,
 };
 pub use dm_core;
 pub use dm_platform;

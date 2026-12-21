@@ -25,12 +25,16 @@ The `dm-platform` crate SHALL implement NIC binding via `SO_BINDTODEVICE` on Lin
 - **THEN** `IP_UNICAST_IF` passes `ifindex.to_be()` (big-endian) and `IPV6_UNICAST_IF` passes host-order `ifindex`
 
 ### Requirement: Fail-Closed VPN Interface Kill-Switch (TCP and UDP Parity)
-When `vpn_kill_switch` is `true` and `bind_interface` is set, every outbound TCP and UDP socket (including BEP-15 trackers, DHT, and uTP) MUST bind to that exact interface before connecting or sending. If `librqbit-dht` or `librqbit-utp` cannot accept a pre-bound NIC socket, DHT and uTP MUST be automatically disabled fail-closed while `vpn_kill_switch` is `true`. If the bound interface drops or disappears, active transfers MUST immediately abort/pause with `ErrorCode::InterfaceDown`.
+When `vpn_kill_switch` is `true` and `bind_interface` (an OS interface name or local IP literal) is set, every outbound TCP dial MUST bind that interface and no unbound UDP socket may be opened (`udp://` trackers skipped; DHT/uTP deferred). If the interface drops, every active transfer MUST pause and new dials MUST fail with `ErrorCode::VpnKillSwitchTriggered`; the `1 s` check MUST NOT block async workers.
 
 #### Scenario: Bound VPN interface drop aborts transfers with zero default-route fallback
 - **WHEN** the configured `bind_interface` transitions down or disappears during an active transfer while `vpn_kill_switch` is `true`
-- **THEN** active TCP/UDP transfers stop immediately with `ErrorCode::InterfaceDown` and emit zero packets on the default route
+- **THEN** active transfers of every protocol stop (state `Paused`, or `Failed` with `ErrorCode::VpnKillSwitchTriggered` when a dial was refused) and emit zero packets on the default route
 
-#### Scenario: Unbindable DHT/uTP disabled fail-closed under kill-switch
-- **WHEN** `vpn_kill_switch` is `true` with `bind_interface` set and a DHT/uTP sub-crate lacks a pre-bound NIC socket hook
-- **THEN** DHT and uTP are disabled automatically rather than sending unbound UDP traffic
+#### Scenario: DHT/uTP stay disabled and UDP trackers are skipped under kill-switch
+- **WHEN** `vpn_kill_switch` is `true` with `bind_interface` set
+- **THEN** DHT and uTP are off (deferred) and `udp://` trackers are skipped rather than sending unbound UDP traffic
+
+#### Scenario: Cancel and kill-switch reach non-HTTP tasks
+- **WHEN** an in-flight Metalink, BitTorrent, SFTP or FTPS transfer is cancelled or the kill-switch trips
+- **THEN** its task is stopped through the same registry as HTTP downloads, its remote connection is closed, and `active_downloads` returns to `0`

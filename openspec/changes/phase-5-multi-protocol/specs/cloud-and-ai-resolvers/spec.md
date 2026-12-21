@@ -30,3 +30,14 @@ The `dm-protocols::cloud::github` module SHALL resolve GitHub Releases assets ca
 #### Scenario: GitHub Release asset digest verified automatically
 - **WHEN** downloading a release asset whose API response includes `"digest": "sha256:..."`
 - **THEN** the expected SHA-256 is attached to the download and verified before completion
+
+### Requirement: Real UTC SigV4 Clock and Automatic Provider SHA-256 Verification
+SigV4 requests MUST be signed with the current UTC wall-clock time (`x-amz-date` = `YYYYMMDDTHHMMSSZ`, computed without a date/time crate). When `hf://` (`X-Linked-Etag`) or `gh://` (`digest: "sha256:..."`) publishes a SHA-256 and the caller supplied no checksum, the daemon MUST set it as the download's `expected_checksum` so completion is verified automatically.
+
+#### Scenario: SigV4 date reflects the real clock
+- **WHEN** an `s3://` URL is signed at a known instant (epoch, `2000-02-29`, `2024-02-29`, `2100-03-01`, `2026-12-21T03:45:09Z`)
+- **THEN** `x-amz-date` equals that instant formatted as `YYYYMMDDTHHMMSSZ` and a different instant yields a different signature
+
+#### Scenario: Provider digest arms checksum verification
+- **WHEN** `hf://` or `gh://` resolves with an `expected_sha256` and the caller provided no checksum
+- **THEN** the stored download carries `expected_checksum = {sha256, <hex>}`; a caller-supplied checksum always takes precedence

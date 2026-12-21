@@ -153,7 +153,10 @@ pub fn enforce_binding_policy(
 }
 
 /// Dials the first reachable address in `addrs` sequentially using `dial_tcp_tuned`.
-async fn dial_first_available(
+///
+/// `addrs` must already be SSRF-validated (see `resolve_and_validate`); dual-stack hosts fall
+/// back to the next validated address when the first one is unreachable (e.g. no IPv6 route).
+pub async fn dial_first_available(
     addrs: &[SocketAddr],
     nic: Option<&NetworkInterface>,
     connect_timeout: Duration,

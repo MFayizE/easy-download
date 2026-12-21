@@ -13,6 +13,11 @@
 //! 6. VPN kill-switch (`PUT /v1/network/settings` with missing NIC + `vpn_kill_switch = true`)
 //!    blocks outbound HTTP requests with `ErrorCode::VpnKillSwitchTriggered` and **0 packets**
 //!    reaching the loopback server.
+//! 7. (10/10 hardening) Non-HTTP tasks live in the same task registry as HTTP downloads:
+//!    tripping the kill-switch pauses — and `cancel` stops — an in-flight Metalink transfer
+//!    (server connection torn down, `active_downloads` back to 0).
+//! 8. (10/10 hardening) `sftp://` / `ftps://` / `ftp://` URLs are validated BEFORE any SQLite
+//!    insert: embedded passwords => `400`, and the secret never reaches the DB/WAL/SHM.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
@@ -20,16 +25,16 @@ use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use dm_ipc::IpcClient;
+use dm_ipc::{IpcClient, IpcError};
 use dm_platform::resolve_app_dirs;
 use dm_protocol::v1::{
-    DnsModeDto, DownloadState, EnqueueRequest, MetalinkEnqueueRequest, NetworkSettingsDto,
-    PriorityMode, SftpApproveHostKeyRequest, ShutdownRequest, TorrentEnqueueRequest,
-    VaultWriteRequest,
+    CancelRequest, DnsModeDto, DownloadState, EnqueueRequest, MetalinkEnqueueRequest,
+    NetworkSettingsDto, PriorityMode, SftpApproveHostKeyRequest, ShutdownRequest,
+    TorrentEnqueueRequest, VaultWriteRequest,
 };
 use dm_protocol::{ErrorCode, Redacted};
 use http::{Method, Request, Response, StatusCode};
@@ -40,6 +45,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoServerBuilder;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
 fn spawn_daemon_proc(portable_dir: &Path) -> Child {
@@ -451,4 +457,372 @@ async fn m55_phase5_network_vault_tofu_metalink_torrent_and_kill_switch_e2e() {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 10/10 hardening: registry-wide kill-switch / cancel, pre-insert URL validation
+// ---------------------------------------------------------------------------------------------
+
+/// Loopback mirror that streams a huge `200` body at ~800 KB/s until the peer disconnects.
+struct SlowMirror {
+    addr: std::net::SocketAddr,
+    bytes_sent: Arc<AtomicU64>,
+    open_conns: Arc<AtomicUsize>,
+}
+
+async fn spawn_slow_mirror() -> SlowMirror {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind slow mirror");
+    let addr = listener.local_addr().expect("slow addr");
+    let bytes_sent = Arc::new(AtomicU64::new(0));
+    let open_conns = Arc::new(AtomicUsize::new(0));
+    let (bytes, conns) = (Arc::clone(&bytes_sent), Arc::clone(&open_conns));
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let (bytes, conns) = (Arc::clone(&bytes), Arc::clone(&conns));
+            conns.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut head = [0u8; 4096];
+                let _ = sock.read(&mut head).await;
+                let header =
+                    "HTTP/1.1 200 OK\r\nContent-Length: 67108864\r\nConnection: close\r\n\r\n";
+                if sock.write_all(header.as_bytes()).await.is_ok() {
+                    let chunk = [b'x'; 16 * 1024];
+                    loop {
+                        if sock.write_all(&chunk).await.is_err() {
+                            break;
+                        }
+                        bytes.fetch_add(chunk.len() as u64, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }
+                conns.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+    SlowMirror {
+        addr,
+        bytes_sent,
+        open_conns,
+    }
+}
+
+async fn start_slow_metalink(c: &IpcClient, dl_dir: &Path, mirror: &SlowMirror) -> String {
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<metalink xmlns="urn:ietf:params:xml:ns:metalink">
+  <file name="slow.bin">
+    <url priority="1">http://{}/slow.bin</url>
+  </file>
+</metalink>"#,
+        mirror.addr
+    );
+    let resp = c
+        .enqueue_metalink(&MetalinkEnqueueRequest {
+            xml_or_url: xml,
+            dest_dir: Some(dl_dir.to_string_lossy().into_owned()),
+            allow_private_network: true,
+        })
+        .await
+        .expect("enqueue slow metalink");
+    // The transfer must be genuinely in flight AND registered in the shared task registry.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while mirror.bytes_sent.load(Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "slow metalink never started streaming"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        c.health().await.expect("health").active_downloads,
+        1,
+        "an in-flight Metalink must occupy a slot in the shared running registry"
+    );
+    resp.id
+}
+
+async fn assert_transfer_stopped(c: &IpcClient, mirror: &SlowMirror) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while mirror.open_conns.load(Ordering::SeqCst) != 0
+        || c.health().await.unwrap().active_downloads != 0
+    {
+        assert!(
+            Instant::now() < deadline,
+            "transfer still active: conns={} active={}",
+            mirror.open_conns.load(Ordering::SeqCst),
+            c.health().await.unwrap().active_downloads
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let before = mirror.bytes_sent.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        before,
+        mirror.bytes_sent.load(Ordering::SeqCst),
+        "the mirror must receive no more traffic after the task stopped"
+    );
+}
+
+#[tokio::test]
+async fn m55_kill_switch_pauses_active_metalink_task() {
+    let dir = TempDir::new().expect("tempdir");
+    let portable_dir = dir.path().join("portable");
+    let dl_dir = dir.path().join("downloads");
+    std::fs::create_dir_all(&dl_dir).expect("dl_dir");
+    let daemon = DaemonGuard::start(&portable_dir).await;
+    let c = &daemon.client;
+    let mirror = spawn_slow_mirror().await;
+
+    let id = start_slow_metalink(c, &dl_dir, &mirror).await;
+
+    // Arm the kill-switch against a NIC that does not exist: the 1 s watcher must trip and stop
+    // the NON-HTTP task (previously only HTTP downloads were reachable).
+    c.update_network_settings(&NetworkSettingsDto {
+        dns_mode: DnsModeDto::System,
+        doh_endpoint: None,
+        doh_bootstrap_ips: Vec::new(),
+        bind_interface: Some("ezdl-nonexistent-tun99".into()),
+        vpn_kill_switch: true,
+    })
+    .await
+    .expect("arm kill-switch");
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let d = c.get_download(&id).await.expect("get_download");
+        if d.summary.state == DownloadState::Paused {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "kill-switch did not pause the Metalink task (state {:?})",
+            d.summary.state
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_transfer_stopped(c, &mirror).await;
+    daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn m55_cancel_stops_active_metalink_task() {
+    let dir = TempDir::new().expect("tempdir");
+    let portable_dir = dir.path().join("portable");
+    let dl_dir = dir.path().join("downloads");
+    std::fs::create_dir_all(&dl_dir).expect("dl_dir");
+    let daemon = DaemonGuard::start(&portable_dir).await;
+    let c = &daemon.client;
+    let mirror = spawn_slow_mirror().await;
+
+    let id = start_slow_metalink(c, &dl_dir, &mirror).await;
+    c.cancel(
+        &id,
+        CancelRequest {
+            delete_partial: true,
+        },
+    )
+    .await
+    .expect("cancel running metalink");
+    assert_eq!(
+        c.get_download(&id).await.expect("get").summary.state,
+        DownloadState::Cancelled
+    );
+    assert_transfer_stopped(c, &mirror).await;
+    // A cancelled transfer must stay Cancelled (the stopped task may not overwrite it).
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        c.get_download(&id).await.expect("get").summary.state,
+        DownloadState::Cancelled
+    );
+    daemon.shutdown().await;
+}
+
+fn direct_req(url: &str, dl_dir: &Path) -> EnqueueRequest {
+    EnqueueRequest {
+        url: url.to_owned(),
+        referrer_url: None,
+        source_title: None,
+        headers: std::collections::BTreeMap::new(),
+        dest_dir: Some(dl_dir.to_string_lossy().into_owned()),
+        filename: None,
+        priority_mode: PriorityMode::NormalSegmented,
+        expected_checksum: None,
+        proxy: None,
+        max_conns: None,
+        max_bps: None,
+        allow_private_network: true,
+        start_paused: false,
+        tags: Vec::new(),
+        notes: None,
+    }
+}
+
+#[tokio::test]
+async fn m55_direct_transfer_urls_are_validated_before_sqlite_insert() {
+    let dir = TempDir::new().expect("tempdir");
+    let portable_dir = dir.path().join("portable");
+    let dl_dir = dir.path().join("downloads");
+    std::fs::create_dir_all(&dl_dir).expect("dl_dir");
+    let daemon = DaemonGuard::start(&portable_dir).await;
+    let c = &daemon.client;
+
+    for bad in [
+        "sftp://user:SUPERSECRET@example.com/file.bin",
+        "ftp://user:SUPERSECRET@example.com/file.bin",
+        "ftps://user:SUPERSECRET@example.com/file.bin",
+        "sftp://user:SUPERSECRET@example.com/dir/",
+        "sftp://example.com/%2e%2e",
+        "ftp://example.com/dir/..",
+    ] {
+        match c.enqueue(&direct_req(bad, &dl_dir)).await {
+            Err(IpcError::Api {
+                status,
+                code,
+                message,
+                ..
+            }) => {
+                assert_eq!(status, 400, "{bad}");
+                assert_eq!(code, ErrorCode::InvalidUrl, "{bad}");
+                assert!(
+                    !message.contains("SUPERSECRET"),
+                    "error echoed a secret: {message}"
+                );
+            }
+            other => panic!("{bad}: expected 400 InvalidUrl, got {other:?}"),
+        }
+    }
+    assert!(
+        c.list_downloads(None, None, Some(50), None)
+            .await
+            .expect("list")
+            .items
+            .is_empty(),
+        "rejected URLs must not create rows"
+    );
+
+    // A valid URL carrying only a username is accepted, but only its credential-free origin
+    // is persisted (no username either), and it fails cleanly without vault credentials.
+    let ok = c
+        .enqueue(&direct_req(
+            "sftp://alice@127.0.0.1:1/pub/file.bin",
+            &dl_dir,
+        ))
+        .await
+        .expect("valid direct URL");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let detail = loop {
+        let d = c.get_download(&ok.id).await.expect("get");
+        if d.summary.state != DownloadState::Running {
+            break d;
+        }
+        assert!(Instant::now() < deadline, "direct transfer never settled");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(
+        detail.summary.original_url,
+        "sftp://127.0.0.1:1/pub/file.bin"
+    );
+    assert_eq!(detail.summary.filename, "file.bin");
+    assert_eq!(detail.summary.state, DownloadState::Failed);
+    assert_eq!(detail.summary.error_code, Some(ErrorCode::Unauthorized));
+
+    let dirs = resolve_app_dirs(Some(&portable_dir), None).expect("dirs");
+    daemon.shutdown().await;
+    for suffix in ["", "-wal", "-shm"] {
+        let p = PathBuf::from(format!("{}{suffix}", dirs.db_path().display()));
+        if let Ok(bytes) = std::fs::read(&p) {
+            let text = String::from_utf8_lossy(&bytes);
+            for needle in ["SUPERSECRET", "alice@"] {
+                assert!(
+                    !text.contains(needle),
+                    "`{needle}` leaked into {}",
+                    p.display()
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn m55_daemon_side_input_validation_for_torrent_metalink_and_network_settings() {
+    let dir = TempDir::new().expect("tempdir");
+    let portable_dir = dir.path().join("portable");
+    let daemon = DaemonGuard::start(&portable_dir).await;
+    let c = &daemon.client;
+
+    let torrent = |payload: &str, seed_ratio: f64| TorrentEnqueueRequest {
+        magnet_or_torrent_b64: payload.to_owned(),
+        dest_dir: None,
+        selected_files: None,
+        seed_ratio,
+        allow_lan_peers: false,
+        allow_private_network: false,
+    };
+    // Negative seed ratio is rejected by the daemon itself (not just by the CLI).
+    let hostile = encode_base64_std(
+        b"d4:infod6:lengthi1e4:name1:a12:piece lengthi16384e6:pieces20:01234567890123456789ee",
+    );
+    for (payload, ratio, why) in [
+        (hostile.as_str(), -1.0, "negative seed_ratio"),
+        ("TQ==TQ==", 0.0, "mid-stream base64 padding"),
+        ("TWFu=", 0.0, "bad base64 length"),
+    ] {
+        match c.enqueue_torrent(&torrent(payload, ratio)).await {
+            Err(IpcError::Api { status, .. }) => assert_eq!(status, 400, "{why}"),
+            other => panic!("{why}: expected 400, got {other:?}"),
+        }
+    }
+
+    // Oversize inline Metalink (> 1 MiB) is rejected before parsing.
+    let huge = format!("<metalink>{}</metalink>", "x".repeat(1024 * 1024 + 1));
+    match c
+        .enqueue_metalink(&MetalinkEnqueueRequest {
+            xml_or_url: huge,
+            dest_dir: None,
+            allow_private_network: false,
+        })
+        .await
+    {
+        Err(IpcError::Api { status, code, .. }) => {
+            assert_eq!(status, 400);
+            assert_eq!(code, ErrorCode::PayloadTooLarge);
+        }
+        other => panic!("oversize Metalink: expected 400 PayloadTooLarge, got {other:?}"),
+    }
+
+    // `bind_interface` is validated by the daemon: length and control characters.
+    for bad in [
+        "x".repeat(129),
+        "tun0\nINJECT".to_owned(),
+        "tun\u{7}0".to_owned(),
+    ] {
+        let res = c
+            .update_network_settings(&NetworkSettingsDto {
+                dns_mode: DnsModeDto::System,
+                doh_endpoint: None,
+                doh_bootstrap_ips: Vec::new(),
+                bind_interface: Some(bad.clone()),
+                vpn_kill_switch: false,
+            })
+            .await;
+        assert!(
+            matches!(res, Err(IpcError::Api { status: 400, .. })),
+            "bind_interface {bad:?} must be rejected with 400, got {res:?}"
+        );
+    }
+    c.update_network_settings(&NetworkSettingsDto {
+        dns_mode: DnsModeDto::System,
+        doh_endpoint: None,
+        doh_bootstrap_ips: Vec::new(),
+        bind_interface: Some("10.8.0.2".into()),
+        vpn_kill_switch: false,
+    })
+    .await
+    .expect("an IP-literal bind_interface is valid");
+    daemon.shutdown().await;
 }

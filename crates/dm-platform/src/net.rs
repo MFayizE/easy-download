@@ -58,6 +58,22 @@ impl NetworkInterface {
             local_ip: Some(ip),
         }
     }
+
+    /// Interprets a persisted `bind_interface` setting: an IP literal selects by local IP
+    /// ([`Self::by_local_ip`]), anything else selects by OS/friendly name ([`Self::by_name`]).
+    /// Blank input yields `None`. Every outbound path (HTTP, SFTP, FTPS, BitTorrent) must use
+    /// this single parser so the same setting always binds the same adapter.
+    #[must_use]
+    pub fn from_setting(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else if let Ok(ip) = trimmed.parse::<IpAddr>() {
+            Some(Self::by_local_ip(ip))
+        } else {
+            Some(Self::by_name(trimmed))
+        }
+    }
 }
 
 /// Active outbound NIC binding & fail-closed VPN kill-switch policy.
