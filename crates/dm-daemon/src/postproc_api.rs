@@ -47,11 +47,20 @@ const BLOCKED_PREVIEW_EXTS: &[&str] = &[
 ];
 
 /// Non-secret tracking index of configured vault labels (never stores secret values).
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
 struct VaultLabelIndex {
     virustotal_api_key: bool,
     webhooks: BTreeSet<String>,
     archive_passwords: BTreeSet<String>,
+    s3_access_key: bool,
+    s3_secret_key: bool,
+    hf_token: bool,
+    github_token: bool,
+    ssh_private_key: bool,
+    ssh_passphrase: bool,
+    sftp_password: bool,
+    ftp_password: bool,
 }
 
 /// Daemon-owned Phase 4 post-processing state.
@@ -80,6 +89,30 @@ impl DaemonPostProc {
         let mut labels = VaultLabelIndex::default();
         if let Ok(true) = processor.vault.has(&SecretKind::VirusTotalApiKey) {
             labels.virustotal_api_key = true;
+        }
+        if let Ok(true) = processor.vault.has(&SecretKind::S3AccessKey) {
+            labels.s3_access_key = true;
+        }
+        if let Ok(true) = processor.vault.has(&SecretKind::S3SecretKey) {
+            labels.s3_secret_key = true;
+        }
+        if let Ok(true) = processor.vault.has(&SecretKind::HfToken) {
+            labels.hf_token = true;
+        }
+        if let Ok(true) = processor.vault.has(&SecretKind::GithubToken) {
+            labels.github_token = true;
+        }
+        if let Ok(true) = processor.vault.has(&SecretKind::SshPrivateKey) {
+            labels.ssh_private_key = true;
+        }
+        if let Ok(true) = processor.vault.has(&SecretKind::SshPassphrase) {
+            labels.ssh_passphrase = true;
+        }
+        if let Ok(true) = processor.vault.has(&SecretKind::SftpPassword) {
+            labels.sftp_password = true;
+        }
+        if let Ok(true) = processor.vault.has(&SecretKind::FtpPassword) {
+            labels.ftp_password = true;
         }
         for wh in &loaded_settings.webhooks {
             if !wh.name.is_empty()
@@ -124,6 +157,14 @@ impl DaemonPostProc {
             virustotal_api_key: guard.virustotal_api_key,
             webhooks: guard.webhooks.iter().cloned().collect(),
             archive_passwords: guard.archive_passwords.iter().cloned().collect(),
+            s3_access_key: guard.s3_access_key,
+            s3_secret_key: guard.s3_secret_key,
+            hf_token: guard.hf_token,
+            github_token: guard.github_token,
+            ssh_private_key: guard.ssh_private_key,
+            ssh_passphrase: guard.ssh_passphrase,
+            sftp_password: guard.sftp_password,
+            ftp_password: guard.ftp_password,
             memory_only: self.processor.vault.is_memory_only(),
         }
     }
@@ -564,6 +605,14 @@ impl DaemonPostProc {
             SecretKind::ArchivePassword(l) => {
                 labels.archive_passwords.insert(l);
             }
+            SecretKind::S3AccessKey => labels.s3_access_key = true,
+            SecretKind::S3SecretKey => labels.s3_secret_key = true,
+            SecretKind::HfToken => labels.hf_token = true,
+            SecretKind::GithubToken => labels.github_token = true,
+            SecretKind::SshPrivateKey => labels.ssh_private_key = true,
+            SecretKind::SshPassphrase => labels.ssh_passphrase = true,
+            SecretKind::SftpPassword => labels.sftp_password = true,
+            SecretKind::FtpPassword => labels.ftp_password = true,
         }
         Ok(())
     }
@@ -587,6 +636,14 @@ impl DaemonPostProc {
             SecretKind::ArchivePassword(l) => {
                 labels.archive_passwords.remove(&l);
             }
+            SecretKind::S3AccessKey => labels.s3_access_key = false,
+            SecretKind::S3SecretKey => labels.s3_secret_key = false,
+            SecretKind::HfToken => labels.hf_token = false,
+            SecretKind::GithubToken => labels.github_token = false,
+            SecretKind::SshPrivateKey => labels.ssh_private_key = false,
+            SecretKind::SshPassphrase => labels.ssh_passphrase = false,
+            SecretKind::SftpPassword => labels.sftp_password = false,
+            SecretKind::FtpPassword => labels.ftp_password = false,
         }
         Ok(())
     }
@@ -690,6 +747,14 @@ fn parse_secret_kind(kind: &str, label: Option<&str>) -> Result<SecretKind, ApiE
             })?;
             Ok(SecretKind::ArchivePassword(l.to_owned()))
         }
+        "s3_access_key" => Ok(SecretKind::S3AccessKey),
+        "s3_secret_key" => Ok(SecretKind::S3SecretKey),
+        "hf_token" => Ok(SecretKind::HfToken),
+        "github_token" => Ok(SecretKind::GithubToken),
+        "ssh_private_key" => Ok(SecretKind::SshPrivateKey),
+        "ssh_passphrase" => Ok(SecretKind::SshPassphrase),
+        "sftp_password" => Ok(SecretKind::SftpPassword),
+        "ftp_password" => Ok(SecretKind::FtpPassword),
         _ => Err(ApiError::bad_request(
             ErrorCode::Conflict,
             format!("unknown vault secret kind `{kind}`"),

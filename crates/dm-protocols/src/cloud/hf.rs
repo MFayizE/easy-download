@@ -108,10 +108,11 @@ pub async fn resolve_hf_uri(
         "{origin}/{}/{}/resolve/{}/{}",
         parsed.org, parsed.repo, parsed.revision, parsed.file_path
     );
-    let _ = validate_request_url(&resolve_url, allow_private_network).map_err(|e| match e {
-        NetError::SsrfBlocked(msg) => CloudError::SsrfBlocked(msg),
-        other => CloudError::InvalidUri(other.to_string()),
-    })?;
+    let base_url =
+        validate_request_url(&resolve_url, allow_private_network).map_err(|e| match e {
+            NetError::SsrfBlocked(msg) => CloudError::SsrfBlocked(msg),
+            other => CloudError::InvalidUri(other.to_string()),
+        })?;
 
     let mut headers = BTreeMap::new();
     if let Some(tok) = hf_token {
@@ -158,10 +159,15 @@ pub async fn resolve_hf_uri(
             .headers
             .get("location")
             .ok_or_else(|| CloudError::MissingMetadata("Location header on HF 302".to_owned()))?;
-        let cdn_url = validate_request_url(loc, allow_private_network).map_err(|e| match e {
-            NetError::SsrfBlocked(msg) => CloudError::SsrfBlocked(msg),
-            other => CloudError::InvalidUri(other.to_string()),
-        })?;
+        let resolved_loc = base_url
+            .join(loc.trim())
+            .map_err(|e| CloudError::InvalidUri(format!("invalid redirect Location: {e}")))?;
+        let cdn_url = validate_request_url(resolved_loc.as_str(), allow_private_network).map_err(
+            |e| match e {
+                NetError::SsrfBlocked(msg) => CloudError::SsrfBlocked(msg),
+                other => CloudError::InvalidUri(other.to_string()),
+            },
+        )?;
         // CRITICAL (T27): NEVER forward hf_token to redirected CDN hosts!
         return Ok(ResolvedCloudTarget {
             download_url: cdn_url.as_str().to_owned(),

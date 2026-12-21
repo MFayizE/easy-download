@@ -17,6 +17,7 @@ pub enum ErrorCode {
     NotFound,
     Conflict,
     PayloadTooLarge,
+    VpnKillSwitchTriggered,
     InternalError,
 }
 

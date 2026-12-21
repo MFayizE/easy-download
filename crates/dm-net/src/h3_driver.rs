@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use bytes::{Buf as _, Bytes};
 use dm_core::error::NetError;
 use dm_core::traits::{BoxFuture, ByteChunkStream, DnsResolver};
+use dm_platform::NetworkBindingPolicy;
 use dm_protocol::Redacted;
 use dm_protocol::v1::ProtocolKind;
 use h3::client::RequestStream;
@@ -46,6 +47,7 @@ pub struct QuinnH3Driver {
     resolver: Arc<dyn DnsResolver>,
     roots: TlsRootPolicy,
     timeouts: NetworkTimeouts,
+    binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
     circuit_breaker_ttl: Duration,
     alt_svc_cache: Arc<RwLock<HashMap<(String, u16), AltSvcEntry>>>,
     circuit_breaker: Arc<RwLock<HashMap<(String, u16), Instant>>>,
@@ -57,10 +59,25 @@ impl QuinnH3Driver {
         roots: TlsRootPolicy,
         timeouts: NetworkTimeouts,
     ) -> Self {
+        Self::with_binding_policy(
+            resolver,
+            roots,
+            timeouts,
+            Arc::new(RwLock::new(NetworkBindingPolicy::default())),
+        )
+    }
+
+    pub fn with_binding_policy(
+        resolver: Arc<dyn DnsResolver>,
+        roots: TlsRootPolicy,
+        timeouts: NetworkTimeouts,
+        binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
+    ) -> Self {
         Self {
             resolver,
             roots,
             timeouts,
+            binding_policy,
             circuit_breaker_ttl: H3_CIRCUIT_BREAKER_TTL,
             alt_svc_cache: Arc::new(RwLock::new(HashMap::new())),
             circuit_breaker: Arc::new(RwLock::new(HashMap::new())),
@@ -137,6 +154,22 @@ impl QuinnH3Driver {
         allow_private_network: bool,
         cancel: &CancellationToken,
     ) -> Result<(Endpoint, quinn::Connection), NetError> {
+        let policy = self
+            .binding_policy
+            .read()
+            .map_or_else(|_| NetworkBindingPolicy::default(), |g| g.clone());
+        if policy.bind_interface.is_some() {
+            // Never leak unbound QUIC/UDP packets onto the default route when NIC binding is active.
+            if policy.vpn_kill_switch {
+                return Err(NetError::VpnKillSwitchTriggered(
+                    "HTTP/3 UDP disabled while VPN kill-switch & NIC binding are active".to_owned(),
+                ));
+            }
+            return Err(NetError::Transport(
+                "HTTP/3 UDP skipped because outbound NIC binding is active".to_owned(),
+            ));
+        }
+
         let addrs = resolve_and_validate(
             self.resolver.as_ref(),
             sni_host,

@@ -1271,3 +1271,53 @@ async fn invalid_tls_certs_are_rejected_and_smart_refresh_block0_is_strictly_bou
         );
     }
 }
+
+#[tokio::test]
+async fn vpn_kill_switch_blocks_missing_interface_with_zero_packets() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let _srv = tokio::spawn(async move {
+        loop {
+            let Ok((_sock, _)) = listener.accept().await else {
+                break;
+            };
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let transport = SecureHttpTransport::new(TransportConfig::default()).expect("transport");
+    transport.set_network_binding(dm_platform::NetworkBindingPolicy {
+        bind_interface: Some(dm_platform::NetworkInterface::by_name(
+            "ezdl-nonexistent-tun99",
+        )),
+        vpn_kill_switch: true,
+    });
+
+    let err = transport
+        .probe(ProbeRequest {
+            url: format!("http://{addr}/secret.bin"),
+            referrer_url: None,
+            headers: BTreeMap::new(),
+            proxy: None,
+            allow_private_network: true,
+            http3_mode: Http3Mode::Auto,
+        })
+        .await
+        .expect_err("kill-switch must block missing NIC");
+    assert!(
+        matches!(err, NetError::VpnKillSwitchTriggered(_)),
+        "expected VpnKillSwitchTriggered, got {err:?}"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "VPN kill-switch must send ZERO packets onto default route"
+    );
+}

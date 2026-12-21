@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use bytes::Bytes;
 use dm_core::error::NetError;
 use dm_core::traits::{BoxFuture, ByteChunkStream, DnsResolver};
-use dm_platform::NetworkInterface;
+use dm_platform::NetworkBindingPolicy;
 use dm_protocol::Redacted;
 use dm_protocol::v1::{ProtocolKind, ProxyScheme, ProxySpec};
 use http::header::{HeaderName, HeaderValue};
@@ -21,6 +21,7 @@ use url::Url;
 
 use crate::connector::{
     ConnectorError, SecureRawConnector, TlsRootPolicy, build_rustls_client_config,
+    enforce_binding_policy,
 };
 use crate::headers::enforce_response_header_bounds;
 use crate::proxy::proxy_basic_auth_header;
@@ -66,7 +67,7 @@ pub struct HyperH1H2Driver {
     resolver: Arc<dyn DnsResolver>,
     roots: TlsRootPolicy,
     timeouts: NetworkTimeouts,
-    nic: Option<NetworkInterface>,
+    binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
     direct_public_client: Client<hyper_rustls::HttpsConnector<SecureRawConnector>, Empty<Bytes>>,
     direct_private_client: Client<hyper_rustls::HttpsConnector<SecureRawConnector>, Empty<Bytes>>,
 }
@@ -76,7 +77,7 @@ impl HyperH1H2Driver {
         resolver: Arc<dyn DnsResolver>,
         roots: TlsRootPolicy,
         timeouts: NetworkTimeouts,
-        nic: Option<NetworkInterface>,
+        binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
     ) -> Result<Self, NetError> {
         let direct_public_client = build_hyper_client(
             Arc::clone(&resolver),
@@ -84,7 +85,7 @@ impl HyperH1H2Driver {
             false,
             &roots,
             timeouts,
-            nic.clone(),
+            Arc::clone(&binding_policy),
         )?;
         let direct_private_client = build_hyper_client(
             Arc::clone(&resolver),
@@ -92,16 +93,25 @@ impl HyperH1H2Driver {
             true,
             &roots,
             timeouts,
-            nic.clone(),
+            Arc::clone(&binding_policy),
         )?;
         Ok(Self {
             resolver,
             roots,
             timeouts,
-            nic,
+            binding_policy,
             direct_public_client,
             direct_private_client,
         })
+    }
+
+    fn enforce_policy(&self) -> Result<(), NetError> {
+        let policy = self
+            .binding_policy
+            .read()
+            .map_or_else(|_| NetworkBindingPolicy::default(), |g| g.clone());
+        let _ = enforce_binding_policy(&policy)?;
+        Ok(())
     }
 
     /// Executes a single HTTP/1.1 or HTTP/2 request (zero automatic redirects).
@@ -121,6 +131,8 @@ impl HyperH1H2Driver {
         if cancel.is_cancelled() {
             return Err(NetError::Cancelled);
         }
+        // Fail closed before reusing pooled keep-alive sockets if the bound VPN dropped.
+        self.enforce_policy()?;
 
         let req = build_http_request(method, url, headers, referrer_url, range, if_range, proxy)?;
 
@@ -132,7 +144,7 @@ impl HyperH1H2Driver {
                     allow_private_network,
                     &self.roots,
                     self.timeouts,
-                    self.nic.clone(),
+                    Arc::clone(&self.binding_policy),
                 )?;
                 client
                     .request(req)
@@ -208,6 +220,7 @@ impl HyperH1H2Driver {
         if cancel.is_cancelled() {
             return Err(NetError::Cancelled);
         }
+        self.enforce_policy()?;
 
         let uri: http::Uri = url
             .as_str()
@@ -243,7 +256,7 @@ impl HyperH1H2Driver {
             allow_private_network,
             self.timeouts.connect,
             self.timeouts.tls,
-            self.nic.clone(),
+            Arc::clone(&self.binding_policy),
             proxy_tls_config,
         );
         let https = HttpsConnectorBuilder::new()
@@ -305,7 +318,7 @@ fn build_hyper_client(
     allow_private_network: bool,
     roots: &TlsRootPolicy,
     timeouts: NetworkTimeouts,
-    nic: Option<NetworkInterface>,
+    binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
 ) -> Result<Client<hyper_rustls::HttpsConnector<SecureRawConnector>, Empty<Bytes>>, NetError> {
     // `hyper-rustls` asserts `alpn_protocols` is empty before `.enable_http1().enable_http2()`.
     let tls_config = build_rustls_client_config(roots, &[])?;
@@ -316,7 +329,7 @@ fn build_hyper_client(
         allow_private_network,
         timeouts.connect,
         timeouts.tls,
-        nic,
+        binding_policy,
         proxy_tls_config,
     );
 

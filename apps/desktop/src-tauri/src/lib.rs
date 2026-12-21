@@ -174,6 +174,12 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::trigger_power_action_now,
             commands::get_clipboard_monitor,
             commands::set_clipboard_monitor,
+            commands::get_network_settings,
+            commands::update_network_settings,
+            commands::list_network_interfaces,
+            commands::approve_sftp_host_key,
+            commands::enqueue_metalink,
+            commands::enqueue_torrent,
             commands::quit_app,
             commands::quit_and_stop_daemon,
         ])

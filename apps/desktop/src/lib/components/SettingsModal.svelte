@@ -12,12 +12,14 @@
     UpdateCheckView,
   } from "../types";
   import AutomationTab from "./AutomationTab.svelte";
+  import NetworkProtocolsTab from "./NetworkProtocolsTab.svelte";
   import RulesEditor from "./RulesEditor.svelte";
   import ScheduleEditor from "./ScheduleEditor.svelte";
   import SidecarsTab from "./SidecarsTab.svelte";
 
   export type SettingsTab =
     | "general"
+    | "network"
     | "rules"
     | "schedule"
     | "sidecars"
@@ -208,6 +210,7 @@
       <div class="tabs" role="tablist" aria-label="Settings sections">
         {#each [
           { id: "general", label: "General & Network" },
+          { id: "network", label: "DoH, VPN & Protocols" },
           { id: "rules", label: "Routing Rules" },
           { id: "schedule", label: "Scheduler & Throttling" },
           { id: "sidecars", label: "Sidecars" },
@@ -304,6 +307,8 @@
               </button>
             </div>
           </form>
+        {:else if activeTab === "network"}
+          <NetworkProtocolsTab />
         {:else if activeTab === "rules"}
           <RulesEditor
             {rules}

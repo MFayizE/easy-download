@@ -201,6 +201,12 @@ pub fn format_sha256_fingerprint(key: &PublicKey) -> String {
 
 /// Checks `key` against `app_known_hosts` first, then optional read-only
 /// `system_known_hosts`. Never modifies either file.
+///
+/// Collects **all** pinned keys matching `(host, port)` across both files
+/// (supporting plain hosts, `[host]:port`, comma-separated host patterns, and
+/// OpenSSH `|1|<salt_b64>|<hmac_sha1_b64>` hashed hostnames). Returns `Trusted`
+/// if **any** matching key equals `key`'s SHA-256 fingerprint, `Mismatch` if
+/// pinned keys exist for the host and none match, else `Unknown`.
 pub fn verify_host_key(
     host: &str,
     port: u16,
@@ -220,25 +226,32 @@ pub fn verify_host_key(
     let target_plain = host.trim().to_ascii_lowercase();
     let target_bracketed = format_host_entry(&target_plain, port);
 
+    let mut first_expected_fp: Option<String> = None;
+
     for path in candidate_paths {
         let Ok(contents) = fs::read_to_string(path) else {
             continue;
         };
-        if let Some(pinned_key) = find_pinned_key(&contents, &target_plain, port, &target_bracketed)
-        {
+        for pinned_key in find_all_pinned_keys(&contents, &target_plain, port, &target_bracketed) {
             let expected_fp = format_sha256_fingerprint(&pinned_key);
             if expected_fp == presented_fp {
                 return HostKeyCheck::Trusted {
                     sha256_fingerprint: presented_fp,
                 };
             }
-            return HostKeyCheck::Mismatch {
-                host: host.to_owned(),
-                port,
-                expected_fingerprint: expected_fp,
-                presented_fingerprint: presented_fp,
-            };
+            if first_expected_fp.is_none() {
+                first_expected_fp = Some(expected_fp);
+            }
         }
+    }
+
+    if let Some(expected_fingerprint) = first_expected_fp {
+        return HostKeyCheck::Mismatch {
+            host: host.to_owned(),
+            port,
+            expected_fingerprint,
+            presented_fingerprint: presented_fp,
+        };
     }
 
     HostKeyCheck::Unknown {
@@ -250,12 +263,13 @@ pub fn verify_host_key(
     }
 }
 
-fn find_pinned_key(
+fn find_all_pinned_keys(
     contents: &str,
     target_plain: &str,
     port: u16,
     target_bracketed: &str,
-) -> Option<PublicKey> {
+) -> Vec<PublicKey> {
+    let mut keys = Vec::new();
     for raw_line in contents.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -275,23 +289,100 @@ fn find_pinned_key(
         if host_field.starts_with('@') {
             continue;
         }
-        let matches_host = host_field.split(',').any(|pat| {
-            let p = pat.trim().to_ascii_lowercase();
-            if port == 22 {
-                p == target_plain || p == target_bracketed
-            } else {
-                p == target_bracketed
-            }
-        });
+        let matches_host = if host_field.starts_with("|1|") {
+            matches_hashed_host(host_field, target_plain, port, target_bracketed)
+        } else {
+            host_field.split(',').any(|pat| {
+                let p = pat.trim().to_ascii_lowercase();
+                if port == 22 {
+                    p == target_plain || p == target_bracketed
+                } else {
+                    p == target_bracketed
+                }
+            })
+        };
         if !matches_host {
             continue;
         }
         let openssh = format!("{key_type} {key_b64}");
         if let Ok(pk) = PublicKey::from_openssh(&openssh) {
-            return Some(pk);
+            keys.push(pk);
         }
     }
-    None
+    keys
+}
+
+/// Verifies an OpenSSH `|1|<salt_b64>|<hmac_sha1_b64>` hashed host entry
+/// using `aws-lc-rs` HMAC-SHA1 (zero new crates, constant-time compare).
+fn matches_hashed_host(entry: &str, target_plain: &str, port: u16, target_bracketed: &str) -> bool {
+    let Some(rest) = entry.strip_prefix("|1|") else {
+        return false;
+    };
+    let Some((salt_b64, expected_b64)) = rest.split_once('|') else {
+        return false;
+    };
+    if expected_b64.contains('|') {
+        return false;
+    }
+    let (Some(salt), Some(expected)) =
+        (decode_base64_std(salt_b64), decode_base64_std(expected_b64))
+    else {
+        return false;
+    };
+    if expected.len() != 20 {
+        return false;
+    }
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt);
+    let check_one =
+        |candidate: &str| aws_lc_rs::hmac::verify(&key, candidate.as_bytes(), &expected).is_ok();
+    if port == 22 {
+        check_one(target_plain) || check_one(target_bracketed)
+    } else {
+        check_one(target_bracketed)
+    }
+}
+
+fn decode_base64_std(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for chunk in bytes.as_chunks::<4>().0 {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let c = if chunk[2] == b'=' {
+            None
+        } else {
+            Some(val(chunk[2])?)
+        };
+        let d = if chunk[3] == b'=' {
+            None
+        } else {
+            Some(val(chunk[3])?)
+        };
+        if c.is_none() && d.is_some() {
+            return None;
+        }
+        out.push((a << 2) | (b >> 4));
+        if let Some(cv) = c {
+            out.push((b << 4) | (cv >> 2));
+            if let Some(dv) = d {
+                out.push((cv << 6) | dv);
+            }
+        }
+    }
+    Some(out)
 }
 
 fn default_user_ssh_known_hosts() -> Option<PathBuf> {

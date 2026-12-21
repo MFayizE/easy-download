@@ -15,6 +15,8 @@ import type {
   InspectedSegmentsPayload,
   NativeHostPlanView,
   NativeHostStatusRowView,
+  NetworkInterfaceDto,
+  NetworkSettingsDto,
   PortableStatus,
   PostProcSettingsDto,
   PostProcSettingsView,
@@ -30,6 +32,7 @@ import type {
   SessionPowerAction,
   SettingsPatchDto,
   SettingsViewDto,
+  SftpApproveHostKeyResponse,
   SidecarStatusDto,
   StatsView,
   UiPreferencesPatch,
@@ -154,6 +157,27 @@ export const api = {
   getClipboardMonitor: () => invoke<boolean>("get_clipboard_monitor"),
   setClipboardMonitor: (enabled: boolean) =>
     invoke<boolean>("set_clipboard_monitor", { args: { enabled } }),
+
+  // Phase 5 M5.4 commands (main window only; never drop-basket)
+  getNetworkSettings: () => invoke<NetworkSettingsDto>("get_network_settings"),
+  updateNetworkSettings: (settings: NetworkSettingsDto) =>
+    invoke<NetworkSettingsDto>("update_network_settings", { settings }),
+  listNetworkInterfaces: () => invoke<NetworkInterfaceDto[]>("list_network_interfaces"),
+  approveSftpHostKey: (args: { host: string; port?: number; keyOpenssh: string }) =>
+    invoke<SftpApproveHostKeyResponse>("approve_sftp_host_key", { args }),
+  enqueueMetalink: (args: {
+    xmlOrUrl: string;
+    destDir?: string;
+    allowPrivateNetwork?: boolean;
+  }) => invoke<AddUrlResult>("enqueue_metalink", { args }),
+  enqueueTorrent: (args: {
+    magnetOrTorrentB64: string;
+    destDir?: string;
+    selectedFiles?: number[];
+    seedRatio?: number;
+    allowLanPeers?: boolean;
+    allowPrivateNetwork?: boolean;
+  }) => invoke<AddUrlResult>("enqueue_torrent", { args }),
 
   onProgress: (cb: (payload: ProgressPayload) => void): Promise<UnlistenFn> =>
     listen<ProgressPayload>("progress", (e) => cb(e.payload)),

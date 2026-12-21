@@ -42,6 +42,7 @@ use tracing::{debug, info, warn};
 
 use crate::governor::{BandwidthGovernor, SystemSlotClock};
 use crate::postproc_api::DaemonPostProc;
+use crate::protocols_api::DaemonProtocols;
 
 const SETTINGS_DB_KEY: &str = "global_settings_v1";
 const SCHEDULE_DB_KEY: &str = "schedule_config_v1";
@@ -125,15 +126,18 @@ pub struct DownloadManager {
     active_bps: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
     active_protocols: Arc<Mutex<HashMap<String, ProtocolKind>>>,
     pub postproc: Arc<DaemonPostProc>,
+    pub protocols: Arc<DaemonProtocols>,
 }
 
 impl DownloadManager {
+    #[allow(clippy::too_many_arguments)]
     pub async fn new(
         store: Arc<SqliteStore>,
         transport: Arc<SecureHttpTransport>,
         storage: Arc<CoalescedPositionedStorage>,
         default_dest_dir: PathBuf,
         sidecars_dir: PathBuf,
+        config_dir: PathBuf,
         portable: bool,
         shutdown_token: CancellationToken,
     ) -> Self {
@@ -162,6 +166,16 @@ impl DownloadManager {
         let postproc = Arc::new(
             DaemonPostProc::new(&store, Arc::clone(&transport), sidecars_dir, portable).await,
         );
+        let protocols = Arc::new(
+            DaemonProtocols::new(
+                &store,
+                Arc::clone(&transport),
+                &config_dir,
+                default_dest_dir,
+                portable,
+            )
+            .await,
+        );
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
             store,
@@ -181,6 +195,32 @@ impl DownloadManager {
             active_bps: Arc::new(Mutex::new(HashMap::new())),
             active_protocols: Arc::new(Mutex::new(HashMap::new())),
             postproc,
+            protocols,
+        }
+    }
+
+    /// Cancels/pauses every active download when the VPN kill-switch trips.
+    pub fn pause_active_for_kill_switch(&self, reason: &str) {
+        let entries: Vec<(String, CancellationToken, Arc<AtomicBool>)> = self
+            .running
+            .lock()
+            .ok()
+            .map(|guard| {
+                guard
+                    .iter()
+                    .map(|(id, e)| (id.clone(), e.cancel.clone(), Arc::clone(&e.pause_requested)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (id, cancel, pause_req) in entries {
+            pause_req.store(true, Ordering::SeqCst);
+            cancel.cancel();
+            let _ = self.events_tx.send(DownloadEvent::DownloadFailed {
+                id,
+                code: ErrorCode::VpnKillSwitchTriggered,
+                message: reason.to_owned(),
+                retryable: false,
+            });
         }
     }
 
@@ -1751,9 +1791,128 @@ impl DaemonService for DaemonServiceAdapter {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn enqueue(&self, req: EnqueueRequest) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            let mut req = req;
+            let trimmed_url = req.url.trim().to_owned();
+            // Direct scheme dispatch for sftp://, ftps://, ftp:// using SecretVault credentials.
+            if trimmed_url.starts_with("sftp://")
+                || trimmed_url.starts_with("ftps://")
+                || trimmed_url.starts_with("ftp://")
+            {
+                let settings = mgr.current_settings();
+                let dest_dir = req
+                    .dest_dir
+                    .as_deref()
+                    .map_or_else(|| PathBuf::from(&settings.default_dest_dir), PathBuf::from);
+                let scheme = trimmed_url
+                    .split_once("://")
+                    .map_or("sftp", |(s, _)| s)
+                    .to_owned();
+                let raw_name = url::Url::parse(&trimmed_url)
+                    .ok()
+                    .and_then(|u| {
+                        u.path()
+                            .rsplit('/')
+                            .next()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| "download.bin".to_owned());
+                let id = mgr
+                    .store
+                    .insert_download(NewDownloadRecord {
+                        id: None,
+                        state: DownloadState::Running,
+                        scheme,
+                        original_url: trimmed_url.clone(),
+                        referrer_url: req.referrer_url.clone(),
+                        source_title: req.source_title.clone(),
+                        filename: raw_name,
+                        dest_dir: dest_dir.to_string_lossy().into_owned(),
+                        final_path: None,
+                        temp_path: None,
+                        total_bytes: None,
+                        priority_mode: PriorityMode::Sequential,
+                        expected_checksum: req.expected_checksum.clone(),
+                        category: "transfer".to_owned(),
+                        tags: req.tags.clone(),
+                        notes: req.notes.clone().unwrap_or_default(),
+                    })
+                    .await
+                    .map_err(db_to_api_error)?;
+                let mgr_c = Arc::clone(&mgr);
+                let id_c = id.clone();
+                let allow_priv = req.allow_private_network;
+                let cancel = mgr.shutdown_token.child_token();
+                tokio::spawn(async move {
+                    match mgr_c
+                        .protocols
+                        .run_direct_sftp_or_ftps(
+                            &trimmed_url,
+                            &dest_dir,
+                            mgr_c.postproc.processor.vault.as_ref(),
+                            allow_priv,
+                            cancel,
+                        )
+                        .await
+                    {
+                        Ok((final_path, total_bytes)) => {
+                            let _ = mgr_c.store.mark_finalizing(&id_c, "").await;
+                            let _ = mgr_c
+                                .store
+                                .mark_completed(
+                                    &id_c,
+                                    &final_path.to_string_lossy(),
+                                    total_bytes,
+                                    "",
+                                )
+                                .await;
+                        }
+                        Err(e) => {
+                            let _ = mgr_c
+                                .store
+                                .update_state(
+                                    &id_c,
+                                    DownloadState::Failed,
+                                    false,
+                                    Some(e.envelope.error.code),
+                                    Some(e.envelope.error.message),
+                                )
+                                .await;
+                        }
+                    }
+                });
+                return Ok(EnqueueResponse {
+                    id,
+                    state: DownloadState::Running,
+                    dedup_warning: None,
+                });
+            }
+            // Zero-SDK cloud URI resolution (`s3://`, `hf://`, `gh://`) via SecretVault.
+            if trimmed_url.starts_with("s3://")
+                || trimmed_url.starts_with("hf://")
+                || trimmed_url.starts_with("gh://")
+            {
+                let (resolved_url, resolved_hdrs, fname_hint) = mgr
+                    .protocols
+                    .resolve_cloud_uri(
+                        &trimmed_url,
+                        mgr.postproc.processor.vault.as_ref(),
+                        req.allow_private_network,
+                        mgr.shutdown_token.child_token(),
+                    )
+                    .await?;
+                req.url = resolved_url;
+                for (k, v) in resolved_hdrs {
+                    req.headers.entry(k).or_insert(v);
+                }
+                if req.filename.is_none() {
+                    req.filename = fname_hint;
+                }
+            }
             let parsed_url = validate_request_url(&req.url, req.allow_private_network)
                 .map_err(net_to_api_error)?;
             let settings = mgr.current_settings();
@@ -2795,6 +2954,60 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<dm_protocol::v1::PowerActionResponse, ApiError>> {
         let pp = Arc::clone(&self.0.postproc);
         Box::pin(async move { Ok(pp.set_power_action(&req)) })
+    }
+
+    fn enqueue_metalink(
+        &self,
+        req: dm_protocol::v1::MetalinkEnqueueRequest,
+    ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            mgr.protocols
+                .enqueue_metalink(&mgr.store, req, mgr.shutdown_token.child_token())
+                .await
+        })
+    }
+
+    fn enqueue_torrent(
+        &self,
+        req: dm_protocol::v1::TorrentEnqueueRequest,
+    ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            mgr.protocols
+                .enqueue_torrent(&mgr.store, req, mgr.shutdown_token.child_token())
+                .await
+        })
+    }
+
+    fn approve_sftp_host_key(
+        &self,
+        req: dm_protocol::v1::SftpApproveHostKeyRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::SftpApproveHostKeyResponse, ApiError>> {
+        let prot = Arc::clone(&self.0.protocols);
+        Box::pin(async move { prot.approve_sftp_host_key(&req) })
+    }
+
+    fn get_network_settings(
+        &self,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::NetworkSettingsDto, ApiError>> {
+        let prot = Arc::clone(&self.0.protocols);
+        Box::pin(async move { Ok(prot.current_settings()) })
+    }
+
+    fn update_network_settings(
+        &self,
+        settings: dm_protocol::v1::NetworkSettingsDto,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::NetworkSettingsDto, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move { mgr.protocols.update_settings(&mgr.store, settings).await })
+    }
+
+    fn list_network_interfaces(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<dm_protocol::v1::NetworkInterfaceDto>, ApiError>> {
+        let prot = Arc::clone(&self.0.protocols);
+        Box::pin(async move { prot.list_interfaces() })
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent> {

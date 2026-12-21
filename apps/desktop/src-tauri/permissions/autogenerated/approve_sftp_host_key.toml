@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-approve-sftp-host-key"
+description = "Enables the approve_sftp_host_key command without any pre-configured scope."
+commands.allow = ["approve_sftp_host_key"]
+
+[[permission]]
+identifier = "deny-approve-sftp-host-key"
+description = "Denies the approve_sftp_host_key command without any pre-configured scope."
+commands.deny = ["approve_sftp_host_key"]

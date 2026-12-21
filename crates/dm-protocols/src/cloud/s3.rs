@@ -219,11 +219,12 @@ pub fn build_signed_s3_headers(
         );
     }
 
+    let canonical_query = canonicalize_query(url);
     let sig = sign_aws_sigv4(
         &SigV4Request {
             method: "GET",
             canonical_uri: url.path(),
-            canonical_query: url.query().unwrap_or(""),
+            canonical_query: &canonical_query,
             headers: &to_sign,
             payload_sha256: EMPTY_PAYLOAD_SHA256,
             amz_date,
@@ -347,6 +348,22 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut arr = [0u8; 32];
     arr.copy_from_slice(&out);
     arr
+}
+
+/// Canonicalizes a URL's query string per AWS SigV4 rules: parses `(k, v)`
+/// pairs, RFC 3986 encodes each component via [`aws_uri_encode`], sorts
+/// lexicographically by `(encoded_k, encoded_v)`, and joins with `&`.
+pub fn canonicalize_query(url: &Url) -> String {
+    let mut pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .map(|(k, v)| (aws_uri_encode(&k), aws_uri_encode(&v)))
+        .collect();
+    pairs.sort();
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 /// RFC 3986 encoding matching AWS SigV4 rules (`A-Z a-z 0-9 - _ . ~` unencoded).

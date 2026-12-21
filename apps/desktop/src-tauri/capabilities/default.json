@@ -67,6 +67,12 @@
     "allow-trigger-power-action-now",
     "allow-get-clipboard-monitor",
     "allow-set-clipboard-monitor",
+    "allow-get-network-settings",
+    "allow-update-network-settings",
+    "allow-list-network-interfaces",
+    "allow-approve-sftp-host-key",
+    "allow-enqueue-metalink",
+    "allow-enqueue-torrent",
     "allow-quit-app",
     "allow-quit-and-stop-daemon"
   ]

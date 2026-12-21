@@ -21,6 +21,14 @@ pub enum SecretKind {
     VirusTotalApiKey,
     WebhookSecret(String),
     ArchivePassword(String),
+    S3AccessKey,
+    S3SecretKey,
+    HfToken,
+    GithubToken,
+    SshPrivateKey,
+    SshPassphrase,
+    SftpPassword,
+    FtpPassword,
 }
 
 impl SecretKind {
@@ -36,6 +44,14 @@ impl SecretKind {
                 validate_secret_label(id)?;
                 Ok(format!("archive_pw:{id}"))
             }
+            Self::S3AccessKey => Ok("s3_access_key".to_owned()),
+            Self::S3SecretKey => Ok("s3_secret_key".to_owned()),
+            Self::HfToken => Ok("hf_token".to_owned()),
+            Self::GithubToken => Ok("github_token".to_owned()),
+            Self::SshPrivateKey => Ok("ssh_private_key".to_owned()),
+            Self::SshPassphrase => Ok("ssh_passphrase".to_owned()),
+            Self::SftpPassword => Ok("sftp_password".to_owned()),
+            Self::FtpPassword => Ok("ftp_password".to_owned()),
         }
     }
 }

@@ -1,13 +1,13 @@
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use dm_core::error::NetError;
 use dm_core::traits::DnsResolver;
-use dm_platform::NetworkInterface;
+use dm_platform::{NetworkBindingPolicy, NetworkInterface};
 use dm_protocol::v1::{ProxyScheme, ProxySpec};
 use http::Uri;
 use hyper_util::client::legacy::connect::{Connected, Connection};
@@ -78,18 +78,13 @@ pub fn build_rustls_client_config(
 }
 
 /// Opens a `socket2`-tuned non-blocking TCP connection to a single pre-validated
-/// [`SocketAddr`] (`TCP_NODELAY = true`, TCP keepalive `30 s` / `10 s`, Phase 5
+/// [`SocketAddr`] (`TCP_NODELAY = true`, TCP keepalive `30 s` / `10 s`, cross-platform
 /// NIC-binding hook).
 pub async fn dial_tcp_tuned(
     addr: SocketAddr,
     nic: Option<&NetworkInterface>,
     connect_timeout: Duration,
 ) -> Result<TcpStream, NetError> {
-    if let Some(interface) = nic {
-        dm_platform::bind_socket_to_interface(interface)
-            .map_err(|err| NetError::Transport(err.to_string()))?;
-    }
-
     let domain = match addr {
         SocketAddr::V4(_) => Domain::IPV4,
         SocketAddr::V6(_) => Domain::IPV6,
@@ -100,6 +95,36 @@ pub async fn dial_tcp_tuned(
         .map_err(|err| NetError::Transport(format!("set_nonblocking failed: {err}")))?;
     sock.set_tcp_nodelay(true)
         .map_err(|err| NetError::Transport(format!("set_tcp_nodelay failed: {err}")))?;
+
+    if let Some(interface) = nic {
+        if let Some(bind_addr) = dm_platform::local_bind_addr(interface, addr.is_ipv6())
+            .map_err(|err| NetError::Transport(err.to_string()))?
+        {
+            sock.bind(&bind_addr.into())
+                .map_err(|err| NetError::Transport(format!("local IP bind failed: {err}")))?;
+        } else {
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawSocket as _;
+                dm_platform::bind_raw_socket_to_interface(
+                    sock.as_raw_socket(),
+                    addr.is_ipv6(),
+                    interface,
+                )
+                .map_err(|err| NetError::Transport(err.to_string()))?;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::io::AsRawFd as _;
+                dm_platform::bind_raw_socket_to_interface(
+                    sock.as_raw_fd(),
+                    addr.is_ipv6(),
+                    interface,
+                )
+                .map_err(|err| NetError::Transport(err.to_string()))?;
+            }
+        }
+    }
 
     let keepalive = TcpKeepalive::new()
         .with_time(Duration::from_secs(30))
@@ -113,6 +138,18 @@ pub async fn dial_tcp_tuned(
         .await
         .map_err(|_| NetError::Timeout(format!("TCP connect timed out to {addr}")))?
         .map_err(|err| NetError::Transport(format!("TCP connect failed to {addr}: {err}")))
+}
+
+/// Evaluates the active [`NetworkBindingPolicy`] fail-closed before dialing.
+pub fn enforce_binding_policy(
+    policy: &NetworkBindingPolicy,
+) -> Result<Option<NetworkInterface>, NetError> {
+    if policy.vpn_kill_switch
+        && let Err(err) = policy.check_kill_switch()
+    {
+        return Err(NetError::VpnKillSwitchTriggered(err.to_string()));
+    }
+    Ok(policy.bind_interface.clone())
 }
 
 /// Dials the first reachable address in `addrs` sequentially using `dial_tcp_tuned`.
@@ -246,7 +283,7 @@ pub struct SecureRawConnector {
     allow_private_network: bool,
     connect_timeout: Duration,
     tls_timeout: Duration,
-    nic: Option<NetworkInterface>,
+    binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
     proxy_tls_config: Arc<ClientConfig>,
 }
 
@@ -257,7 +294,7 @@ impl SecureRawConnector {
         allow_private_network: bool,
         connect_timeout: Duration,
         tls_timeout: Duration,
-        nic: Option<NetworkInterface>,
+        binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
         proxy_tls_config: Arc<ClientConfig>,
     ) -> Self {
         Self {
@@ -266,9 +303,17 @@ impl SecureRawConnector {
             allow_private_network,
             connect_timeout,
             tls_timeout,
-            nic,
+            binding_policy,
             proxy_tls_config,
         }
+    }
+
+    fn current_nic_checked(&self) -> Result<Option<NetworkInterface>, NetError> {
+        let policy = self
+            .binding_policy
+            .read()
+            .map_or_else(|_| NetworkBindingPolicy::default(), |g| g.clone());
+        enforce_binding_policy(&policy)
     }
 
     async fn connect_uri(self, uri: Uri) -> Result<SecureIo, ConnectorError> {
@@ -280,6 +325,7 @@ impl SecureRawConnector {
         let port = uri.port_u16().unwrap_or(if is_https { 443 } else { 80 });
 
         validate_target_host(host, self.allow_private_network).map_err(ConnectorError)?;
+        let active_nic = self.current_nic_checked().map_err(ConnectorError)?;
 
         match self.proxy {
             None => {
@@ -293,7 +339,7 @@ impl SecureRawConnector {
                 )
                 .await
                 .map_err(ConnectorError)?;
-                let tcp = dial_first_available(&addrs, self.nic.as_ref(), self.connect_timeout)
+                let tcp = dial_first_available(&addrs, active_nic.as_ref(), self.connect_timeout)
                     .await
                     .map_err(ConnectorError)?;
                 Ok(SecureIo {
@@ -301,7 +347,10 @@ impl SecureRawConnector {
                     is_http_proxy: false,
                 })
             }
-            Some(ref proxy) => self.connect_via_proxy(proxy, host, port, is_https).await,
+            Some(ref proxy) => {
+                self.connect_via_proxy(proxy, host, port, is_https, active_nic.as_ref())
+                    .await
+            }
         }
     }
 
@@ -311,11 +360,12 @@ impl SecureRawConnector {
         target_host: &str,
         target_port: u16,
         target_is_https: bool,
+        active_nic: Option<&NetworkInterface>,
     ) -> Result<SecureIo, ConnectorError> {
         let proxy_addrs = resolve_proxy_endpoint(self.resolver.as_ref(), &proxy.host, proxy.port)
             .await
             .map_err(ConnectorError)?;
-        let tcp = dial_first_available(&proxy_addrs, self.nic.as_ref(), self.connect_timeout)
+        let tcp = dial_first_available(&proxy_addrs, active_nic, self.connect_timeout)
             .await
             .map_err(ConnectorError)?;
 

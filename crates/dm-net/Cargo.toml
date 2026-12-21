@@ -19,6 +19,7 @@ dm-protocol.workspace = true
 fast-socks5.workspace = true
 h3.workspace = true
 h3-quinn.workspace = true
+hickory-resolver.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

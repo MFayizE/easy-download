@@ -52,11 +52,11 @@
     e.preventDefault();
     const trimmed = url.trim();
     if (!trimmed) {
-      error = "Enter an http:// or https:// URL.";
+      error = "Enter a download URL (http/https/sftp/ftps/ftp/s3/hf/gh).";
       return;
     }
-    if (!/^https?:\/\//i.test(trimmed)) {
-      error = "Only http:// and https:// URLs are supported.";
+    if (!/^(https?|sftps?|ftps?|s3|hf|gh):\/\//i.test(trimmed)) {
+      error = "Supported schemes: http://, https://, sftp://, ftps://, ftp://, s3://, hf://, gh://.";
       return;
     }
     error = null;
@@ -108,8 +108,8 @@
           <input
             bind:this={inputEl}
             bind:value={url}
-            type="url"
-            placeholder="https://example.com/file.iso"
+            type="text"
+            placeholder="https://, sftp://, ftps://, s3://, hf://, or gh://"
             autocomplete="off"
             spellcheck="false"
             required
@@ -201,7 +201,6 @@
     display: flex;
     gap: var(--sp-2);
   }
-  input[type="url"],
   input[type="text"] {
     flex: 1;
     height: 28px;

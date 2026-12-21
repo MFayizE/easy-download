@@ -887,12 +887,29 @@ pub struct PostProcSettingsDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct VaultConfiguredView {
     pub virustotal_api_key: bool,
     #[serde(default)]
     pub webhooks: Vec<String>,
     #[serde(default)]
     pub archive_passwords: Vec<String>,
+    #[serde(default)]
+    pub s3_access_key: bool,
+    #[serde(default)]
+    pub s3_secret_key: bool,
+    #[serde(default)]
+    pub hf_token: bool,
+    #[serde(default)]
+    pub github_token: bool,
+    #[serde(default)]
+    pub ssh_private_key: bool,
+    #[serde(default)]
+    pub ssh_passphrase: bool,
+    #[serde(default)]
+    pub sftp_password: bool,
+    #[serde(default)]
+    pub ftp_password: bool,
     pub memory_only: bool,
 }
 
@@ -919,6 +936,92 @@ pub struct PowerActionRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PowerActionResponse {
     pub action: SessionPowerActionDto,
+}
+
+/// DNS resolution mode configured via `GET/PUT /v1/network/settings` (`ADR-026`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsModeDto {
+    #[default]
+    System,
+    Cloudflare,
+    Quad9,
+    Custom,
+}
+
+/// Network & VPN kill-switch settings persisted in SQLite `settings`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkSettingsDto {
+    #[serde(default)]
+    pub dns_mode: DnsModeDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doh_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doh_bootstrap_ips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_interface: Option<String>,
+    #[serde(default)]
+    pub vpn_kill_switch: bool,
+}
+
+/// Discovered OS network interface returned by `GET /v1/network/interfaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkInterfaceDto {
+    pub name: String,
+    pub friendly_name: String,
+    pub index: u32,
+    pub ipv6_index: u32,
+    #[serde(default)]
+    pub ips: Vec<String>,
+    pub is_up: bool,
+    pub is_loopback: bool,
+}
+
+/// Request payload for `POST /v1/protocols/metalink`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetalinkEnqueueRequest {
+    pub xml_or_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dest_dir: Option<String>,
+    #[serde(default)]
+    pub allow_private_network: bool,
+}
+
+/// Request payload for `POST /v1/protocols/torrent`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TorrentEnqueueRequest {
+    pub magnet_or_torrent_b64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dest_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_files: Option<Vec<usize>>,
+    #[serde(default)]
+    pub seed_ratio: f64,
+    #[serde(default)]
+    pub allow_lan_peers: bool,
+    #[serde(default)]
+    pub allow_private_network: bool,
+}
+
+/// Request payload for `POST /v1/sftp/approve-host-key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SftpApproveHostKeyRequest {
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    pub key_openssh: String,
+}
+
+const fn default_ssh_port() -> u16 {
+    22
+}
+
+/// Response payload for `POST /v1/sftp/approve-host-key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SftpApproveHostKeyResponse {
+    pub host: String,
+    pub port: u16,
+    pub sha256_fingerprint: String,
 }
 
 const fn default_true() -> bool {

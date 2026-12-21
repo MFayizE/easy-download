@@ -31,6 +31,7 @@ dm-net.workspace = true
 dm-platform.workspace = true
 dm-postproc.workspace = true
 dm-protocol.workspace = true
+dm-protocols.workspace = true
 dm-storage.workspace = true
 http.workspace = true
 serde_json.workspace = true

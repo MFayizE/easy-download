@@ -35,6 +35,7 @@ dm-db = { path = "crates/dm-db", version = "0.1.0" }
 dm-ipc = { path = "crates/dm-ipc", version = "0.1.0", default-features = false }
 dm-native-host = { path = "crates/dm-native-host", version = "0.1.0" }
 dm-postproc = { path = "crates/dm-postproc", version = "0.1.0" }
+dm-protocols = { path = "crates/dm-protocols", version = "0.1.0" }
 
 # Pure-Rust Archive Extraction & M4.2 Sidecar/Vault Stack (OD-4.2, OD-4.3 — zero C -sys archive builds, zero ring/openssl)
 bzip2 = "0.6.1"
@@ -88,11 +89,12 @@ getrandom = "0.4.4"
 subtle = "2.6.1"
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 
-# Networking, TLS & HTTP/3 (Milestone 1.5 — strictly zero `ring` / zero `reqwest`)
+# Networking, TLS, DoH & HTTP/3 (Milestones 1.5 & 5.4 — strictly zero `ring` / zero `reqwest`, single `h3 0.0.9`)
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
 fast-socks5 = "1.0.0"
 h3 = "0.0.9"
 h3-quinn = "0.0.12"
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "system-config", "https-aws-lc-rs", "rustls-platform-verifier"] }
 http = "1.6.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["client", "http1", "http2"] }
@@ -110,6 +112,9 @@ tower-service = "0.3.3"
 libc = "0.2.191"
 windows-sys = { version = "0.101.0", default-features = false, features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",

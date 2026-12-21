@@ -2227,6 +2227,7 @@ const fn error_code_to_str(code: ErrorCode) -> &'static str {
         ErrorCode::NotFound => "NOT_FOUND",
         ErrorCode::Conflict => "CONFLICT",
         ErrorCode::PayloadTooLarge => "PAYLOAD_TOO_LARGE",
+        ErrorCode::VpnKillSwitchTriggered => "VPN_KILL_SWITCH_TRIGGERED",
         ErrorCode::InternalError => "INTERNAL_ERROR",
     }
 }
@@ -2244,6 +2245,7 @@ fn str_to_error_code(s: &str) -> Option<ErrorCode> {
         "NOT_FOUND" => Some(ErrorCode::NotFound),
         "CONFLICT" => Some(ErrorCode::Conflict),
         "PAYLOAD_TOO_LARGE" => Some(ErrorCode::PayloadTooLarge),
+        "VPN_KILL_SWITCH_TRIGGERED" => Some(ErrorCode::VpnKillSwitchTriggered),
         "INTERNAL_ERROR" => Some(ErrorCode::InternalError),
         _ => None,
     }

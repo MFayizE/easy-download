@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-network-settings"
+description = "Enables the update_network_settings command without any pre-configured scope."
+commands.allow = ["update_network_settings"]
+
+[[permission]]
+identifier = "deny-update-network-settings"
+description = "Denies the update_network_settings command without any pre-configured scope."
+commands.deny = ["update_network_settings"]

@@ -62,6 +62,12 @@ const APP_COMMANDS: &[&str] = &[
     "trigger_power_action_now",
     "get_clipboard_monitor",
     "set_clipboard_monitor",
+    "get_network_settings",
+    "update_network_settings",
+    "list_network_interfaces",
+    "approve_sftp_host_key",
+    "enqueue_metalink",
+    "enqueue_torrent",
     "quit_app",
     "quit_and_stop_daemon",
 ];

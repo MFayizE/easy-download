@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dm_net::connector::{dial_tcp_tuned, enforce_binding_policy};
 use dm_net::ssrf::validate_ip;
-use dm_platform::{OriginMetadata, PlatformError, apply_motw, probe_volume};
+use dm_platform::{NetworkBindingPolicy, OriginMetadata, PlatformError, apply_motw, probe_volume};
 use dm_protocol::{PARTIAL_FILE_EXTENSION, Redacted};
 use russh::client::{self, AuthResult, Config, Handler};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key};
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
-use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -69,6 +69,7 @@ pub struct SftpDownloadConfig {
     pub overwrite_existing: bool,
     pub connect_timeout: Duration,
     pub origin_timestamp_secs: u64,
+    pub network_binding: NetworkBindingPolicy,
 }
 
 /// Completion telemetry returned by [`SftpClient::download`].
@@ -227,6 +228,8 @@ impl SftpClient {
         if cancel.is_cancelled() {
             return Err(SftpError::Cancelled);
         }
+        let active_nic = enforce_binding_policy(&cfg.network_binding)
+            .map_err(|e| SftpError::Protocol(e.to_string()))?;
 
         // Single-resolve connect-time SSRF validation.
         let addrs: Vec<std::net::SocketAddr> =
@@ -255,13 +258,13 @@ impl SftpClient {
         part_os.push(PARTIAL_FILE_EXTENSION);
         let part_path = PathBuf::from(part_os);
 
-        let tcp = tokio::time::timeout(
+        let tcp = dial_tcp_tuned(
+            addr,
+            active_nic.as_ref(),
             cfg.connect_timeout.max(Duration::from_millis(100)),
-            TcpStream::connect(addr),
         )
         .await
-        .map_err(|_| SftpError::Protocol("SFTP TCP connect timed out".to_owned()))?
-        .map_err(SftpError::Io)?;
+        .map_err(|e| SftpError::Protocol(e.to_string()))?;
 
         let verdict = Arc::new(Mutex::new(None));
         let handler = StrictHostKeyHandler {

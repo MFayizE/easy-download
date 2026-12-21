@@ -113,6 +113,9 @@ pub enum NetError {
     #[error("transport I/O error: {0}")]
     Transport(String),
 
+    #[error("VPN kill-switch blocked outbound dial: {0}")]
+    VpnKillSwitchTriggered(String),
+
     #[error("operation cancelled")]
     Cancelled,
 }
@@ -123,6 +126,7 @@ impl NetError {
             Self::SsrfBlocked(_) => ErrorCode::SsrfBlocked,
             Self::InvalidUrl(_) | Self::InsecureDowngrade => ErrorCode::InvalidUrl,
             Self::AuthExpired { .. } => ErrorCode::Unauthorized,
+            Self::VpnKillSwitchTriggered(_) => ErrorCode::VpnKillSwitchTriggered,
             _ => ErrorCode::InternalError,
         }
     }

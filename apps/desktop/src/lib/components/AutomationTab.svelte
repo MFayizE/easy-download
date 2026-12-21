@@ -25,6 +25,14 @@
     virustotal_api_key: false,
     webhooks: [],
     archive_passwords: [],
+    s3_access_key: false,
+    s3_secret_key: false,
+    hf_token: false,
+    github_token: false,
+    ssh_private_key: false,
+    ssh_passphrase: false,
+    sftp_password: false,
+    ftp_password: false,
     memory_only: false,
   });
   let vtKeyInput = $state("");

@@ -33,7 +33,11 @@ pub use motw::{
     format_macos_quarantine, format_windows_zone_identifier, read_origin_or_raw_motw,
     strip_macos_user_approved_bit,
 };
-pub use net::{NetworkInterface, bind_socket_to_interface};
+pub use net::{
+    NetworkBindingPolicy, NetworkInterface, NetworkInterfaceInfo, bind_raw_socket_to_interface,
+    bind_socket_to_interface, is_interface_up, list_network_interfaces, local_bind_addr,
+    resolve_interface_indices, windows_ipv4_unicast_if_value, windows_ipv6_unicast_if_value,
+};
 pub use paths::{
     AppDirs, AppMode, PORTABLE_ENV_VAR, PORTABLE_MARKER_FILE, resolve_app_dirs,
     resolve_app_dirs_with_env, unix_socket_path, windows_pipe_name,

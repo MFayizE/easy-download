@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-enqueue-metalink"
+description = "Enables the enqueue_metalink command without any pre-configured scope."
+commands.allow = ["enqueue_metalink"]
+
+[[permission]]
+identifier = "deny-enqueue-metalink"
+description = "Denies the enqueue_metalink command without any pre-configured scope."
+commands.deny = ["enqueue_metalink"]

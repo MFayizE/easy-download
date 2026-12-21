@@ -12,9 +12,10 @@ use dm_ipc::{IpcClient, IpcError};
 use dm_platform::{AppDirs, AppMode, resolve_app_dirs};
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
-    CancelRequest, ChecksumAlgo, ChecksumSpec, DownloadEvent, DownloadState, EnqueueRequest,
-    FilePresence, PriorityMode, ProxyScheme, ProxySpec, RefreshRequest, RelinkRequest,
-    ResumeRequest, ShutdownRequest, VerifyRequest,
+    CancelRequest, ChecksumAlgo, ChecksumSpec, DnsModeDto, DownloadEvent, DownloadState,
+    EnqueueRequest, FilePresence, MetalinkEnqueueRequest, PriorityMode, ProxyScheme, ProxySpec,
+    RefreshRequest, RelinkRequest, ResumeRequest, SftpApproveHostKeyRequest, ShutdownRequest,
+    TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest,
 };
 
 #[derive(Debug, Parser)]
@@ -83,12 +84,36 @@ impl From<CliPresence> for FilePresence {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Commands {
     /// Enqueue one or more download URLs (use `-` to read newline-separated URLs from stdin).
     Add {
         /// One or more URLs (or `-` for stdin).
-        #[arg(required = true)]
         urls: Vec<String>,
+
+        /// Metalink `.meta4`/`.metalink` file path or HTTP(S) URL.
+        #[arg(long, value_name = "PATH|URL")]
+        metalink: Option<String>,
+
+        /// BitTorrent `.torrent` file path or `magnet:` URI.
+        #[arg(long, value_name = "PATH|MAGNET")]
+        torrent: Option<String>,
+
+        /// Comma-separated file indices for multi-file torrents (e.g. `0,2,5`).
+        #[arg(long, value_name = "INDICES")]
+        files: Option<String>,
+
+        /// Explicitly allow plaintext unencrypted `ftp://` (off by default).
+        #[arg(long)]
+        allow_plaintext_ftp: bool,
+
+        /// Custom S3/R2/GCS HTTPS endpoint override.
+        #[arg(long, value_name = "URL")]
+        s3_endpoint: Option<String>,
+
+        /// S3 signing region override (e.g. `us-east-1`).
+        #[arg(long, value_name = "REGION")]
+        s3_region: Option<String>,
 
         /// Destination directory override.
         #[arg(short = 'o', long = "dir", value_name = "PATH")]
@@ -254,6 +279,93 @@ enum Commands {
         #[command(subcommand)]
         action: NativeHostAction,
     },
+
+    /// Manage SSH/SFTP host-key pins stored in app-owned `known_hosts`.
+    Sftp {
+        #[command(subcommand)]
+        action: SftpAction,
+    },
+
+    /// Configure DNS-over-HTTPS (DoH), NIC binding, and VPN kill-switch.
+    Net {
+        #[command(subcommand)]
+        action: NetAction,
+    },
+
+    /// Write-only secret vault commands (never prints secret values).
+    Vault {
+        #[command(subcommand)]
+        action: VaultAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SftpAction {
+    /// Explicitly approve & pin an SSH host public key into app-owned `known_hosts`.
+    ApproveHostKey {
+        /// Remote hostname or IP.
+        host: String,
+        /// SSH port (default `22`).
+        #[arg(long, default_value_t = 22)]
+        port: u16,
+        /// Full OpenSSH public key line (`ssh-ed25519 AAAA...`).
+        key_openssh: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum NetAction {
+    /// List live OS network interfaces.
+    Interfaces,
+    /// Show active DoH, NIC binding, and VPN kill-switch settings.
+    Status,
+    /// Configure DNS mode (`system`, `cloudflare`, `quad9`, or `custom`).
+    SetDoh {
+        /// Mode: `system`, `cloudflare`, `quad9`, or `custom`.
+        mode: String,
+        /// Custom `https://` DoH endpoint (required for `custom`).
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Explicit bootstrap IP address(es) (required for `custom`, repeatable).
+        #[arg(long = "bootstrap-ip")]
+        bootstrap_ips: Vec<String>,
+    },
+    /// Bind outbound traffic to a named OS interface or local IP (`clear` to unset).
+    SetNic {
+        /// Interface name, local IP, or `clear`.
+        interface: String,
+    },
+    /// Enable or disable the fail-closed VPN kill-switch (`on` | `off`).
+    KillSwitch {
+        /// `on` or `off`.
+        state: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum VaultAction {
+    /// Store a secret in the write-only vault from `--stdin` or `--env <VAR>`.
+    Set {
+        /// Secret kind (`virustotal_api_key`, `webhook`, `archive_password`, `s3_access_key`, `s3_secret_key`, `hf_token`, `github_token`, `ssh_private_key`, `ssh_passphrase`, `sftp_password`, `ftp_password`).
+        kind: String,
+        /// Optional label (required for `webhook` and `archive_password`).
+        #[arg(long)]
+        label: Option<String>,
+        /// Read secret value from stdin.
+        #[arg(long)]
+        stdin: bool,
+        /// Read secret value from named environment variable.
+        #[arg(long, value_name = "VAR")]
+        env: Option<String>,
+    },
+    /// Delete a secret from the vault.
+    Delete {
+        /// Secret kind.
+        kind: String,
+        /// Optional label (for `webhook` or `archive_password`).
+        #[arg(long)]
+        label: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -361,6 +473,12 @@ async fn run(cli: Cli, dirs: AppDirs) -> Result<(), String> {
     match cli.command {
         Commands::Add {
             urls,
+            metalink,
+            torrent,
+            files,
+            allow_plaintext_ftp: _,
+            s3_endpoint: _,
+            s3_region: _,
             dir,
             filename,
             headers,
@@ -374,12 +492,75 @@ async fn run(cli: Cli, dirs: AppDirs) -> Result<(), String> {
             paused,
             wait,
         } => {
+            let dest_dir = dir.map(|p| p.to_string_lossy().into_owned());
+            if let Some(ml) = metalink {
+                let xml_or_url = if ml.starts_with("http://") || ml.starts_with("https://") {
+                    ml
+                } else {
+                    std::fs::read_to_string(&ml)
+                        .map_err(|e| format!("failed reading metalink `{ml}`: {e}"))?
+                };
+                let resp = client
+                    .enqueue_metalink(&MetalinkEnqueueRequest {
+                        xml_or_url,
+                        dest_dir,
+                        allow_private_network,
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if cli.json {
+                    print_json(&resp)?;
+                } else {
+                    println!("{}", resp.id);
+                }
+                return Ok(());
+            }
+            if let Some(tor) = torrent {
+                let selected_files = files
+                    .as_deref()
+                    .map(|raw| {
+                        raw.split(',')
+                            .map(|s| {
+                                s.trim()
+                                    .parse::<usize>()
+                                    .map_err(|_| format!("invalid file index `{s}`"))
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()?;
+                let magnet_or_torrent_b64 = if tor.starts_with("magnet:") {
+                    tor
+                } else {
+                    let bytes = std::fs::read(&tor)
+                        .map_err(|e| format!("failed reading torrent `{tor}`: {e}"))?;
+                    encode_base64_std(&bytes)
+                };
+                let resp = client
+                    .enqueue_torrent(&TorrentEnqueueRequest {
+                        magnet_or_torrent_b64,
+                        dest_dir,
+                        selected_files,
+                        seed_ratio: 0.0,
+                        allow_lan_peers: false,
+                        allow_private_network,
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if cli.json {
+                    print_json(&resp)?;
+                } else {
+                    println!("{}", resp.id);
+                }
+                return Ok(());
+            }
+            if urls.is_empty() {
+                return Err("provide at least one URL, `--metalink`, or `--torrent`".to_owned());
+            }
             let expanded_urls = expand_urls(urls)?;
             let parsed_headers = parse_headers(&headers)?;
             let parsed_proxy = proxy.as_deref().map(parse_proxy_spec).transpose()?;
             let parsed_checksum = checksum.as_deref().map(parse_checksum_spec).transpose()?;
             let parsed_bps = max_bps.as_deref().map(parse_rate_bps).transpose()?;
-            let dest_dir = dir.map(|p| p.to_string_lossy().into_owned());
 
             let mut enqueued = Vec::new();
             for url in expanded_urls {
@@ -738,6 +919,184 @@ async fn run(cli: Cli, dirs: AppDirs) -> Result<(), String> {
             Ok(())
         }
         Commands::Daemon { .. } | Commands::NativeHost { .. } => unreachable!(),
+        Commands::Sftp { action } => match action {
+            SftpAction::ApproveHostKey {
+                host,
+                port,
+                key_openssh,
+            } => {
+                let resp = client
+                    .approve_sftp_host_key(&SftpApproveHostKeyRequest {
+                        host,
+                        port,
+                        key_openssh,
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if cli.json {
+                    print_json(&resp)?;
+                } else {
+                    println!(
+                        "pinned {}:{} ({})",
+                        resp.host, resp.port, resp.sha256_fingerprint
+                    );
+                }
+                Ok(())
+            }
+        },
+        Commands::Net { action } => match action {
+            NetAction::Interfaces => {
+                let ifaces = client
+                    .list_network_interfaces()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if cli.json {
+                    print_json(&ifaces)?;
+                } else {
+                    for i in ifaces {
+                        let status = if i.is_up { "UP" } else { "DOWN" };
+                        println!(
+                            "{} [{}] idx={} v6={} {} ips={}",
+                            i.friendly_name,
+                            i.name,
+                            i.index,
+                            i.ipv6_index,
+                            status,
+                            i.ips.join(",")
+                        );
+                    }
+                }
+                Ok(())
+            }
+            NetAction::Status => {
+                let s = client
+                    .get_network_settings()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if cli.json {
+                    print_json(&s)?;
+                } else {
+                    println!(
+                        "dns_mode={:?} bind_interface={} vpn_kill_switch={}",
+                        s.dns_mode,
+                        s.bind_interface.as_deref().unwrap_or("(default)"),
+                        s.vpn_kill_switch
+                    );
+                }
+                Ok(())
+            }
+            NetAction::SetDoh {
+                mode,
+                endpoint,
+                bootstrap_ips,
+            } => {
+                let mut cur = client
+                    .get_network_settings()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                cur.dns_mode = match mode.to_ascii_lowercase().as_str() {
+                    "system" => DnsModeDto::System,
+                    "cloudflare" => DnsModeDto::Cloudflare,
+                    "quad9" => DnsModeDto::Quad9,
+                    "custom" => DnsModeDto::Custom,
+                    other => {
+                        return Err(format!(
+                            "invalid DNS mode `{other}` (expected system|cloudflare|quad9|custom)"
+                        ));
+                    }
+                };
+                cur.doh_endpoint = endpoint;
+                cur.doh_bootstrap_ips = bootstrap_ips;
+                let updated = client
+                    .update_network_settings(&cur)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                print_json(&updated)
+            }
+            NetAction::SetNic { interface } => {
+                let mut cur = client
+                    .get_network_settings()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                cur.bind_interface = if interface.eq_ignore_ascii_case("clear") {
+                    None
+                } else {
+                    Some(interface)
+                };
+                let updated = client
+                    .update_network_settings(&cur)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                print_json(&updated)
+            }
+            NetAction::KillSwitch { state } => {
+                let mut cur = client
+                    .get_network_settings()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                cur.vpn_kill_switch = match state.to_ascii_lowercase().as_str() {
+                    "on" | "true" | "1" => true,
+                    "off" | "false" | "0" => false,
+                    other => {
+                        return Err(format!(
+                            "invalid kill-switch state `{other}` (expected on|off)"
+                        ));
+                    }
+                };
+                let updated = client
+                    .update_network_settings(&cur)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                print_json(&updated)
+            }
+        },
+        Commands::Vault { action } => match action {
+            VaultAction::Set {
+                kind,
+                label,
+                stdin,
+                env,
+            } => {
+                let secret = if stdin {
+                    let mut buf = String::new();
+                    io::stdin()
+                        .read_line(&mut buf)
+                        .map_err(|e| format!("failed reading secret from stdin: {e}"))?;
+                    buf.trim_end_matches(['\r', '\n']).to_owned()
+                } else if let Some(var) = env {
+                    std::env::var(&var)
+                        .map_err(|_| format!("environment variable `{var}` is not set"))?
+                } else {
+                    return Err(
+                        "specify `--stdin` or `--env <VAR>` (never pass secrets as CLI args!)"
+                            .to_owned(),
+                    );
+                };
+                if secret.is_empty() {
+                    return Err("refusing to store empty secret".to_owned());
+                }
+                client
+                    .vault_set(
+                        &kind,
+                        &VaultWriteRequest {
+                            secret: Redacted::new(secret),
+                            label,
+                        },
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                println!("stored `{kind}` in write-only vault");
+                Ok(())
+            }
+            VaultAction::Delete { kind, label } => {
+                client
+                    .vault_delete(&kind, label.as_deref())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                println!("deleted `{kind}` from vault");
+                Ok(())
+            }
+        },
     }
 }
 
@@ -1203,6 +1562,38 @@ fn parse_cli_state(raw: &str) -> Result<DownloadState, String> {
         "cancelled" | "canceled" => Ok(DownloadState::Cancelled),
         other => Err(format!("unknown download state `{other}`")),
     }
+}
+
+fn encode_base64_std(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 fn print_json<T: serde::Serialize>(val: &T) -> Result<(), String> {

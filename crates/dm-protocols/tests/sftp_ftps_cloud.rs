@@ -12,12 +12,13 @@ use dm_protocols::cloud::CloudError;
 use dm_protocols::cloud::github::{resolve_git_lfs_object, resolve_github_release_asset};
 use dm_protocols::cloud::hf::resolve_hf_uri;
 use dm_protocols::cloud::s3::{
-    EMPTY_PAYLOAD_SHA256, SigV4Credentials, SigV4Request, fetch_s3_object_bounded, sign_aws_sigv4,
+    EMPTY_PAYLOAD_SHA256, SigV4Credentials, SigV4Request, canonicalize_query,
+    fetch_s3_object_bounded, sign_aws_sigv4,
 };
 use dm_protocols::ftps::{FtpsDownloadConfig, FtpsError, download_ftps, reject_ftp_crlf};
 use dm_protocols::sftp::{
-    KnownHostsMode, KnownHostsStore, SftpAuth, SftpClient, SftpDownloadConfig, SftpError,
-    format_sha256_fingerprint,
+    HostKeyCheck, KnownHostsMode, KnownHostsStore, SftpAuth, SftpClient, SftpDownloadConfig,
+    SftpError, format_sha256_fingerprint, verify_host_key,
 };
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt as _, Full};
@@ -77,6 +78,35 @@ fn aws_sigv4_matches_official_reference_test_vector() {
     assert_eq!(
         sig.authorization_header,
         "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500"
+    );
+
+    // Official AWS SigV4 `get-vanilla-query-order-key-case`: unsorted query must sort to same canonical string.
+    let unsorted_url =
+        url::Url::parse("https://example.amazonaws.com/?Param2=value2&Param1=value1").expect("url");
+    let cq = canonicalize_query(&unsorted_url);
+    assert_eq!(cq, "Param1=value1&Param2=value2");
+    let sig2 = sign_aws_sigv4(
+        &SigV4Request {
+            method: "GET",
+            canonical_uri: unsorted_url.path(),
+            canonical_query: &cq,
+            headers: &headers,
+            payload_sha256: EMPTY_PAYLOAD_SHA256,
+            amz_date: "20150830T123600Z",
+        },
+        &creds,
+    );
+    assert_eq!(
+        sig2.signature_hex,
+        "b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500"
+    );
+
+    // Mixed-case, duplicate keys, and RFC 3986 space encoding (`%20`, never `+`).
+    let tricky = url::Url::parse("https://example.amazonaws.com/?foo=Zoo&Bar=1&foo=aha&a%20b=c+d")
+        .expect("tricky url");
+    assert_eq!(
+        canonicalize_query(&tricky),
+        "Bar=1&a%20b=c%20d&foo=Zoo&foo=aha"
     );
 }
 
@@ -545,6 +575,7 @@ async fn sftp_enforces_tofu_rejects_mitm_and_isolates_portable_known_hosts() {
         overwrite_existing: false,
         connect_timeout: Duration::from_secs(5),
         origin_timestamp_secs: 1_700_000_000,
+        network_binding: dm_platform::NetworkBindingPolicy::default(),
     };
 
     // 1. Unknown host MUST fail closed BEFORE transmitting credentials!
@@ -679,5 +710,155 @@ async fn ftps_refuses_plaintext_by_default_rejects_crlf_and_blocks_loopback_ssrf
         creds_seen.load(Ordering::SeqCst),
         0,
         "FTP credentials MUST NOT be sent over plaintext when allow_plaintext_ftp=false"
+    );
+}
+
+fn encode_base64_std(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[test]
+fn known_hosts_supports_multi_key_and_hashed_entries_and_detects_mitm() {
+    let key1 = make_test_ed25519_key(11);
+    let key2 = make_test_ed25519_key(22);
+    let key3 = make_test_ed25519_key(33);
+    let dir = TempDir::new().expect("tempdir");
+    let app_kh = dir.path().join("app_known_hosts");
+    let sys_kh = dir.path().join("sys_known_hosts");
+
+    // 1. Multi-key plain host entry (key1 + key2 in system known_hosts): BOTH trusted, key3 Mismatch!
+    let k1_ssh = key1.public_key().to_openssh().expect("k1");
+    let k2_ssh = key2.public_key().to_openssh().expect("k2");
+    std::fs::write(
+        &sys_kh,
+        format!("example.org {k1_ssh}\nexample.org {k2_ssh}\n"),
+    )
+    .expect("write sys_kh");
+    assert!(matches!(
+        verify_host_key("example.org", 22, key1.public_key(), &app_kh, Some(&sys_kh)),
+        HostKeyCheck::Trusted { .. }
+    ));
+    assert!(matches!(
+        verify_host_key("example.org", 22, key2.public_key(), &app_kh, Some(&sys_kh)),
+        HostKeyCheck::Trusted { .. }
+    ));
+    assert!(matches!(
+        verify_host_key("example.org", 22, key3.public_key(), &app_kh, Some(&sys_kh)),
+        HostKeyCheck::Mismatch { .. }
+    ));
+
+    // 2. OpenSSH |1|<salt_b64>|<hmac_sha1_b64> hashed host entry (non-default port 2222).
+    let salt = b"0123456789abcdef0123";
+    let hmac_key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, salt);
+    let tag = aws_lc_rs::hmac::sign(&hmac_key, b"[git.internal.test]:2222");
+    let hashed = format!(
+        "|1|{}|{}",
+        encode_base64_std(salt),
+        encode_base64_std(tag.as_ref())
+    );
+    std::fs::write(&app_kh, format!("{hashed} {k2_ssh}\n")).expect("write app_kh");
+    assert!(matches!(
+        verify_host_key(
+            "git.internal.test",
+            2222,
+            key2.public_key(),
+            &app_kh,
+            Some(&sys_kh)
+        ),
+        HostKeyCheck::Trusted { .. }
+    ));
+    assert!(matches!(
+        verify_host_key(
+            "git.internal.test",
+            2222,
+            key3.public_key(),
+            &app_kh,
+            Some(&sys_kh)
+        ),
+        HostKeyCheck::Mismatch { .. }
+    ));
+    assert!(matches!(
+        verify_host_key(
+            "other.host",
+            2222,
+            key2.public_key(),
+            &app_kh,
+            Some(&sys_kh)
+        ),
+        HostKeyCheck::Unknown { .. }
+    ));
+}
+
+#[tokio::test]
+async fn huggingface_resolves_relative_302_location_without_forwarding_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind hf rel");
+    let addr = listener.local_addr().expect("addr");
+    let _task = tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let svc = service_fn(|_req: Request<Incoming>| async move {
+                Ok::<_, Infallible>(
+                    Response::builder()
+                        .status(StatusCode::FOUND)
+                        .header(
+                            http::header::LOCATION,
+                            "/api/resolve-cache/models/org/repo/blob.bin?etag=abc",
+                        )
+                        .body(Full::new(Bytes::new()))
+                        .expect("302"),
+                )
+            });
+            let _ = AutoServerBuilder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(stream), svc)
+                .await;
+        }
+    });
+
+    let transport = SecureHttpTransport::new(TransportConfig::default()).expect("transport");
+    let res = resolve_hf_uri(
+        &transport,
+        "hf://org/repo/blob.bin",
+        Some(&format!("http://{addr}")),
+        Some(&Redacted::new("hf_rel_secret".to_owned())),
+        true,
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("relative 302 resolve");
+    assert_eq!(
+        res.download_url,
+        format!("http://{addr}/api/resolve-cache/models/org/repo/blob.bin?etag=abc")
+    );
+    assert!(
+        res.headers.is_empty(),
+        "hf_token must NOT be forwarded on relative 302 either"
     );
 }

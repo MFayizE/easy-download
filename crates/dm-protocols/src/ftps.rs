@@ -8,15 +8,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dm_net::connector::{TlsRootPolicy, build_rustls_client_config};
+use dm_net::connector::{
+    TlsRootPolicy, build_rustls_client_config, dial_tcp_tuned, enforce_binding_policy,
+};
 use dm_net::ssrf::validate_ip;
-use dm_platform::{OriginMetadata, PlatformError, apply_motw, probe_volume};
+use dm_platform::{NetworkBindingPolicy, OriginMetadata, PlatformError, apply_motw, probe_volume};
 use dm_protocol::{PARTIAL_FILE_EXTENSION, Redacted};
 use suppaftp::tokio::{AsyncRustlsConnector, AsyncRustlsFtpStream, ImplAsyncFtpStream};
 use suppaftp::tokio_rustls::TlsConnector;
 use suppaftp::types::FileType;
 use tokio::io::AsyncReadExt as _;
-use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -67,6 +68,7 @@ pub struct FtpsDownloadConfig {
     pub connect_timeout: Duration,
     pub tls_roots: TlsRootPolicy,
     pub origin_timestamp_secs: u64,
+    pub network_binding: NetworkBindingPolicy,
 }
 
 impl Default for FtpsDownloadConfig {
@@ -81,6 +83,7 @@ impl Default for FtpsDownloadConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             tls_roots: TlsRootPolicy::PlatformVerifier,
             origin_timestamp_secs: 0,
+            network_binding: NetworkBindingPolicy::default(),
         }
     }
 }
@@ -204,6 +207,8 @@ pub async fn download_ftps(
     if cancel.is_cancelled() {
         return Err(FtpsError::Cancelled);
     }
+    let active_nic = enforce_binding_policy(&cfg.network_binding)
+        .map_err(|e| FtpsError::Protocol(e.to_string()))?;
 
     // Connect-time SSRF validation.
     let addrs: Vec<std::net::SocketAddr> =
@@ -232,13 +237,13 @@ pub async fn download_ftps(
     part_os.push(PARTIAL_FILE_EXTENSION);
     let part_path = PathBuf::from(part_os);
 
-    let tcp = tokio::time::timeout(
+    let tcp = dial_tcp_tuned(
+        addr,
+        active_nic.as_ref(),
         cfg.connect_timeout.max(Duration::from_millis(100)),
-        TcpStream::connect(addr),
     )
     .await
-    .map_err(|_| FtpsError::Protocol("FTP TCP connect timed out".to_owned()))?
-    .map_err(FtpsError::Io)?;
+    .map_err(|e| FtpsError::Protocol(e.to_string()))?;
 
     let tls_config = build_rustls_client_config(&cfg.tls_roots, &[])
         .map_err(|e| FtpsError::Protocol(e.to_string()))?;
@@ -263,8 +268,14 @@ pub async fn download_ftps(
                 if !cfg.allow_plaintext_ftp {
                     return Err(FtpsError::TlsRequired(err.to_string()));
                 }
-                // Reconnect cleanly for explicit opt-in plaintext FTP.
-                let tcp2 = TcpStream::connect(addr).await?;
+                // Reconnect cleanly for explicit opt-in plaintext FTP (keeping NIC binding!).
+                let tcp2 = dial_tcp_tuned(
+                    addr,
+                    active_nic.as_ref(),
+                    cfg.connect_timeout.max(Duration::from_millis(100)),
+                )
+                .await
+                .map_err(|e| FtpsError::Protocol(e.to_string()))?;
                 let s = ImplAsyncFtpStream::connect_with_stream(tcp2)
                     .await
                     .map_err(|e| FtpsError::Protocol(e.to_string()))?;
@@ -284,13 +295,22 @@ pub async fn download_ftps(
         .await
         .map_err(|e| FtpsError::Protocol(e.to_string()))?;
 
+    let remote_size = stream
+        .size(&target.remote_path)
+        .await
+        .ok()
+        .map(|sz| sz as u64);
+    if let (Some(max_fs), Some(sz)) = (volume.max_file_size, remote_size)
+        && sz > max_fs
+    {
+        return Err(FtpsError::Platform(PlatformError::Unsupported(format!(
+            "remote FTPS file size {sz} exceeds volume limit {max_fs}"
+        ))));
+    }
+
     let resume_offset = if cfg.resume && part_path.is_file() {
         let local_len = fs::metadata(&part_path)?.len();
-        if stream
-            .size(&target.remote_path)
-            .await
-            .is_ok_and(|sz| local_len < sz as u64)
-        {
+        if remote_size.is_some_and(|sz| local_len < sz) {
             local_len
         } else {
             0

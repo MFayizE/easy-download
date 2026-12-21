@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::{Bytes, BytesMut};
@@ -9,7 +9,7 @@ use dm_core::traits::{
     BoxFuture, ByteChunkStream, DnsResolver, HttpTransport, ProbeRequest, ProbeResponse,
     RangeRequest,
 };
-use dm_platform::NetworkInterface;
+use dm_platform::{NetworkBindingPolicy, NetworkInterface};
 use dm_protocol::Redacted;
 use dm_protocol::v1::{Http3Mode, ProxySpec};
 use http::{HeaderMap, Method, StatusCode};
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::connector::TlsRootPolicy;
-use crate::dns::SystemDnsResolver;
+use crate::dns::{DnsMode, SwitchableDnsResolver, SystemDnsResolver};
 use crate::h1_h2::{HyperH1H2Driver, NetworkTimeouts, RawHttpResponse};
 use crate::h3_driver::{DEFAULT_HAPPY_EYEBALLS_STAGGER, QuinnH3Driver};
 use crate::headers::{
@@ -91,6 +91,8 @@ impl Default for TransportConfig {
 pub struct SecureHttpTransport {
     h1_h2: HyperH1H2Driver,
     h3: QuinnH3Driver,
+    dns: Arc<SwitchableDnsResolver>,
+    binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
     config: TransportConfig,
 }
 
@@ -103,14 +105,65 @@ impl SecureHttpTransport {
         resolver: Arc<dyn DnsResolver>,
         config: TransportConfig,
     ) -> Result<Self, NetError> {
+        let dns = Arc::new(SwitchableDnsResolver::new(
+            resolver,
+            DnsMode::System,
+            config.timeouts.connect,
+        ));
+        let initial_policy = NetworkBindingPolicy {
+            bind_interface: config.nic.clone(),
+            vpn_kill_switch: false,
+        };
+        let binding_policy = Arc::new(RwLock::new(initial_policy));
+        let shared_resolver: Arc<dyn DnsResolver> = dns.clone();
         let h1_h2 = HyperH1H2Driver::new(
-            Arc::clone(&resolver),
+            Arc::clone(&shared_resolver),
             config.tls_roots.clone(),
             config.timeouts,
-            config.nic.clone(),
+            Arc::clone(&binding_policy),
         )?;
-        let h3 = QuinnH3Driver::new(resolver, config.tls_roots.clone(), config.timeouts);
-        Ok(Self { h1_h2, h3, config })
+        let h3 = QuinnH3Driver::with_binding_policy(
+            shared_resolver,
+            config.tls_roots.clone(),
+            config.timeouts,
+            Arc::clone(&binding_policy),
+        );
+        Ok(Self {
+            h1_h2,
+            h3,
+            dns,
+            binding_policy,
+            config,
+        })
+    }
+
+    /// Hot-swaps the active DNS mode (`System` <-> `DoH`) without rebuilding the transport.
+    pub fn set_dns_mode(&self, mode: DnsMode) -> Result<(), NetError> {
+        self.dns.set_mode(mode)
+    }
+
+    /// Returns the currently active [`DnsMode`].
+    pub fn dns_mode(&self) -> DnsMode {
+        self.dns.mode()
+    }
+
+    /// Hot-updates the active NIC binding & fail-closed VPN kill-switch policy.
+    pub fn set_network_binding(&self, policy: NetworkBindingPolicy) {
+        if let Ok(mut g) = self.binding_policy.write() {
+            *g = policy;
+        }
+    }
+
+    /// Returns a snapshot of the active [`NetworkBindingPolicy`].
+    pub fn network_binding(&self) -> NetworkBindingPolicy {
+        self.binding_policy
+            .read()
+            .map_or_else(|_| NetworkBindingPolicy::default(), |g| g.clone())
+    }
+
+    /// Exposes the shared DNS resolver handle for non-HTTP protocol drivers.
+    pub fn resolver(&self) -> Arc<dyn DnsResolver> {
+        self.dns.clone()
     }
 
     /// Exposes the isolated H3 driver (e.g. to inspect circuit-breaker or
@@ -665,6 +718,10 @@ impl SecureHttpTransport {
         mode: Http3Mode,
     ) -> Option<(String, u16)> {
         if proxy.is_some() || url.scheme() != "https" || mode == Http3Mode::Disabled {
+            return None;
+        }
+        // Never attempt unbound QUIC/UDP while NIC binding or VPN kill-switch is configured.
+        if self.network_binding().bind_interface.is_some() {
             return None;
         }
         let host = url.host_str()?.to_owned();

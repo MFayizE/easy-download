@@ -24,10 +24,10 @@
 
 ## M5.4 — DoH (`hickory-resolver`), NIC Binding, VPN Kill-Switch, IPC & UI
 
-- [ ] `4.1` Add optional `hickory-resolver 0.26.4` (`default-features = false, features = ["tokio", "system-config", "https-aws-lc-rs", "rustls-platform-verifier"]`; NO `h3-aws-lc-rs`) implementing `dm_core::traits::DnsResolver` in `dm-net`, enforcing connect-time SSRF checks on all DoH-resolved `SocketAddr`s and IP-literal bootstrap endpoints.
-- [ ] `4.2` Implement cross-platform NIC binding & link-state monitor in `dm-platform` (`SO_BINDTODEVICE` Linux fail-closed on `EPERM`; `IP_BOUND_IF`/`IPV6_BOUND_IF` macOS; Windows `IP_UNICAST_IF` big-endian `ifindex.to_be()` vs `IPV6_UNICAST_IF` host-order `ifindex` with Windows unit tests) and wire fail-closed TCP + UDP VPN kill-switch (`ErrorCode::InterfaceDown`; auto-disable DHT/uTP if unbindable while kill-switch ON).
-- [ ] `4.3` Wire additive `/v1` IPC routes (`/v1/downloads/metalink`, `/v1/downloads/torrent`, `/v1/downloads/{id}/peers`, `/v1/sftp/approve-host-key`, `/v1/network/settings`, `/v1/network/interfaces`), sync all 8 new write-only vault kinds across `dm-daemon`, `dm-ipc/src/client.rs`, and `apps/desktop/src-tauri/src/commands.rs`, and add thin `ezdl` CLI subcommands.
-- [ ] `4.4` Add minimal Desktop UI (SFTP TOFU fingerprint approval modal, torrent file-selection/peer drawer tab, Network Settings DoH + VPN NIC kill-switch tab); keep `drop-basket.json` untouched (7 permissions) and Desktop JS/CSS gzip within budget.
+- [x] `4.1` Add optional `hickory-resolver 0.26.4` (`default-features = false, features = ["tokio", "system-config", "https-aws-lc-rs", "rustls-platform-verifier"]`; NO `h3-aws-lc-rs`) implementing `dm_core::traits::DnsResolver` in `dm-net`, enforcing connect-time SSRF checks on all DoH-resolved `SocketAddr`s and IP-literal bootstrap endpoints.
+- [x] `4.2` Implement cross-platform NIC binding & link-state monitor in `dm-platform` (`SO_BINDTODEVICE` Linux fail-closed on `EPERM`; `IP_BOUND_IF`/`IPV6_BOUND_IF` macOS; Windows `IP_UNICAST_IF` big-endian `ifindex.to_be()` vs `IPV6_UNICAST_IF` host-order `ifindex` with Windows unit tests) and wire fail-closed TCP + UDP VPN kill-switch (`ErrorCode::InterfaceDown`; auto-disable DHT/uTP if unbindable while kill-switch ON).
+- [x] `4.3` Wire additive `/v1` IPC routes (`/v1/downloads/metalink`, `/v1/downloads/torrent`, `/v1/downloads/{id}/peers`, `/v1/sftp/approve-host-key`, `/v1/network/settings`, `/v1/network/interfaces`), sync all 8 new write-only vault kinds across `dm-daemon`, `dm-ipc/src/client.rs`, and `apps/desktop/src-tauri/src/commands.rs`, and add thin `ezdl` CLI subcommands.
+- [x] `4.4` Add minimal Desktop UI (SFTP TOFU fingerprint approval modal, torrent file-selection/peer drawer tab, Network Settings DoH + VPN NIC kill-switch tab); keep `drop-basket.json` untouched (7 permissions) and Desktop JS/CSS gzip within budget.
 
 ## M5.5 — Security Exit Suite, 6-Target Release Size Check & Phase 5 Exit
 

@@ -2224,11 +2224,11 @@ fn validate_sidecar_name(raw: &str) -> Result<String, CommandError> {
 
 fn validate_vault_kind(raw: &str) -> Result<String, CommandError> {
     match raw {
-        "virustotal_api_key" | "webhook" | "archive_password" => Ok(raw.to_owned()),
+        "virustotal_api_key" | "webhook" | "archive_password" | "s3_access_key"
+        | "s3_secret_key" | "hf_token" | "github_token" | "ssh_private_key" | "ssh_passphrase"
+        | "sftp_password" | "ftp_password" => Ok(raw.to_owned()),
         _ => Err(CommandError::Validation {
-            message:
-                "Invalid vault secret kind (expected virustotal_api_key, webhook, or archive_password)."
-                    .to_owned(),
+            message: format!("Invalid vault secret kind `{raw}`."),
         }),
     }
 }
@@ -2533,4 +2533,124 @@ pub fn set_clipboard_monitor<R: Runtime>(
         })?;
     state.clipboard.set_enabled(&app, args.enabled);
     Ok(args.enabled)
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApproveSftpHostKeyArgs {
+    pub host: String,
+    pub port: Option<u16>,
+    pub key_openssh: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueueMetalinkArgs {
+    pub xml_or_url: String,
+    pub dest_dir: Option<String>,
+    pub allow_private_network: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueueTorrentArgs {
+    pub magnet_or_torrent_b64: String,
+    pub dest_dir: Option<String>,
+    pub selected_files: Option<Vec<usize>>,
+    pub seed_ratio: Option<f64>,
+    pub allow_lan_peers: Option<bool>,
+    pub allow_private_network: Option<bool>,
+}
+
+#[tauri::command]
+pub async fn get_network_settings(
+    state: State<'_, AppState>,
+) -> Result<dm_protocol::v1::NetworkSettingsDto, CommandError> {
+    with_client(&state.supervisor, |c| async move {
+        c.get_network_settings().await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_network_settings(
+    state: State<'_, AppState>,
+    settings: dm_protocol::v1::NetworkSettingsDto,
+) -> Result<dm_protocol::v1::NetworkSettingsDto, CommandError> {
+    with_client(&state.supervisor, move |c| async move {
+        c.update_network_settings(&settings).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_network_interfaces(
+    state: State<'_, AppState>,
+) -> Result<Vec<dm_protocol::v1::NetworkInterfaceDto>, CommandError> {
+    with_client(&state.supervisor, |c| async move {
+        c.list_network_interfaces().await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn approve_sftp_host_key(
+    state: State<'_, AppState>,
+    args: ApproveSftpHostKeyArgs,
+) -> Result<dm_protocol::v1::SftpApproveHostKeyResponse, CommandError> {
+    let host = validate_small_string("host", &args.host)?;
+    let req = dm_protocol::v1::SftpApproveHostKeyRequest {
+        host,
+        port: args.port.unwrap_or(22),
+        key_openssh: args.key_openssh,
+    };
+    with_client(&state.supervisor, move |c| async move {
+        c.approve_sftp_host_key(&req).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn enqueue_metalink(
+    state: State<'_, AppState>,
+    args: EnqueueMetalinkArgs,
+) -> Result<dm_protocol::v1::EnqueueResponse, CommandError> {
+    let dest_dir = args
+        .dest_dir
+        .as_deref()
+        .map(validate_display_path)
+        .transpose()?;
+    let req = dm_protocol::v1::MetalinkEnqueueRequest {
+        xml_or_url: args.xml_or_url,
+        dest_dir,
+        allow_private_network: args.allow_private_network.unwrap_or(false),
+    };
+    with_client(&state.supervisor, move |c| async move {
+        c.enqueue_metalink(&req).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn enqueue_torrent(
+    state: State<'_, AppState>,
+    args: EnqueueTorrentArgs,
+) -> Result<dm_protocol::v1::EnqueueResponse, CommandError> {
+    let dest_dir = args
+        .dest_dir
+        .as_deref()
+        .map(validate_display_path)
+        .transpose()?;
+    let req = dm_protocol::v1::TorrentEnqueueRequest {
+        magnet_or_torrent_b64: args.magnet_or_torrent_b64,
+        dest_dir,
+        selected_files: args.selected_files,
+        seed_ratio: args.seed_ratio.unwrap_or(0.0).max(0.0),
+        allow_lan_peers: args.allow_lan_peers.unwrap_or(false),
+        allow_private_network: args.allow_private_network.unwrap_or(false),
+    };
+    with_client(&state.supervisor, move |c| async move {
+        c.enqueue_torrent(&req).await
+    })
+    .await
 }

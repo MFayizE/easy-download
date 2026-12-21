@@ -6,6 +6,7 @@
 pub mod governor;
 pub mod orchestrator;
 pub mod postproc_api;
+pub mod protocols_api;
 pub mod recovery;
 
 use std::path::PathBuf;
@@ -113,18 +114,28 @@ impl DaemonRuntime {
         let shutdown = CancellationToken::new();
         let portable = matches!(config.dirs.mode, AppMode::Portable(_));
         let sidecars_dir = config.dirs.root_dir.join("sidecars");
+        let config_dir = config.dirs.config_dir.clone();
 
         let manager = Arc::new(
             DownloadManager::new(
                 Arc::clone(&store),
-                transport,
+                Arc::clone(&transport),
                 storage,
                 config.default_dest_dir,
                 sidecars_dir,
+                config_dir,
                 portable,
                 shutdown.clone(),
             )
             .await,
+        );
+        let mgr_kill = Arc::clone(&manager);
+        let _kill_watcher = protocols_api::spawn_vpn_kill_switch_watcher(
+            transport,
+            shutdown.clone(),
+            Arc::new(move |reason| {
+                mgr_kill.pause_active_for_kill_switch(&reason);
+            }),
         );
 
         let endpoint = IpcEndpoint::from_app_dirs(&config.dirs)

@@ -36,14 +36,13 @@ fn validate_sidecar_name(name: &str) -> Result<&str, IpcError> {
     }
 }
 
-/// Closed allowlist validator for vault secret kinds before constructing IPC URL paths.
+/// Closed allowlist validator for all 11 vault secret kinds before constructing IPC URL paths.
 fn validate_vault_kind(kind: &str) -> Result<&str, IpcError> {
     match kind {
-        "virustotal_api_key" | "webhook" | "archive_password" => Ok(kind),
-        _ => Err(IpcError::Protocol(
-            "invalid vault kind (expected virustotal_api_key, webhook, or archive_password)"
-                .to_owned(),
-        )),
+        "virustotal_api_key" | "webhook" | "archive_password" | "s3_access_key"
+        | "s3_secret_key" | "hf_token" | "github_token" | "ssh_private_key" | "ssh_passphrase"
+        | "sftp_password" | "ftp_password" => Ok(kind),
+        _ => Err(IpcError::Protocol(format!("invalid vault kind `{kind}`"))),
     }
 }
 
@@ -635,6 +634,52 @@ impl IpcClient {
             .await
     }
 
+    pub async fn enqueue_metalink(
+        &self,
+        req: &dm_protocol::v1::MetalinkEnqueueRequest,
+    ) -> Result<EnqueueResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/protocols/metalink", Some(req))
+            .await
+    }
+
+    pub async fn enqueue_torrent(
+        &self,
+        req: &dm_protocol::v1::TorrentEnqueueRequest,
+    ) -> Result<EnqueueResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/protocols/torrent", Some(req))
+            .await
+    }
+
+    pub async fn approve_sftp_host_key(
+        &self,
+        req: &dm_protocol::v1::SftpApproveHostKeyRequest,
+    ) -> Result<dm_protocol::v1::SftpApproveHostKeyResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/sftp/approve-host-key", Some(req))
+            .await
+    }
+
+    pub async fn get_network_settings(
+        &self,
+    ) -> Result<dm_protocol::v1::NetworkSettingsDto, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/network/settings", None)
+            .await
+    }
+
+    pub async fn update_network_settings(
+        &self,
+        settings: &dm_protocol::v1::NetworkSettingsDto,
+    ) -> Result<dm_protocol::v1::NetworkSettingsDto, IpcError> {
+        self.request_json(Method::PUT, "/v1/network/settings", Some(settings))
+            .await
+    }
+
+    pub async fn list_network_interfaces(
+        &self,
+    ) -> Result<Vec<dm_protocol::v1::NetworkInterfaceDto>, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/network/interfaces", None)
+            .await
+    }
+
     /// Performs a raw HTTP request returning `(status, body)` — useful for security tests.
     pub async fn raw_request(
         &self,
@@ -780,7 +825,19 @@ mod tests {
             );
         }
 
-        for ok in ["virustotal_api_key", "webhook", "archive_password"] {
+        for ok in [
+            "virustotal_api_key",
+            "webhook",
+            "archive_password",
+            "s3_access_key",
+            "s3_secret_key",
+            "hf_token",
+            "github_token",
+            "ssh_private_key",
+            "ssh_passphrase",
+            "sftp_password",
+            "ftp_password",
+        ] {
             assert_eq!(validate_vault_kind(ok).ok(), Some(ok));
         }
         for bad in [

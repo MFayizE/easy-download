@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dm_net::SecureHttpTransport;
-use dm_platform::OriginMetadata;
+use dm_net::connector::{dial_tcp_tuned, enforce_binding_policy};
+use dm_platform::{NetworkBindingPolicy, NetworkInterface, OriginMetadata};
 use dm_protocol::v1::{Http3Mode, ProxySpec};
 use librqbit_core::hash_id::Id20;
 use librqbit_peer_protocol::extended::PeerExtendedMessageIds;
 use librqbit_peer_protocol::{Handshake, MAX_MSG_LEN, Message, Request as PeerRequest};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -250,6 +250,20 @@ impl TorrentEngine {
         cancel: CancellationToken,
     ) -> Result<TorrentDownloadReport, TorrentEngineError> {
         let layout = build_layout(meta, dest_dir, cfg.selected_files.as_deref())?;
+        let binding_policy = NetworkBindingPolicy {
+            bind_interface: cfg
+                .network
+                .bind_interface
+                .as_deref()
+                .map(NetworkInterface::by_name),
+            vpn_kill_switch: cfg.network.vpn_kill_switch,
+        };
+        let active_nic = enforce_binding_policy(&binding_policy).map_err(|e| {
+            TorrentEngineError::SourcesExhausted {
+                piece_index: 0,
+                last_error: e.to_string(),
+            }
+        })?;
         let discovery_policy = compute_effective_discovery(meta.is_private, &cfg.network, false);
         let peer_id = generate_peer_id();
 
@@ -379,6 +393,7 @@ impl TorrentEngine {
                     attempts.saturating_add(1),
                     cfg.network.allow_lan_peers,
                     cfg.peer_timeout,
+                    active_nic.clone(),
                     cancel.clone(),
                 );
             }
@@ -533,6 +548,7 @@ fn spawn_source_worker(
     attempts: u32,
     allow_lan_peers: bool,
     peer_timeout: Duration,
+    active_nic: Option<NetworkInterface>,
     cancel: CancellationToken,
 ) {
     in_flight.spawn(async move {
@@ -596,6 +612,7 @@ fn spawn_source_worker(
                         piece_len,
                         piece.expected_sha1,
                         allow_lan_peers,
+                        active_nic.as_ref(),
                         cancel,
                     ),
                 )
@@ -652,6 +669,7 @@ async fn fetch_piece_from_peer(
     piece_len: usize,
     expected_sha1: [u8; 20],
     allow_lan_peers: bool,
+    active_nic: Option<&NetworkInterface>,
     cancel: CancellationToken,
 ) -> Result<Vec<u8>, PeerFetchErr> {
     if !is_peer_ip_allowed(addr.ip(), allow_lan_peers) {
@@ -662,7 +680,7 @@ async fn fetch_piece_from_peer(
     }
     let mut stream = tokio::select! {
         () = cancel.cancelled() => return Err(PeerFetchErr::Cancelled),
-        res = TcpStream::connect(addr) => res.map_err(|e| PeerFetchErr::Other(e.to_string()))?,
+        res = dial_tcp_tuned(addr, active_nic, DEFAULT_PEER_TIMEOUT) => res.map_err(|e| PeerFetchErr::Other(e.to_string()))?,
     };
 
     // BEP-3 handshake via librqbit-peer-protocol

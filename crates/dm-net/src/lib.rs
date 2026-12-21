@@ -15,11 +15,15 @@ pub mod transport;
 
 pub use connector::{
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_TLS_TIMEOUT, SecureRawConnector, TlsRootPolicy,
-    build_rustls_client_config, dial_tcp_tuned,
+    build_rustls_client_config, dial_tcp_tuned, enforce_binding_policy,
 };
 pub use dm_core;
 pub use dm_platform;
-pub use dns::{DEFAULT_DNS_TIMEOUT, SystemDnsResolver, resolve_and_validate};
+pub use dns::{
+    CLOUDFLARE_BOOTSTRAP_IPS, CLOUDFLARE_DOH_ENDPOINT, DEFAULT_DNS_TIMEOUT, DnsMode,
+    DohDnsResolver, QUAD9_BOOTSTRAP_IPS, QUAD9_DOH_ENDPOINT, SwitchableDnsResolver,
+    SystemDnsResolver, resolve_and_validate, validate_doh_config,
+};
 pub use h1_h2::{
     DEFAULT_IDLE_READ_TIMEOUT, DEFAULT_TTFB_TIMEOUT, HyperH1H2Driver, NetworkTimeouts,
 };

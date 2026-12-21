@@ -450,7 +450,45 @@ export interface VaultConfiguredView {
   virustotal_api_key: boolean;
   webhooks: string[];
   archive_passwords: string[];
+  s3_access_key: boolean;
+  s3_secret_key: boolean;
+  hf_token: boolean;
+  github_token: boolean;
+  ssh_private_key: boolean;
+  ssh_passphrase: boolean;
+  sftp_password: boolean;
+  ftp_password: boolean;
   memory_only: boolean;
+}
+
+// ============================================================================
+// Phase 5 M5.4 — DoH, NIC Binding, VPN Kill-Switch & Multi-Protocol DTOs
+// ============================================================================
+
+export type DnsModeDto = "system" | "cloudflare" | "quad9" | "custom";
+
+export interface NetworkSettingsDto {
+  dns_mode: DnsModeDto;
+  doh_endpoint?: string | null;
+  doh_bootstrap_ips: string[];
+  bind_interface?: string | null;
+  vpn_kill_switch: boolean;
+}
+
+export interface NetworkInterfaceDto {
+  name: string;
+  friendly_name: string;
+  index: number;
+  ipv6_index: number;
+  ips: string[];
+  is_up: boolean;
+  is_loopback: boolean;
+}
+
+export interface SftpApproveHostKeyResponse {
+  host: string;
+  port: number;
+  sha256_fingerprint: string;
 }
 
 export interface PostProcSettingsView {

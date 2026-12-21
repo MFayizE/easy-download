@@ -17,6 +17,9 @@ pub enum PlatformError {
     #[error("unsupported platform operation: {0}")]
     Unsupported(String),
 
+    #[error("platform resource not found: {0}")]
+    NotFound(String),
+
     #[error("Win32 call `{context}` failed with error code {code}")]
     Win32 { code: u32, context: &'static str },
 

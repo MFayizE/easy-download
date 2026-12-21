@@ -17,12 +17,13 @@ use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
     EnqueueRequest, EnqueueResponse, ExtractDownloadRequest, ExtractDownloadResponse, FilePresence,
     HealthResponse, ListDownloadsResponse, MediaEnqueueRequest, MediaInspectRequest,
-    MediaInspectResponse, PostProcSettingsDto, PostProcSettingsView, PowerActionRequest,
-    PowerActionResponse, PreviewDownloadResponse, RefreshRequest, RefreshResponse, RelinkRequest,
-    RelinkResponse, ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse,
-    ScheduleConfig, SearchResponse, SettingsPatch, SettingsView, ShutdownRequest,
-    SidecarApprovePathRequest, SidecarInstallRequest, SidecarStatusDto, VaultWriteRequest,
-    VerifyRequest, VerifyResponse,
+    MediaInspectResponse, MetalinkEnqueueRequest, NetworkInterfaceDto, NetworkSettingsDto,
+    PostProcSettingsDto, PostProcSettingsView, PowerActionRequest, PowerActionResponse,
+    PreviewDownloadResponse, RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse,
+    ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse, ScheduleConfig,
+    SearchResponse, SettingsPatch, SettingsView, SftpApproveHostKeyRequest,
+    SftpApproveHostKeyResponse, ShutdownRequest, SidecarApprovePathRequest, SidecarInstallRequest,
+    SidecarStatusDto, TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest, VerifyResponse,
 };
 use dm_protocol::{ErrorCode, ErrorEnvelope, Redacted};
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -385,6 +386,36 @@ pub trait DaemonService: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<PowerActionResponse, ApiError>> {
         Box::pin(async { Err(ApiError::not_found("power action not supported")) })
     }
+    fn enqueue_metalink(
+        &self,
+        _req: MetalinkEnqueueRequest,
+    ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("metalink protocol not supported")) })
+    }
+    fn enqueue_torrent(
+        &self,
+        _req: TorrentEnqueueRequest,
+    ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("torrent protocol not supported")) })
+    }
+    fn approve_sftp_host_key(
+        &self,
+        _req: SftpApproveHostKeyRequest,
+    ) -> BoxFuture<'_, Result<SftpApproveHostKeyResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("sftp host key approval not supported")) })
+    }
+    fn get_network_settings(&self) -> BoxFuture<'_, Result<NetworkSettingsDto, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("network settings not supported")) })
+    }
+    fn update_network_settings(
+        &self,
+        _settings: NetworkSettingsDto,
+    ) -> BoxFuture<'_, Result<NetworkSettingsDto, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("network settings not supported")) })
+    }
+    fn list_network_interfaces(&self) -> BoxFuture<'_, Result<Vec<NetworkInterfaceDto>, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("network interfaces not supported")) })
+    }
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent>;
 }
 
@@ -460,6 +491,20 @@ pub fn build_router(service: Arc<dyn DaemonService>, token: BearerToken) -> Rout
             post(handle_vault_set).delete(handle_vault_delete),
         )
         .route("/v1/power-action", post(handle_set_power_action))
+        .route("/v1/protocols/metalink", post(handle_enqueue_metalink))
+        .route("/v1/protocols/torrent", post(handle_enqueue_torrent))
+        .route(
+            "/v1/sftp/approve-host-key",
+            post(handle_approve_sftp_host_key),
+        )
+        .route(
+            "/v1/network/settings",
+            get(handle_get_network_settings).put(handle_update_network_settings),
+        )
+        .route(
+            "/v1/network/interfaces",
+            get(handle_list_network_interfaces),
+        )
         .route("/v1/events", get(handle_events_ws))
         .layer(DefaultBodyLimit::max(MAX_IPC_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
@@ -953,6 +998,52 @@ async fn handle_set_power_action(
     Json(req): Json<PowerActionRequest>,
 ) -> Result<Json<PowerActionResponse>, ApiError> {
     Ok(Json(state.service.set_power_action(req).await?))
+}
+
+async fn handle_enqueue_metalink(
+    State(state): State<AppState>,
+    Json(req): Json<MetalinkEnqueueRequest>,
+) -> Result<(StatusCode, Json<EnqueueResponse>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(state.service.enqueue_metalink(req).await?),
+    ))
+}
+
+async fn handle_enqueue_torrent(
+    State(state): State<AppState>,
+    Json(req): Json<TorrentEnqueueRequest>,
+) -> Result<(StatusCode, Json<EnqueueResponse>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(state.service.enqueue_torrent(req).await?),
+    ))
+}
+
+async fn handle_approve_sftp_host_key(
+    State(state): State<AppState>,
+    Json(req): Json<SftpApproveHostKeyRequest>,
+) -> Result<Json<SftpApproveHostKeyResponse>, ApiError> {
+    Ok(Json(state.service.approve_sftp_host_key(req).await?))
+}
+
+async fn handle_get_network_settings(
+    State(state): State<AppState>,
+) -> Result<Json<NetworkSettingsDto>, ApiError> {
+    Ok(Json(state.service.get_network_settings().await?))
+}
+
+async fn handle_update_network_settings(
+    State(state): State<AppState>,
+    Json(settings): Json<NetworkSettingsDto>,
+) -> Result<Json<NetworkSettingsDto>, ApiError> {
+    Ok(Json(state.service.update_network_settings(settings).await?))
+}
+
+async fn handle_list_network_interfaces(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<NetworkInterfaceDto>>, ApiError> {
+    Ok(Json(state.service.list_network_interfaces().await?))
 }
 
 fn parse_download_state(raw: &str) -> Option<DownloadState> {
