@@ -535,6 +535,174 @@ jobs:
         working-directory: apps/web/e2e
         run: node run.mjs --daemon "$GITHUB_WORKSPACE/target/debug/ezdl-daemon" --ezdl "$GITHUB_WORKSPACE/target/debug/ezdl"
 
+  # ---------------------------------------------------------------------------
+  # Phase 6 — Milestone 6.5: OCI image + systemd units (fork-PR safe: read-only token, no secrets,
+  # nothing is pushed)
+  # ---------------------------------------------------------------------------
+  container-ci:
+    name: Container Image CI (distroless, hardened runtime, SIGTERM)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dockerfile and compose policy lint
+        run: |
+          set -euo pipefail
+          f=docker/Dockerfile
+          froms="$(grep -E '^FROM ' "$f")"
+          [ -n "$froms" ] || { echo "::error::no FROM line"; exit 1; }
+          while IFS= read -r line; do
+            grep -Eq '^FROM [^ @]+@sha256:[0-9a-f]{64}( AS [a-z0-9-]+)?$' <<<"$line" \
+              || { echo "::error::base image not pinned by @sha256 digest: $line"; exit 1; }
+          done <<<"$froms"
+          grep -Eq '^USER 65532:65532$' "$f"       || { echo "::error::runtime must be USER 65532:65532"; exit 1; }
+          grep -Eq '^STOPSIGNAL SIGTERM$' "$f"     || { echo "::error::STOPSIGNAL SIGTERM missing"; exit 1; }
+          grep -Eq '^ENTRYPOINT \["' "$f"          || { echo "::error::ENTRYPOINT must be exec form"; exit 1; }
+          grep -Eq '^CMD \["' "$f"                 || { echo "::error::CMD must be exec form"; exit 1; }
+          grep -Eq '^HEALTHCHECK ' "$f"            || { echo "::error::HEALTHCHECK missing"; exit 1; }
+          grep -Eq '^  CMD \["/usr/local/bin/ezdl"' "$f" || { echo "::error::HEALTHCHECK must be exec form (no shell, no curl)"; exit 1; }
+          # The last stage is the runtime: no shell-form instructions and no network tools in it.
+          runtime="$(awk '/^FROM /{buf=""} {buf=buf"\n"$0} END{print buf}' "$f" | grep -Ev '^[[:space:]]*#')"
+          if grep -Eq '^(RUN|SHELL) ' <<<"$runtime"; then echo "::error::the runtime stage must not contain RUN/SHELL"; exit 1; fi
+          if grep -Eiq '(^|[^a-z])(curl|wget|apt-get|apk|bash)([^a-z]|$)' <<<"$runtime"; then echo "::error::the runtime stage references a shell/package/network tool"; exit 1; fi
+          c=docker/docker-compose.yml
+          for needle in 'read_only: true' 'cap_drop: \[ALL\]' 'no-new-privileges:true' 'user: "65532:65532"' 'pids_limit: 256' 'mem_limit: 512m' 'stop_grace_period: 15s' 'noexec,nosuid,nodev' './certs:/certs:ro'; do
+            grep -Eq -- "$needle" "$c" || { echo "::error::compose file lacks: $needle"; exit 1; }
+          done
+          echo "OK: every FROM is digest-pinned; USER 65532:65532, exec-form ENTRYPOINT/CMD/HEALTHCHECK, STOPSIGNAL SIGTERM; compose hardened"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the linux/amd64 image (nothing is pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          push: false
+          provenance: false
+          tags: ezdl:ci
+          cache-from: type=gha,scope=container-ci
+          cache-to: type=gha,scope=container-ci,mode=max
+      - name: Image assertions (size, user, no shell, no secrets in metadata)
+        run: |
+          set -euo pipefail
+          size="$(docker image inspect ezdl:ci --format '{{.Size}}')"
+          echo "S6.8 image size: ${size} bytes (uncompressed)"
+          [ "$size" -le 60000000 ] || { echo "::error::image is ${size} B, over the 60,000,000 B budget"; exit 1; }
+          user="$(docker image inspect ezdl:ci --format '{{.Config.User}}')"
+          echo "S6.8 Config.User: ${user}"
+          [ "$user" = "65532:65532" ] || { echo "::error::Config.User is '${user}'"; exit 1; }
+          if docker run --rm --entrypoint /bin/sh ezdl:ci -c true >/tmp/sh.out 2>&1; then
+            echo "::error::a shell exists in the runtime image"; exit 1
+          fi
+          echo "S6.8 /bin/sh: $(tr -d '\n' </tmp/sh.out | cut -c1-160)"
+          grep -qiE 'no such file|not found|executable file' /tmp/sh.out || { echo "::error::unexpected failure: $(cat /tmp/sh.out)"; exit 1; }
+          for sh in /bin/bash /busybox/sh /usr/bin/sh; do
+            if docker run --rm --entrypoint "$sh" ezdl:ci -c true >/dev/null 2>&1; then echo "::error::$sh exists"; exit 1; fi
+          done
+          meta="$(docker image inspect ezdl:ci; docker history --no-trunc ezdl:ci)"
+          if grep -Eq 'ezdl_[A-Za-z0-9]{8}_[A-Za-z0-9_-]{20}|BEGIN (RSA |EC )?PRIVATE KEY|password|secret' <<<"$meta"; then
+            echo "::error::secret-looking text in image metadata/history"; exit 1
+          fi
+          echo "OK: image <= 60 MB, user 65532:65532, no shell, no secret in inspect/history"
+      - name: Hardened runtime E2E (read-only, cap-drop ALL, no-new-privileges, SIGTERM)
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          mkdir -p "$work/data" "$work/downloads" "$work/certs"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+            -keyout "$work/certs/server.key" -out "$work/certs/server.crt" -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" 2>/dev/null
+          chmod 0644 "$work/certs/server.crt"; chmod 0600 "$work/certs/server.key"
+          sudo chown -R 65532:65532 "$work/data" "$work/downloads" "$work/certs"
+          sudo chmod 0700 "$work/data"
+          hard=(--read-only --cap-drop=ALL --security-opt=no-new-privileges:true --tmpfs /tmp:size=64m,noexec,nosuid,nodev --user 65532:65532 --pids-limit 256 --memory 512m)
+          # Bootstrap the first API key (printed once; only its Argon2id verifier is stored).
+          key="$(docker run --rm "${hard[@]}" -v "$work/data:/data" --entrypoint /usr/local/bin/ezdl-daemon ezdl:ci \
+                   --portable /data remote-key create --label ci --scope control)"
+          echo "::add-mask::$key"
+          [ -n "$key" ] || { echo "::error::no key printed"; exit 1; }
+          docker run -d --name ezdl "${hard[@]}" \
+            --health-interval 3s --health-start-period 3s --health-retries 10 \
+            -p 127.0.0.1:18443:8443 \
+            -v "$work/data:/data" -v "$work/downloads:/downloads" -v "$work/certs:/certs:ro" \
+            ezdl:ci --foreground --portable /data --dest-dir /downloads \
+              --listen-remote 0.0.0.0:8443 --tls-cert /certs/server.crt --tls-key /certs/server.key \
+              --public-origin https://localhost:18443 --remote-dest-root /downloads >/dev/null
+          cleanup() { docker logs --tail 60 ezdl 2>&1 | sed 's/ezdl_[A-Za-z0-9_]*/ezdl_<redacted>/g' || true; docker rm -f ezdl >/dev/null 2>&1 || true; }
+          trap 'status=$?; [ $status -eq 0 ] || cleanup' EXIT
+          ca=(--cacert "$work/certs/server.crt")
+          for _ in $(seq 1 60); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' "${ca[@]}" https://localhost:18443/ || true)"
+            [ "$code" = "200" ] && break; sleep 1
+          done
+          [ "$code" = "200" ] || { echo "::error::Web UI never answered 200 (last: $code)"; exit 1; }
+          # Docker HEALTHCHECK (exec form, over the local socket) turns healthy.
+          for _ in $(seq 1 60); do
+            h="$(docker inspect --format '{{.State.Health.Status}}' ezdl)"; [ "$h" = "healthy" ] && break; sleep 1
+          done
+          echo "S6.8 HEALTHCHECK status: $h"; [ "$h" = "healthy" ] || { echo "::error::container never became healthy"; exit 1; }
+          docker exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart daemon status
+          echo "S6.8 docker exec ezdl daemon status: exit 0"
+          hdr="$(curl -s -D - -o /dev/null "${ca[@]}" https://localhost:18443/)"
+          csp="$(grep -i '^content-security-policy:' <<<"$hdr" | tr -d '\r' | cut -d' ' -f2-)"
+          want="default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+          echo "S6.8 CSP: ${csp}"
+          [ "$csp" = "$want" ] || { echo "::error::CSP differs from the locked policy"; exit 1; }
+          grep -qi '^x-content-type-options: nosniff' <<<"$hdr" || { echo "::error::nosniff missing"; exit 1; }
+          anon="$(curl -s -o /dev/null -w '%{http_code}' "${ca[@]}" https://localhost:18443/v1/health)"
+          auth="$(curl -s -o /dev/null -w '%{http_code}' "${ca[@]}" -H "Authorization: Bearer $key" https://localhost:18443/v1/health)"
+          echo "S6.8 /v1/health anonymous=${anon} bearer=${auth}"
+          [ "$anon" = "401" ] && [ "$auth" = "200" ] || { echo "::error::unexpected /v1/health statuses"; exit 1; }
+          # Idle memory (cgroup, as reported by docker).
+          sleep 5
+          mem="$(docker stats --no-stream --format '{{.MemUsage}}' ezdl | awk '{print $1}')"
+          bytes="$(awk -v m="$mem" 'BEGIN{ match(m,/[A-Za-z]+/); n=substr(m,1,RSTART-1)+0; u=substr(m,RSTART); f=(u=="KiB")?1024:(u=="MiB")?1048576:(u=="GiB")?1073741824:(u=="kB")?1000:(u=="MB")?1000000:1; printf "%d", n*f }')"
+          echo "S6.8 idle container memory: ${mem} (${bytes} B)"
+          [ "$bytes" -lt 31457280 ] || { echo "::error::idle memory ${mem} is not under 30 MiB"; exit 1; }
+          # SIGTERM: graceful exit 0, fast.
+          t0="$(date +%s%N)"
+          docker kill --signal=TERM ezdl >/dev/null
+          rc="$(docker wait ezdl)"
+          t1="$(date +%s%N)"
+          ms=$(( (t1 - t0) / 1000000 ))
+          echo "S6.8 SIGTERM: exit code ${rc} after ${ms} ms"
+          [ "$rc" = "0" ] || { echo "::error::exit code ${rc} after SIGTERM"; exit 1; }
+          [ "$ms" -lt 2000 ] || { echo "::error::SIGTERM took ${ms} ms (limit 2000 ms)"; exit 1; }
+          docker rm ezdl >/dev/null
+          trap - EXIT
+          echo "OK: hardened container served HTTPS + the Web UI, healthy, idle ${mem}, SIGTERM exit 0 in ${ms} ms"
+      - name: systemd units (syntax, mandatory hardening, offline exposure score)
+        run: |
+          set -euo pipefail
+          sys=packaging/systemd/ezdl-daemon.service
+          usr=packaging/systemd/ezdl-daemon-user.service
+          for d in NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes PrivateTmp=yes PrivateDevices=yes ProtectKernelTunables=yes ProtectKernelModules=yes ProtectControlGroups=yes ProtectClock=yes ProtectHostname=yes RestrictNamespaces=yes RestrictRealtime=yes RestrictSUIDSGID=yes LockPersonality=yes MemoryDenyWriteExecute=yes SystemCallArchitectures=native SystemCallFilter=@system-service CapabilityBoundingSet= UMask=0077 StateDirectory=ezdl StateDirectoryMode=0700 RuntimeDirectory=ezdl RuntimeDirectoryMode=0700 ConfigurationDirectory=ezdl ConfigurationDirectoryMode=0700 User=ezdl Group=ezdl TimeoutStopSec=15 Restart=on-failure; do
+            grep -Eq "^${d}\$" "$sys" || { echo "::error::$sys lacks ${d}"; exit 1; }
+          done
+          grep -Eq '^ReadWritePaths=/var/lib/ezdl ' "$sys" || { echo "::error::ReadWritePaths"; exit 1; }
+          grep -Eq '^EnvironmentFile=-/etc/ezdl/daemon.env$' "$sys" || { echo "::error::EnvironmentFile"; exit 1; }
+          for d in NoNewPrivileges=yes PrivateTmp=yes ProtectKernelTunables=yes ProtectControlGroups=yes RestrictSUIDSGID=yes LockPersonality=yes MemoryDenyWriteExecute=yes UMask=0077; do
+            grep -Eq "^${d}\$" "$usr" || { echo "::error::$usr lacks ${d}"; exit 1; }
+          done
+          # No secret may ever be placed in a unit or in the env template.
+          if grep -Eiq 'ezdl_[A-Za-z0-9]{8}_|BEGIN .*PRIVATE KEY|token=|password' packaging/systemd/*; then
+            echo "::error::secret-looking text in packaging/systemd"; exit 1
+          fi
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin ezdl 2>/dev/null || true
+          sudo install -m 0755 /bin/true /usr/local/bin/ezdl-daemon
+          mkdir -p "$HOME/.local/bin" && install -m 0755 /bin/true "$HOME/.local/bin/ezdl-daemon"
+          sudo mkdir -p /etc/ezdl /srv/ezdl-downloads
+          systemd-analyze verify --man=no "$PWD/$sys"
+          # (`--user` needs a live user manager; the unit file itself is checked in system mode.)
+          systemd-analyze verify --man=no "$PWD/$usr"
+          echo "S6.8 systemd-analyze verify: both units parse"
+          systemd-analyze security --offline=true --no-pager --threshold=3 "$PWD/$sys" | tail -3
+          echo "S6.8 systemd exposure level of ezdl-daemon.service is at or below the 3.0 threshold"
+          echo "OK: systemd units verified"
+
   fuzz-compile:
     name: Fuzz Targets Build Check
     runs-on: ubuntu-latest

@@ -1,0 +1,45 @@
+# Hardened reference deployment of the EASY DOWNLOAD daemon (remote API + Web UI over TLS).
+#
+# Prepare once (see docs/deployment/docker-and-systemd.md):
+#   mkdir -p data downloads certs
+#   # TLS: a CA-signed pair, or `ezdl remote cert generate --out-cert certs/server.crt --out-key certs/server.key`
+#   sudo chown -R 65532:65532 data downloads certs && sudo chmod 0700 data && sudo chmod 0600 certs/server.key
+#   docker compose run --rm --no-deps --entrypoint /usr/local/bin/ezdl-daemon ezdl \
+#       --portable /data remote-key create --label web --scope control     # prints the key ONCE
+#   EZDL_VERSION=<released tag or sha256:digest> docker compose up -d
+services:
+  ezdl:
+    image: ghcr.io/mfayize/easy-download:${EZDL_VERSION:?set EZDL_VERSION to a released tag}
+    # Or build locally from a checkout:
+    # build: { context: .., dockerfile: docker/Dockerfile }
+    command:
+      - --foreground
+      - --portable
+      - /data
+      - --dest-dir
+      - /downloads
+      - --listen-remote
+      - 0.0.0.0:8443
+      - --tls-cert
+      - /certs/server.crt
+      - --tls-key
+      - /certs/server.key
+      - --public-origin
+      - https://ezdl.example.com:8443 # exactly what browsers type: https://host[:port]
+      - --remote-dest-root
+      - /downloads
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=64m,noexec,nosuid,nodev"]
+    pids_limit: 256
+    mem_limit: 512m
+    stop_grace_period: 15s
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./data:/data
+      - ./downloads:/downloads
+      - ./certs:/certs:ro

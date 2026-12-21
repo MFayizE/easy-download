@@ -1,0 +1,169 @@
+# Deploying `ezdl-daemon`: Docker / Compose and systemd
+
+Two supported ways to run the headless daemon with its remote API and embedded Web UI. Both keep the
+secure defaults of Phase 6: **TLS only** (or a TLS-terminating proxy), **API keys stored as Argon2id
+verifiers**, **no secret in an environment variable, a unit file, an image layer or a command line**.
+
+| | Docker / Compose | systemd |
+| :--- | :--- | :--- |
+| Runs as | `65532:65532` (distroless `nonroot`) | dedicated `ezdl` user |
+| State | `/data` (volume; the database is `/data/data/db`) | `/var/lib/ezdl` (the database is `/var/lib/ezdl/data/db`) |
+| Downloads | `/downloads` (volume) | `/srv/ezdl-downloads` |
+| Sandbox | read-only rootfs, `--cap-drop=ALL`, `no-new-privileges`, tmpfs `/tmp` | `ProtectSystem=strict`, empty capability set, seccomp `@system-service` |
+
+> Portable mode (`--portable <root>`) keeps everything under `<root>/data/{db,config,logs,run}`; that
+> is why the container path is `/data/data/db`.
+
+## 1. Docker Compose quick start
+
+The image (`ghcr.io/mfayize/easy-download:<version>`) contains `ezdl-daemon` (remote API + Web UI) and
+the thin `ezdl` CLI, on a **distroless** base: no shell, no package manager, no `curl`.
+
+```sh
+mkdir -p ezdl/{data,downloads,certs} && cd ezdl
+cp /path/to/repo/docker/docker-compose.yml .        # edit --public-origin and the volumes
+
+# TLS: use a CA-signed pair (Let's Encrypt, your CA) or a self-signed one:
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 397 \
+  -keyout certs/server.key -out certs/server.crt -subj "/CN=ezdl.example.com" \
+  -addext "subjectAltName=DNS:ezdl.example.com"
+
+# The container user (65532) owns its state; the private key must be owner-only.
+sudo chown -R 65532:65532 data downloads certs
+sudo chmod 0700 data && sudo chmod 0600 certs/server.key
+
+# Bootstrap the first API key BEFORE the first start (the remote listener refuses to start without
+# one). The secret is printed once and only its Argon2id verifier is stored.
+export EZDL_VERSION=0.1.0           # a released tag, or a digest: sha256:...
+docker compose run --rm --no-deps --entrypoint /usr/local/bin/ezdl-daemon ezdl \
+  --portable /data remote-key create --label web --scope control
+
+docker compose up -d
+docker compose ps          # (healthy): the HEALTHCHECK runs `ezdl daemon status` over the local socket
+```
+
+Open `https://ezdl.example.com:8443/`, paste the key once; the page exchanges it for an `HttpOnly`
+cookie session and never stores it. Command-line use from another machine:
+
+```sh
+export EZDL_REMOTE_TOKEN=ezdl_xxxxxxxx_...        # never an argument
+ezdl --remote https://ezdl.example.com:8443 status
+ezdl --remote https://ezdl.example.com:8443 --pin-sha256 "$(openssl x509 -in certs/server.crt -noout -fingerprint -sha256 | cut -d= -f2)" tui   # self-signed
+```
+
+Day-to-day inside the container (the CLI is `docker exec`-able because it is a plain binary):
+
+```sh
+docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart status
+docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart list
+```
+
+Manage keys while the daemon runs through the **local** IPC socket inside the container (key
+management is never reachable over the network):
+
+```sh
+docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart remote key list
+docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart remote key create --label phone --scope read
+docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart remote key revoke <id8>   # sessions die immediately
+```
+
+### Hardening that is already on
+
+`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, `tmpfs /tmp (noexec)`, `pids_limit: 256`,
+`mem_limit: 512m`, `stop_grace_period: 15s`, exec-form `ENTRYPOINT` (the daemon is PID 1 and receives
+`SIGTERM` directly; graceful stop in well under a second), no published port other than `8443`.
+Do **not** pass `--privileged`, mount the Docker socket, or add capabilities: nothing needs them.
+
+### Backup and restore
+
+State lives in the `/data` volume: the SQLite database (`data/db`, with its `-wal`/`-shm` files), config
+and logs. Stop the daemon (`docker compose stop`) and copy the volume directory (`./data`), or snapshot
+the volume with your storage tool; restore by putting the directory back (owner `65532:65532`, mode
+`0700`) and starting again. `./downloads` is plain files. API keys are inside the database (verifiers
+only) - restoring the database restores them; TLS keys are outside it (`./certs`).
+
+### Behind a reverse proxy (Caddy / nginx)
+
+Let the proxy terminate TLS and run the daemon on loopback / an internal network over plain HTTP.
+Three flags matter and are all required: `--trust-proxy` (honour `X-Forwarded-*` **only** from
+`--trusted-proxy-cidrs`), `--public-origin https://ezdl.example.com` (exactly what browsers type) and
+`--listen-remote` on the internal address. Browser login is enabled only when the proxy vouches for
+HTTPS (`X-Forwarded-Proto: https`). Without `--trusted-proxy-cidrs` the loopback defaults apply, so a
+proxy on another host needs its CIDR listed explicitly.
+
+```caddyfile
+ezdl.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name ezdl.example.com;
+    # ssl_certificate / ssl_certificate_key ...
+    client_max_body_size 2m;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;   # overwrite, never append client-supplied values
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;          # WebSocket /v1/events
+        proxy_set_header Connection "upgrade";
+    }
+}
+```
+
+Daemon flags for that setup: `--listen-remote 127.0.0.1:8080 --trust-proxy --public-origin https://ezdl.example.com --remote-dest-root /downloads`.
+
+### Pinned images and re-pinning
+
+Every `FROM` in `docker/Dockerfile` carries a content digest. To refresh one:
+`docker buildx imagetools inspect <image>:<tag>` prints the multi-arch index digest; paste it after
+`@sha256:`. CI (`container-ci`) fails on any `FROM` without a digest and on any runtime image that has a
+shell, runs as root or exceeds the size budget. The build stage refuses a binary that needs a newer glibc
+than the distroless runtime (2.41) or any shared library the runtime lacks.
+
+## 2. systemd
+
+Units live in `packaging/systemd/`:
+
+* `ezdl-daemon.service` - system service, user `ezdl`, `StateDirectory=ezdl` (`0700`), no capabilities.
+* `ezdl-daemon-user.service` - `systemd --user` variant (standard per-user directories, local IPC).
+* `daemon.env.example` - the **non-secret** flag template (`EZDL_ARGS`).
+
+```sh
+sudo useradd --system --home-dir /var/lib/ezdl --shell /usr/sbin/nologin ezdl
+sudo install -m 0755 ezdl-daemon /usr/local/bin/ezdl-daemon          # built with --features remote,web-ui
+sudo install -d -o ezdl -g ezdl -m 0755 /srv/ezdl-downloads
+sudo install -d -o ezdl -g ezdl -m 0700 /etc/ezdl/tls                # server.crt (0644) + server.key (0600), owner ezdl
+sudo install -m 0644 packaging/systemd/ezdl-daemon.service /etc/systemd/system/
+sudo install -D -m 0640 -g ezdl packaging/systemd/daemon.env.example /etc/ezdl/daemon.env   # then edit EZDL_ARGS
+sudo -u ezdl /usr/local/bin/ezdl-daemon --portable /var/lib/ezdl remote-key create --label web --scope control
+sudo systemctl daemon-reload && sudo systemctl enable --now ezdl-daemon
+systemd-analyze security ezdl-daemon.service        # exposure review of the sandbox
+journalctl -u ezdl-daemon -f
+```
+
+`ProtectSystem=strict` makes the whole filesystem read-only except `/var/lib/ezdl` and
+`/srv/ezdl-downloads`; point `--dest-dir`/`--remote-dest-root` at the latter (or add your path to
+`ReadWritePaths=` through a drop-in).
+
+### `CAP_NET_RAW` (only if you bind downloads to a network interface)
+
+The unit drops **every** capability. Binding a download to a specific NIC uses `SO_BINDTODEVICE`,
+which needs `CAP_NET_RAW` only on kernels older than 5.7. If you are on such a kernel and use the
+interface-binding / VPN kill-switch settings, add a drop-in (never edit the shipped unit):
+
+```ini
+# sudo systemctl edit ezdl-daemon
+[Service]
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+```
+
+### Upgrades and backups
+
+Stop the service, replace `/usr/local/bin/ezdl-daemon`, start it; schema migrations run at start. Back up
+`/var/lib/ezdl` (database in `data/db`) while the service is stopped.

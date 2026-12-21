@@ -1,0 +1,36 @@
+# EASY DOWNLOAD daemon: per-user service (`systemd --user`), local IPC only unless you add
+# --listen-remote flags below. Uses the standard per-user data / config directories.
+#
+#   install -D -m 0755 ezdl-daemon ~/.local/bin/ezdl-daemon
+#   install -D -m 0644 ezdl-daemon-user.service ~/.config/systemd/user/ezdl-daemon.service
+#   systemctl --user daemon-reload && systemctl --user enable --now ezdl-daemon
+#   loginctl enable-linger "$USER"      # optional: keep it running after logout
+[Unit]
+Description=EASY DOWNLOAD daemon (user)
+Documentation=https://github.com/MFayizE/easy-download
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/ezdl-daemon --foreground
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=15
+UMask=0077
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

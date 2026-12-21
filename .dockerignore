@@ -1,0 +1,23 @@
+# Build context hygiene: nothing local, large or secret belongs in an image layer.
+.git/
+.github/
+target/
+**/target/
+apps/desktop/src-tauri/target/
+fuzz/target/
+**/node_modules/
+**/dist/
+apps/web/e2e/
+apps/desktop/
+apps/extension/
+audit_*.txt
+*.edpart
+data/
+**/data/
+.env
+.env.*
+**/*.pem
+**/*.key
+**/test-results/
+docs/
+openspec/
