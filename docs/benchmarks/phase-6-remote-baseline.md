@@ -86,7 +86,7 @@ Setup (`apps/web/e2e/run.mjs`): `ezdl remote cert generate` -> `ezdl-daemon --fe
 | `__Host-ezdl_session`: `HttpOnly=true`, `Secure=true`, `SameSite=Strict`, `Path=/`, host-only (`domain=localhost`, no leading dot) | **PASS** | **PASS** |
 | `localStorage.length === 0`, `sessionStorage.length === 0`, `document.cookie === ""`, API key absent from the DOM | **PASS** | **PASS** |
 | Wrong key: guidance shown, no session cookie | **PASS** | **PASS** |
-| Add (paused) -> Resume (`POST` `204`) -> Cancel -> Remove (`DELETE` `204`); row leaves `Paused` without reload; WebSocket `wss://localhost:<port>/v1/events?interval_ms=250` opened and `live` | **PASS** — `4 state-changing requests all carried X-EZDL-CSRF` | **PASS** — `4 state-changing requests all carried X-EZDL-CSRF` |
+| Add (paused) -> Resume (`POST` `204`; row leaves `Paused` without reload) -> Remove (`DELETE` `204`); a second paused download -> Cancel (`204`, row shows `Cancelled`) -> Remove; WebSocket `wss://localhost:<port>/v1/events?interval_ms=250` opened and `live` | **PASS** — `6 state-changing requests all carried X-EZDL-CSRF` | **PASS** — `6 state-changing requests all carried X-EZDL-CSRF` |
 | `read` key: list visible, no Add / Settings controls (`view only`) | **PASS** | **PASS** |
 | Logout: UI returns to login, cookie removed, replaying the old cookie ⇒ `401` | **PASS** | **PASS** |
 | Missing or wrong `X-EZDL-CSRF` on a state-changing request ⇒ `403` | **PASS** | **PASS** |

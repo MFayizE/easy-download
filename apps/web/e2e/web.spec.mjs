@@ -121,21 +121,32 @@ test("add, resume and cancel work through CSRF-protected POSTs and the list upda
   expect((await resumed).status()).toBe(204);
   await expect(row).not.toContainText("Paused", { timeout: 20_000 });
 
-  // Cancel / Remove: more CSRF-protected requests.
-  const cancelBtn = page.getByRole("button", { name: "Cancel", exact: true });
-  if (await cancelBtn.isVisible()) {
-    const cancelled = page.waitForResponse((r) => r.url().includes("/cancel") && r.request().method() === "POST");
-    await cancelBtn.click();
-    expect((await cancelled).status()).toBe(204);
-  }
+  // Remove: another CSRF-protected request (always offered, whatever state the transfer reached).
   const removed = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/v1/downloads/"));
   await page.getByRole("button", { name: "Remove", exact: true }).click();
   expect((await removed).status()).toBe(204);
   await expect(row).toHaveCount(0);
 
+  // Cancel on a paused download (a stable state: the button does not vanish under the click).
+  const name2 = `e2e-cancel-${browserName}-${Date.now()}.bin`;
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByLabel(/One URL per line/).fill(`https://example.com/${name2}`);
+  await page.getByLabel("Add paused").check();
+  await page.getByRole("dialog", { name: "Add downloads" }).getByRole("button", { name: "Add", exact: true }).click();
+  const row2 = page.getByRole("row", { name: new RegExp(name2.replace(".", "\\.")) });
+  await expect(row2).toBeVisible();
+  await row2.click();
+  const cancelled = page.waitForResponse((r) => r.url().includes("/cancel") && r.request().method() === "POST");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect((await cancelled).status()).toBe(204);
+  await expect(row2).toContainText("Cancelled");
+  const removed2 = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/v1/downloads/"));
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  expect((await removed2).status()).toBe(204);
+
   // Every state-changing request the UI made (login excepted) carried the CSRF header.
   const state = mutations.filter((m) => !m.url.endsWith("/v1/auth/session"));
-  expect(state.length).toBeGreaterThanOrEqual(3);
+  expect(state.length).toBeGreaterThanOrEqual(6);
   for (const m of state) expect(m.csrf, `${m.method} ${m.url}`).toBeTruthy();
   console.log(`S6.6 ${browserName}: ${state.length} state-changing requests all carried X-EZDL-CSRF; WSS ${sockets[0].url()}`);
 });
