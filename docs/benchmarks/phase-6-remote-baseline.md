@@ -12,12 +12,13 @@
 | Linux x64 `ezdl-daemon` (`--features remote`, CI `remote-ci`) | — | **`21,727,864 B`** (`21.73 MB`) | — | **`+643,456 B`** (`+0.64 MB`) | Feature-gated (default OFF) |
 | Windows x64 `ezdl-daemon.exe` (default, pre-`panic="abort"`) | `22,408,704 B` (`22.41 MB`) | `22,710,784 B` (`22.71 MB`) | `+302,080 B` (`+0.30 MB`) | — | — |
 | Windows x64 `ezdl-daemon.exe` (`--features remote`, pre-`panic="abort"`) | — | `23,718,400 B` (`23.72 MB`) | — | `+1,007,616 B` (`+1.01 MB`) | Feature-gated (default OFF) |
-| Linux x64 `ezdl-daemon` (`--features remote,web-ui`, CI `remote-ci`) | — | **`LINUX_WEBUI_BYTES`** | — | `LINUX_WEBUI_DELTA` vs remote | `<= 24,000,000 B` (M6.3) |
+| Linux x64 `ezdl-daemon` (`--features remote,web-ui`, CI `remote-ci`) | — | **`21,903,864 B`** (`21.90 MB`) | — | `+140,800 B` vs remote (the embedded `apps/web` build) | `<= 24,000,000 B` (M6.3) |
 | Linux x64 `ezdl` (released: remote client on, CI `remote-ci`) | — | **`5,969,072 B`** (`5.97 MB`) | — | `+3,542,080 B` vs thin | `<= 7,000,000 B` (**PASS**, `1.03 MB` headroom) |
 | Linux x64 `ezdl` (`--no-default-features`, thin) | — | `2,426,992 B` (`2.43 MB`) | — | — | — |
 | Windows x64 `ezdl.exe` (released: remote client on, `--profile dist`) | — | **`4,244,480 B`** (`4.24 MB`) | — | `+2,066,944 B` vs thin | `<= 7,000,000 B` (**PASS**, `2.76 MB` headroom) |
 | Windows x64 `ezdl.exe` (`--no-default-features`, thin) | — | `2,177,536 B` (`2.18 MB`) | — | — | — |
 
+- **M6.3 CI re-measurement (Linux x64, `remote-ci`, `--profile dist`):** default `ezdl-daemon` **`21,118,968 B`** (`+34,304 B` vs M6.1: peers endpoint + live torrent snapshot; still `<= 23,000,000 B`), `--features remote` `21,763,064 B`, `--features remote,web-ui` **`21,903,864 B`** (`<= 24,000,000 B`, `2.10 MB` headroom), released `ezdl` `5,970,704 B`, thin `ezdl` `2,426,976 B`.
 - Adding `panic = "abort"` to `[profile.dist]` dropped Linux x64 default `ezdl-daemon` from `23,030,648 B` to **`21,084,408 B`** (`-1,946,240 B` / `-1.95 MB`, zero behavioral change).
 
 - **Dependency-tree invariant (`x86_64-unknown-linux-gnu`, `-e normal,build`):** default `dm-daemon` matches `.github/ci/dm-daemon-default-crates.txt` (`370` crates, exact match; zero `rcgen`, `password-hash`, `phc`). Enabling `--features remote` adds only `password-hash v0.6.1` and `phc v0.6.1` (both already locked in `Cargo.lock`; `argon2 v0.6.0` was already present via `russh`).
@@ -78,7 +79,7 @@ Findings:
 
 ### 2.5 `S6.6` — Playwright Chromium + Firefox: cookie, CSP, CSRF and live WSS against the real daemon
 
-Setup (`apps/web/e2e/run.mjs`): `ezdl remote cert generate` -> `ezdl-daemon --features remote,web-ui --listen-remote 127.0.0.1:<port> --public-origin https://localhost:<port>` with one `control` and one `read` key; Playwright `1.66.1`, Chromium and Firefox, `ignoreHTTPSErrors: true` **only** in the test browser context (ephemeral self-signed certificate). Output below is verbatim from the Windows x64 dev host; `web-e2e` repeats it on Ubuntu in CI.
+Setup (`apps/web/e2e/run.mjs`): `ezdl remote cert generate` -> `ezdl-daemon --features remote,web-ui --listen-remote 127.0.0.1:<port> --public-origin https://localhost:<port>` with one `control` and one `read` key; Playwright `1.66.1`, Chromium and Firefox, `ignoreHTTPSErrors: true` **only** in the test browser context (ephemeral self-signed certificate). Output below is verbatim from the Windows x64 dev host; the CI `web-e2e` job repeated all `22` tests on Ubuntu (`22 passed`, CI run `50839370346`) with identical cookie attributes, `0` CSP violations and `6` CSRF-carrying state-changing requests per browser.
 
 | Assertion (`apps/web/e2e/web.spec.mjs`) | Chromium | Firefox |
 | :--- | :--- | :--- |
@@ -110,7 +111,7 @@ Findings:
 | CSS gzip (`assets/style-<hash>.css`, `12,641 B` raw) | **`3,077 B`** | `<= 20,000 B` |
 | Embedded raw assets (`index.html` + JS + CSS + `favicon.svg`) | **`137,904 B`** | `<= 400,000 B` |
 | Runtime dependencies | `1` (`@tanstack/svelte-virtual 3.14.4`) | — |
-| Build reproducibility (`scripts/hash-dist.mjs`, three builds incl. one after `rm -rf dist`) | identical `7e22a0e1549a700d004de9df70901b9ada65e9f291b54b0b55a48cfa591e3476` | identical SHA-256 |
+| Build reproducibility (`scripts/hash-dist.mjs`, three builds incl. one after `rm -rf dist`) | identical `7e22a0e1549a700d004de9df70901b9ada65e9f291b54b0b55a48cfa591e3476` (the same hash was produced on the Windows dev host and on the Ubuntu CI runner) | identical SHA-256 |
 | New Rust crates for embedding | `0` (`include_bytes!` table from `crates/dm-ipc/build.rs`, std only) | `0` |
 | `cargo tree -p dm-daemon --features remote,web-ui` vs `--features remote` | identical (`372` crates; default stays the `370`-crate baseline) | no additions |
 
