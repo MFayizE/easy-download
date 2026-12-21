@@ -75,12 +75,27 @@ pub fn confine_to_root(candidate: &Path, root: &Path) -> Result<PathBuf, ApiErro
     if abs.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(outside_root_error());
     }
+    // Windows: a `:` inside any normal component is an NTFS alternate data stream (or device)
+    // name, even when its base file already exists. Unix keeps `:` legal on existing names.
+    #[cfg(windows)]
+    if abs
+        .components()
+        .any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().contains(':')))
+    {
+        return Err(outside_root_error());
+    }
     let mut existing = abs.clone();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     while std::fs::symlink_metadata(&existing).is_err() {
         let Some(name) = existing.file_name().map(std::ffi::OsStr::to_os_string) else {
             return Err(outside_root_error());
         };
+        // The not-yet-existing tail is attacker-controlled text: refuse NUL, control characters and
+        // `:` (a Windows NTFS alternate data stream `name:stream` or a drive/device prefix would
+        // otherwise escape the textual `starts_with` proof).
+        if !tail_component_is_safe(&name) {
+            return Err(outside_root_error());
+        }
         tail.push(name);
         if !existing.pop() {
             return Err(outside_root_error());
@@ -95,6 +110,14 @@ pub fn confine_to_root(candidate: &Path, root: &Path) -> Result<PathBuf, ApiErro
     } else {
         Err(outside_root_error())
     }
+}
+
+/// A not-yet-existing path component must be plain text: no NUL, no control characters, no `:`.
+fn tail_component_is_safe(name: &std::ffi::OsStr) -> bool {
+    let text = name.to_string_lossy();
+    !text
+        .chars()
+        .any(|c| c == '\0' || c == ':' || c.is_control())
 }
 
 /// Applies the remote jail to an optional destination string.
@@ -161,6 +184,32 @@ mod tests {
         assert!(confine_to_root(Path::new("sub/../../x"), &r).is_err());
         assert!(confine_to_root(d.path(), &r).is_err());
         assert!(confine_to_root(&d.path().join("downloads-evil"), &r).is_err());
+    }
+
+    #[test]
+    fn colon_nul_and_control_chars_in_a_new_tail_are_refused() {
+        let d = root();
+        let r = d.path().join("downloads");
+        // `sub:ads` would be an NTFS alternate data stream on Windows.
+        for bad in [
+            "sub/new:ads",
+            "new:ads",
+            "sub/a:b/c",
+            "x\u{1}y",
+            "sub/ta\u{7f}il",
+            "sub/nl\nx",
+        ] {
+            assert!(
+                confine_to_root(Path::new(bad), &r).is_err(),
+                "tail {bad:?} must be refused"
+            );
+        }
+        let nul = std::path::PathBuf::from(std::ffi::OsString::from("sub/a\0b"));
+        assert!(confine_to_root(&nul, &r).is_err());
+        // Ordinary new names (spaces, dots, unicode) stay allowed.
+        for ok in ["sub/new dir/file.tar.gz", "sub/ünï.bin"] {
+            assert!(confine_to_root(Path::new(ok), &r).is_ok(), "{ok:?}");
+        }
     }
 
     #[cfg(unix)]

@@ -25,6 +25,18 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
 use crate::endpoint::IpcEndpoint;
 use crate::error::IpcError;
+#[cfg(feature = "remote-client")]
+use crate::remote_client::{RemoteTarget, validate_token};
+#[cfg(feature = "remote-client")]
+use crate::remote_tls::TlsPolicy;
+
+/// Largest HTTP response body the client buffers (a hostile or buggy server cannot exhaust memory).
+const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Object-safe duplex byte stream: a local pipe/socket or a remote TLS session.
+trait IoStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> IoStream for T {}
+type BoxedIo = Box<dyn IoStream>;
 
 /// Closed allowlist validator for sidecar names before constructing IPC URL paths.
 fn validate_sidecar_name(name: &str) -> Result<&str, IpcError> {
@@ -67,18 +79,36 @@ fn validate_path_segment_id(id: &str) -> Result<&str, IpcError> {
 #[cfg(windows)]
 const ERROR_PIPE_BUSY: i32 = 231;
 
-/// Zero-`reqwest`, zero-`axum` local HTTP + WebSocket IPC client connecting
-/// strictly over Unix Domain Sockets or Windows Named Pipes.
+/// Zero-`reqwest`, zero-`axum` HTTP + WebSocket client for the daemon API: local OS-secured
+/// IPC (Unix Domain Sockets / Windows Named Pipes), or - with the `remote-client` feature -
+/// HTTPS + WSS to a remote `ezdl-daemon --listen-remote` ([`IpcClient::connect_remote`]).
 #[derive(Clone)]
 pub struct IpcClient {
-    endpoint: IpcEndpoint,
+    transport: Transport,
     token: String,
+}
+
+#[derive(Clone)]
+enum Transport {
+    Local(IpcEndpoint),
+    #[cfg(feature = "remote-client")]
+    Remote(RemoteTarget),
+}
+
+impl std::fmt::Debug for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(ep) => f.debug_tuple("Local").field(ep).finish(),
+            #[cfg(feature = "remote-client")]
+            Self::Remote(t) => f.debug_tuple("Remote").field(t).finish(),
+        }
+    }
 }
 
 impl std::fmt::Debug for IpcClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IpcClient")
-            .field("endpoint", &self.endpoint)
+            .field("transport", &self.transport)
             .field("token", &"[REDACTED]")
             .finish()
     }
@@ -91,7 +121,7 @@ struct BulkActionResponse {
 
 /// Live WebSocket event stream returned by [`IpcClient::subscribe_events`].
 pub struct EventStream {
-    inner: tokio_tungstenite::WebSocketStream<LocalIpcStream>,
+    inner: tokio_tungstenite::WebSocketStream<BoxedIo>,
 }
 
 impl EventStream {
@@ -128,9 +158,38 @@ impl IpcClient {
     /// Creates an [`IpcClient`] from an explicit endpoint and bearer token.
     pub fn new(endpoint: IpcEndpoint, token: impl Into<String>) -> Self {
         Self {
-            endpoint,
+            transport: Transport::Local(endpoint),
             token: token.into(),
         }
+    }
+
+    /// Checks that `base_url` is an acceptable remote origin (`https://host[:port]`, no
+    /// userinfo/path/query/fragment) without building a client or opening a socket.
+    #[cfg(feature = "remote-client")]
+    pub fn validate_remote_url(base_url: &str) -> Result<(), IpcError> {
+        crate::remote_client::parse_base_url(base_url).map(|_| ())
+    }
+
+    /// Creates a client for a remote `ezdl-daemon --listen-remote` over HTTPS + WSS.
+    ///
+    /// Everything is validated here, **before any socket is opened**: `base_url` must be a bare
+    /// `https://host[:port]` origin (plaintext `http://`, userinfo, path, query and fragment are
+    /// refused) and `bearer_token` must be 1..=256 bytes of visible ASCII. Each request then dials
+    /// its own TLS session (like the local transport), trusting the server according to
+    /// `tls_policy`: the platform trust store, or one pinned leaf certificate. There is no policy
+    /// that disables verification.
+    #[cfg(feature = "remote-client")]
+    pub fn connect_remote(
+        base_url: &str,
+        bearer_token: dm_protocol::Redacted<String>,
+        tls_policy: TlsPolicy,
+    ) -> Result<Self, IpcError> {
+        validate_token(&bearer_token)?;
+        let target = RemoteTarget::new(base_url, &tls_policy)?;
+        Ok(Self {
+            transport: Transport::Remote(target),
+            token: bearer_token.into_inner(),
+        })
     }
 
     /// Resolves endpoint & reads the current session bearer token from [`AppDirs`].
@@ -154,16 +213,42 @@ impl IpcClient {
         if token.is_empty() {
             return Err(IpcError::Unauthorized("empty daemon token file".to_owned()));
         }
-        Ok(Self { endpoint, token })
+        Ok(Self {
+            transport: Transport::Local(endpoint),
+            token,
+        })
     }
 
-    pub const fn endpoint(&self) -> &IpcEndpoint {
-        &self.endpoint
+    /// The local IPC endpoint, or `None` for a remote (HTTPS) client.
+    pub const fn endpoint(&self) -> Option<&IpcEndpoint> {
+        match &self.transport {
+            Transport::Local(ep) => Some(ep),
+            #[cfg(feature = "remote-client")]
+            Transport::Remote(_) => None,
+        }
+    }
+
+    /// `Host` header value for this transport.
+    fn host_header(&self) -> &str {
+        match &self.transport {
+            Transport::Local(_) => "localhost",
+            #[cfg(feature = "remote-client")]
+            Transport::Remote(t) => t.authority(),
+        }
+    }
+
+    /// Opens the byte stream of this transport (local pipe/socket, or TCP + verified TLS).
+    async fn connect_io(&self) -> Result<BoxedIo, IpcError> {
+        match &self.transport {
+            Transport::Local(ep) => Ok(Box::new(Self::connect_local(ep).await?)),
+            #[cfg(feature = "remote-client")]
+            Transport::Remote(target) => Ok(Box::new(target.connect().await?)),
+        }
     }
 
     /// Opens a raw local IPC stream with bounded retry on Windows `ERROR_PIPE_BUSY`.
-    async fn connect_stream(&self) -> Result<LocalIpcStream, IpcError> {
-        match &self.endpoint {
+    async fn connect_local(endpoint: &IpcEndpoint) -> Result<LocalIpcStream, IpcError> {
+        match endpoint {
             #[cfg(windows)]
             IpcEndpoint::NamedPipe(pipe_name) => {
                 use tokio::net::windows::named_pipe::ClientOptions;
@@ -212,9 +297,10 @@ impl IpcClient {
         extra_headers: &[(&str, &str)],
         include_auth: bool,
     ) -> Result<(StatusCode, Bytes), IpcError> {
-        let stream = self.connect_stream().await?;
+        let stream = self.connect_io().await?;
         send_http1_over_stream(
             stream,
+            self.host_header(),
             method,
             path_and_query,
             body,
@@ -716,16 +802,22 @@ impl IpcClient {
         self.send_raw(method, path_and_query, body, &[], true).await
     }
 
-    /// Connects to `/v1/events` WebSocket over the exact same OS-secured UDS /
-    /// Windows Named Pipe using `tokio-tungstenite::client_async`.
+    /// Connects to the `/v1/events` WebSocket over the same transport as the HTTP methods: the
+    /// OS-secured UDS / Windows Named Pipe, or - for a remote client - WSS over the very same
+    /// verified TLS configuration. Uses `tokio-tungstenite::client_async`.
     pub async fn subscribe_events(
         &self,
         interval_ms: Option<u64>,
     ) -> Result<EventStream, IpcError> {
-        let stream = self.connect_stream().await?;
-        let uri = match interval_ms {
-            Some(ms) => format!("ws://localhost/v1/events?interval_ms={ms}"),
-            None => "ws://localhost/v1/events".to_owned(),
+        let stream = self.connect_io().await?;
+        let path = match interval_ms {
+            Some(ms) => format!("/v1/events?interval_ms={ms}"),
+            None => "/v1/events".to_owned(),
+        };
+        let uri = match &self.transport {
+            Transport::Local(_) => format!("ws://localhost{path}"),
+            #[cfg(feature = "remote-client")]
+            Transport::Remote(target) => target.wss_uri(&path),
         };
         let mut req = uri
             .into_client_request()
@@ -744,6 +836,7 @@ impl IpcClient {
 
 async fn send_http1_over_stream<S>(
     stream: S,
+    host: &str,
     method: Method,
     path_and_query: &str,
     body: Bytes,
@@ -764,7 +857,7 @@ where
     let mut builder = Request::builder()
         .method(method)
         .uri(path_and_query)
-        .header(HOST, "localhost");
+        .header(HOST, host);
 
     if let Some(tok) = bearer_token {
         builder = builder.header(AUTHORIZATION, format!("Bearer {tok}"));
@@ -790,8 +883,7 @@ where
         .map_err(|err| IpcError::Protocol(format!("IPC HTTP request failed: {err}")))?;
 
     let status = resp.status();
-    let collected = resp
-        .into_body()
+    let collected = http_body_util::Limited::new(resp.into_body(), MAX_RESPONSE_BYTES)
         .collect()
         .await
         .map_err(|err| IpcError::Protocol(format!("IPC HTTP response read failed: {err}")))?;

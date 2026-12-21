@@ -23,6 +23,16 @@ client = [
     "dep:tokio-tungstenite",
     "dep:url",
 ]
+# Phase 6 M6.2: HTTPS + WSS client transport (`IpcClient::connect_remote`, `--pin-sha256`).
+remote-client = [
+    "client",
+    "dep:rustls",
+    "dep:rustls-pki-types",
+    "dep:rustls-platform-verifier",
+    "dep:sha2",
+    "dep:subtle",
+    "dep:tokio-rustls",
+]
 remote = [
     "server",
     "dep:argon2",
@@ -61,6 +71,7 @@ hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 rustls-pki-types = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
@@ -70,4 +81,5 @@ tracing = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 
 [dev-dependencies]
+rcgen.workspace = true
 tempfile.workspace = true

@@ -860,6 +860,117 @@ async fn revoking_over_local_ipc_cuts_remote_access_immediately() {
     assert!(resp.body.contains("UNAUTHORIZED"));
 }
 
+/// Pulls `name=value` of the first `Set-Cookie` field out of a raw response head.
+fn set_cookie_pair(head: &str) -> String {
+    head.lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("set-cookie")
+                .then(|| v.trim().split(';').next().unwrap_or("").to_owned())
+        })
+        .expect("Set-Cookie header")
+}
+
+/// Audit fix (M6.2 Part A.2): the local IPC router and the remote listener share the exact same
+/// `Arc<RemoteState>`, so a revoke over local IPC kills BOTH the verified-key cache entry AND every
+/// live cookie session of that key - the very next remote call fails with 401.
+#[tokio::test]
+async fn local_revoke_kills_cached_bearer_and_live_cookie_session_on_the_next_request() {
+    let r = start_remote("read", &[]).await;
+    let local = r.daemon.local_client().await;
+    let created = local
+        .remote_key_create(&RemoteKeyCreateRequest {
+            label: "browser".into(),
+            scope: RemoteScope::Read,
+        })
+        .await
+        .expect("create over local IPC");
+    let key = created.key.expose_secret().clone();
+    let origin = format!("https://localhost:{}", r.port);
+
+    // (1) Bearer call populates the verified-key cache.
+    let resp = tls_request(
+        &r.pki,
+        r.port,
+        "GET",
+        "/v1/health",
+        &[("Authorization", &bearer(&key))],
+        None,
+    )
+    .await;
+    assert_eq!(resp.status, 200, "bearer: {resp:?}");
+
+    // (2) Cookie login creates a live `__Host-ezdl_session`.
+    let body = serde_json::json!({ "key": key }).to_string();
+    let login = tls_request(
+        &r.pki,
+        r.port,
+        "POST",
+        "/v1/auth/session",
+        &[("Origin", &origin), ("Content-Type", "application/json")],
+        Some(&body),
+    )
+    .await;
+    assert_eq!(login.status, 200, "login: {login:?}");
+    let cookie = set_cookie_pair(&login.headers);
+    assert!(cookie.starts_with("__Host-ezdl_session="), "{cookie}");
+
+    // (3) Cookie alone works, including as an HTTP/2-style split `Cookie:` field set.
+    for headers in [
+        vec![("Cookie", cookie.as_str())],
+        vec![("Cookie", "theme=dark"), ("Cookie", cookie.as_str())],
+    ] {
+        let resp = tls_request(&r.pki, r.port, "GET", "/v1/health", &headers, None).await;
+        assert_eq!(resp.status, 200, "cookie session before revoke: {resp:?}");
+    }
+
+    // (4) Revoke over the LOCAL router.
+    local.remote_key_revoke(&created.id8).await.expect("revoke");
+
+    // (5) Both credentials die on the very next request.
+    let bearer_resp = tls_request(
+        &r.pki,
+        r.port,
+        "GET",
+        "/v1/health",
+        &[("Authorization", &bearer(&key))],
+        None,
+    )
+    .await;
+    assert_eq!(bearer_resp.status, 401, "cached bearer: {bearer_resp:?}");
+    let cookie_resp = tls_request(
+        &r.pki,
+        r.port,
+        "GET",
+        "/v1/health",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(cookie_resp.status, 401, "live cookie: {cookie_resp:?}");
+    // The two credentials together (cookie + bearer) are also refused, and a fresh login fails.
+    let both = tls_request(
+        &r.pki,
+        r.port,
+        "GET",
+        "/v1/health",
+        &[("Authorization", &bearer(&key)), ("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(both.status, 401, "bearer + cookie: {both:?}");
+    let relogin = tls_request(
+        &r.pki,
+        r.port,
+        "POST",
+        "/v1/auth/session",
+        &[("Origin", &origin), ("Content-Type", "application/json")],
+        Some(&body),
+    )
+    .await;
+    assert_eq!(relogin.status, 401, "relogin with revoked key: {relogin:?}");
+}
+
 #[tokio::test]
 async fn spoofed_forwarded_for_cannot_evade_the_lockout_through_the_real_listener() {
     let r = start_remote("read", &[]).await;

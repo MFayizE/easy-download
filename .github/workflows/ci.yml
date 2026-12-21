@@ -151,9 +151,10 @@ jobs:
               echo "::error::expected exactly one h3 version with remote features on $target, found $h3_count"
               exit 1
             fi
-            # The thin client may only gain rcgen/sha2 (certificate generation); never the daemon stack.
+            # The thin client (with the remote client enabled) may only gain the whitelisted TLS stack;
+            # never the daemon stack, `ring`, or any C TLS / SSH library.
             names="$(cargo tree -p dm-cli --features remote --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
-            for forbidden in rusqlite axum quinn dm-core dm-db dm-net dm-storage dm-postproc dm-protocols russh suppaftp hickory-resolver argon2 ring openssl; do
+            for forbidden in rusqlite axum quinn dm-core dm-db dm-net dm-storage dm-postproc dm-protocols russh russh-sftp suppaftp hickory-resolver argon2 ring reqwest openssl openssl-sys native-tls ssh2 libssh2-sys axum-extra; do
               if grep -qx "$forbidden" <<<"$names"; then
                 echo "::error::Forbidden dependency '${forbidden}' leaked into dm-cli (remote) on ${target}"
                 exit 1
@@ -173,9 +174,11 @@ jobs:
           echo "crates added by --features remote: ${added}"
           [ "$added" = "password-hash phc" ] || { echo "::error::unexpected crates added by the remote feature: ${added}"; exit 1; }
           echo "OK: default tree identical to the Phase 5 baseline (370 crates); remote adds only: ${added}"
-      - name: Assert dm-cli thin-client boundary
+      - name: Assert dm-cli thin-client boundary (released CLI = remote client enabled, and the thin build)
         run: |
           set -euo pipefail
+          # The released `ezdl` enables the `remote` feature by default (`--remote`, `--pin-sha256`); the
+          # `--no-default-features` build is the pre-Phase-6 thin client. Both must stay thin on every target.
           for target in \
             x86_64-pc-windows-msvc \
             aarch64-pc-windows-msvc \
@@ -183,15 +186,34 @@ jobs:
             aarch64-unknown-linux-gnu \
             aarch64-apple-darwin \
             x86_64-apple-darwin; do
-            names="$(cargo tree -p dm-cli --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
-            for forbidden in rusqlite axum quinn dm-core dm-db dm-net dm-storage dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver ssh2 libssh2-sys axum-extra zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core reqwest ring openssl openssl-sys native-tls; do
-              if grep -qx "$forbidden" <<<"$names"; then
-                echo "::error::Forbidden dependency '${forbidden}' leaked into dm-cli on ${target}"
-                exit 1
+            for flags in "" "--no-default-features"; do
+              names="$(cargo tree -p dm-cli ${flags} --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
+              for forbidden in rusqlite axum quinn dm-core dm-db dm-net dm-storage dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver ssh2 libssh2-sys axum-extra zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core reqwest ring openssl openssl-sys native-tls argon2 h3 h3-quinn; do
+                if grep -qx "$forbidden" <<<"$names"; then
+                  echo "::error::Forbidden dependency '${forbidden}' leaked into dm-cli ${flags} on ${target}"
+                  exit 1
+                fi
+              done
+              # The only workspace crates a thin client may depend on.
+              for ws in $(grep -E '^dm-' <<<"$names"); do
+                case "$ws" in
+                  dm-cli|dm-ipc|dm-native-host|dm-platform|dm-protocol) ;;
+                  *) echo "::error::unexpected workspace crate '${ws}' in dm-cli ${flags} on ${target}"; exit 1 ;;
+                esac
+              done
+              # The remote client rides on the platform's TLS stack: rustls + aws-lc (never ring/openssl).
+              if [ -z "$flags" ]; then
+                for must in rustls tokio-rustls rustls-platform-verifier aws-lc-rs subtle; do
+                  grep -qx "$must" <<<"$names" || { echo "::error::expected ${must} in the released dm-cli tree on ${target}"; exit 1; }
+                done
               fi
             done
           done
-          echo "OK: dm-cli thin-client boundary verified on all 6 Tier-1 targets"
+          # Exact Linux x64 baseline of the released thin client (new crates must be reviewed).
+          cargo tree -p dm-cli --target x86_64-unknown-linux-gnu --color never -e normal,build --prefix none | awk '{print $1}' | sort -u > /tmp/dm-cli-crates.txt
+          diff -u .github/ci/dm-cli-default-crates.txt /tmp/dm-cli-crates.txt \
+            || { echo "::error::released dm-cli dependency set changed (baseline: .github/ci/dm-cli-default-crates.txt)"; exit 1; }
+          echo "OK: dm-cli thin-client boundary verified on all 6 Tier-1 targets, default and --no-default-features"
 
   security-supply-chain:
     name: Security & Supply-Chain Audit
@@ -297,12 +319,15 @@ jobs:
           key: remote-ci
       - name: Build ezdl-daemon and ezdl with the remote features
         run: cargo build -p dm-daemon -p dm-cli --features dm-daemon/remote,dm-cli/remote --locked
-      - name: Test the remote stack (route policy, P1 auth, sessions, TLS, hostile suite, resume)
+      - name: Test the remote stack (route policy, P1 auth, sessions, TLS, hostile suite, resume, remote client)
+        env:
+          # The live `ezdl --remote` tests must run (not skip) against the remote-capable daemon built above.
+          EZDL_REQUIRE_REMOTE_E2E: "1"
         run: |
           set -euo pipefail
-          cargo test -p dm-ipc --features remote --locked
+          cargo test -p dm-ipc --features remote,remote-client --locked
           cargo test -p dm-daemon --features remote --locked
-          cargo test -p dm-cli --features remote --locked
+          cargo test -p dm-cli --locked
           cargo test -p dm-db -p dm-platform -p dm-protocols --locked
       - name: Default (no remote feature) daemon still opens zero TCP listeners
         run: cargo test -p dm-daemon --locked --test m61_no_default_sockets
@@ -332,6 +357,22 @@ jobs:
             fi
           done
           echo "OK: default build carries no remote strings"
+          # Phase 6 M6.2: the released thin client (remote client enabled) stays small.
+          cargo build --locked --profile dist -p dm-cli
+          ezdl_size="$(stat -c %s target/dist/ezdl)"
+          echo "released ezdl (dist, remote client enabled): ${ezdl_size} bytes"
+          if [ "$ezdl_size" -gt 7000000 ]; then
+            echo "::error::ezdl is ${ezdl_size} B, over the 7,000,000 B Phase 6 budget"
+            exit 1
+          fi
+          cargo build --locked --profile dist -p dm-cli --no-default-features
+          thin_size="$(stat -c %s target/dist/ezdl)"
+          echo "thin ezdl (dist, --no-default-features): ${thin_size} bytes"
+          # The daemon sizes above were measured with `-p dm-daemon` alone; re-assert nothing leaked in.
+          cargo build --locked --profile dist -p dm-daemon
+          final_default="$(stat -c %s target/dist/ezdl-daemon)"
+          [ "$final_default" -le 23000000 ] || { echo "::error::default ezdl-daemon grew to ${final_default} B"; exit 1; }
+          echo "OK: ezdl ${ezdl_size} B <= 7,000,000 B; default ezdl-daemon ${final_default} B <= 23,000,000 B"
 
   fuzz-compile:
     name: Fuzz Targets Build Check

@@ -26,10 +26,10 @@
 
 ## 2. Milestone 6.2 — `ezdl --remote` & Hostile Auth Hardening
 
-- [ ] `2.1` `dm-cli` feature `remote`: `--remote <https-URL>`, `--token-env EZDL_REMOTE_TOKEN` (no `--token` argv), HTTPS-only (plaintext `--remote` refused), CLI never prints the key; reuse the typed `dm-ipc` client over `hyper-rustls`.
-- [ ] `2.2` P7 `--pin-sha256`: custom `rustls::client::danger::ServerCertVerifier` (leaf SHA-256 `subtle` compare, validity-time check, `verify_tls12/13_signature` delegation to the `aws-lc-rs` provider); tests: matching pin works, wrong pin fails, **valid pin + wrong handshake signature fails**, expired self-signed fails; no skip-verify flag exists (CLI help scan test).
-- [ ] `2.3` Boundary: `dm-cli` tree may add only the whitelisted TLS crates (`hyper-rustls`, `tokio-rustls`, `rustls*`, `aws-lc-*`, `subtle`, `zeroize`, …); thin-client leak gate (no `rusqlite`/`axum`/`quinn`/`dm-core`/`dm-db`/`dm-net`/`dm-storage`); `ezdl` `<= 7,000,000 B` with `tui+remote`.
-- [ ] `2.4` Docs `06`/`07` conformance pass; **S6.5** platform-verifier vs pinned self-signed UX on Windows/macOS/Linux.
+- [x] `2.1` `dm-cli` feature `remote` (on by default in the released CLI): `--remote <https-URL>`, `--token-env EZDL_REMOTE_TOKEN` (no `--token` argv), HTTPS-only (plaintext `--remote` refused before any socket), CLI never prints the key; the typed `dm-ipc` client (`IpcClient::connect_remote`, feature `remote-client`) serves HTTPS and WSS `/v1/events` over one shared `Arc<rustls::ClientConfig>`. Implemented directly on `tokio-rustls` (the client already hand-rolls the `hyper` HTTP/1.1 handshake over any stream, so `hyper-rustls`'s connector would only wrap the same step and is not added: `0` new crates).
+- [x] `2.2` P7 `--pin-sha256`: custom `rustls::client::danger::ServerCertVerifier` (leaf SHA-256 `subtle` compare, validity-time check, `verify_tls12/13_signature` delegation to the `aws-lc-rs` provider); tests: matching pin works, wrong pin fails, **valid pin + wrong handshake signature fails**, expired self-signed fails; no skip-verify flag exists (CLI help scan test).
+- [x] `2.3` Boundary: `dm-cli` tree may add only the whitelisted TLS crates (`hyper-rustls`, `tokio-rustls`, `rustls*`, `aws-lc-*`, `subtle`, `zeroize`, …); thin-client leak gate (no `rusqlite`/`axum`/`quinn`/`dm-core`/`dm-db`/`dm-net`/`dm-storage`); `ezdl` `<= 7,000,000 B` with `tui+remote`.
+- [x] `2.4` Docs `06`/`07` conformance pass; **S6.5** platform-verifier vs pinned self-signed UX on Windows/macOS/Linux.
 - **Exit 6.2:** plaintext `--remote` refused; pinned self-signed works end-to-end against the `M6.1` listener; CLI boundary + size gates green.
 
 ## 3. Milestone 6.3 — `apps/web` (same-origin, embedded) + Peers View

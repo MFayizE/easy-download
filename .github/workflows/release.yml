@@ -210,7 +210,10 @@ jobs:
           set -euo pipefail
           dev_id="$(grep -E '^pub const DEV_EXTENSION_IDS' crates/dm-native-host/src/ids.rs | grep -oE '"[a-p]{32}"' | tr -d '"' | head -n1)"
           [ -n "$dev_id" ] || { echo "::error::could not read DEV_EXTENSION_IDS from ids.rs"; exit 1; }
-          cargo build --locked --profile dist -p dm-daemon -p dm-cli -p dm-native-host --target "$TARGET"
+          # Separate invocations on purpose: building `dm-cli` (which enables `dm-ipc/remote-client`)
+          # in the same cargo command would unify that feature into the daemon / native host builds.
+          cargo build --locked --profile dist -p dm-daemon -p dm-native-host --target "$TARGET"
+          cargo build --locked --profile dist -p dm-cli --target "$TARGET"
           host_bin="target/$TARGET/dist/ezdl-native-host${BIN_EXT}"
           if grep -c -F -- "$dev_id" "$host_bin" >/dev/null; then
             echo "::error::dev extension ID leaked into release ezdl-native-host for $TARGET"

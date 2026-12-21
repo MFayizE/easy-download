@@ -45,9 +45,23 @@ struct Cli {
     #[arg(long, global = true)]
     no_autostart: bool,
 
-    /// Target remote authenticated daemon (Phase 6 hook).
-    #[arg(long, global = true, value_name = "URL")]
+    /// Talk to a remote `ezdl-daemon --listen-remote` over HTTPS + WSS instead of the local
+    /// daemon: a bare `https://host[:port]` origin (plaintext `http://` is refused). The API key
+    /// is read from an environment variable (see `--token-env`), never from the command line.
+    #[arg(long, global = true, value_name = "HTTPS_URL")]
     remote: Option<String>,
+
+    /// Name of the environment variable holding the remote API key (default
+    /// `EZDL_REMOTE_TOKEN`). Pass the variable NAME, never the key itself.
+    #[arg(long, global = true, value_name = "ENV_NAME", requires = "remote")]
+    token_env: Option<String>,
+
+    /// Trust only the remote server certificate whose SHA-256 fingerprint is `<HEX>` (64 hex
+    /// digits, optionally `sha256:`-prefixed or colon-separated). The pinned certificate must
+    /// still be within its validity period and prove possession of its key. Without it the
+    /// operating-system trust store is used.
+    #[arg(long, global = true, value_name = "HEX", requires = "remote")]
+    pin_sha256: Option<String>,
 
     #[command(subcommand)]
     command: Commands,
@@ -218,9 +232,9 @@ enum Commands {
         id: String,
         /// New filesystem path to the relocated file.
         new_path: PathBuf,
-        /// Skip BLAKE3 verification before re-linking.
+        /// Skip the BLAKE3 content check before re-linking (the file is trusted as-is).
         #[arg(long)]
-        no_verify: bool,
+        skip_blake3: bool,
     },
 
     /// Show daemon status or live single-download progress.
@@ -498,12 +512,13 @@ enum DaemonAction {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Some(ref remote) = cli.remote {
-        eprintln!(
-            "error: `--remote {remote}` authenticated remote daemon mode is scheduled for Phase 6"
-        );
-        return ExitCode::from(2);
-    }
+    let remote_client = match prepare_remote(&cli) {
+        Ok(client) => client,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::from(2);
+        }
+    };
 
     // `resolve_app_dirs` expects the full executable path (it calls `.parent()` internally).
     let exe_path = std::env::current_exe().ok();
@@ -515,17 +530,122 @@ async fn main() -> ExitCode {
         }
     };
 
-    match run(cli, dirs).await {
+    let remote_mode = remote_client.is_some();
+    match run(cli, dirs, remote_client).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
+            // Remote transport failures (TLS, connect) travel as `IpcError::Protocol`; its "IPC
+            // protocol error:" prefix is noise for an operator talking to a remote daemon.
+            let msg = if remote_mode {
+                msg.strip_prefix("IPC protocol error: ").unwrap_or(&msg)
+            } else {
+                &msg
+            };
             eprintln!("error: {msg}");
             ExitCode::FAILURE
         }
     }
 }
 
+/// Default environment variable carrying the remote API key.
+#[cfg(feature = "remote")]
+const DEFAULT_TOKEN_ENV: &str = "EZDL_REMOTE_TOKEN";
+
+/// Subcommands that act on the LOCAL machine (daemon lifecycle, browser registration, the local
+/// vault, local key/cert management) and therefore make no sense against `--remote`.
+#[cfg(feature = "remote")]
+fn local_only_subcommand(cmd: &Commands) -> Option<&'static str> {
+    match cmd {
+        Commands::Daemon { .. } => Some("daemon"),
+        Commands::NativeHost { .. } => Some("native-host"),
+        Commands::Vault { .. } => Some("vault"),
+        Commands::Remote { .. } => Some("remote"),
+        _ => None,
+    }
+}
+
+/// Validates `--remote` / `--token-env` / `--pin-sha256` and builds the HTTPS client, **before any
+/// socket is opened** and before a local daemon could be auto-started.
+#[cfg(feature = "remote")]
+fn prepare_remote(cli: &Cli) -> Result<Option<IpcClient>, String> {
+    use dm_ipc::{LeafPin, TlsPolicy};
+
+    let Some(url) = cli.remote.as_deref() else {
+        return Ok(None);
+    };
+    if let Some(name) = local_only_subcommand(&cli.command) {
+        return Err(format!(
+            "`ezdl {name}` manages this machine and cannot be combined with --remote \
+             (it never touches the remote daemon); run it without --remote"
+        ));
+    }
+    // 1. The URL first: plaintext `http://` must be refused even if no token is configured.
+    IpcClient::validate_remote_url(url).map_err(|e| remote_error_text(&e))?;
+    // 2. The trust policy.
+    let policy = match cli.pin_sha256.as_deref() {
+        Some(raw) => TlsPolicy::PinnedLeaf(
+            raw.parse::<LeafPin>()
+                .map_err(|e| format!("invalid --pin-sha256: {e}"))?,
+        ),
+        None => TlsPolicy::PlatformVerifier,
+    };
+    // 3. The key, from the environment only.
+    let token = read_token_env(cli.token_env.as_deref().unwrap_or(DEFAULT_TOKEN_ENV))?;
+    IpcClient::connect_remote(url, token, policy)
+        .map(Some)
+        .map_err(|e| remote_error_text(&e))
+}
+
+/// Remote validation / transport failures travel as `IpcError::Protocol`, whose "IPC protocol
+/// error:" prefix is noise for an operator talking to a remote daemon.
+#[cfg(feature = "remote")]
+fn remote_error_text(e: &IpcError) -> String {
+    match e {
+        IpcError::Protocol(msg) => msg.clone(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(not(feature = "remote"))]
+fn prepare_remote(cli: &Cli) -> Result<Option<IpcClient>, String> {
+    if cli.remote.is_some() {
+        return Err(
+            "this build of ezdl was compiled without the `remote` feature; --remote is unavailable"
+                .to_owned(),
+        );
+    }
+    Ok(None)
+}
+
+/// Reads the API key from the environment variable called `name`. Neither the key nor (when it
+/// looks like a key pasted by mistake) the argument is ever echoed.
+#[cfg(feature = "remote")]
+fn read_token_env(name: &str) -> Result<Redacted<String>, String> {
+    let plausible_name = !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with("ezdl_")
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !plausible_name {
+        return Err(
+            "--token-env expects the NAME of an environment variable (letters, digits and `_`), \
+             not the API key itself; export the key in a variable and pass that variable's name"
+                .to_owned(),
+        );
+    }
+    match std::env::var(name) {
+        Ok(v) if !v.trim().is_empty() => Ok(Redacted::new(v.trim().to_owned())),
+        Ok(_) | Err(std::env::VarError::NotPresent) => Err(format!(
+            "environment variable `{name}` is not set or empty; export the remote API key in it \
+             (or choose another variable with --token-env <ENV_NAME>)"
+        )),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
+            "environment variable `{name}` does not contain valid Unicode"
+        )),
+    }
+}
+
 #[allow(clippy::too_many_lines)]
-async fn run(cli: Cli, dirs: AppDirs) -> Result<(), String> {
+async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Result<(), String> {
     if let Commands::Daemon { action } = cli.command {
         return handle_daemon_cmd(action, &dirs, cli.json, cli.quiet).await;
     }
@@ -541,7 +661,11 @@ async fn run(cli: Cli, dirs: AppDirs) -> Result<(), String> {
         return remote_cert::handle(action, cli.json);
     }
 
-    let client = connect_or_autostart(&dirs, !cli.no_autostart).await?;
+    // `--remote` never touches (or auto-starts) a local daemon.
+    let client = match remote_client {
+        Some(client) => client,
+        None => connect_or_autostart(&dirs, !cli.no_autostart).await?,
+    };
 
     match cli.command {
         Commands::Add {
@@ -818,14 +942,14 @@ async fn run(cli: Cli, dirs: AppDirs) -> Result<(), String> {
         Commands::Relink {
             id,
             new_path,
-            no_verify,
+            skip_blake3,
         } => {
             let resp = client
                 .relink(
                     &id,
                     &RelinkRequest {
                         new_path: new_path.to_string_lossy().into_owned(),
-                        verify_blake3: !no_verify,
+                        verify_blake3: !skip_blake3,
                     },
                 )
                 .await

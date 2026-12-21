@@ -221,7 +221,13 @@ Per-user targets: Windows `HKCU\Software\Google\Chrome\NativeMessagingHosts\dev.
 
 **Phase 6 additive routes:** `POST|GET|DELETE /v1/auth/session` (remote), `GET /v1/downloads/{id}/peers` (`409` for non-torrent), `GET|POST /v1/remote/keys` + `DELETE /v1/remote/keys/{id8}` (local IPC only). **Non-HTTP `resume`:** `POST /v1/downloads/{id}/resume` and `resume-all` now resume Metalink/torrent/SFTP/FTPS/FTP downloads from non-secret resume descriptors (`dl_resume:{id}`; credentials re-read from the vault) via `start_protocol_job`.
 
-- `ezdl` supports `--remote https://nas.local:8443` with `EZDL_REMOTE_TOKEN` (or `--token-env <VAR>`; **no `--token` argv**), HTTPS-only, `rustls-platform-verifier` or `--pin-sha256 <hex>` (custom `ServerCertVerifier`: leaf SHA-256 + validity + delegated `verify_tls12/13_signature` to `aws-lc-rs`); there is **no** skip-verify flag.
+- **`ezdl --remote` (shipped in M6.2; the released CLI builds with feature `remote`, on by default).** `ezdl --remote https://nas.local:8443 [--token-env <ENV_NAME>] [--pin-sha256 <HEX>] <subcommand>` talks to the remote listener over HTTPS (typed `dm-ipc` client methods) and WSS (`status --watch`), both through one `Arc<rustls::ClientConfig>` (`aws-lc-rs`, TLS 1.3/1.2, ALPN `http/1.1`).
+  - **URL:** a bare `https://host[:port]` origin only. Plaintext `http://`, other schemes, userinfo, path, query, fragment, whitespace/control characters are refused **before any socket is opened** (exit `2`).
+  - **Credential:** the API key is read from the environment variable named by `--token-env` (default `EZDL_REMOTE_TOKEN`); a missing/empty variable is an actionable error naming the flag. There is **no `--token` argument** (argv is visible to `ps`/Task Manager). The key is `<= 256` bytes of visible ASCII, is wrapped in `Redacted`, and is never printed to stdout, stderr, `--json`, errors or logs; passing the key itself as the `--token-env` value is refused without echoing it.
+  - **Trust:** default = operating-system trust store via `rustls-platform-verifier`. `--pin-sha256 <HEX>` (64 hex digits, optionally `sha256:`-prefixed or colon-separated; valid only with `--remote`) installs `PinnedLeafCertVerifier` (P7): constant-time leaf-SHA-256 compare, `not_before <= now <= not_after` from the certificate's `TBSCertificate.validity`, and `verify_tls12/13_signature` delegated to the `aws-lc-rs` provider (a pin alone would let any holder of the public certificate impersonate the server). **There is no skip-verify flag** (`--insecure`, `--no-verify`, `--skip-tls-verify`, `--danger-accept-invalid-certs` do not exist; the former `ezdl relink --no-verify` is now `--skip-blake3`).
+  - **Local-only commands** (`daemon …`, `native-host …`, `vault …`, `remote key|cert …`) fail fast under `--remote` (exit `2`, never dial); `--remote` never auto-starts a local daemon.
+  - **Server-side authority is unchanged:** the scope table, `--remote-dest-root` jail and forced `allow_private_network = false` apply to the CLI exactly as to any other remote caller (`ezdl --remote … add http://127.0.0.1:9/x --allow-private-network` ⇒ `SSRF_BLOCKED`).
+  - **Library entry point:** `dm_ipc::IpcClient::connect_remote(base_url, Redacted<String>, TlsPolicy)` (feature `remote-client`; `TlsPolicy::{PlatformVerifier, PinnedLeaf(LeafPin)}`; validation is synchronous, each request then dials its own verified TLS session).
 
 ---
 
@@ -237,7 +243,7 @@ Canonical binary names (locked in Stage 0B review to avoid POSIX `/bin/ed` colli
 - `--json` — Emit deterministic machine-readable JSON output (for scripting/CI/automation)
 - `--quiet` / `-q` — Suppress progress bars; output IDs/errors only
 - `--no-autostart` — Fail instead of auto-spawning `ezdl-daemon` if stopped
-- `--remote <https-URL>` *(Phase 6, feature `remote`)* — Target a remote authenticated daemon (`--token-env <VAR>` default `EZDL_REMOTE_TOKEN`, optional `--pin-sha256 <hex>`)
+- `--remote <https-URL>` *(Phase 6 M6.2, feature `remote`)* — Target a remote authenticated daemon over HTTPS + WSS instead of local IPC (see §5.2). Companion flags (valid only with `--remote`): `--token-env <ENV_NAME>` (env var holding the API key, default `EZDL_REMOTE_TOKEN`; there is no `--token`) and `--pin-sha256 <HEX>` (pin one self-signed leaf; no skip-verify flag exists).
 
 ### Subcommands
 | Command | Description & Key Options |
@@ -245,13 +251,13 @@ Canonical binary names (locked in Stage 0B review to avoid POSIX `/bin/ed` colli
 | `ezdl add <URL...>` | Enqueue one or more URLs (supports `-` to read newline-separated URLs from `stdin`). Flags: `-o/--dir <PATH>`, `-f/--filename <NAME>`, `-H/--header <K:V>`, `--referer <URL>`, `--proxy <URL>`, `--checksum <ALGO:HEX>`, `--priority <normal\|sequential\|preview>`, `--max-conns <1..16>`, `--max-bps <RATE>`, `--allow-private-network`, `--paused`, `--wait` (block with live progress bar until complete). |
 | `ezdl pause <ID\|--all>` | Pause one or all active downloads cleanly (`dirty = 0`). |
 | `ezdl resume <ID\|--all>` | Resume paused or retryable failed downloads (`--restart` sets `restart_from_zero: true` to recover from `RemoteFileChanged` or `LocalFileCorrupted`). |
-| `ezdl remote key create --label <L> --scope read\|control\|admin` / `list` / `revoke <id8>` | *(Phase 6, local IPC only)* Manage remote API keys; the secret is printed once. |
-| `ezdl remote cert generate --out <DIR> [--san <NAME>…]` | *(Phase 6)* Self-signed TLS cert/key via `rcgen` (`aws_lc_rs`, zero `ring`); key `0600`; prints the SHA-256 fingerprint for `--pin-sha256`. |
+| `ezdl remote key create --label <L> --scope read\|control\|admin` / `list` / `revoke <id8>` | *(Phase 6, M6.1, local IPC only; refused under `--remote`)* Manage remote API keys; the secret is printed once. Revocation over local IPC evicts the verified-key cache **and** every cookie session of that key on the very next remote request. |
+| `ezdl remote cert generate --out-cert <PEM> --out-key <PEM> [--san <NAME>…] [--force]` | *(Phase 6, M6.1)* Self-signed ECDSA P-256 TLS cert/key via `rcgen` (`aws_lc_rs`, zero `ring`); key `0600`/owner-only; prints the colon-separated SHA-256 fingerprint accepted verbatim by `--pin-sha256`. |
 | `ezdl tui` | *(Phase 6, feature `tui`)* Terminal UI over local IPC or `--remote`; refuses non-TTY; all server strings sanitized. |
 | `ezdl plugin install\|list\|remove [--approve-sha256 <HEX>]` | *(Phase 6, M6.6)* Manage signed WASM plugins executed by the out-of-process `ezdl-plugin-host`. |
 | `ezdl cancel <ID>` | Cancel download and remove `.edpart` (`--keep-partial` optional). |
 | `ezdl refresh <ID> <NEW_URL>` | Trigger 1-Click Smart Refresh with a newly signed URL + optional `-H` headers. |
-| `ezdl relink <ID> <NEW_PATH>` | Update a `Missing` history entry to its relocated file path (verifying `BLAKE3` by default). |
+| `ezdl relink <ID> <NEW_PATH>` | Update a `Missing` history entry to its relocated file path (verifying `BLAKE3` by default; `--skip-blake3` trusts the file as-is). |
 | `ezdl status [ID]` | Show live daemon summary or single-download live segment progress (`--watch` streams WebSocket updates). |
 | `ezdl list` | List downloads (`--state <STATE>`, `--category <CAT>`, `--limit <N>`). |
 | `ezdl search <QUERY>` | Run `< 50 ms` FTS5 full-text search across permanent download history (`--presence <present\|missing\|relocated>`). |

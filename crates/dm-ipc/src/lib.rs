@@ -10,6 +10,12 @@ pub mod error;
 #[cfg(feature = "client")]
 pub mod client;
 
+#[cfg(feature = "remote-client")]
+pub(crate) mod remote_client;
+
+#[cfg(feature = "remote-client")]
+pub mod remote_tls;
+
 #[cfg(feature = "server")]
 pub mod caller;
 
@@ -26,6 +32,9 @@ pub use error::IpcError;
 
 #[cfg(feature = "client")]
 pub use client::{EventStream, IpcClient};
+
+#[cfg(feature = "remote-client")]
+pub use remote_tls::{LeafPin, PinParseError, PinnedLeafCertVerifier, TlsPolicy};
 
 #[cfg(feature = "server")]
 pub use server::{

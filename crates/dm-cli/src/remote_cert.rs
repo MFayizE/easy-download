@@ -107,7 +107,8 @@ pub fn generate(
     params.not_before = rcgen::date_time_ymd(y0, m0, d0);
     params.not_after = rcgen::date_time_ymd(y1, m1, d1);
 
-    let key_pair = KeyPair::generate().map_err(|e| format!("key generation: {e}"))?;
+    let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|e| format!("key generation: {e}"))?;
     let cert = params
         .self_signed(&key_pair)
         .map_err(|e| format!("self-signing: {e}"))?;

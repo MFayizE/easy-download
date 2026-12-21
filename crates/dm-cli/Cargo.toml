@@ -16,9 +16,11 @@ path = "src/main.rs"
 workspace = true
 
 [features]
-default = []
-# Phase 6: `ezdl remote cert generate` (self-signed TLS leaf for the remote listener).
-remote = ["dep:rcgen", "dep:sha2"]
+# The released CLI carries the remote client (`--remote`, `--token-env`, `--pin-sha256`).
+default = ["remote"]
+# Phase 6: `ezdl --remote <https-url>` (HTTPS + WSS client, platform verifier or pinned leaf) and
+# `ezdl remote cert generate` (self-signed TLS leaf for the remote listener).
+remote = ["dep:rcgen", "dep:sha2", "dm-ipc/remote-client"]
 
 [dependencies]
 clap.workspace = true
@@ -32,3 +34,6 @@ serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
 tokio.workspace = true
 url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

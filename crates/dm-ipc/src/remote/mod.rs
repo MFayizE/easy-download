@@ -477,12 +477,7 @@ pub(crate) async fn remote_middleware(
 
     // (5) authenticate: Bearer API key or cookie session.
     let auth_values: Vec<&HeaderValue> = req.headers().get_all(AUTHORIZATION).iter().collect();
-    let session_id = req
-        .headers()
-        .get(COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|c| parse_cookie(c, COOKIE_NAME))
-        .map(ToOwned::to_owned);
+    let session_id = extract_session_cookie(req.headers()).map(ToOwned::to_owned);
 
     let (identity, csrf_expected, session_key) = if auth_values.len() > 1 {
         remote.limiter.record_failure(client.ip, now);
@@ -581,6 +576,38 @@ pub(crate) async fn remote_middleware(
     secure_headers(resp)
 }
 
+/// Maximum combined size of every `Cookie:` field of one request.
+const MAX_COOKIE_BYTES: usize = 8192;
+
+/// Extracts the `__Host-ezdl_session` value from ALL `Cookie:` header fields of a request.
+///
+/// HTTP/2 (RFC 9113 §8.2.3) lets a client split the cookie list across several `cookie` fields
+/// (the ALPN `h2` listener serves such clients), so reading only the first field would silently
+/// drop the session. Fail-closed rules: the combined size is capped at 8192 bytes; a field that is
+/// not visible ASCII (no invalid UTF-8, no control characters) rejects the whole header set; the
+/// session cookie appearing with two different values is ambiguous and yields `None`.
+pub(crate) fn extract_session_cookie(headers: &HeaderMap) -> Option<&str> {
+    let mut total = 0usize;
+    let mut found: Option<&str> = None;
+    for field in headers.get_all(COOKIE) {
+        total = total.checked_add(field.len())?;
+        if total > MAX_COOKIE_BYTES {
+            return None;
+        }
+        let text = field.to_str().ok()?;
+        if text.bytes().any(|b| b.is_ascii_control() && b != b'\t') {
+            return None;
+        }
+        if let Some(v) = parse_cookie(text, COOKIE_NAME) {
+            match found {
+                Some(prev) if prev != v => return None,
+                _ => found = Some(v),
+            }
+        }
+    }
+    found
+}
+
 fn cookie_header_value(id: &str, clear: bool) -> String {
     if clear {
         format!("{COOKIE_NAME}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0")
@@ -646,10 +673,7 @@ pub(crate) async fn handle_login(
         .await
     {
         Ok((id8, scope)) => {
-            let previous = headers
-                .get(COOKIE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|c| parse_cookie(c, COOKIE_NAME));
+            let previous = extract_session_cookie(&headers);
             let Ok((sid, csrf)) = remote
                 .sessions
                 .create(&id8, scope, previous, Instant::now())
@@ -684,10 +708,7 @@ pub(crate) async fn handle_session_info(
 /// `DELETE /v1/auth/session` — logout (destroys the server-side session, expires the cookie).
 pub(crate) async fn handle_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(remote) = &state.remote
-        && let Some(sid) = headers
-            .get(COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|c| parse_cookie(c, COOKIE_NAME))
+        && let Some(sid) = extract_session_cookie(&headers)
     {
         remote.sessions.remove(sid);
     }
@@ -717,4 +738,66 @@ pub async fn serve_remote(
     .map_err(IpcError::Io);
     remote.shutdown();
     res
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod cookie_tests {
+    use super::*;
+
+    fn headers(fields: &[&str]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for f in fields {
+            h.append(COOKIE, HeaderValue::from_str(f).unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn single_cookie_field_is_read() {
+        let h = headers(&[&format!("a=1; {COOKIE_NAME}=sid1; b=2")]);
+        assert_eq!(extract_session_cookie(&h), Some("sid1"));
+        assert_eq!(extract_session_cookie(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn http2_split_cookie_fields_are_all_considered() {
+        // RFC 9113 §8.2.3: the session cookie may live in any of several `cookie` fields.
+        let h = headers(&["theme=dark", &format!("{COOKIE_NAME}=sid2"), "lang=en"]);
+        assert_eq!(extract_session_cookie(&h), Some("sid2"));
+        // The same cookie repeated with the same value is harmless ...
+        let same = headers(&[
+            &format!("{COOKIE_NAME}=sid3"),
+            &format!("x=1; {COOKIE_NAME}=sid3"),
+        ]);
+        assert_eq!(extract_session_cookie(&same), Some("sid3"));
+        // ... but two different session ids are ambiguous and fail closed.
+        let conflict = headers(&[&format!("{COOKIE_NAME}=aaa"), &format!("{COOKIE_NAME}=bbb")]);
+        assert_eq!(extract_session_cookie(&conflict), None);
+    }
+
+    #[test]
+    fn combined_size_cap_and_control_chars_are_rejected() {
+        let half = "a=".to_owned() + &"x".repeat(4090);
+        let ok = headers(&[&half, &half, &format!("{COOKIE_NAME}=sid")]);
+        assert_eq!(
+            extract_session_cookie(&ok),
+            None,
+            "over 8192 combined bytes must be refused"
+        );
+        let small = headers(&["a=", &format!("{COOKIE_NAME}=sid")]);
+        assert_eq!(extract_session_cookie(&small), Some("sid"));
+
+        // (`HeaderValue` itself already refuses control bytes; `to_str` refuses obs-text / non-UTF-8.)
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.append(
+            COOKIE,
+            HeaderValue::from_bytes(&[b'a', b'=', 0xff]).unwrap(),
+        );
+        non_utf8.append(
+            COOKIE,
+            HeaderValue::from_str(&format!("{COOKIE_NAME}=sid")).unwrap(),
+        );
+        assert_eq!(extract_session_cookie(&non_utf8), None);
+    }
 }

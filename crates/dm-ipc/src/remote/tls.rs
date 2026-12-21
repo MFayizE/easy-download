@@ -191,6 +191,9 @@ impl RemoteListener {
                     drop(sock);
                     continue;
                 };
+                // Disable Nagle: small HTTP/1.1 responses and WebSocket frames must not wait for a
+                // delayed ACK. Best effort - a failure is harmless.
+                let _ = sock.set_nodelay(true);
                 let ip = peer.ip();
                 let exempt = trusted_proxies.iter().any(|c| c.contains(ip));
                 let counted = if exempt {
