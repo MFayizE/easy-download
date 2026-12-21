@@ -4,12 +4,16 @@
 
 ---
 
-## 1. Binary Sizes (`--profile dist`, Windows x64 dev host)
+## 1. Binary Sizes (`--profile dist`, `panic = "abort"`)
 
 | Binary | Phase 5 (`M5.5`) | Phase 6 (`M6.1`) | Delta vs Phase 5 | Delta vs M6.1 Default | Budget |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| `ezdl-daemon.exe` (default features) | `22,408,704 B` (`22.41 MB`) | **`22,710,784 B`** (`22.71 MB`) | `+302,080 B` (`+0.30 MB`) | — | Linux x64 gated `<= 23,000,000 B` in CI `remote-ci` |
-| `ezdl-daemon.exe` (`--features remote`) | — | **`23,718,400 B`** (`23.72 MB`) | — | `+1,007,616 B` (`+1.01 MB`) | Feature-gated (default OFF) |
+| Linux x64 `ezdl-daemon` (default, CI `remote-ci`) | — | **`21,084,408 B`** (`21.08 MB`) | — | — | `<= 23,000,000 B` (**PASS**, `1.92 MB` headroom) |
+| Linux x64 `ezdl-daemon` (`--features remote`, CI `remote-ci`) | — | **`21,727,864 B`** (`21.73 MB`) | — | **`+643,456 B`** (`+0.64 MB`) | Feature-gated (default OFF) |
+| Windows x64 `ezdl-daemon.exe` (default, pre-`panic="abort"`) | `22,408,704 B` (`22.41 MB`) | `22,710,784 B` (`22.71 MB`) | `+302,080 B` (`+0.30 MB`) | — | — |
+| Windows x64 `ezdl-daemon.exe` (`--features remote`, pre-`panic="abort"`) | — | `23,718,400 B` (`23.72 MB`) | — | `+1,007,616 B` (`+1.01 MB`) | Feature-gated (default OFF) |
+
+- Adding `panic = "abort"` to `[profile.dist]` dropped Linux x64 default `ezdl-daemon` from `23,030,648 B` to **`21,084,408 B`** (`-1,946,240 B` / `-1.95 MB`, zero behavioral change).
 
 - **Dependency-tree invariant (`x86_64-unknown-linux-gnu`, `-e normal,build`):** default `dm-daemon` matches `.github/ci/dm-daemon-default-crates.txt` (`370` crates, exact match; zero `rcgen`, `password-hash`, `phc`). Enabling `--features remote` adds only `password-hash v0.6.1` and `phc v0.6.1` (both already locked in `Cargo.lock`; `argon2 v0.6.0` was already present via `russh`).
 - **Desktop installers & `Cargo.lock`:** zero new crates added to root `Cargo.lock`; zero changes to `apps/desktop/src-tauri` dependencies.

@@ -13,7 +13,8 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::too_many_lines,
-    clippy::format_push_string
+    clippy::format_push_string,
+    clippy::cast_precision_loss
 )]
 
 use std::net::{SocketAddr, TcpListener as StdListener};
