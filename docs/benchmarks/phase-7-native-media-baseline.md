@@ -118,3 +118,27 @@ The CI job generates its own `AES-128` transport-stream and `fMP4` fixtures with
 
 **Known limit:** an init section whose `esds` box leaves out the `SLConfigDescriptor` is refused (`unreadable init section`). Chrome's `MediaRecorder` writes such a box, so its raw output cannot be saved; the second row above was run with the three missing bytes added to the fixture. The MP4 library requires the descriptor, as ISO/IEC 14496-1 does. `ffmpeg` and Apple packagers write it.
 
+---
+
+## 6. CI figures, judged against the targets
+
+GitHub-hosted runners, CI run `51138989416` (commit `415deb8`), release builds.
+
+| Measurement | Result | Target |
+| :--- | ---: | :--- |
+| Assembly, 2 h, `3,671,980,334 B` written to disk | `704 MB/s` | `>= 150 MB/s` |
+| Peak memory growth of that assembly | `89,407,488 B` | `<= 96 MB` |
+| Fetch: stream / plain download | `416` / `442 MB/s` = `94 %` | `>= 90 %` |
+| `arm64` image, unpacked | `47,463,751 B` (`+458,880 B` over §1.3) | growth `<= 600 KB`, total `<= 60,000,000 B` |
+| `amd64` image, unpacked | `40,596,665 B` (`+430,720 B`) | total `<= 60,000,000 B` |
+| Default `ezdl-daemon` (`dist`) | `21,654,776 B` | `<= 23,000,000 B` |
+| Idle container memory, `arm64` / `amd64` | `22.73` / `22.74 MiB` | `< 30 MiB` |
+| `AES-128` TS fixture in headless Chromium | `12.08 s`, `0` corrupted frames, sound decoded | `0` corrupted |
+| `fMP4` fixture in headless Chromium | `12.07 s`, `0` corrupted frames, sound decoded | `0` corrupted |
+
+**Two targets failed first and were fixed, not relaxed:**
+
+- **Image growth.** The first version (`7f4f2f5`) grew the `arm64` image by `721,024 B`. Compiling the stream engine for size gave `655,488 B`; doing the same for `dm-ipc`, `dm-db` and `dm-protocol` gave the figure above. History search over 50,000 rows stays at `6.70 ms` p95 (local, limit `50 ms`).
+- **Fetch throughput.** It measured `96 %`, `92 %` and then `87 %` on successive runs. A segment kept its connection while it was synced, and records were written one at a time. The connection is now released when the response has arrived (`415deb8`). The margin over `90 %` is small, and runners differ in speed.
+
+**Fuzzing:** run `51118635495` (commit `7f4f2f5`) ran both new targets for 10 minutes each under `-rss_limit_mb=512` on a CI runner, with no finding: `fuzz_hls_segment_plan` `7,125,223` executions (peak `318 MB`) and `fuzz_mp4_fmp4_demux` `7,790,644` executions (peak `453 MB`). The development host has no `cargo-fuzz`; there the same target bodies replay the seeds and `proptest` mutations on stable Rust.
