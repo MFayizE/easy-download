@@ -543,6 +543,7 @@ impl SqliteStore {
     }
 
     /// Updates `original_url` (and optional `referrer_url`) after Smart Refresh verification.
+    /// `referrer_url`: `None` keeps the stored one, `Some("")` removes it.
     pub async fn update_download_url(
         &self,
         id: &str,
@@ -1843,7 +1844,8 @@ fn exec_update_download_url(
     let changed = tx
         .execute(
             "UPDATE downloads
-             SET original_url = ?2, final_url = ?2, referrer_url = COALESCE(?3, referrer_url),
+             SET original_url = ?2, final_url = ?2,
+                 referrer_url = NULLIF(COALESCE(?3, referrer_url), ''),
                  error_code = NULL, error_message = NULL, updated_at = ?4
              WHERE id = ?1",
             params![id, new_url, referrer_url, now_epoch_ms()],

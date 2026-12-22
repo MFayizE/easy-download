@@ -2682,6 +2682,10 @@ impl DaemonService for DaemonServiceAdapter {
                     if mgr.running.lock().is_ok_and(|m| m.contains_key(&id)) {
                         return Ok(());
                     }
+                    // Restarting deletes the partial file.
+                    if req.restart_from_zero && mgr.deletable_files(&id).await?.is_none() {
+                        return Err(dm_ipc::caller::outside_root_error());
+                    }
                     mgr.spawn_download_runner(id, req.restart_from_zero);
                     Ok(())
                 }
@@ -2709,6 +2713,10 @@ impl DaemonService for DaemonServiceAdapter {
                     .lock()
                     .is_ok_and(|q| q.iter().any(|(existing, _)| existing == &id));
                 if !already_running && !already_queued {
+                    // Restarting deletes the partial file.
+                    if restart_from_zero && !matches!(mgr.deletable_files(&id).await, Ok(Some(_))) {
+                        continue;
+                    }
                     mgr.spawn_download_runner(id, restart_from_zero);
                     started += 1;
                 }
@@ -2793,6 +2801,9 @@ impl DaemonService for DaemonServiceAdapter {
                 .delete_download(&id)
                 .await
                 .map_err(db_to_api_error)?;
+            for key in ["dl_dest", "dl_private"] {
+                let _ = mgr.store.delete_setting(&format!("{key}:{id}")).await;
+            }
             if !deleted {
                 return Err(ApiError::not_found(format!("download `{id}` not found")));
             }
@@ -2808,6 +2819,17 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<RefreshResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            let scheme = mgr
+                .store
+                .get_download_scheme(&id)
+                .await
+                .map_err(db_to_api_error)?;
+            if scheme.is_some_and(|s| ResumeKind::from_scheme(&s).is_some()) {
+                return Err(ApiError::conflict(
+                    ErrorCode::Conflict,
+                    "only http and https downloads can be refreshed",
+                ));
+            }
             let (detail, mut eph) = mgr.job_snapshot(&id).await.map_err(db_to_api_error)?;
             let remote_caller = dm_ipc::caller::is_remote();
             if remote_caller {
@@ -2904,11 +2926,11 @@ impl DaemonService for DaemonServiceAdapter {
                 }
             };
 
-            // The store keeps the old referrer when given none; a remote refresh replaces it.
+            // The store keeps the old referrer when given none; a remote refresh removes it.
             let referrer = req
                 .referrer_url
                 .clone()
-                .or_else(|| remote_caller.then(|| req.new_url.clone()));
+                .or_else(|| remote_caller.then(String::new));
             let mut persisted = Vec::new();
             if remote_caller {
                 persisted.push((format!("dl_private:{id}"), "false".to_owned()));
@@ -4266,6 +4288,19 @@ mod remote_refresh_tests {
         mgr.commit_refresh(&id, "https://example.com/0-0", None, config("0-0"), vec![])
             .await
             .expect("first commit");
+
+        // The stored referrer is kept, replaced or removed exactly as the refresh says.
+        for (given, stored) in [
+            (Some("https://a.example/"), Some("https://a.example/")),
+            (None, Some("https://a.example/")),
+            (Some(""), None),
+        ] {
+            mgr.commit_refresh(&id, "https://example.com/0-0", given, config("0-0"), vec![])
+                .await
+                .expect("commit");
+            let (detail, _) = mgr.job_snapshot(&id).await.expect("snapshot");
+            assert_eq!(detail.referrer_url.as_deref(), stored);
+        }
 
         let mut tasks = tokio::task::JoinSet::new();
         for writer in 1..=4 {

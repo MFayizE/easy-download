@@ -259,6 +259,7 @@ fn local_only_subcommands_fail_fast_and_never_dial() {
             "k.pem",
         ],
         vec!["vault", "delete", "webhook"],
+        vec!["sftp", "approve-host-key", "host", "ssh-ed25519 AAAA"],
     ] {
         let mut full = vec!["--remote", url.as_str()];
         full.extend(args.iter().copied());

@@ -665,6 +665,7 @@ fn local_only_subcommand(cmd: &Commands) -> Option<&'static str> {
         Commands::Vault { .. } => Some("vault"),
         Commands::Remote { .. } => Some("remote"),
         Commands::Plugin { .. } => Some("plugin"),
+        Commands::Sftp { .. } => Some("sftp"),
         _ => None,
     }
 }

@@ -85,6 +85,8 @@ pub async fn prepare(
             "INSECURE: remote listener is PLAINTEXT on a non-loopback address (--insecure-allow-plaintext-remote); \
              credentials and downloads are exposed to the network; browser cookie login is disabled"
         );
+    } else if !cfg.cookie_login {
+        warn!("browser sign-in is disabled: it needs HTTPS (or --trust-proxy) and --public-origin");
     }
     // Only a configured trusted proxy is exempt from the per-IP connection cap.
     let trusted = if cfg.trust_proxy {

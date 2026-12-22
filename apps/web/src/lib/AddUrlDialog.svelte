@@ -27,7 +27,7 @@
   <div class="dialog" role="dialog" aria-modal="true" aria-label="Add downloads" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
     <form class="stack" onsubmit={submit}>
     <h2>Add downloads</h2>
-    <label for="add-urls">One URL per line (http, https, ftp, sftp, magnet)</label>
+    <label for="add-urls">One URL per line (http, https)</label>
     <textarea id="add-urls" rows="5" bind:value={text} spellcheck="false"></textarea>
     <label class="check"><input type="checkbox" bind:checked={paused} /> Add paused</label>
     {#if error}<p class="error" role="alert">{error}</p>{/if}

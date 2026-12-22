@@ -1005,6 +1005,7 @@ async fn remote_callers_cannot_act_on_a_local_job_outside_the_jail() {
     let id = local.enqueue(&relative).await.expect("enqueue").id;
     for (action, body) in [
         ("refresh", r#"{"new_url":"http://example.com/b.zip"}"#),
+        ("resume", r#"{"restart_from_zero":true}"#),
         ("cancel", r#"{"delete_partial":true}"#),
     ] {
         let path = format!("/v1/downloads/{id}/{action}");
@@ -1031,11 +1032,17 @@ async fn remote_callers_cannot_act_on_a_local_job_outside_the_jail() {
     let mut wanted = before["settings"].clone();
     wanted["hook"] = serde_json::json!({ "enabled": true, "executable": "evil" });
     wanted["av"]["enabled"] = serde_json::json!(true);
+    wanted["webhooks"] =
+        serde_json::json!([{ "name": "x", "enabled": true, "template": "discord" }]);
     let resp = send("PUT", "/v1/postproc/settings", Some(wanted.to_string())).await;
     assert_eq!(resp.status, 200, "{resp:?}");
     let after: serde_json::Value = serde_json::from_str(&resp.body).expect("settings");
     assert_eq!(after["settings"]["hook"], before["settings"]["hook"]);
     assert_eq!(after["settings"]["av"], before["settings"]["av"]);
+    assert_eq!(
+        after["settings"]["webhooks"],
+        before["settings"]["webhooks"]
+    );
 }
 
 #[tokio::test]

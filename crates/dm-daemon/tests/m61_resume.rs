@@ -1218,3 +1218,35 @@ async fn deleting_an_unfinished_download_keeps_an_existing_file_of_that_name() {
     );
     daemon.shutdown().await;
 }
+
+/// A non-HTTP job restarts from its own descriptor, so a new URL would never be used.
+#[tokio::test]
+async fn only_http_downloads_can_be_refreshed() {
+    let dir = TempDir::new().expect("tempdir");
+    let daemon = DaemonGuard::start(&dir.path().join("portable")).await;
+    let enqueue = serde_json::from_value(serde_json::json!({
+        "url": "sftp://user@127.0.0.1:9/f.bin",
+        "dest_dir": dir.path().join("folder"),
+        "allow_private_network": true,
+    }))
+    .expect("request");
+    let id = daemon.client.enqueue(&enqueue).await.expect("enqueue").id;
+    let refresh =
+        serde_json::from_value(serde_json::json!({ "new_url": "https://example.com/f.bin" }))
+            .expect("request");
+    let err = daemon
+        .client
+        .refresh(&id, &refresh)
+        .await
+        .expect_err("refresh of an sftp job");
+    assert!(err.to_string().contains("only http and https"), "{err}");
+    let url = daemon
+        .client
+        .get_download(&id)
+        .await
+        .expect("get")
+        .summary
+        .original_url;
+    assert!(url.starts_with("sftp://"), "the row is unchanged: {url}");
+    daemon.shutdown().await;
+}
