@@ -179,6 +179,13 @@ panic = "abort"
 opt-level = "s"
 [profile.release.package.shiguredo_mp4]
 opt-level = "s"
+# Routing, database and wire-type glue without hot loops.
+[profile.release.package.dm-ipc]
+opt-level = "s"
+[profile.release.package.dm-db]
+opt-level = "s"
+[profile.release.package.dm-protocol]
+opt-level = "s"
 
 # Phase 6 M6.6: keep the plugin sandbox engine fast in debug/test builds so the hostile-plugin suite
 # measures the real containment timing (fuel traps, watchdog) instead of unoptimised interpreter speed.
