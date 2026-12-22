@@ -1,6 +1,6 @@
 # Tasks: Phase 6 — Remote Daemon, Web UI, TUI, OCI/systemd & WASM Plugins
 
-> **Gate 2 Status:** Locked for Architect audit. **No application code exists yet.** Milestone 6.1 starts only after the Architect audits `audit_phase6_gate2.txt` and greenlights it. **Standing gate suite for EVERY milestone:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --locked -j 1`, desktop Rust (`fmt`/`clippy`/`test`) + frontend (`check`/`lint`/`vitest`/`build`/`size`/`security:tauri`), extension `npm test && npm run security`, 6-target zero-banned (`ring reqwest openssl openssl-sys native-tls ssh2 libssh2-sys axum-extra zstd-sys liblzma-sys`) + single `h3 v0.0.9` + thin-client leak gates **with and without** each new feature, zero-ignore `cargo audit --deny warnings` + `cargo deny check`, Desktop installers `< 20,000,000 B` and unchanged within `0.05 MB`, `openspec validate --all --strict`, all CI jobs green; then STOP for audit.
+> **Status:** Milestones `6.1`–`6.6` approved and implemented; `6.7` verified, awaiting the Architect's Phase 6 exit sign-off. **Standing gate suite for EVERY milestone:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --locked -j 1`, desktop Rust (`fmt`/`clippy`/`test`) + frontend (`check`/`lint`/`vitest`/`build`/`size`/`security:tauri`), extension `npm test && npm run security`, 6-target zero-banned (`ring reqwest openssl openssl-sys native-tls ssh2 libssh2-sys axum-extra zstd-sys liblzma-sys`) + single `h3 v0.0.9` + thin-client leak gates **with and without** each new feature, zero-ignore `cargo audit --deny warnings` + `cargo deny check`, Desktop installers `< 20,000,000 B` and unchanged within `0.05 MB`, `openspec validate --all --strict`, all CI jobs green; then STOP for audit.
 
 ## 0. Gates
 
@@ -74,10 +74,10 @@
 
 ## 7. Milestone 6.7 — Phase 6 Exit
 
-- [ ] `7.1` Live 6-target `release.yml` (`dry_run=true`) incl. image job: all installers `< 20,000,000 B`, default daemon `<= 23,000,000 B`, SLSA provenance, image digest.
-- [ ] `7.2` `docs/benchmarks/phase-6-remote-baseline.md` (sizes, idle RSS with/without remote, Argon2/cache latencies, image sizes, container `SIGTERM` timing), README/`07`/`09` sync, ledger update.
+- [x] `7.1` Live 6-target `release.yml` (`dry_run=true`, run `51000972571`): all native installers `< 20,000,000 B`, SLSA provenance. The image job runs on version tags only, so there is no image digest yet; image size and smoke (both architectures) and the default daemon `<= 23,000,000 B` gate come from `ci.yml` run `51000955759`.
+- [x] `7.2` `docs/benchmarks/phase-6-remote-baseline.md` (sizes, idle RSS with/without remote, Argon2 latency, image sizes, container `SIGTERM` timing; cache-hit latency listed as not measured), README/`07`/`09` sync, ledger update.
 - [ ] `7.3` `openspec-verify-change`, `openspec validate --all --strict`, `audit_phase6_exit.txt`, wait for Architect Phase 6 exit sign-off, then archive.
 
-## 8. CI Job Inventory (target ≈ 27 jobs)
+## 8. CI Job Inventory (19 jobs, 27 runs)
 
-Existing 21 + `remote-ci`, `web-ci`, `web-e2e`, `docker-smoke (amd64)`, `docker-smoke (arm64)`, `plugin-ci`. Fuzz-compile grows `13 → 17` targets (`fuzz_remote_auth_header`, `fuzz_cookie_header`, `fuzz_plugin_manifest`, `fuzz_plugin_frame`).
+Phase 6 added `remote-ci`, `web-ci`, `web-e2e`, `container-ci` (matrix: native `amd64` and `arm64`) and `plugins-ci`. Fuzz-compile grows `13 → 17` targets (`fuzz_remote_auth_header`, `fuzz_cookie_header`, `fuzz_plugin_manifest`, `fuzz_plugin_frame`).

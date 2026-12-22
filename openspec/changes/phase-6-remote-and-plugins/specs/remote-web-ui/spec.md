@@ -7,18 +7,18 @@ Defines `apps/web`, the same-origin Web UI embedded in the daemon behind the def
 ## ADDED Requirements
 
 ### Requirement: Same-Origin Embedded Web UI Behind an Opt-In Feature
-The daemon MUST serve `apps/web` assets only when built with feature `web-ui` (default off) and only on the authenticated remote listener, from the same origin as the API. The CORS `Origin` allowlist MUST default to empty and match exactly, never `*` or `null`.
+The daemon MUST serve `apps/web` assets only when built with feature `web-ui` (default off) and only on the authenticated remote listener, from the same origin as the API. The daemon MUST send no CORS headers. The only accepted browser origin is the one set by `--public-origin`, matched exactly, never `*` or `null`.
 
 #### Scenario: Default build serves no UI
 - **WHEN** a default-feature daemon receives a request for `/`
 - **THEN** no embedded asset is served
 
 #### Scenario: Wildcard origin impossible
-- **WHEN** the allowlist is configured with `*` or `null`
+- **WHEN** a TLS listener is started with `--public-origin` set to `*` or `null`
 - **THEN** startup fails with a configuration error
 
 ### Requirement: Strict CSP and Security Headers
-Responses MUST carry `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin` and `Cache-Control: no-store` on API responses.
+UI responses MUST carry `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` and `Cross-Origin-Opener-Policy: same-origin`. UI and API responses MUST carry `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`; API responses MUST carry `Cache-Control: no-store`.
 
 #### Scenario: CSP header exact
 - **WHEN** the UI shell is requested
@@ -33,18 +33,18 @@ The UI MUST send the API key once to `POST /v1/auth/session`, rely afterwards on
 
 #### Scenario: Static gate rejects storage APIs
 - **WHEN** `check-web-security.mjs` finds `localStorage`, `sessionStorage` or `document.cookie` in sources
-- **THEN** rule `W-4` fails the build
+- **THEN** rule `W-3` fails the build
 
 #### Scenario: State-changing requests carry CSRF
 - **WHEN** the UI issues a `POST`, `PUT` or `DELETE`
-- **THEN** it includes `X-EZDL-CSRF`, and rule `W-8` fails if any call site omits it
+- **THEN** it includes `X-EZDL-CSRF`, and rule `W-9` fails on any `fetch` outside the single CSRF-aware call site
 
 ### Requirement: Pinned, Audited, Reproducible Web Supply Chain
-`apps/web` MUST use exact-pinned Svelte `5.61.1`, Vite `8.4.4`, TypeScript `~6.0.3`, Vitest `5.1.2`, with its own lockfile, `npm ci --ignore-scripts`, no `@tauri-apps/*`, token parity with `docs/design/MASTER.md`, a `supply-chain-risk-auditor` report on the real lockfile, and a byte-reproducible build.
+`apps/web` MUST use exact-pinned Svelte `5.61.1`, Vite `8.4.4`, TypeScript `~6.0.3`, Vitest `5.1.2`, with its own lockfile, `npm ci --ignore-scripts`, no `@tauri-apps/*`, a `tokens.css` identical to the Desktop one, a `supply-chain-risk-auditor` report on the real lockfile, and a byte-reproducible build.
 
 #### Scenario: Security gate with negative fixtures
 - **WHEN** `check-web-security.mjs` runs `checkAll()`
-- **THEN** every rule `W-1`…`W-8` has a failing negative fixture and the real tree passes
+- **THEN** every rule `W-1`…`W-9` has a failing negative fixture and the real tree passes
 
 #### Scenario: Reproducible build
 - **WHEN** `apps/web` is built twice from a clean tree

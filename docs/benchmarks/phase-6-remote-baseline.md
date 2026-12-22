@@ -1,6 +1,6 @@
-# Phase 6 Empirical Baseline — Remote Daemon, Auth, `ezdl --remote`, Web UI, TUI, Container & WASM Plugins (Milestones 6.1–6.6)
+# Phase 6 Empirical Baseline — Remote Daemon, Auth, `ezdl --remote`, Web UI, TUI, Container & WASM Plugins (Milestones 6.1–6.7)
 
-> **Status:** Milestone 6.1 (remote listener, API keys, sessions/CSRF, scope table, P4 proxy trust, P6 destination jail, non-HTTP resume, UDP tracker dual-stack fallback) Milestone 6.2 (`ezdl --remote` HTTPS + WSS client, P7 `--pin-sha256`, spike `S6.5`) Milestone 6.3 (`apps/web` embedded Web UI, peers view, spike `S6.6`) and Milestone 6.4 (`ezdl tui`, `ezdl peers`, terminal-escape sanitizer, spike `S6.7`). Milestone 6.5 (OCI image + systemd units, spike `S6.8`). Milestone 6.6 (sandboxed WASM plugins, spikes `S6.10` / `S6.11`). All local paths are redacted.
+> **Status:** Milestone 6.1 (remote listener, API keys, sessions/CSRF, scope table, P4 proxy trust, P6 destination jail, non-HTTP resume, UDP tracker dual-stack fallback) Milestone 6.2 (`ezdl --remote` HTTPS + WSS client, P7 `--pin-sha256`, spike `S6.5`) Milestone 6.3 (`apps/web` embedded Web UI, peers view, spike `S6.6`) and Milestone 6.4 (`ezdl tui`, `ezdl peers`, terminal-escape sanitizer, spike `S6.7`). Milestone 6.5 (OCI image + systemd units, spike `S6.8`). Milestone 6.6 (sandboxed WASM plugins, spikes `S6.10` / `S6.11`). Milestone 6.7 (Phase 6 exit: hardening, native `arm64` container `S6.9`, release dry run; summary and deferred list in §9). All local paths are redacted.
 
 ---
 
@@ -30,7 +30,7 @@
 
 ---
 
-## 2. Spikes `S6.1`, `S6.2`, `S6.4`, `S6.5`, `S6.6`, `S6.7`, `S6.8`, `S6.10`, `S6.11`
+## 2. Spikes `S6.1`, `S6.2`, `S6.4`, `S6.5`, `S6.6`, `S6.7`, `S6.8`, `S6.9`, `S6.10`, `S6.11`
 
 ### 2.1 `S6.1` — Argon2id Calibration (`m = 19,456 KiB, t = 2, p = 1`)
 
@@ -148,13 +148,13 @@ Image: `docker/Dockerfile` (3 stages) -> `gcr.io/distroless/cc-debian13:nonroot`
 
 Every Action added in this milestone is pinned by its 40-character commit SHA, each resolved with `gh api` from the project's latest release tag: `docker/setup-buildx-action` `v4.4.1` `f87e5991...`, `docker/build-push-action` `v7.4.0` `c3c9e263...`, `docker/setup-qemu-action` `v4.4.0` `99012661...`, `docker/login-action` `v4.8.0` `8aa5831f...`, `docker/metadata-action` `v6.2.0` `dc802804...` (`actions/attest` `v4.2.2` `1e69f48a...` was already pinned in `release.yml`).
 
-**glibc compatibility (S6.3).** The distroless runtime is Debian 13 (`libstdc++ 6.0.33`, glibc 2.41, `etc/ssl/certs/ca-certificates.crt` present, `/etc/passwd` has `nonroot:65532`, no `/bin/sh`). The Debian 12 builder (glibc 2.36) links `ezdl-daemon` and `ezdl` against `libc.so.6`, `libm.so.6`, `libgcc_s.so.1` only and the highest `GLIBC_` symbol version they need is **`2.34`** (measured in the build stage, which fails the build on any other shared library or any symbol above 2.41). Forward compatibility therefore holds on `amd64` and `arm64`; the `arm64` runtime base carries `libc.so.6` and `ld-linux-aarch64.so.1` (inspected). The `arm64` image itself is built and attested only by the release job (`publish-oci`, QEMU); `container-ci` runs the native `amd64` image.
+**glibc compatibility (S6.3).** The distroless runtime is Debian 13 (`libstdc++ 6.0.33`, glibc 2.41, `etc/ssl/certs/ca-certificates.crt` present, `/etc/passwd` has `nonroot:65532`, no `/bin/sh`). The Debian 12 builder (glibc 2.36) links `ezdl-daemon` and `ezdl` against `libc.so.6`, `libm.so.6`, `libgcc_s.so.1` only and the highest `GLIBC_` symbol version they need is **`2.34`** (measured in the build stage, which fails the build on any other shared library or any symbol above 2.41). Forward compatibility therefore holds on `amd64` and `arm64`; the `arm64` runtime base carries `libc.so.6` and `ld-linux-aarch64.so.1` (inspected). Since M6.7 `container-ci` builds and smoke-tests the image natively on both architectures (`S6.9`, §2.11). The published multi-arch image is built by the release job (`publish-oci`, `arm64` under QEMU) on version tags only.
 
-CI `container-ci` (Ubuntu runner, Docker, verbatim from run `50879365961`):
+CI `container-ci`, `linux/amd64`. The rows below are from the M6.5 run `50879365961` except the image size, which was re-measured at M6.7:
 
 | Measurement | Value | Budget |
 | :--- | :--- | :--- |
-| Image size (uncompressed) | **`21,317,705 B`** (`21.3 MB`) | `<= 60,000,000 B` |
+| Image size (uncompressed, sum of file sizes, CI run `51000955759`) | **`52,079,128 B`** (`52.1 MB`) | `<= 60,000,000 B` |
 | `Config.User` | **`65532:65532`** | `65532:65532` |
 | `docker run --entrypoint /bin/sh` | fails: `OCI runtime create failed ... exec: "/bin/sh": stat /bin/sh: no such file or directory` (also no `/bin/bash`, `/busybox/sh`, `/usr/bin/sh`) | no shell |
 | Secret-looking text in `docker image inspect` / `docker history --no-trunc` | none | none |
@@ -167,9 +167,11 @@ CI `container-ci` (Ubuntu runner, Docker, verbatim from run `50879365961`):
 | `docker kill --signal=TERM` -> `docker wait` | exit code **`0`** after **`114 ms`** | `0` in `< 1 s` (hard limit `2 s`) |
 | `systemd-analyze verify` (both units) / `systemd-analyze security --offline` of `ezdl-daemon.service` | both parse / exposure level **`1.7` (OK)** | verify clean / `<= 3.0` |
 
-A first CI attempt of this job measured `22.36 MiB` and `137 ms`; the container-level figures are consistent across runs. On the Windows x64 dev host (Docker Desktop, WSL2) the same image reported `21,318,590 B`, idle `2.84 MiB` (the Docker Desktop VM does not charge the page cache of the bind-mounted layers the way the CI cgroup does), `SIGTERM` exit `0` in `960 ms`, `/bin/sh` absent, and `GET /` / bearer `/v1/health` / `docker exec ezdl remote key list` all as above - the full build-and-run loop (`docker build`, certificate in a volume, offline key bootstrap through `--entrypoint /usr/local/bin/ezdl-daemon`, hardened run) was exercised locally before CI.
+A first CI attempt of this job measured `22.36 MiB` and `137 ms`; the container-level figures are consistent across runs. On the Windows x64 dev host (Docker Desktop, WSL2) the image reported idle `2.84 MiB` (the Docker Desktop VM does not charge the page cache of the bind-mounted layers the way the CI cgroup does), `SIGTERM` exit `0` in `960 ms`, `/bin/sh` absent, and `GET /` / bearer `/v1/health` / `docker exec ezdl remote key list` all as above - the full build-and-run loop (`docker build`, certificate in a volume, offline key bootstrap through `--entrypoint /usr/local/bin/ezdl-daemon`, hardened run) was exercised locally before CI.
 
-**Not measured in this milestone:** a native `arm64` container run (spike `S6.9`; the release job builds and attests `linux/arm64`, `container-ci` is `amd64`), a vulnerability scanner pass over the image (`trivy`/`grype` class; the distroless base and the dependency audit gates are the current controls), and a live `release.yml` tag publish (the image job is tag-only; the `workflow_dispatch` dry run skips it by design).
+**Correction (M6.7).** M6.5 and M6.6 reported the image as `21.3 MB` uncompressed. That figure was `docker image inspect .Size` on a runner using the containerd image store, where `.Size` is the **compressed** size. The same field on the `overlay2` `arm64` runner reported `58,733,863 B`. The `<= 60,000,000 B` gate now sums the file sizes of the exported root filesystem, which does not depend on the storage driver.
+
+**Not measured:** a vulnerability scanner pass over the image (`trivy`/`grype` class; the distroless base and the dependency audit gates are the current controls), and a live `release.yml` tag publish (the image job is tag-only; the `workflow_dispatch` dry run skips it by design, so no image digest exists yet).
 
 ---
 
@@ -186,6 +188,7 @@ Windows 11 x64, Intel i5-9300H. Reproduce with `cargo test --release -p dm-plugi
 - The hostile test `infinite_loop_traps_on_fuel_exhaustion_quickly` asserts `< 100 ms` with a `2,000,000` fuel budget. At the default budget the trap takes about `117 ms` on this machine.
 - `portable-dispatch` is required: without a dispatch feature, long guest loops overflowed the native stack.
 - No `wasmtime` comparison was run; M6.6 fixes `wasmi`.
+- M6.7 CI (run `51000955759`, Linux x64): `ezdl-plugin-host` `1,593,808 B` (`<= 4,000,000 B`).
 
 ### 2.10 `S6.11` — Containment: memory bomb and watchdog
 
@@ -197,6 +200,22 @@ Windows 11 x64, Intel i5-9300H. Reproduce with `cargo test --release -p dm-plugi
 
 - The default watchdog is `30 s`. The hostile suite checks that no host process survives it.
 - The limits are the `wasmi` store limiter, fuel, and the parent's watchdog. No OS memory or CPU quota (Job Object limit, `rlimit`, `seccomp`) is applied to the host process.
+
+### 2.11 `S6.9` — Native `linux/arm64` container
+
+`container-ci` is a two-runner matrix (`ubuntu-latest`, `ubuntu-24.04-arm`); each runner builds its own image and runs the same hardened checks as `S6.8`. CI run `51000955759` (commit `83db461`):
+
+| Measurement | `linux/amd64` | `linux/arm64` | Budget |
+| :--- | ---: | ---: | :--- |
+| Runner / image architecture | `x86_64` / `amd64` | `aarch64` / `arm64` | match |
+| Image size (sum of file sizes) | `52,079,128 B` | `58,733,577 B` (`1.27 MB` headroom) | `<= 60,000,000 B` |
+| `Config.User` / shell | `65532:65532` / none | `65532:65532` / none | — |
+| `HEALTHCHECK` | healthy | healthy | healthy |
+| `/v1/health` anonymous / Bearer | `401` / `200` | `401` / `200` | `401` / `200` |
+| Idle container memory | `22.68 MiB` | `22.46 MiB` | `< 30 MiB` |
+| `SIGTERM` to exit `0` | `134 ms` | `93 ms` | `< 2 s` |
+
+`systemd-analyze` runs on the `amd64` runner only (exposure level `1.7`). The remote-enabled image therefore meets the same hardened contract on both published architectures; `arm64` size headroom is small.
 
 ---
 
@@ -291,3 +310,76 @@ Windows 11 x64, Intel i5-9300H. Reproduce with `cargo test --release -p dm-plugi
 | 6-target boundary gate | **PASS** — default `ezdl-daemon` is the exact `370`-crate baseline; no `wasmi` / `dm-plugins` in default builds; `0` banned crates with `plugins` |
 | `cargo audit --deny warnings`, `cargo deny check`, Linux x64 host size | CI only (not installed locally) |
 
+---
+
+## 9. Milestone 6.7 — Phase 6 Exit
+
+**Final code commit `83db461`.** CI run `51000955759`: `27/27` jobs green (attempt 2; attempt 1 lost one `macos-15` job that GitHub never assigned a runner). `release.yml` `workflow_dispatch` `dry_run=true` run `51000972571`: security gate, extension zips, six platform builds, checksums and `actions/attest` SLSA provenance (`22` subjects) green; OCI publish and draft release skipped (tag pushes only). No `MINISIGN_SECRET_KEY` is configured, so the dry run produced no minisign signature.
+
+### 9.1 Hardening added at M6.7
+
+| Area | Change |
+| :--- | :--- |
+| Plugin network | Plugin fetches use the daemon's shared transport: DoH, NIC binding and the fail-closed VPN kill-switch apply |
+| Plugin containment | A capability violation kills the host at once; oversized responses are drained; the host binary is never looked up on `PATH` |
+| Plugin features | `ezdl plugin extract` (local-only); `post_hook` gets the verified `sha256` and only with `read_completed_metadata` |
+| Remote jail / SSRF | Found by the verification pass: media file-name escape, media and proxy SSRF, `ftp(s)` sending the vault password to a named host, torrent LAN peers; all refused. Media routes raised to `admin` |
+| Remote auth | A key revoked during its own verification is no longer cached or given a session |
+| Output | `--json` escapes `DEL`, C1 and bidi characters |
+
+### 9.2 Binaries and memory
+
+| Measurement | Value | Budget |
+| :--- | ---: | :--- |
+| Linux x64 `ezdl-daemon` default / `remote` / `remote,web-ui` (CI `51000955759`) | `21,163,896` / `21,817,848` / `21,958,904 B` | `<= 23,000,000` / — / `<= 24,000,000 B` |
+| Linux x64 `ezdl` released / thin | `6,740,016` / `2,573,496 B` | `<= 8,000,000 B` |
+| Windows x64 default daemon idle, no remote (empty DB, 4 warm runs) | `~10.79 MB` working set, `~2.8 MB` private, `0` TCP listeners | `< 25 MB` |
+| `BENCH-07` idle RSS, 10k rows, default daemon (Windows) | `14.05` / `14.03 MB` (first, cold run `29.43 MB`) | `< 25 MB` |
+| Remote-enabled daemon idle (`S6.2`, M6.1, not re-measured) | `13.15 MB` (`0` sessions), `14.00 MB` (`64`) | `< 30 MB` |
+
+### 9.3 Desktop installers vs Phase 5
+
+Phase 5 = run `50722696694` (`a91bca8`); M6.5 = run `50876915586` (`01450ee`); M6.7 = run `51000972571` (`83db461`). Bytes.
+
+| Installer | Phase 5 | M6.5 | M6.7 | vs Phase 5 | vs M6.5 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| x86_64-pc-windows-msvc `setup.exe` | `9,077,964` | `7,836,135` | **`7,846,886`** | `-1,231,078` | `+10,751` |
+| x86_64-pc-windows-msvc `.msi` | `12,738,560` | `11,046,912` | **`11,063,296`** | `-1,675,264` | `+16,384` |
+| aarch64-pc-windows-msvc `setup.exe` | `7,995,476` | `6,949,527` | **`6,960,385`** | `-1,035,091` | `+10,858` |
+| x86_64-apple-darwin `.dmg` | `12,341,778` | `11,377,403` | **`11,395,086`** | `-946,692` | `+17,683` |
+| aarch64-apple-darwin `.dmg` | `11,371,017` | `10,310,820` | **`10,329,967`** | `-1,041,050` | `+19,147` |
+| x86_64-linux `.deb` | `14,513,954` | `13,467,870` | **`13,487,948`** | `-1,026,006` | `+20,078` |
+| x86_64-linux `.rpm` | `14,521,337` | `13,472,193` | **`13,491,002`** | `-1,030,335` | `+18,809` |
+| x86_64-linux `.AppImage` (limit 120 MB) | `91,806,200` | `90,868,216` | **`90,876,408`** | `-929,792` | `+8,192` |
+| aarch64-linux `.deb` | `13,882,426` | `12,860,320` | **`12,881,398`** | `-1,001,028` | `+21,078` |
+| aarch64-linux `.rpm` | `13,888,493` | `12,867,205` | **`12,887,739`** | `-1,000,754` | `+20,534` |
+| aarch64-linux `.AppImage` (limit 120 MB) | `89,356,808` | `88,439,304` | **`88,463,880`** | `-892,928` | `+24,576` |
+
+- Every native installer is `< 20,000,000 B` (AppImages bundle GTK/WebKit and have their own `120,000,000 B` limit).
+- The sizes are **not** "unchanged within `0.05 MB`" against Phase 5: all are about `1 MB` **smaller**. `[profile.dist]` gained `panic = "abort"` at M6.1 (`fe7c18f`), which shrinks the bundled sidecars. Since that change they are flat: the largest movement from M6.5 to M6.7 is `+24,576 B`. No installer grew against Phase 5.
+
+### 9.4 Local gates (Windows x64 dev host)
+
+| Gate | Result |
+| :--- | :--- |
+| `cargo fmt`, `cargo clippy -D warnings` (default and `web-ui,plugins,remote,tui`) | **PASS** |
+| `cargo test --workspace --locked -j 1` (default) | **PASS** — `405` passed, `0` failed, `3` ignored |
+| Same with `dm-daemon/web-ui,dm-daemon/plugins,dm-cli/remote,dm-cli/tui` | **PASS** — `487` passed, `0` failed, `5` ignored |
+| `m61_resume`, 10 consecutive runs | **PASS** — `8/8` each |
+| Desktop Rust (fmt, clippy, tests) | **PASS** — `49` + `4` + `9` tests |
+| Desktop / Web UI / extension frontends | **PASS** — `73` / `35` / `116` Vitest tests |
+| `apps/web` reproducible build | `7e22a0e1549a700d004de9df70901b9ada65e9f291b54b0b55a48cfa591e3476` |
+| Fuzz targets compile | **PASS** — `17` |
+| `openspec validate --all --strict` | **`26 passed, 0 failed`** |
+| `cargo audit`, `cargo deny`, Linux boundary baselines | CI only (tools not installed locally) |
+| `Cargo.lock` since `a594891` | unchanged (`0` new crates) |
+
+### 9.5 Deferred and known limits
+
+- Release desktop bundles ship the default daemon (no remote, Web UI or plugins). The OCI image has `remote` + `web-ui`, no plugins.
+- `yt-dlp` redirects are not policed: an `admin` key holder can steer media requests to internal addresses.
+- `cancel` with `delete_partial` has no destination-jail check: a remote `control` key can discard the partial data (not completed files) of a local download outside the root.
+- `post_hook` does not run for media jobs. The plugin host has no OS memory/CPU quota or `seccomp`; no `wasmtime` comparison.
+- The release job builds the `arm64` image under QEMU, not on a native runner as `OQ-6.9` described. No image digest until a version tag is pushed. No image vulnerability scanner.
+- Not measured: Argon2 on ARM hardware, verified-key cache-hit latency, Safari, Windows Terminal and `xterm`.
+- Weaker tests than the spec wording: Argon2 saturation, `last_used_at` throttling, logout status and size-before-read. No database scan for remote API-key plaintext, no FTPS/FTP resume test, jail tests cover downloads and media only, CI does not assert the `h3` version.

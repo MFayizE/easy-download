@@ -122,14 +122,14 @@ flowchart LR
 
 ---
 
-### Phase 6 — Remote Deployment (Docker/NAS), Web UI, TUI & Sandboxed WASM Plugin SDK *(Gate 2 specs authored — OpenSpec change `phase-6-remote-and-plugins`; implementation starts after Gate 2 approval)*
+### Phase 6 — Remote Deployment (Docker/NAS), Web UI, TUI & Sandboxed WASM Plugin SDK *(Implemented, `M6.1`–`M6.7` — OpenSpec change `phase-6-remote-and-plugins`; pending Architect exit sign-off and archive)*
 - **Entry Criteria:** Phase 5 complete (met: archived `3b5b24d`); `/v1/...` API proven across CLI, Desktop, and Extension.
 - **JIT Gate:** Phase 6 OpenSpec proposal `phase-6-remote-and-plugins` (ADR-027…033, threats `T29`–`T43`, locked `OQ-6.1`–`OQ-6.16`, patches `P1`–`P8`).
 - **Concrete Deliverables (as locked at Gate 1/2):**
   - Authenticated remote daemon mode (`--listen-remote`, TLS-only via `rustls`/`aws-lc-rs`, scoped Argon2id API keys, deny-by-default per-route scope table, strict `Origin` handling, CSRF, auth rate limiting, `--trusted-proxy-cidrs`, `--remote-dest-root` jail) — **default off; default daemon opens no TCP socket**.
   - Same-origin embedded Web UI (`apps/web`, feature `web-ui`) + terminal TUI (`ezdl tui`) + `ezdl --remote` (`--pin-sha256`, env-only token) consuming `/v1/...` + WebSocket events.
   - Digest-pinned `gcr.io/distroless/cc-debian13:nonroot` multi-arch OCI images (`linux/amd64`, `linux/arm64`) with SLSA provenance + SBOM, and hardened `packaging/systemd/` templates.
-  - Sandboxed WASM Plugin SDK: out-of-process `ezdl-plugin-host` (13th crate `dm-plugins`, `wasmi 2.0.6`, `EnforcedLimits::strict()`, fuel + memory caps, zero WASI, signed + approved plugins); `wasmtime 48.x` LTS fallback only if spike `S6.10` requires it.
+  - Sandboxed WASM Plugin SDK: out-of-process `ezdl-plugin-host` (13th crate `dm-plugins`, `wasmi 2.0.6`, `EnforcedLimits::strict()`, fuel + memory caps, zero WASI, signed + approved plugins); `wasmtime 48.x` LTS was held as a fallback and not needed.
   - Phase 5 follow-up folds: non-HTTP `resume` (Metalink/torrent/SFTP/FTPS/FTP), UDP tracker dual-stack fallback, read-only `GET /v1/downloads/{id}/peers` + Web/Desktop peers view. Still deferred: `librqbit-dht` (`RUSTSEC-2026-0543`), `librqbit-utp` (`RUSTSEC-2026-0293`), magnet BEP-9 metadata fetch.
 - **Milestones:** `M6.1` remote core + Phase 5 folds · `M6.2` `ezdl --remote` · `M6.3` `apps/web` + peers · `M6.4` `ezdl tui` · `M6.5` OCI + systemd · `M6.6` WASM plugins (spike-gated) · `M6.7` exit.
 - **Exit Criteria:** Hostile WASM plugin containment tests, remote auth rate-limit / CSRF / scope-matrix tests, Docker ARM64/x64 smoke tests passing; Desktop installers `< 20 MB` unchanged; all banned-crate/`h3`/`audit`/`deny` gates green with and without the new features.
@@ -155,7 +155,7 @@ flowchart LR
 | **OQ-6.6** | **Web UI origin (Phase 6)** | CORS vs same-origin. | **Resolved:** same-origin embedded `apps/web` behind default-off `web-ui`; empty exact-match CORS allowlist. | **Phase 6 (resolved at Gate 1 approval)** |
 | **OQ-6.7** | **Web sessions (Phase 6)** | Cookie/CSRF design. | **Resolved:** `__Host-ezdl_session`, in-memory `<=64` sessions, `X-EZDL-CSRF` + exact `Origin` (incl. login), WS origin+cookie; Safari does not exempt `http://localhost` for `Secure` ⇒ trust-proxy expects HTTPS. | **Phase 6 (resolved at Gate 1 approval)** |
 | **OQ-6.8** | **Container base (Phase 6)** | Base image. | **Resolved:** `gcr.io/distroless/cc-debian13:nonroot@sha256:<digest>` both arches (arm64 binary needs `GLIBC_2.39`). | **Phase 6 (resolved at Gate 1 approval)** |
-| **OQ-6.9** | **Image publishing (Phase 6)** | Registry/provenance. | **Resolved:** GHCR multi-arch on native runners, `actions/attest` + SBOM, version+digest tags, no `latest` pre-v1.0. | **Phase 6 (resolved at Gate 1 approval)** |
+| **OQ-6.9** | **Image publishing (Phase 6)** | Registry/provenance. | **Resolved:** GHCR multi-arch on native runners, `actions/attest` + SBOM, version+digest tags, no `latest` pre-v1.0. As shipped: `publish-oci` builds `arm64` under QEMU; native images are tested in `container-ci`. | **Phase 6 (resolved at Gate 1 approval)** |
 | **OQ-6.10** | **`ezdl --remote` (Phase 6)** | CLI weight/auth. | **Resolved:** feature on; `--token-env` only; HTTPS-only; platform verifier + `--pin-sha256`; no skip-verify. | **Phase 6 (resolved at Gate 1 approval)** |
 | **OQ-6.11** | **`ezdl tui` (Phase 6)** | TUI placement. | **Resolved:** feature `tui` on (`ratatui 0.30.2`/`crossterm 0.29.0`), refuses non-TTY. | **Phase 6 (resolved at Gate 1 approval)** |
 | **OQ-6.12** | **WASM runtime (Phase 6)** | wasmi vs wasmtime. | **Resolved:** `wasmi 2.0.6` default in `dm-plugins`/`ezdl-plugin-host`; `wasmtime 48.x` LTS (EOL 2028-08-20, MSRV 1.95) fallback only if `S6.10` demands; zero WASI; Ed25519 + SHA-256 approval. | **Phase 6 (resolved at Gate 1 approval)** |

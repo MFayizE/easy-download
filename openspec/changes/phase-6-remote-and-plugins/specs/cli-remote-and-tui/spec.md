@@ -55,12 +55,12 @@ Defines `ezdl --remote`, `ezdl remote key|cert`, certificate pinning and `ezdl t
 - **THEN** it exits non-zero with a message
 
 ### Requirement: Thin-Client Boundary and Size Budget
-`dm-cli` with features `tui` and `remote` MUST NOT depend on `rusqlite`, `axum`, `quinn`, `dm-core`, `dm-db`, `dm-net` or `dm-storage`, MUST add only whitelisted TUI and TLS crates, and `ezdl` MUST stay `<= 7,000,000 B`.
+`dm-cli` with features `tui` and `remote` MUST NOT depend on `rusqlite`, `axum`, `quinn`, `dm-core`, `dm-db`, `dm-net` or `dm-storage`, MUST add only whitelisted TUI and TLS crates, and `ezdl` MUST stay `<= 8,000,000 B`.
 
 #### Scenario: Boundary gate
 - **WHEN** CI inspects `cargo tree -p dm-cli --features tui,remote` on all 6 targets
 - **THEN** no forbidden or banned crate appears
 
 #### Scenario: Size gate
-- **WHEN** the release job measures `ezdl`
+- **WHEN** the `remote-ci` job measures `ezdl`
 - **THEN** it fails above `8,000,000 B`

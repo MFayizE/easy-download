@@ -311,7 +311,7 @@
 
 ### ADR-029: `apps/web` — Svelte 5 + Vite 8, Same-Origin Embedded, Strict CSP
 - **Status:** `ACCEPTED`
-- **Decision:** exact pins (svelte `5.61.1`, vite `8.4.4`, ts `~6.0.3`, vitest `5.1.2`), own lockfile, `npm ci --ignore-scripts`, CSP with `img-src 'self'`, `check-web-security.mjs` (`W-1`…`W-8`) + token parity, embedded via `include_bytes!` behind `web-ui`. Budgets JS gz `<=120 KB`, CSS gz `<=20 KB`. `[EMP]` scratch: `14.76 kB` gz, `npm audit` 0.
+- **Decision:** exact pins (svelte `5.61.1`, vite `8.4.4`, ts `~6.0.3`, vitest `5.1.2`), own lockfile, `npm ci --ignore-scripts`, CSP with `img-src 'self'`, `check-web-security.mjs` (`W-1`…`W-9`) + token parity, embedded via `include_bytes!` behind `web-ui`. Budgets JS gz `<=120 KB`, CSS gz `<=20 KB`. `[EMP]` scratch: `14.76 kB` gz, `npm audit` 0.
 
 ### ADR-030: `ezdl --remote` / `ezdl tui`
 - **Status:** `ACCEPTED`
@@ -320,15 +320,16 @@
 ### ADR-031: Headless Packaging — Digest-Pinned Distroless OCI + systemd
 - **Status:** `ACCEPTED`
 - **Decision:** `gcr.io/distroless/cc-debian13:nonroot@sha256:<digest>` (arm64 CI binary needs `GLIBC_2.39`; `cc-debian12`/`debian:12-slim` fail, alpine/static fail `[EMP]`), `USER 65532:65532`, read-only rootfs, exec healthcheck `ezdl --portable /data status`, GHCR multi-arch on native runners with `actions/attest`, hardened systemd templates.
+- **As shipped:** the healthcheck is `ezdl --portable /data --no-autostart daemon status`; `publish-oci` builds `arm64` under QEMU on an `amd64` runner, and native images for both architectures are built and smoke-tested by `ci.yml` `container-ci`.
 - **Evidence `[EMP]`:** hardened run idle `2.85 MiB`, `SIGTERM` exit `0` in `475 ms`.
 
 ### ADR-032: WASM Plugin SDK — Out-of-Process `wasmi` Host
 - **Status:** `ACCEPTED`
-- **Decision:** `crates/dm-plugins` (13th crate) + `ezdl-plugin-host`; `wasmi 2.0.6` with `EnforcedLimits::strict()`, `allow_start_fn(false)`, fuel + custom costs, `StoreLimits`, `.wasm <= 8 MiB`; zero WASI; `u32`-LE framed stdio v1; mediated `fetch`/`read_file`; Ed25519-signed, SHA-256-approved packages; `wasmtime 48.x` LTS only as a spike-gated fallback.
+- **Decision:** `crates/dm-plugins` (13th crate) + `ezdl-plugin-host`; `wasmi 2.0.6` with `EnforcedLimits::strict()`, `allow_start_fn(false)`, fuel (default costs), `StoreLimits`, `.wasm <= 8 MiB`; zero WASI; `u32`-LE framed stdio v1; mediated `fetch` (no filesystem import) through the daemon's shared transport; Ed25519-signed, SHA-256-approved packages; `wasmtime 48.x` LTS only as a spike-gated fallback.
 
 ### ADR-033: Phase 6 Size, Boundary & Feature-Gating Budget
 - **Status:** `ACCEPTED`
-- **Decision:** default `ezdl-daemon <= 23.0 MB`; `remote+web-ui <= 24.0 MB`; `ezdl <= 7.0 MB`; `ezdl-plugin-host <= 4.0 MB`; OCI `<= 100 MB`; Desktop installers `< 20 MB` unchanged within `0.05 MB`; idle RSS `< 25 MB` (remote off) / `< 30 MB` (remote on, `[UNV→S6.2]`); banned-crate/`h3`/`audit`/`deny` gates run with and without each new feature.
+- **Decision:** default `ezdl-daemon <= 23.0 MB`; `remote+web-ui <= 24.0 MB`; `ezdl <= 8.0 MB` (raised from `7.0 MB` at M6.4 for the TUI); `ezdl-plugin-host <= 4.0 MB`; OCI `<= 100 MB`; Desktop installers `< 20 MB` with no growth above `0.05 MB`; idle RSS `< 25 MB` (remote off) / `< 30 MB` (remote on, `[UNV→S6.2]`); banned-crate/`h3`/`audit`/`deny` gates run with and without each new feature.
 
 > ADR-017…ADR-026 (Phases 4–5) are recorded in the archived OpenSpec change designs (`openspec/changes/archive/*-phase-4-*`, `*-phase-5-multi-protocol`).
 

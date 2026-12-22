@@ -7,7 +7,7 @@ Defines the official multi-arch OCI image and hardened `systemd` templates for h
 ## ADDED Requirements
 
 ### Requirement: Digest-Pinned Distroless Non-Root Image
-The `Dockerfile` MUST use `gcr.io/distroless/cc-debian13:nonroot@sha256:<digest>`, copy only prebuilt size-gated binaries, run as `USER 65532:65532`, declare `VOLUME /data`, include no shell, compiler, package manager or secret, and MUST fail CI if the base reference lacks a digest.
+The `Dockerfile` MUST use `gcr.io/distroless/cc-debian13:nonroot@sha256:<digest>`, build from digest-pinned stages and copy only the `ezdl-daemon` and `ezdl` binaries into the runtime, run as `USER 65532:65532`, declare `VOLUME /data`, include no shell, compiler, package manager or secret, and MUST fail CI if the base reference lacks a digest.
 
 #### Scenario: Unpinned base rejected
 - **WHEN** the `Dockerfile` base image has no `@sha256:` digest
@@ -18,7 +18,7 @@ The `Dockerfile` MUST use `gcr.io/distroless/cc-debian13:nonroot@sha256:<digest>
 - **THEN** `ezdl-daemon --version` succeeds on both (arm64 needs glibc 2.39, so base `cc-debian12` is rejected)
 
 ### Requirement: Hardened Runtime Compatibility
-The image MUST run with `--read-only`, `--cap-drop ALL`, `no-new-privileges` and a non-root user, using only `/data` and an optional tmpfs `/tmp`, with exec-form `HEALTHCHECK ezdl --portable /data status` and graceful `SIGTERM` handling that exits `0` within `5 s`.
+The image MUST run with `--read-only`, `--cap-drop ALL`, `no-new-privileges` and a non-root user, writing only to its `/data` and `/downloads` volumes and an optional tmpfs `/tmp`, with exec-form `HEALTHCHECK ezdl --portable /data --no-autostart daemon status` and graceful `SIGTERM` handling that exits `0` within `5 s`.
 
 #### Scenario: Hardened start and stop
 - **WHEN** the container runs with read-only rootfs, all capabilities dropped and UID `65532`
@@ -26,7 +26,7 @@ The image MUST run with `--read-only`, `--cap-drop ALL`, `no-new-privileges` and
 
 #### Scenario: Healthcheck without a shell
 - **WHEN** the exec-form healthcheck runs
-- **THEN** it reports `ezdl-daemon ... portable=true` using no shell
+- **THEN** it prints `running pid=… version=… portable=true …` using no shell
 
 ### Requirement: No Secrets in Layers, Environment or Build Args
 Image layers, `ENV` and build arguments MUST contain no secret; TLS material and keys MUST be supplied as mounted files via flags, and API keys created only against the running container.
@@ -43,14 +43,20 @@ The pinned base MUST contain `/etc/ssl/certs/ca-certificates.crt` (spike `S6.3`)
 - **THEN** the CA bundle path exists or the milestone adds it before release
 
 ### Requirement: Multi-Arch Publishing with Provenance
-Images MUST be built on native `amd64` and `arm64` runners and published to GHCR with `actions/attest` SLSA provenance and an SBOM, tagged by version and digest, with no `latest` tag before v1.0, and MUST be `<= 100 MB` uncompressed.
+CI MUST build and smoke-test the image on native `amd64` and `arm64` runners on every run. `release.yml` MUST publish the multi-arch image to GHCR only for a pushed `v*` tag, building `arm64` under QEMU emulation, with `actions/attest` SLSA provenance and an SBOM, tagged by version and commit SHA, with no `latest` tag. The image MUST be `<= 100 MB` uncompressed (CI enforces `<= 60,000,000 B`).
 
-#### Scenario: Release dry run
+#### Scenario: Release dry run publishes no image
 - **WHEN** `release.yml` runs with `dry_run=true`
-- **THEN** it builds both architectures, enforces the size cap and records the digest and provenance without publishing
+- **THEN** the OCI publish job is skipped and nothing reaches the registry
+
+#### Scenario: Native smoke on both architectures
+- **WHEN** `container-ci` runs
+- **THEN** each native runner builds its own image and passes the hardened start, health, memory and stop checks
 
 ### Requirement: Hardened systemd Templates
-`packaging/systemd/` MUST provide system and user unit templates with `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp=yes`, `PrivateDevices=yes`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, `SystemCallFilter=@system-service` and explicit `ReadWritePaths=`; `AmbientCapabilities=CAP_NET_RAW` MUST be documented and off by default.
+`packaging/systemd/` MUST provide a system unit with `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, `SystemCallFilter=@system-service` and `ReadWritePaths=`. `CAP_NET_RAW` MUST be documented and off by default.
+
+A user unit MUST also be provided, with `NoNewPrivileges=yes` and `ProtectSystem=full`; it does not hide the home directory, where its downloads go.
 
 #### Scenario: Directives present
 - **WHEN** CI lints the unit files

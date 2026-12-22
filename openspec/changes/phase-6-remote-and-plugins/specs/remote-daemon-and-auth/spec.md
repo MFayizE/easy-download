@@ -62,6 +62,10 @@ Credential inputs over `256` bytes MUST be rejected before Argon2. Verification 
 - **WHEN** a cached key with an active cookie session is revoked via local IPC
 - **THEN** the very next Bearer request AND the next cookie-session request both receive `401`
 
+#### Scenario: Revocation during an in-flight verification
+- **WHEN** a key is revoked while its Argon2 verification is still running
+- **THEN** that request receives `401`, and neither the cache nor a session is created for it
+
 #### Scenario: last_used_at writes are throttled
 - **WHEN** a client polls with a valid key every second for one minute
 - **THEN** `remote_keys.last_used_at` is written at most once
@@ -82,7 +86,7 @@ Every credential failure MUST return the same `401` status and body class, and u
 - **THEN** status, body and latency class are indistinguishable
 
 ### Requirement: Cookie Sessions, CSRF and Login Origin Check
-`POST /v1/auth/session` MUST require an exact `Origin` equal to `--public-origin`, issue `__Host-ezdl_session` (`HttpOnly; Secure; SameSite=Strict; Path=/`, no `Domain`) with a server-side 256-bit id (`<= 64` sessions, `30 min` idle, `12 h` absolute, rotated on login), and require `X-EZDL-CSRF` plus exact `Origin` on state-changing cookie requests. Cookie login MUST be disabled on plaintext listeners.
+`POST /v1/auth/session` MUST require an exact `Origin` equal to `--public-origin`, issue `__Host-ezdl_session` (`HttpOnly; Secure; SameSite=Strict; Path=/`, no `Domain`) with a server-side 256-bit id (`<= 64` sessions, `30 min` idle, `12 h` absolute, rotated on login), and require `X-EZDL-CSRF` plus exact `Origin` on state-changing cookie requests.
 
 #### Scenario: Login from a foreign origin refused
 - **WHEN** `POST /v1/auth/session` carries a missing or different `Origin`
@@ -99,6 +103,13 @@ Every credential failure MUST return the same `401` status and body class, and u
 #### Scenario: No token in URL
 - **WHEN** a request URL contains `?token=` or `?key=`
 - **THEN** the response is `400` and the value is never logged
+
+### Requirement: Cookie Login Only Over HTTPS
+Cookie login MUST be disabled under `--insecure-allow-plaintext-remote`. A plaintext loopback listener MAY serve it only with `--trust-proxy`, when the trusted proxy reports HTTPS.
+
+#### Scenario: Proxy does not vouch for HTTPS
+- **WHEN** a login reaches a plaintext loopback listener without the trusted proxy reporting HTTPS
+- **THEN** the login is refused
 
 ### Requirement: Remote WebSocket Origin Check and Subscriber Sub-Caps
 `/v1/events` on the remote listener MUST validate `Origin` and credentials at upgrade and MUST cap remote subscribers at `8` total and `4` per client IP or session inside the global `MAX_WS_SUBSCRIBERS = 32`, leaving at least `24` slots for local clients.
@@ -155,3 +166,29 @@ For every remote caller, path-bearing routes (`POST /v1/downloads`, `/v1/protoco
 #### Scenario: Remote SSRF blocked
 - **WHEN** a remote caller enqueues `http://169.254.169.254/` or an RFC1918 address
 - **THEN** the download is rejected with `SSRF_BLOCKED`
+
+#### Scenario: Remote torrent cannot reach the LAN
+- **WHEN** a remote caller adds a torrent with `allow_lan_peers` set
+- **THEN** the flag is ignored
+
+### Requirement: Remote Callers Cannot Pick Another Network Path
+A remote enqueue that names a proxy MUST be refused. Remote media inspect and media enqueue MUST refuse URLs that resolve to private, loopback or link-local addresses. Both media routes MUST be `admin` scope, because the sidecar follows redirects that the daemon cannot check.
+
+#### Scenario: Proxy refused
+- **WHEN** a remote caller enqueues with a `proxy`
+- **THEN** the response is `400 SSRF_BLOCKED` and no row is created
+
+#### Scenario: Media URL to a private address
+- **WHEN** a remote caller asks to inspect or enqueue media at an internal address
+- **THEN** the request is refused without connecting to it
+
+### Requirement: Remote Callers Cannot Use Local Credentials or File Paths
+Remote callers MUST NOT add `ftp://` or `ftps://` downloads, which would send the vault FTP password to the named host. A remote media file name MUST be a plain name: no separators, drive or stream colons, variables, `~`, control characters or dot-only names.
+
+#### Scenario: FTP refused remotely
+- **WHEN** a remote caller enqueues an `ftps://` URL
+- **THEN** the response is `403` and nothing is sent to the host
+
+#### Scenario: Media file name escaping the jail
+- **WHEN** a remote caller sets a media file name such as `../x` or `%USERPROFILE%`
+- **THEN** the request is refused with `DEST_OUTSIDE_ROOT`

@@ -2,7 +2,7 @@
 
 A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager written in Rust — engineered as a modern, high-reliability successor to Internet Download Manager (IDM).
 
-> **Current Status:** ✅ **Phase 1 MVP Complete & Archived** (`phase-1-core-engine-mvp`, [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md)) · ✅ **Phase 2 Desktop App Complete & Archived** (`phase-2-desktop-app`, Tauri v2.13.1 + Svelte 5.61.1; [`docs/benchmarks/phase-2-desktop-baseline.md`](docs/benchmarks/phase-2-desktop-baseline.md)) · ✅ **Phase 3 Browser Integration Complete & Archived** (`phase-3-browser-integration`, [`docs/benchmarks/phase-3-browser-baseline.md`](docs/benchmarks/phase-3-browser-baseline.md)) · ✅ **Phase 4 Media, Safe Auto-Extraction & Automation Complete & Archived** (`phase-4-media-and-automation`, [`docs/benchmarks/phase-4-media-baseline.md`](docs/benchmarks/phase-4-media-baseline.md)) · ✅ **Phase 5 Multi-Protocol, Cloud/AI Resolvers, DoH & VPN Kill-Switch Implementation Complete** (`phase-5-multi-protocol`, Milestones 5.1–5.5: `dm-protocols` Metalink/BitTorrent+WebSeed/SFTP/FTPS/S3/HF/GH, `hickory-resolver` DoH, cross-platform NIC binding & kill-switch, 11-kind write-only `SecretVault`; `21/21` CI GREEN, all 6 Tier-1 native installers `8.00–14.52 MB` — [`docs/benchmarks/phase-5-multi-protocol-baseline.md`](docs/benchmarks/phase-5-multi-protocol-baseline.md); pending final Architect exit sign-off & archive). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–026) remains locked.
+> **Current Status:** ✅ **Phase 1 MVP Complete & Archived** (`phase-1-core-engine-mvp`, [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md)) · ✅ **Phase 2 Desktop App Complete & Archived** (`phase-2-desktop-app`, Tauri v2.13.1 + Svelte 5.61.1; [`docs/benchmarks/phase-2-desktop-baseline.md`](docs/benchmarks/phase-2-desktop-baseline.md)) · ✅ **Phase 3 Browser Integration Complete & Archived** (`phase-3-browser-integration`, [`docs/benchmarks/phase-3-browser-baseline.md`](docs/benchmarks/phase-3-browser-baseline.md)) · ✅ **Phase 4 Media, Safe Auto-Extraction & Automation Complete & Archived** (`phase-4-media-and-automation`, [`docs/benchmarks/phase-4-media-baseline.md`](docs/benchmarks/phase-4-media-baseline.md)) · ✅ **Phase 5 Multi-Protocol, Cloud/AI Resolvers, DoH & VPN Kill-Switch Complete & Archived** (`phase-5-multi-protocol`, Milestones 5.1–5.5: `dm-protocols` Metalink/BitTorrent+WebSeed/SFTP/FTPS/S3/HF/GH, `hickory-resolver` DoH, cross-platform NIC binding & kill-switch, 11-kind write-only `SecretVault`; `21/21` CI GREEN, all 6 Tier-1 native installers `8.00–14.52 MB` — [`docs/benchmarks/phase-5-multi-protocol-baseline.md`](docs/benchmarks/phase-5-multi-protocol-baseline.md)) · 🔎 **Phase 6 Remote Daemon, Web UI, TUI, Container Image & WASM Plugins Implemented** (`phase-6-remote-and-plugins`, [`docs/benchmarks/phase-6-remote-baseline.md`](docs/benchmarks/phase-6-remote-baseline.md); pending Architect exit sign-off & archive). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–026) remains locked.
 
 ---
 
@@ -13,6 +13,17 @@ A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manag
 - **Reduced-Copy Coalesced Disk I/O & Instant `O(1)` Completion:** Bounded `16 MiB` per-download write-back buffer, single-owner positioned disk writers, filesystem capability probing (NTFS unprivileged `FSCTL_SET_SPARSE`, APFS `F_PREALLOCATE`, ext4 `fallocate`, exFAT lazy growth, FAT32 `4 GiB` fail-fast), `< 1 ms` zero-reread BLAKE3 verification via `blake3::hazmat` Merkle folding, CRLF-safe OS Mark-of-the-Web (MOTW), and TOCTOU-safe non-clobbering atomic rename.
 - **Crash-Safe SQLite WAL Ledger & Portable Mode:** Bundled SQLite `3.55.0` (`rusqlite >= 0.44`, patching `RUSTSEC-2026-0459`), single-writer actor (`BEGIN IMMEDIATE`), sanitized FTS5 permanent history (*Relocated/Missing* tracking — never auto-purged), proven `W1–W6` crash recovery, and true portable mode (`./data/`).
 - **OS-Secured Local IPC & Multi-Client Architecture:** Unix Domain Sockets (`0700`/`0600`) and custom Windows Named Pipes (current-user SID DACL + `reject_remote_clients` + concurrent pipe rotation) layered with constant-time 256-bit bearer auth, serving `ezdl` CLI (Phase 1), Tauri v2 Desktop UI (Phase 2), WXT Browser Extensions (Phase 3), and Remote Web UI (Phase 6).
+
+---
+
+## Remote, Terminal, Container & Plugins (Phase 6)
+
+Everything that listens on a network or runs third-party code is off by default.
+
+- **Remote daemon:** build `ezdl-daemon` with `--features remote,web-ui`, then opt in with `--listen-remote` (TLS, scoped API keys). The default daemon opens no TCP socket.
+- **Clients:** `ezdl --remote https://…` (key from `EZDL_REMOTE_TOKEN`, optional `--pin-sha256`), `ezdl tui`, and the same-origin Web UI.
+- **Container and systemd:** [`docker/`](docker/), [`packaging/systemd/`](packaging/systemd/), [`docs/deployment/docker-and-systemd.md`](docs/deployment/docker-and-systemd.md).
+- **WASM plugins:** source builds only (`--features plugins` plus the `ezdl-plugin-host` binary); the release installers and the container image do not include them. See [`examples/plugins/`](examples/plugins/).
 
 ---
 
@@ -31,7 +42,7 @@ A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manag
 
 ---
 
-## Acyclic 12-Crate Rust Workspace (`edition = "2024"`, MSRV `1.95`)
+## Acyclic 13-Crate Rust Workspace (`edition = "2024"`, MSRV `1.95`)
 
 | Crate | Role |
 | :--- | :--- |
@@ -47,6 +58,7 @@ A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manag
 | `crates/dm-daemon` | Composition root binary (`ezdl-daemon`) |
 | `crates/dm-cli` | Thin CLI binary (`ezdl`) with zero SQLite or server dependencies |
 | `crates/dm-native-host` | Native Messaging host (`ezdl-native-host`) & explicit opt-in per-user browser registrar (zero TLS/SQLite/GUI deps) |
+| `crates/dm-plugins` | Sandboxed WASM plugins (`wasmi`): the out-of-process `ezdl-plugin-host` and, behind `supervisor`, the daemon-side registry and supervisor |
 
 ---
 

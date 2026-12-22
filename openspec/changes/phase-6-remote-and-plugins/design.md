@@ -1,6 +1,6 @@
 # Design: Phase 6 — Remote Daemon, Web UI, TUI, OCI/systemd & WASM Plugins
 
-> **Gate 2 Status:** **LOCKED for Architect audit (`ADR-027`–`ADR-033` proposed → `ACCEPTED` on approval; `OQ-6.1`–`OQ-6.16` and patches `P1`–`P8` locked at Gate 1 approval).** Zero code in this change. Fact tags: `[DOC]` canonical docs · `[SRC]` upstream source/docs · `[3P]` registry/API · `[REPO]` this repo · `[EMP]` measured in Gate 1 scratch builds · `[UNV]` unverified → named spike `S6.x`.
+> **Status:** Implemented in `M6.1`–`M6.6`, verified at `M6.7`; pending the Architect's Phase 6 exit sign-off. `OQ-6.1`–`OQ-6.16` and patches `P1`–`P8` were locked at Gate 1 approval; notes marked *As shipped* record where the code differs from the text locked at Gate 2. Fact tags: `[DOC]` canonical docs · `[SRC]` upstream source/docs · `[3P]` registry/API · `[REPO]` this repo · `[EMP]` measured in Gate 1 scratch builds · `[UNV]` unverified → named spike `S6.x`.
 
 ## 1. Architecture Overview
 
@@ -17,7 +17,7 @@ Local IPC (UDS / Named Pipe, OS ACL, file token) ──────────�
                          ezdl-plugin-host (dm-plugins, wasmi)  ── separate process, never in desktop / default daemon
 ```
 
-- `crates/dm-plugins` is the **13th acyclic crate**: depends only on `dm-protocol`, `dm-core` (trait `PluginHost`, `PluginCapabilities`), `dm-platform`, `wasmi 2.0.6`, `aws-lc-rs` (Ed25519), `serde`, `serde_json`, `thiserror`. `dm-daemon` depends on its **library half** only behind feature `plugins` (default off); the `ezdl-plugin-host` binary links `wasmi`, the daemon does not.
+- `crates/dm-plugins` is the **13th acyclic crate**. Without features it depends only on `wasmi 2.0.6`, `serde`, `serde_json`, `sha2` and `base64` (the sandbox binary). The `supervisor` feature (daemon side) adds `dm-net`, `dm-platform`, `aws-lc-rs` (Ed25519), `tokio`, `tokio-util` and `url`. `dm-daemon` enables it only behind its `plugins` feature (default off).
 - The remote listener is a **second transport** for the same `axum::Router` handlers. It uses a **separate middleware stack**; the local stack (`auth_and_origin_middleware`: file token + reject any `Origin`) is not modified `[REPO crates/dm-ipc/src/server.rs:517]`.
 
 ## 2. Locked Decisions (Gate 1 approval)
@@ -29,10 +29,10 @@ Local IPC (UDS / Named Pipe, OS ACL, file token) ──────────�
 | **OQ-6.3** | Non-loopback bind without TLS refused; loopback plaintext only with `--trust-proxy`; non-loopback plaintext only with `--insecure-allow-plaintext-remote` + loud warning + `/v1/health` `insecure:true` + **browser cookie sessions disabled** (Bearer API key only). |
 | **OQ-6.4** | `ezdl_<id8>_<secret43>` keys, 256-bit random, shown once, Argon2id PHC verifier in SQLite, never the local file token, scoped, revocable. |
 | **OQ-6.5** | Deny-by-default static per-route scope table (`read`/`control`/`admin`; new keys `read`); `admin` routes disabled remotely unless `--remote-admin`. |
-| **OQ-6.6** | Same-origin embedded `apps/web` behind default-off feature `web-ui`; CORS allowlist empty by default, exact-match only (never `*`/`null`). |
+| **OQ-6.6** | Same-origin embedded `apps/web` behind default-off feature `web-ui`; no CORS headers; the one accepted browser origin is `--public-origin`, exact-match (never `*`/`null`). |
 | **OQ-6.7** | `__Host-ezdl_session` (`HttpOnly; Secure; SameSite=Strict; Path=/`, no `Domain`), 256-bit id, in-memory (`<= 64`, 30 min idle / 12 h absolute, rotated on login), `X-EZDL-CSRF` + exact `Origin` on state-changing requests **and login**, WS `Origin` + cookie; zero tokens in URL / `localStorage` / `sessionStorage`. Safari does not exempt `http://localhost` from `Secure` cookies `[DOC MDN]` ⇒ `--trust-proxy` expects HTTPS at the proxy; plaintext remote disables cookie login. |
 | **OQ-6.8** | `gcr.io/distroless/cc-debian13:nonroot@sha256:<pinned-digest>` for amd64 + arm64, `USER 65532:65532`, read-only rootfs, `VOLUME /data`, exec `HEALTHCHECK ["/usr/local/bin/ezdl","--portable","/data","status"]`. |
-| **OQ-6.9** | GHCR multi-arch on native runners, `actions/attest` SLSA provenance + SBOM, version + digest tags, no `latest` until v1.0. |
+| **OQ-6.9** | GHCR multi-arch on native runners, `actions/attest` SLSA provenance + SBOM, version + digest tags, no `latest` until v1.0. *As shipped:* `release.yml` `publish-oci` builds `arm64` under QEMU on an `amd64` runner and tags version + commit SHA; native `amd64` and `arm64` images are built and smoke-tested by `ci.yml` `container-ci`. |
 | **OQ-6.10** | `ezdl --remote`: feature `remote` on in the released CLI, `--token-env EZDL_REMOTE_TOKEN` only (never `--token` argv), HTTPS-only, `rustls-platform-verifier` + optional `--pin-sha256`, **no insecure-skip-verify flag**. |
 | **OQ-6.11** | `ezdl tui`: feature `tui` on in the released CLI (`ratatui 0.30.2` + `crossterm 0.29.0`), local IPC or `--remote`, refuses non-TTY. |
 | **OQ-6.12** | `wasmi 2.0.6` default in `crates/dm-plugins` (`ezdl-plugin-host`); `wasmtime 48.x` LTS fallback only if `S6.10` proves `wasmi` too slow (48.0.0 LTS EOL **2028-08-20**, MSRV `1.95.0` — `U14` upgraded to `[DOC]` per Architect); zero WASI in v1; Ed25519 (`aws-lc-rs`) signatures + user-approved SHA-256 + `PluginCapabilities`. |
@@ -54,7 +54,7 @@ Local IPC (UDS / Named Pipe, OS ACL, file token) ──────────�
 `rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }` (`ring` is in `default` `[SRC]`); `--features remote` is added to the 6-target zero-`ring`/banned-crate CI gate **and** to the `cargo audit`/`cargo deny` jobs.
 
 ### 3.3 P3 — `wasmi 2.0.6` compile-time & IPC hardening (`ADR-032` / `T39`)
-`wasmi::Config` MUST set: `enforced_limits(EnforcedLimits::strict())` (default is **no** limits `[SRC wasmi-2.0.6 config.rs:470]`; `strict()` = 1000 globals, 10,000 functions, 100 tables, 1000 element/data segments, 1 memory, 32 params/results, `>= 40` avg bytes/function), `allow_start_fn(false)` `[SRC :389]`, `consume_fuel(true)` + `fuel_cost(CustomFuelCosts)` `[SRC :438]` (calls/host calls/memory-grow charged higher than arithmetic); per-`Store` `StoreLimitsBuilder` `memory_size`, `table_elements`, `instances(1)`, `tables`, `memories(1)`, `trap_on_grow_failure(true)` `[SRC limiter.rs]`; hard `.wasm` input cap `<= 8 MiB` checked on file length **before** read. `Module::new` (validating) only — never `new_unchecked`. Host IPC is `dm-native-host`-grade (§8). `ezdl-plugin-host` receives **no** `daemon.token`, no vault secret, no API key, a cleared environment. CI proves `dm-plugins`/`wasmi` are absent from `cargo tree` of `dm-core`, `dm-cli`, `dm-native-host`, `ezdl-desktop` and default-feature `dm-daemon`.
+`wasmi::Config` MUST set: `enforced_limits(EnforcedLimits::strict())` (default is **no** limits `[SRC wasmi-2.0.6 config.rs:470]`; `strict()` = 1000 globals, 10,000 functions, 100 tables, 1000 element/data segments, 1 memory, 32 params/results, `>= 40` avg bytes/function), `allow_start_fn(false)` `[SRC :389]`, `consume_fuel(true)` with `wasmi`'s default fuel costs (*As shipped:* no `CustomFuelCosts`); per-`Store` `StoreLimitsBuilder` `memory_size`, `table_elements`, `instances(1)`, `tables`, `memories(1)`, `trap_on_grow_failure(true)` `[SRC limiter.rs]`; hard `.wasm` input cap `<= 8 MiB` checked on file length **before** read. `Module::new` (validating) only — never `new_unchecked`. Host IPC is `dm-native-host`-grade (§8). `ezdl-plugin-host` receives **no** `daemon.token`, no vault secret, no API key, a cleared environment. CI proves `dm-plugins`/`wasmi` are absent from `cargo tree` of `dm-core`, `dm-cli`, `dm-native-host`, `ezdl-desktop` and default-feature `dm-daemon`.
 
 ### 3.4 P4 — `--trust-proxy` / `--trusted-proxy-cidrs` (`ADR-028` / `T37`)
 - `--trusted-proxy-cidrs <CIDR,…>` (hand-parsed `std::net::IpAddr` + prefix, no new crate). Default when `--trust-proxy` is set: `127.0.0.1/32, ::1/128`. `--trust-proxy` with a non-loopback `--listen-remote` **and no explicit CIDRs** ⇒ refuse to start.
@@ -69,6 +69,8 @@ Local IPC (UDS / Named Pipe, OS ACL, file token) ──────────�
 
 ### 3.6 P6 — Uniform `--remote-dest-root` confinement (`OQ-6.16` / `T33`)
 For **every remote caller (any scope)**, these routes canonicalize each supplied path (`dest_dir`, `default_dest_dir`, rule `dest_dir`/templates' static prefix) with the existing `SafeDestPath` logic, require `starts_with(canonical(--remote-dest-root))`, and refuse symlink/junction escapes (`400 InvalidUrl`-class `DEST_OUTSIDE_ROOT`): `POST /v1/downloads`, `POST /v1/protocols/metalink`, `POST /v1/protocols/torrent`, `POST /v1/media/enqueue`, `PUT /v1/settings`, `POST /v1/rules`, `PUT /v1/rules/{id}`. Default root `<data>/downloads`; an omitted `dest_dir` resolves *inside* the root. Local IPC callers are unaffected.
+
+Hardening added at M6.7: remote callers may not name a proxy, may not add `ftp://`/`ftps://` downloads (the vault FTP password would go to the named host), get `allow_lan_peers = false` on torrents, and must give media file names as plain names. A key revoked while it is being verified is rejected.
 
 ### 3.7 P7 — `--pin-sha256` full verifier (`ADR-030`)
 `ezdl --remote … --pin-sha256 <hex>` installs a custom `rustls::client::danger::ServerCertVerifier` `[SRC rustls-0.23.49 src/verify.rs:69]` that (1) computes SHA-256 of the **leaf certificate DER** and compares with `subtle`, (2) checks `not_before <= now <= not_after`, (3) **delegates** `verify_tls12_signature` / `verify_tls13_signature` to `rustls::crypto::verify_tls12_signature` / `verify_tls13_signature` with the `aws-lc-rs` provider's `signature_verification_algorithms` `[SRC src/webpki/verify.rs:155,192]` (so the handshake signature is genuinely verified — a pin alone would let any holder of the public certificate impersonate the server), and (4) supports only the provider's schemes. Without `--pin-sha256` the platform verifier is used. No flag disables verification.
@@ -116,7 +118,7 @@ Classes: **public** (no credential; rate-limited) · **read** · **control** · 
 | `POST /v1/rules/test` | read | pure evaluation |
 | `POST /v1/downloads` | control | `J`; `allow_private_network` forced `false`; `start_paused` ok |
 | `POST /v1/protocols/metalink` · `POST /v1/protocols/torrent` | control | `J`; private network forced `false` |
-| `POST /v1/media/inspect` · `POST /v1/media/enqueue` | control | `J` on enqueue; private network forced `false`; requires installed sidecar |
+| `POST /v1/media/inspect` · `POST /v1/media/enqueue` | admin | private-address URLs refused; `J` and plain file name on enqueue; requires installed sidecar. Admin because the sidecar follows redirects the daemon cannot check (raised from `control` at M6.7) |
 | `POST /v1/downloads/{id}/pause` · `resume` · `cancel` · `verify` | control | |
 | `POST /v1/downloads/{id}/refresh` | control | remote callers: `allow_private_network` forced `false` (the stored per-download private flag is ignored); new URL SSRF-validated |
 | `POST /v1/downloads/pause-all` · `resume-all` | control | |
@@ -137,6 +139,8 @@ Classes: **public** (no credential; rate-limited) · **read** · **control** · 
 | `POST /v1/vault/{kind}` · `DELETE /v1/vault/{kind}` | local-only | write-only; secrets are set via local `ezdl vault` (`docker exec`) |
 | `POST /v1/daemon/shutdown` | local-only | containers stop via `SIGTERM` |
 | `GET\|POST /v1/remote/keys` · `DELETE /v1/remote/keys/{id8}` | local-only | key management never crosses the network |
+| `GET /v1/plugins` · `POST /v1/plugins/install` | local-only | install reads a directory on the host |
+| `POST /v1/plugins/{id}/enable` · `disable` · `extract` · `DELETE /v1/plugins/{id}` | local-only | runs or manages host-side code |
 
 ## 7. `apps/web` Stack, CSP & Gates (`ADR-029`)
 
@@ -148,9 +152,13 @@ CSP (response header): `default-src 'none'; script-src 'self'; style-src 'self';
 
 Revised at M6.6 (normative requirements: `specs/wasm-plugin-sdk/spec.md`).
 
-Process model: the daemon re-hashes the installed module, then spawns `ezdl-plugin-host --module <abs .wasm> --sha256 <hex>` with a cleared environment, stdin/stdout pipes, discarded stderr, a `ProcessTreeGuard` and a `30 s` wall-clock watchdog. The host re-checks the SHA-256 on the bytes it compiles. Signature verification stays in the daemon, so the sandbox links no crypto beyond `sha2`. One process serves one invocation.
+Process model: the daemon re-hashes the installed module, resolves `ezdl-plugin-host` only as a sibling of its own executable (no `PATH` lookup; a link leaving that directory is refused), then spawns `ezdl-plugin-host --module <abs .wasm> --sha256 <hex>` with a cleared environment, stdin/stdout pipes, discarded stderr, a `ProcessTreeGuard` and a `30 s` wall-clock watchdog. The host re-checks the SHA-256 on the bytes it compiles. Signature verification stays in the daemon, so the sandbox links no crypto beyond `sha2`. One process serves one invocation.
 
-Framing: 4-byte little-endian `u32` length + UTF-8 JSON, `1 MiB` cap checked before allocation. Daemon -> host: `invoke`, `http_response` (chunked, 256 KiB raw per chunk), `http_failure`. Host -> daemon: `call` (`http_get`, `log`), `done`.
+Framing: 4-byte little-endian `u32` length + UTF-8 JSON, `1 MiB` cap checked before allocation. Daemon -> host: `invoke`, `http_response` (chunked, 256 KiB raw per chunk), `http_failure`. Host -> daemon: `call` (`http_get`, `log`), `done`. A response over the guest's limit is drained to its last chunk (at most 64) before the next call.
+
+Mediation: plugin requests use the daemon's shared `SecureHttpTransport` (DoH, NIC binding, VPN kill-switch). A capability violation ends the invocation and kills the process tree; the daemon does not wait for the host to act.
+
+Invocation: `post_hook` runs after a completed download for enabled plugins granted `read_completed_metadata`; `extract` runs only through `ezdl plugin extract` (`POST /v1/plugins/{id}/extract`, local-only).
 
 Not implemented in v1: per-process OS memory/CPU limits (Job Object quotas, `rlimit`, seccomp), stderr capture, custom fuel costs, `read_file` capability. The `30 s` watchdog, fuel and the `ResourceLimiter` are the containment bounds.
 
@@ -172,17 +180,19 @@ UDP tracker fold: `announce_udp_tracker_with_resolver` iterates **all** SSRF-val
 ## 10. Packaging (`ADR-031`)
 
 - `docker/Dockerfile` builds from source in digest-pinned stages (`node:22-bookworm-slim` for `apps/web`, `rust:1.100-bookworm` for `ezdl-daemon --features remote,web-ui` and the thin `ezdl`) and copies only the two binaries plus owned `/data` and `/downloads` into the digest-pinned `gcr.io/distroless/cc-debian13:nonroot` runtime: no compiler, shell, package manager, secrets or secret build-args; `USER 65532:65532`; `read_only: true` compatible (`/data`, optional `/tmp` tmpfs); `STOPSIGNAL SIGTERM`; compose `stop_grace_period: 15s`; TLS material as mounted files. The Debian 12 builder (glibc 2.36) guarantees the binaries run on the Debian 13 runtime (glibc 2.41); the build stage fails on any newer symbol or any shared library other than libc/libm/libgcc_s. `PUID/PGID` unsupported (distroless); documented `--user`.
-- `packaging/systemd/ezdl-daemon.service` (system) and `ezdl-daemon.user.service` templates: `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp=yes`, `PrivateDevices=yes`, `ProtectKernel*=yes`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, `SystemCallFilter=@system-service`, `ReadWritePaths=`, optional commented `AmbientCapabilities=CAP_NET_RAW`; scored by `systemd-analyze security` `[UNV→S6.8]`.
+- `packaging/systemd/ezdl-daemon.service` (system): `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`, `ProtectKernel*=yes`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, `SystemCallFilter=@system-service`, `ReadWritePaths=`, optional commented `AmbientCapabilities=CAP_NET_RAW`. `ezdl-daemon-user.service` (per user) is lighter: `ProtectSystem=full` and no home-directory or syscall restrictions, because it downloads into the user's home.
 - Evidence `[EMP]`: both CI binaries inspected for `GLIBC_` symbols (x86_64 max `2.34`, aarch64 max `2.39`); container matrix in `audit_phase6_gate1.txt` §A.1.
 
 ## 11. Budgets & Boundary Gates (`ADR-033`)
 
-Default `ezdl-daemon` `<= 23,000,000 B` (Linux x64); `remote+web-ui` daemon `<= 24,000,000 B`; `ezdl` with `tui+remote` `<= 8,000,000 B`; `ezdl-plugin-host` `<= 4,000,000 B`; OCI image `<= 100 MB` uncompressed; Desktop installers `< 20,000,000 B` and unchanged within `0.05 MB`; idle RSS (remote disabled) `< 25 MB`, (remote enabled, 0 sessions) `< 30 MB` `[UNV→S6.2]`. 6-target banned-crate + single `h3 v0.0.9` + zero-ignore `cargo audit` + `cargo deny` run with and without `--features remote`/`plugins`/`tui`.
+Default `ezdl-daemon` `<= 23,000,000 B` (Linux x64); `remote+web-ui` daemon `<= 24,000,000 B`; `ezdl` with `tui+remote` `<= 8,000,000 B`; `ezdl-plugin-host` `<= 4,000,000 B`; OCI image `<= 100 MB` uncompressed; Desktop installers `< 20,000,000 B` with no growth above `0.05 MB` (they shrank about `1 MB` through `panic = "abort"`); idle RSS (remote disabled) `< 25 MB`, (remote enabled, 0 sessions) `< 30 MB` `[UNV→S6.2]`. 6-target banned-crate + single `h3 v0.0.9` + zero-ignore `cargo audit` + `cargo deny` run with and without `--features remote`/`plugins`/`tui`.
 
 ## 12. Threat Model (`T29`–`T43`) → Gates
 
 See `docs/architecture/07_SECURITY_THREAT_MODEL.md` §2.8 (authoritative table). Each threat maps to a named automated test in `tasks.md`.
 
 ## 13. Open `[UNV]` Items → Spikes
+
+Measured results are in `docs/benchmarks/phase-6-remote-baseline.md`, which also lists what was not measured (ARM NAS calibration for `S6.1`, an image vulnerability scanner for `S6.3`, Windows Terminal / `xterm` for `S6.7`, a `wasmtime` comparison for `S6.10`, OS process quotas for `S6.11`).
 
 `S6.1` Argon2 calibration on NAS-class ARM · `S6.2` remote-enabled idle RSS · `S6.3` debian:12 builder glibc, CA-bundle presence, scanner choice, digest pin · `S6.4` `Secure` cookie behaviour on loopback/localhost · `S6.5` platform verifier + `--pin-sha256` UX · `S6.6` Playwright Chromium + Firefox cookie/CSP · `S6.7` TUI on Windows Terminal/conhost/xterm · `S6.8` `systemd-analyze security` · `S6.9` native arm64 smoke · `S6.10` `wasmi` vs `wasmtime 48.x` benchmark · `S6.11` plugin-host OS limits + `wasmtime` build memory. `U12`/`U13` are covered by `M6.1` tests/CI; `U15` (magnet BEP-9) is out of scope.

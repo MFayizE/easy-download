@@ -30,7 +30,18 @@
 
 #### Scenario: Non-torrent download
 - **WHEN** peers are requested for an HTTP download
-- **THEN** the response is `409 Conflict`
+- **THEN** the response is `200` with `is_torrent: false` and no peers
+
+### Requirement: Local-Only Plugin Routes and CLI
+A daemon built with feature `plugins` MUST serve `GET /v1/plugins`, `POST /v1/plugins/install`, `POST /v1/plugins/{id}/enable|disable|extract` and `DELETE /v1/plugins/{id}` on local IPC only, with matching `ezdl plugin list|install|enable|disable|extract|remove|verify` commands. All plugin routes MUST be classed local-only, and a daemon built without the feature MUST answer them with an error and start no plugin process.
+
+#### Scenario: Absent remotely
+- **WHEN** any `/v1/plugins*` route is requested on the remote listener
+- **THEN** the response is `404`
+
+#### Scenario: Plugin output is sanitized
+- **WHEN** `ezdl plugin extract` prints plugin output
+- **THEN** terminal control characters are removed
 
 ### Requirement: Auth Session and Remote Key Routes
 The API MUST add `POST|GET|DELETE /v1/auth/session` (remote listener) and `GET|POST /v1/remote/keys` plus `DELETE /v1/remote/keys/{id8}` (local IPC only), each listed in the scope table with the classes defined in the Phase 6 design.

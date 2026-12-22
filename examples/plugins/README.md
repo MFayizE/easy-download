@@ -14,8 +14,8 @@ cargo build --profile dist -p dm-plugins --bin ezdl-plugin-host
 | [`example-extractor`](example-extractor/plugin.wat) | `extract` | `GET`s an index page from its one approved host and returns the `https://` URLs in it |
 | [`example-post-hook`](example-post-hook/plugin.wat) | `post_hook` | Turns a completed download's category into a tag |
 
-The daemon runs `post_hook` plugins automatically when a download completes. `extract` is available
-to the daemon's plugin service but is not yet called by the download flow.
+The daemon runs `post_hook` plugins automatically when a download completes. `extract` runs only when
+you ask for it with `ezdl plugin extract <id> <url>`; adding a download never runs a plugin.
 
 ## Install
 
@@ -24,6 +24,7 @@ ezdl plugin install examples/plugins/example-post-hook        # shows what it as
 ezdl plugin install examples/plugins/example-post-hook --yes  # approves that SHA-256 and installs
 ezdl plugin list
 ezdl plugin verify example-post-hook
+ezdl plugin extract example-extractor https://example.test/page  # install example-extractor first
 ezdl plugin disable example-post-hook
 ezdl plugin enable example-post-hook
 ezdl plugin remove example-post-hook
@@ -83,8 +84,9 @@ Imports (module `env`):
 | `host_log` | `(level, msg_ptr, msg_len)` | At most 512 bytes per line, 32 lines per call |
 
 A URL outside `http_get_hosts`, or one that resolves to a private, loopback or link-local address,
-ends the whole invocation with `capability_denied`. Redirects must stay on the same origin. No
-cookies or credentials are sent. At most 10 `host_http_get` calls are allowed per invocation.
+ends the whole invocation with `capability_denied` and the sandbox process is killed. Requests use
+the daemon's network settings (DoH, NIC binding, VPN kill-switch). Redirects must stay on the same
+origin. No cookies or credentials are sent. At most 10 `host_http_get` calls are allowed per invocation.
 
 A module with a `start` function is refused. Each call has 50,000,000 fuel, a 32 MiB memory cap and
 a 30 s wall-clock limit.
@@ -95,7 +97,12 @@ a 30 s wall-clock limit.
 {"filename":"a.zip","total_bytes":1234,"blake3":"…","sha256":"","category":"archive"}
 ```
 
-`sha256` is empty when the daemon did not compute it.
+A plugin without `read_completed_metadata` is not run after downloads. `sha256` is set when the
+daemon verified a SHA-256 for the download (an HTTP download with an expected SHA-256); otherwise it
+is empty.
+
+`extract` input is `{"url":"https://…"}` (`http` or `https`, no credentials, at most 8192 bytes) and
+its output must be JSON.
 
 ## Signing
 
