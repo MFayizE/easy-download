@@ -1693,24 +1693,28 @@ fn exec_record_stream_segment(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| DbError::Backend(e.to_string()))?;
+    // The total is kept by difference: a job may have 20,000 segments per track.
+    let known: i64 = tx
+        .query_row(
+            "SELECT bytes FROM stream_segments WHERE download_id = ?1 AND track = ?2 AND seq = ?3",
+            params![download_id, track, seq],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| DbError::Backend(e.to_string()))?
+        .unwrap_or(0);
+    let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
     tx.execute(
         "INSERT OR REPLACE INTO stream_segments (download_id, track, seq, bytes)
          VALUES (?1, ?2, ?3, ?4)",
-        params![
-            download_id,
-            track,
-            seq,
-            i64::try_from(bytes).unwrap_or(i64::MAX)
-        ],
+        params![download_id, track, seq, bytes],
     )
     .map_err(|e| DbError::Backend(e.to_string()))?;
     tx.execute(
         "UPDATE downloads
-         SET downloaded_bytes =
-                 (SELECT COALESCE(SUM(bytes), 0) FROM stream_segments WHERE download_id = ?1),
-             updated_at = ?2
+         SET downloaded_bytes = downloaded_bytes + ?2, updated_at = ?3
          WHERE id = ?1",
-        params![download_id, now_epoch_ms()],
+        params![download_id, bytes.saturating_sub(known), now_epoch_ms()],
     )
     .map_err(|e| DbError::Backend(e.to_string()))?;
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))

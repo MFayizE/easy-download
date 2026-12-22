@@ -16,7 +16,7 @@ use dm_net::SecureHttpTransport;
 use dm_net::redirect::{origin_only_referrer, same_origin};
 use dm_protocol::Redacted;
 use dm_protocol::v1::{Http3Mode, ProxySpec};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -142,13 +142,33 @@ impl RequestContext {
 
     /// Streams one segment into `path`, decrypting on the way. The file appears under its final
     /// name only after its bytes are on disk. Returns the number of bytes received.
+    ///
+    /// `slot` is the caller's right to one connection. It is given back as soon as the response
+    /// has arrived, so that another segment can start while this one is synced; a repeated
+    /// attempt takes a new one from `slots`.
     pub async fn store(
         &self,
         resource: &Resource,
         encryption: Option<(&Key, [u8; 16])>,
         path: &Path,
+        slots: &Arc<Semaphore>,
+        slot: OwnedSemaphorePermit,
     ) -> Result<u64, StreamError> {
-        retry(&self.cancel, || self.store_once(resource, encryption, path)).await
+        let mut first = Some(slot);
+        retry(&self.cancel, || {
+            let slot = first.take();
+            async move {
+                let slot = match slot {
+                    Some(slot) => slot,
+                    None => Arc::clone(slots)
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| StreamError::Cancelled)?,
+                };
+                self.store_once(resource, encryption, path, slot).await
+            }
+        })
+        .await
     }
 
     async fn store_once(
@@ -156,6 +176,7 @@ impl RequestContext {
         resource: &Resource,
         encryption: Option<(&Key, [u8; 16])>,
         path: &Path,
+        slot: OwnedSemaphorePermit,
     ) -> Result<u64, StreamError> {
         let too_large = || StreamError::Limit("segment larger than 256 MiB");
         if resource
@@ -190,6 +211,9 @@ impl RequestContext {
                 Err(error) => break Err(error),
             }
         };
+        // The connection goes back to the pool before its slot does.
+        drop(stream);
+        drop(slot);
         if outcome.is_ok() {
             let _ = sender.send(Part::End).await;
         }

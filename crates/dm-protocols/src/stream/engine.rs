@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use dm_core::traits::BoxFuture;
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use url::Url;
 
@@ -455,6 +456,23 @@ fn key_of(
         .transpose()
 }
 
+async fn fetch_keys(
+    context: &RequestContext,
+    plan: &Plan,
+    needed: HashSet<usize>,
+) -> Result<HashMap<usize, Key>, StreamError> {
+    let mut keys = HashMap::new();
+    for index in needed {
+        let url = plan
+            .keys
+            .get(index)
+            .ok_or(StreamError::Key("a key is missing"))?;
+        let response = context.document(url, MAX_KEY_RESPONSE).await?;
+        keys.insert(index, Key::from_response(&response.body)?);
+    }
+    Ok(keys)
+}
+
 /// Fetches the init sections, checking each one before any media is requested.
 async fn fetch_inits(
     context: &RequestContext,
@@ -516,45 +534,49 @@ pub async fn download(
         .chain(pending.iter().filter_map(|(.., s)| s.encryption))
         .map(|e| e.key)
         .collect();
-    let mut keys = HashMap::new();
-    for index in needed {
-        let url = plan
-            .keys
-            .get(index)
-            .ok_or(StreamError::Key("a key is missing"))?;
-        let response = context.document(url, MAX_KEY_RESPONSE).await?;
-        keys.insert(index, Key::from_response(&response.body)?);
-    }
+    let keys = fetch_keys(context, plan, needed).await?;
     fetch_inits(context, plan, staging, &keys).await?;
     progress(status);
 
     // One failed segment stops the others.
     let mut context = context.clone();
     context.cancel = context.cancel.child_token();
+    let parallel = parallel.max(1);
+    // `parallel` connections, and as many finished segments still being synced and recorded.
+    let slots = Arc::new(Semaphore::new(parallel));
     let mut running = JoinSet::new();
-    let mut queue = pending.into_iter();
+    let mut queue = pending.into_iter().peekable();
     let mut failure = None;
     loop {
-        while failure.is_none() && running.len() < parallel.max(1) {
-            let Some((t, i, segment)) = queue.next() else {
-                break;
-            };
+        let more = failure.is_none() && queue.peek().is_some();
+        if !more && running.is_empty() {
+            break;
+        }
+        let joined = tokio::select! {
+            slot = Arc::clone(&slots).acquire_owned(), if more && running.len() < 2 * parallel => {
+                let slot = slot.map_err(|_| StreamError::Cancelled)?;
+                let Some((t, i, segment)) = queue.next() else {
+                    continue;
+                };
             let context = context.clone();
             let resource = segment.resource.clone();
             let encryption = key_of(&keys, segment.encryption)?.map(|(k, iv)| (k.clone(), iv));
             let path = segment_path(staging, t, i);
+            let (slots, ledger) = (Arc::clone(&slots), Arc::clone(&ledger));
             running.spawn(async move {
                 let encryption = encryption.as_ref().map(|(k, iv)| (k, *iv));
-                let stored = context.store(&resource, encryption, &path).await;
-                (t, i, stored)
+                let bytes = context
+                    .store(&resource, encryption, &path, &slots, slot)
+                    .await?;
+                ledger.record(t, i, bytes).await?;
+                Ok(bytes)
             });
-        }
-        let Some(joined) = running.join_next().await else {
-            break;
+                continue;
+            }
+            Some(joined) = running.join_next(), if !running.is_empty() => joined,
         };
         let outcome = match joined {
-            Ok((t, i, Ok(bytes))) => ledger.record(t, i, bytes).await.map(|()| bytes),
-            Ok((.., Err(error))) => Err(error),
+            Ok(outcome) => outcome,
             Err(_) => Err(StreamError::Media("a segment task stopped")),
         };
         match outcome {
