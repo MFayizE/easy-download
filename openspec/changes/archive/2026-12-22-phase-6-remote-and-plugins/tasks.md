@@ -76,7 +76,7 @@
 
 - [x] `7.1` Live 6-target `release.yml` (`dry_run=true`, run `51025122257`): all native installers `< 20,000,000 B`, SLSA provenance. The image job runs on version tags only, so there is no image digest yet; image size and smoke (both architectures) and the default daemon `<= 23,000,000 B` gate come from `ci.yml` run `51025124622`.
 - [x] `7.2` `docs/benchmarks/phase-6-remote-baseline.md` (sizes, idle RSS with/without remote, Argon2 latency, image sizes, container `SIGTERM` timing; cache-hit latency listed as not measured), README/`07`/`09` sync, ledger update.
-- [ ] `7.3` `openspec-verify-change`, `openspec validate --all --strict`, `audit_phase6_exit.txt`, wait for Architect Phase 6 exit sign-off, then archive.
+- [x] `7.3` `openspec-verify-change`, `openspec validate --all --strict`, `audit_phase6_exit.txt`, wait for Architect Phase 6 exit sign-off, then archive. (Signed off 2026-12-22.)
 
 ## 8. CI Job Inventory (19 jobs, 27 runs)
 

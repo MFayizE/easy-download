@@ -122,7 +122,7 @@ flowchart LR
 
 ---
 
-### Phase 6 — Remote Deployment (Docker/NAS), Web UI, TUI & Sandboxed WASM Plugin SDK *(Implemented, `M6.1`–`M6.7` — OpenSpec change `phase-6-remote-and-plugins`; pending Architect exit sign-off and archive)*
+### Phase 6 — Remote Deployment (Docker/NAS), Web UI, TUI & Sandboxed WASM Plugin SDK *(Implemented, `M6.1`–`M6.7` — OpenSpec change `phase-6-remote-and-plugins`; signed off and archived 2026-12-22)*
 - **Entry Criteria:** Phase 5 complete (met: archived `3b5b24d`); `/v1/...` API proven across CLI, Desktop, and Extension.
 - **JIT Gate:** Phase 6 OpenSpec proposal `phase-6-remote-and-plugins` (ADR-027…033, threats `T29`–`T43`, locked `OQ-6.1`–`OQ-6.16`, patches `P1`–`P8`).
 - **Concrete Deliverables (as locked at Gate 1/2):**

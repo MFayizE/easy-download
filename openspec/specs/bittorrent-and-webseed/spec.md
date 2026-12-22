@@ -52,3 +52,14 @@ The torrent engine MUST interpret `bind_interface` exactly like every other prot
 #### Scenario: Local-IP binding and mid-transfer interface loss
 - **WHEN** `bind_interface` is an IP literal, or the bound adapter disappears mid-download while `vpn_kill_switch` is `true`
 - **THEN** peers are dialed from that local IP, and the transfer fails closed with a kill-switch error instead of dialing on the default route
+
+### Requirement: UDP Tracker Validated-Address Fallback
+BEP-15 UDP tracker announces MUST try every SSRF-validated resolved address in order instead of only the first, MUST skip UDP trackers entirely while the VPN kill-switch and NIC binding are armed, and MUST never contact an address that failed validation.
+
+#### Scenario: First address unreachable
+- **WHEN** a tracker host resolves to two validated addresses and the first is unreachable
+- **THEN** the announce succeeds via the second address
+
+#### Scenario: Unvalidated address never contacted
+- **WHEN** a tracker resolves to one loopback address while `allow_private_network` is `false`
+- **THEN** no packet is sent

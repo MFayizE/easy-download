@@ -316,6 +316,8 @@ Windows 11 x64, Intel i5-9300H. Reproduce with `cargo test --release -p dm-plugi
 
 **Final code commit `afffd6c`.** CI run `51025124622`: `27/27` jobs green (attempt 2; in attempt 1 GitHub never assigned a runner to one `macos-15` job). `release.yml` `workflow_dispatch` `dry_run=true` run `51025122257`: security gate, extension zips, six platform builds, checksums and `actions/attest` SLSA provenance (`22` subjects) green; OCI publish and draft release skipped (tag pushes only). No `MINISIGN_SECRET_KEY` is configured, so the dry run produced no minisign signature.
 
+**Architect Phase 6 exit sign-off: 2026-12-22, 10/10**, on CI run `51030966685` (commit `0a44ade`, `27/27`) and release dry run `51025122257`. Rulings: the installer wording "must not grow by more than `0.05 MB`", the stricter remote access and the uncompressed image sizes are approved; `publish-oci` keeps building `arm64` under QEMU (`OQ-6.9`); a production minisign key is to be provisioned before `v1.0.0`; the limits in §9.5 are accepted.
+
 ### 9.1 Hardening added at M6.7
 
 | Area | Change |
