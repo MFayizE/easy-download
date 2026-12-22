@@ -177,14 +177,14 @@ pub fn jail_required_path(path: &str) -> Result<String, ApiError> {
         .into_owned())
 }
 
-/// `true` when `path` (an existing or future file) lies inside the remote root; always `true`
-/// for local callers.
-#[must_use]
-pub fn path_allowed(path: &Path) -> bool {
-    match current() {
-        None => true,
-        Some(c) => confine_to_root(path, &c.dest_root).is_ok(),
-    }
+/// Applies the remote jail to a path taken from a download row. A relative one was used against
+/// the daemon's working directory, not the root, so it is checked there too.
+pub fn jail_stored_path(path: &Path) -> Result<(), ApiError> {
+    let Some(caller) = current() else {
+        return Ok(());
+    };
+    let abs = std::path::absolute(path).map_err(|_| outside_root_error())?;
+    confine_to_root(&abs, &caller.dest_root).map(|_| ())
 }
 
 #[cfg(test)]
@@ -320,7 +320,7 @@ mod tests {
                 // omitted dir resolves to the root itself
                 let none = jail_optional_dir(None).unwrap().unwrap();
                 assert!(Path::new(&none).starts_with(std::fs::canonicalize(&r).unwrap()));
-                assert!(!path_allowed(d.path()));
+                assert!(jail_stored_path(d.path()).is_err());
             },
         )
         .await;
@@ -329,6 +329,6 @@ mod tests {
             jail_optional_dir(Some("/anywhere")).unwrap().as_deref(),
             Some("/anywhere")
         );
-        assert!(path_allowed(Path::new("/anywhere")));
+        assert!(jail_stored_path(Path::new("/anywhere")).is_ok());
     }
 }

@@ -104,6 +104,14 @@ struct EphemeralJobConfig {
     explicit_filename: Option<String>,
 }
 
+/// Paths of one download, checked by [`DownloadManager::deletable_files`].
+struct DeletableFiles {
+    dest_dir: String,
+    filename: String,
+    final_path: Option<String>,
+    temp_path: Option<String>,
+}
+
 struct RunningTaskEntry {
     cancel: CancellationToken,
     pause_requested: Arc<std::sync::atomic::AtomicBool>,
@@ -121,6 +129,9 @@ pub struct DownloadManager {
     settings: RwLock<SettingsView>,
     governor: Mutex<BandwidthGovernor>,
     ephemeral: Mutex<HashMap<String, EphemeralJobConfig>>,
+    /// Makes a job's URL and its request config (headers, private-network opt-in) one unit:
+    /// [`Self::commit_refresh`] writes both and [`Self::job_snapshot`] reads both under it.
+    refresh_lock: tokio::sync::Mutex<()>,
     running: Mutex<HashMap<String, RunningTaskEntry>>,
     pending_queue: Mutex<VecDeque<(String, bool)>>,
     shutdown_token: CancellationToken,
@@ -200,6 +211,7 @@ impl DownloadManager {
             settings: RwLock::new(loaded_settings),
             governor: Mutex::new(BandwidthGovernor::new(loaded_schedule)),
             ephemeral: Mutex::new(HashMap::new()),
+            refresh_lock: tokio::sync::Mutex::new(()),
             running: Mutex::new(HashMap::new()),
             pending_queue: Mutex::new(VecDeque::new()),
             shutdown_token,
@@ -469,6 +481,105 @@ impl DownloadManager {
         });
     }
 
+    /// Reads a job's row together with the request config that belongs to its current URL.
+    async fn job_snapshot(
+        &self,
+        id: &str,
+    ) -> Result<(DownloadDetail, EphemeralJobConfig), DbError> {
+        let _unit = self.refresh_lock.lock().await;
+        let detail = self.store.get_download(id).await?;
+        let mut eph = self
+            .ephemeral
+            .lock()
+            .ok()
+            .and_then(|m| m.get(id).cloned())
+            .unwrap_or(EphemeralJobConfig {
+                headers: BTreeMap::new(),
+                proxy: None,
+                allow_private_network: false,
+                max_conns: None,
+                max_bps: None,
+                explicit_dest_dir: None,
+                explicit_filename: None,
+            });
+        if !eph.allow_private_network {
+            eph.allow_private_network = self
+                .store
+                .get_setting(&format!("dl_private:{id}"))
+                .await
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some("true");
+        }
+        Ok((detail, eph))
+    }
+
+    /// Points a job at a new URL and replaces its request config. `settings` are the persisted
+    /// per-job values that belong to the new config.
+    async fn commit_refresh(
+        &self,
+        id: &str,
+        new_url: &str,
+        referrer: Option<&str>,
+        config: EphemeralJobConfig,
+        settings: Vec<(String, String)>,
+    ) -> Result<(), DbError> {
+        let _unit = self.refresh_lock.lock().await;
+        for (key, value) in settings {
+            self.store.set_setting(&key, value).await?;
+        }
+        let previous = self
+            .ephemeral
+            .lock()
+            .ok()
+            .and_then(|mut map| map.insert(id.to_owned(), config));
+        let updated = self.store.update_download_url(id, new_url, referrer).await;
+        if updated.is_err()
+            && let Ok(mut map) = self.ephemeral.lock()
+        {
+            // The row still has the old URL, so it keeps the old config.
+            match previous {
+                Some(old) => map.insert(id.to_owned(), old),
+                None => map.remove(id),
+            };
+        }
+        updated
+    }
+
+    /// The files of a download that the current caller may delete, `None` when a remote caller
+    /// asks and one of them lies outside the jail. Callers delete exactly these paths: a row read
+    /// again later may name others.
+    async fn deletable_files(&self, id: &str) -> Result<Option<DeletableFiles>, ApiError> {
+        let detail = self.store.get_download(id).await.map_err(db_to_api_error)?;
+        let (temp_path, _) = self
+            .store
+            .get_temp_path_and_block_cvs(id)
+            .await
+            .map_err(db_to_api_error)?;
+        // Until it completes, the final path is only a plan: a file there is someone else's.
+        let final_path = detail
+            .summary
+            .final_path
+            .filter(|_| detail.summary.state == DownloadState::Completed);
+        let files = DeletableFiles {
+            dest_dir: detail.summary.dest_dir,
+            filename: detail.summary.filename,
+            final_path,
+            temp_path,
+        };
+        // Staged partials are removed from the folder even without a final path.
+        let allowed = [
+            Some(&files.dest_dir),
+            files.final_path.as_ref(),
+            files.temp_path.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|p| dm_ipc::caller::jail_stored_path(Path::new(p)).is_ok());
+        Ok(allowed.then_some(files))
+    }
+
     fn scrub_ephemeral(&self, id: &str) {
         if let Ok(mut bps) = self.active_bps.lock() {
             bps.remove(id);
@@ -693,7 +804,7 @@ impl DownloadManager {
         cancel: CancellationToken,
         pause_requested: Arc<std::sync::atomic::AtomicBool>,
     ) {
-        let Ok(detail) = self.store.get_download(id).await else {
+        let Ok((detail, eph)) = self.job_snapshot(id).await else {
             return;
         };
         if let Ok(Some(scheme)) = self.store.get_download_scheme(id).await
@@ -711,33 +822,6 @@ impl DownloadManager {
             return;
         }
         let settings = self.current_settings();
-        let mut eph = self
-            .ephemeral
-            .lock()
-            .ok()
-            .and_then(|m| m.get(id).cloned())
-            .unwrap_or(EphemeralJobConfig {
-                headers: BTreeMap::new(),
-                proxy: None,
-                allow_private_network: false,
-                max_conns: None,
-                max_bps: None,
-                explicit_dest_dir: None,
-                explicit_filename: None,
-            });
-        if !eph.allow_private_network
-            && self
-                .store
-                .get_setting(&format!("dl_private:{id}"))
-                .await
-                .ok()
-                .flatten()
-                .as_deref()
-                == Some("true")
-        {
-            eph.allow_private_network = true;
-        }
-
         let prev_state = detail.summary.state;
         if let Err(err) = self
             .store
@@ -847,9 +931,29 @@ impl DownloadManager {
             }
         }
 
+        // A folder chosen by the caller (or pinned by a remote refresh) always wins over the row,
+        // which an older run may have rewritten. The setting covers a daemon restart.
+        let pinned_dest = match eph.explicit_dest_dir.clone() {
+            Some(dir) => Some(dir),
+            None => self
+                .store
+                .get_setting(&format!("dl_dest:{id}"))
+                .await
+                .ok()
+                .flatten()
+                .map(PathBuf::from),
+        };
+        let folder_changed = pinned_dest
+            .as_deref()
+            .is_some_and(|dir| !same_folder(dir, Path::new(&detail.summary.dest_dir)));
+        effective_restart |= folder_changed;
+
         if effective_restart {
             let _ = self.store.reset_progress_for_restart(id).await;
-            if let Some(ref tp) = existing_temp {
+            // A partial in another folder is not this run's to delete.
+            if let Some(ref tp) = existing_temp
+                && !folder_changed
+            {
                 let _ = std::fs::remove_file(tp);
             }
         }
@@ -887,26 +991,9 @@ impl DownloadManager {
                 || existing_temp
                     .as_deref()
                     .is_some_and(|p| Path::new(p).exists()));
-        // Lost with the in-memory job config on restart.
-        let persisted_dest = if preserve_existing_dest || eph.explicit_dest_dir.is_some() {
-            None
-        } else {
-            self.store
-                .get_setting(&format!("dl_dest:{id}"))
-                .await
-                .ok()
-                .flatten()
-                .map(PathBuf::from)
-        };
-        let explicit_dest = if preserve_existing_dest {
-            eph.explicit_dest_dir
-                .as_deref()
-                .or(Some(Path::new(&detail.summary.dest_dir)))
-        } else {
-            eph.explicit_dest_dir
-                .as_deref()
-                .or(persisted_dest.as_deref())
-        };
+        let explicit_dest = pinned_dest
+            .as_deref()
+            .or_else(|| preserve_existing_dest.then(|| Path::new(&detail.summary.dest_dir)));
         let route = match router.route(&RouteInput {
             url: &probe.final_url,
             raw_filename: raw_name,
@@ -2327,32 +2414,7 @@ impl DaemonService for DaemonServiceAdapter {
                 DownloadState::Queued
             };
 
-            let id = mgr
-                .store
-                .insert_download(NewDownloadRecord {
-                    id: None,
-                    state: initial_state,
-                    scheme: parsed_url.scheme().to_owned(),
-                    original_url: req.url.clone(),
-                    referrer_url: req.referrer_url.clone(),
-                    source_title: req.source_title.clone(),
-                    filename: safe_initial.final_path().file_name().map_or_else(
-                        || "download.bin".to_owned(),
-                        |s| s.to_string_lossy().into_owned(),
-                    ),
-                    dest_dir: safe_initial.dest_dir().to_string_lossy().into_owned(),
-                    final_path: Some(safe_initial.final_path().to_string_lossy().into_owned()),
-                    temp_path: Some(safe_initial.partial_path().to_string_lossy().into_owned()),
-                    total_bytes: None,
-                    priority_mode: req.priority_mode,
-                    expected_checksum: req.expected_checksum.clone(),
-                    category: "General".to_owned(),
-                    tags: req.tags.clone(),
-                    notes: req.notes.clone().unwrap_or_default(),
-                })
-                .await
-                .map_err(db_to_api_error)?;
-
+            let id = uuid::Uuid::now_v7().to_string();
             // The chosen folder (no secret) is persisted, so a restart cannot move the file.
             if let Some(ref dir) = req.dest_dir {
                 mgr.store
@@ -2381,6 +2443,35 @@ impl DaemonService for DaemonServiceAdapter {
                         explicit_filename: req.filename,
                     },
                 );
+            }
+
+            let inserted = mgr
+                .store
+                .insert_download(NewDownloadRecord {
+                    id: Some(id.clone()),
+                    state: initial_state,
+                    scheme: parsed_url.scheme().to_owned(),
+                    original_url: req.url.clone(),
+                    referrer_url: req.referrer_url.clone(),
+                    source_title: req.source_title.clone(),
+                    filename: safe_initial.final_path().file_name().map_or_else(
+                        || "download.bin".to_owned(),
+                        |s| s.to_string_lossy().into_owned(),
+                    ),
+                    dest_dir: safe_initial.dest_dir().to_string_lossy().into_owned(),
+                    final_path: Some(safe_initial.final_path().to_string_lossy().into_owned()),
+                    temp_path: Some(safe_initial.partial_path().to_string_lossy().into_owned()),
+                    total_bytes: None,
+                    priority_mode: req.priority_mode,
+                    expected_checksum: req.expected_checksum.clone(),
+                    category: "General".to_owned(),
+                    tags: req.tags.clone(),
+                    notes: req.notes.clone().unwrap_or_default(),
+                })
+                .await;
+            if let Err(err) = inserted {
+                mgr.scrub_ephemeral(&id);
+                return Err(db_to_api_error(err));
             }
 
             if !req.start_paused {
@@ -2629,9 +2720,8 @@ impl DaemonService for DaemonServiceAdapter {
     fn cancel(&self, id: String, req: CancelRequest) -> BoxFuture<'_, Result<(), ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
-            if req.delete_partial && dm_ipc::caller::is_remote() {
-                let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
-                dm_ipc::caller::jail_required_path(&detail.summary.dest_dir)?;
+            if req.delete_partial && mgr.deletable_files(&id).await?.is_none() {
+                return Err(dm_ipc::caller::outside_root_error());
             }
             mgr.remove_from_queue(&id);
             let running = mgr.running.lock().ok().and_then(|mut m| m.remove(&id));
@@ -2639,22 +2729,21 @@ impl DaemonService for DaemonServiceAdapter {
                 entry.cancel.cancel();
                 let _ = tokio::time::timeout(Duration::from_secs(3), entry.handle).await;
             }
-            let (temp_path, _) = mgr
-                .store
-                .get_temp_path_and_block_cvs(&id)
-                .await
-                .map_err(db_to_api_error)?;
+            // The run that just ended may have moved the download, so the paths are checked again.
+            let partial = if req.delete_partial {
+                mgr.deletable_files(&id).await?
+            } else {
+                None
+            };
             let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
 
             mgr.scrub_ephemeral(&id);
-            if req.delete_partial {
-                mgr.remove_staged_partials(&id, &detail.summary.dest_dir, &detail.summary.filename)
+            if let Some(files) = &partial {
+                mgr.remove_staged_partials(&id, &files.dest_dir, &files.filename)
                     .await;
             }
             mgr.protocols.scrub_resume(&mgr.store, &id).await;
-            if req.delete_partial
-                && let Some(tp) = temp_path
-            {
+            if let Some(tp) = partial.and_then(|files| files.temp_path) {
                 let _ = std::fs::remove_file(tp);
             }
             mgr.store
@@ -2673,25 +2762,10 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<(), ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
-            if delete_file && dm_ipc::caller::is_remote() {
-                // Remote callers may only delete files that live inside the destination jail.
-                let mut targets: Vec<String> = Vec::new();
-                if let Ok((Some(tp), _)) = mgr.store.get_temp_path_and_block_cvs(&id).await {
-                    targets.push(tp.clone());
-                }
-                if let Ok(detail) = mgr.store.get_download(&id).await {
-                    // Staged partials are removed from the folder even without a final path.
-                    targets.push(detail.summary.dest_dir);
-                    targets.extend(detail.summary.final_path);
-                }
-                if targets
-                    .iter()
-                    .any(|p| !dm_ipc::caller::path_allowed(Path::new(p)))
-                {
-                    let mut err = dm_ipc::caller::outside_root_error();
-                    err.status = http::StatusCode::FORBIDDEN;
-                    return Err(err);
-                }
+            if delete_file && matches!(mgr.deletable_files(&id).await, Ok(None)) {
+                let mut err = dm_ipc::caller::outside_root_error();
+                err.status = http::StatusCode::FORBIDDEN;
+                return Err(err);
             }
             mgr.remove_from_queue(&id);
             let running = mgr.running.lock().ok().and_then(|mut m| m.remove(&id));
@@ -2699,21 +2773,18 @@ impl DaemonService for DaemonServiceAdapter {
                 entry.cancel.cancel();
                 let _ = tokio::time::timeout(Duration::from_secs(2), entry.handle).await;
             }
-            if delete_file {
-                if let Ok((temp_opt, _)) = mgr.store.get_temp_path_and_block_cvs(&id).await
-                    && let Some(tp) = temp_opt
-                {
-                    let _ = std::fs::remove_file(tp);
-                }
-                if let Ok(detail) = mgr.store.get_download(&id).await
-                    && let Some(fp) = detail.summary.final_path
-                {
-                    let _ = std::fs::remove_file(fp);
-                }
-            }
+            // The run that just ended may have moved the download, so the paths are checked again.
+            let files = if delete_file {
+                mgr.deletable_files(&id).await.ok().flatten()
+            } else {
+                None
+            };
             mgr.scrub_ephemeral(&id);
-            if delete_file && let Ok(d) = mgr.store.get_download(&id).await {
-                mgr.remove_staged_partials(&id, &d.summary.dest_dir, &d.summary.filename)
+            if let Some(files) = files {
+                for path in [files.temp_path, files.final_path].into_iter().flatten() {
+                    let _ = std::fs::remove_file(path);
+                }
+                mgr.remove_staged_partials(&id, &files.dest_dir, &files.filename)
                     .await;
             }
             mgr.protocols.scrub_resume(&mgr.store, &id).await;
@@ -2737,42 +2808,19 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<RefreshResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
-            let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
-            let mut eph = mgr
-                .ephemeral
-                .lock()
-                .ok()
-                .and_then(|m| m.get(&id).cloned())
-                .unwrap_or(EphemeralJobConfig {
-                    headers: BTreeMap::new(),
-                    proxy: None,
-                    allow_private_network: false,
-                    max_conns: None,
-                    max_bps: None,
-                    explicit_dest_dir: None,
-                    explicit_filename: None,
-                });
-            if !eph.allow_private_network
-                && mgr
-                    .store
-                    .get_setting(&format!("dl_private:{id}"))
-                    .await
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some("true")
-            {
-                eph.allow_private_network = true;
-            }
+            let (detail, mut eph) = mgr.job_snapshot(&id).await.map_err(db_to_api_error)?;
             let remote_caller = dm_ipc::caller::is_remote();
             if remote_caller {
                 // A new URL receives the job's requests, so it gets nothing the local user
                 // supplied and may only write inside the jail.
-                dm_ipc::caller::jail_required_path(&detail.summary.dest_dir)?;
+                dm_ipc::caller::jail_stored_path(Path::new(&detail.summary.dest_dir))?;
+                // Absolute, so the pin means the checked folder after a restart elsewhere too.
+                let folder = std::path::absolute(&detail.summary.dest_dir)
+                    .map_err(|_| dm_ipc::caller::outside_root_error())?;
                 eph = remote_refresh_config(
                     &eph,
                     req.headers.clone(),
-                    PathBuf::from(&detail.summary.dest_dir),
+                    folder,
                     detail.summary.filename.clone(),
                 );
             }
@@ -2856,41 +2904,34 @@ impl DaemonService for DaemonServiceAdapter {
                 }
             };
 
-            if restart_from_zero {
-                mgr.store
-                    .reset_progress_for_restart(&id)
-                    .await
-                    .map_err(db_to_api_error)?;
-            }
-
             // The store keeps the old referrer when given none; a remote refresh replaces it.
             let referrer = req
                 .referrer_url
-                .as_deref()
-                .or_else(|| remote_caller.then_some(req.new_url.as_str()));
-            mgr.store
-                .update_download_url(&id, &req.new_url, referrer)
-                .await
-                .map_err(db_to_api_error)?;
+                .clone()
+                .or_else(|| remote_caller.then(|| req.new_url.clone()));
+            let mut persisted = Vec::new();
             if remote_caller {
-                for (key, value) in [
-                    (format!("dl_private:{id}"), "false".to_owned()),
-                    (format!("dl_dest:{id}"), detail.summary.dest_dir.clone()),
-                ] {
-                    mgr.store
-                        .set_setting(&key, value)
-                        .await
-                        .map_err(db_to_api_error)?;
+                persisted.push((format!("dl_private:{id}"), "false".to_owned()));
+                if let Some(dir) = &eph.explicit_dest_dir {
+                    persisted.push((format!("dl_dest:{id}"), dir.to_string_lossy().into_owned()));
                 }
             }
-
-            if let Ok(mut map) = mgr.ephemeral.lock() {
-                let mut updated = eph;
-                updated.headers = merged_headers;
-                map.insert(id.clone(), updated);
-            }
-
-            mgr.spawn_download_runner(id.clone(), restart_from_zero);
+            eph.headers = merged_headers;
+            // Its own task: a caller that disconnects now must not leave half of the change behind.
+            let (task_mgr, task_id, new_url) = (Arc::clone(&mgr), id.clone(), req.new_url.clone());
+            tokio::spawn(async move {
+                if restart_from_zero {
+                    task_mgr.store.reset_progress_for_restart(&task_id).await?;
+                }
+                task_mgr
+                    .commit_refresh(&task_id, &new_url, referrer.as_deref(), eph, persisted)
+                    .await?;
+                task_mgr.spawn_download_runner(task_id, restart_from_zero);
+                Ok::<(), DbError>(())
+            })
+            .await
+            .map_err(|_| ApiError::internal("refresh did not finish"))?
+            .map_err(db_to_api_error)?;
 
             Ok(RefreshResponse {
                 id,
@@ -3309,6 +3350,7 @@ impl DaemonService for DaemonServiceAdapter {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn enqueue_media(
         &self,
         req: dm_protocol::v1::MediaEnqueueRequest,
@@ -3316,6 +3358,14 @@ impl DaemonService for DaemonServiceAdapter {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
             let mut req = req;
+            if dm_ipc::caller::is_remote()
+                && req
+                    .dest_dir
+                    .as_deref()
+                    .is_some_and(|d| d.contains(['%', '$']))
+            {
+                return Err(dm_ipc::caller::outside_root_error());
+            }
             req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
             dm_ipc::caller::check_remote_file_name(req.filename.as_deref())?;
             if dm_ipc::caller::is_remote() {
@@ -3344,10 +3394,17 @@ impl DaemonService for DaemonServiceAdapter {
                 .unwrap_or_else(|| "media-stream.mp4".to_owned());
             let scheme = url::Url::parse(&req.url)
                 .map_or_else(|_| "https".to_owned(), |u| u.scheme().to_owned());
-            let id = mgr
-                .store
+            // A media job can be resumed by the ordinary runner, which must find the same folder.
+            let id = uuid::Uuid::now_v7().to_string();
+            if req.dest_dir.is_some() {
+                mgr.store
+                    .set_setting(&format!("dl_dest:{id}"), dest_dir.clone())
+                    .await
+                    .map_err(db_to_api_error)?;
+            }
+            mgr.store
                 .insert_download(NewDownloadRecord {
-                    id: None,
+                    id: Some(id.clone()),
                     state: DownloadState::Running,
                     scheme,
                     original_url: req.url.clone(),
@@ -4105,6 +4162,15 @@ fn spawn_segment_worker(
     });
 }
 
+/// Compares two folders by location; a spelling difference alone is not a move.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+}
+
 #[cfg(test)]
 mod remote_refresh_tests {
     #[test]
@@ -4133,6 +4199,103 @@ mod remote_refresh_tests {
         assert_eq!(out.explicit_dest_dir, Some(std::path::PathBuf::from("d")));
         assert_eq!(out.explicit_filename.as_deref(), Some("f"));
         assert_eq!(out.max_conns, Some(3));
+    }
+
+    fn config(token: &str) -> super::EphemeralJobConfig {
+        super::EphemeralJobConfig {
+            headers: std::collections::BTreeMap::from([(
+                "Authorization".to_owned(),
+                super::Redacted::new(token.to_owned()),
+            )]),
+            proxy: None,
+            allow_private_network: false,
+            max_conns: None,
+            max_bps: None,
+            explicit_dest_dir: None,
+            explicit_filename: None,
+        }
+    }
+
+    /// Four refreshers and four readers on one job: a reader must never see the URL of one
+    /// refresh with the headers of another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_url_is_only_ever_read_with_its_own_headers() {
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let (store, _) =
+            super::SqliteStore::open(dm_db::DbConfig::new(root.join("t.db"))).expect("store");
+        let transport =
+            super::SecureHttpTransport::new(dm_net::TransportConfig::default()).expect("transport");
+        let mgr = Arc::new(
+            super::DownloadManager::new(
+                Arc::new(store),
+                Arc::new(transport),
+                Arc::new(super::CoalescedPositionedStorage::new()),
+                root.join("dl"),
+                root.join("sidecars"),
+                root.join("config"),
+                false,
+                super::CancellationToken::new(),
+            )
+            .await,
+        );
+        let id = mgr
+            .store
+            .insert_download(super::NewDownloadRecord {
+                id: None,
+                state: super::DownloadState::Paused,
+                scheme: "https".to_owned(),
+                original_url: "https://example.com/start".to_owned(),
+                referrer_url: None,
+                source_title: None,
+                filename: "f".to_owned(),
+                dest_dir: root.to_string_lossy().into_owned(),
+                final_path: None,
+                temp_path: None,
+                total_bytes: None,
+                priority_mode: dm_protocol::v1::PriorityMode::default(),
+                expected_checksum: None,
+                category: "General".to_owned(),
+                tags: Vec::new(),
+                notes: String::new(),
+            })
+            .await
+            .expect("insert");
+        mgr.commit_refresh(&id, "https://example.com/0-0", None, config("0-0"), vec![])
+            .await
+            .expect("first commit");
+
+        let mut tasks = tokio::task::JoinSet::new();
+        for writer in 1..=4 {
+            let (mgr, id) = (Arc::clone(&mgr), id.clone());
+            tasks.spawn(async move {
+                for n in 0..50 {
+                    let tag = format!("{writer}-{n}");
+                    let url = format!("https://example.com/{tag}");
+                    mgr.commit_refresh(&id, &url, None, config(&tag), vec![])
+                        .await
+                        .expect("commit");
+                }
+            });
+        }
+        for _ in 0..4 {
+            let (mgr, id) = (Arc::clone(&mgr), id.clone());
+            tasks.spawn(async move {
+                for _ in 0..100 {
+                    let (detail, eph) = mgr.job_snapshot(&id).await.expect("snapshot");
+                    let token = eph.headers["Authorization"].clone().into_inner();
+                    assert_eq!(
+                        detail.summary.original_url,
+                        format!("https://example.com/{token}")
+                    );
+                }
+            });
+        }
+        while let Some(done) = tasks.join_next().await {
+            done.expect("no torn read");
+        }
     }
 }
 

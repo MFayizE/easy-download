@@ -662,14 +662,15 @@ async fn simulated_enospc_and_external_edpart_corruption_are_handled_safely() {
     let dest_a = tmp.path().join("downloads_enospc");
     std::fs::create_dir_all(&dest_a).expect("dest a");
 
-    let payload = make_fixture(4 * 1024 * 1024, 0xBAD0_F00D);
+    // Two paced connections need about 5 s, so the 2 s checkpoint always falls inside the transfer.
+    let payload = make_fixture(32 * 1024 * 1024, 0xBAD0_F00D);
     let expected_blake3 = blake3::hash(&payload).to_hex().to_string();
     let slow_flag = Arc::new(AtomicBool::new(false));
     let addr = spawn_chaos_server(ChaosServerCfg {
         payload,
         etag: Some("\"corrupt-v1\"".to_owned()),
         chunk_size: 128 * 1024,
-        chunk_delay: Duration::from_millis(20),
+        chunk_delay: Duration::from_millis(40),
         max_concurrent_gets: 0,
         active_gets: Arc::new(AtomicUsize::new(0)),
         rate_limit_hits: Arc::new(AtomicUsize::new(0)),
@@ -742,6 +743,10 @@ async fn simulated_enospc_and_external_edpart_corruption_are_handled_safely() {
         .expect("start corrupt daemon");
     let client_b = wait_for_daemon_client(&portable_b).await;
 
+    let mut events_b = client_b
+        .subscribe_events(Some(50))
+        .await
+        .expect("subscribe ws");
     let enq_b = client_b
         .enqueue(&EnqueueRequest {
             url: format!("http://{addr}/corrupt.bin"),
@@ -763,8 +768,26 @@ async fn simulated_enospc_and_external_edpart_corruption_are_handled_safely() {
         .await
         .expect("enqueue corrupt");
 
-    // Wait until at least 1 MiB (Block 0) is written, then pause cleanly.
-    tokio::time::sleep(Duration::from_millis(260)).await;
+    // Wait for a checkpoint that holds Block 0 (1 MiB), then pause cleanly.
+    let block0_verified = async {
+        loop {
+            let event = events_b.next_event().await.expect("event stream");
+            if let dm_protocol::v1::DownloadEvent::ProgressBatch(batch) =
+                event.expect("stream stays open")
+                && batch
+                    .items
+                    .iter()
+                    .filter(|item| item.id == enq_b.id)
+                    .flat_map(|item| &item.segments)
+                    .any(|seg| seg.start == 0 && seg.cursor >= BLOCK_SIZE)
+            {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), block0_verified)
+        .await
+        .expect("Block 0 was never checkpointed");
     client_b.pause(&enq_b.id).await.expect("pause");
     let paused = wait_for_state(
         &client_b,
@@ -830,7 +853,7 @@ async fn simulated_enospc_and_external_edpart_corruption_are_handled_safely() {
         &client_b,
         &enq_b.id,
         &[DownloadState::Completed],
-        Duration::from_secs(15),
+        Duration::from_secs(30),
     )
     .await;
     let final_b = PathBuf::from(done_b.summary.final_path.expect("final b"));

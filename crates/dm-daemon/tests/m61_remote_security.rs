@@ -825,6 +825,12 @@ async fn remote_callers_cannot_reach_around_the_jail_or_into_private_networks() 
         ),
         (
             "/v1/media/enqueue",
+            serde_json::json!({ "url": "https://example.com/v", "dest_dir": "%(n|..)s/x" }),
+            400,
+            "DEST_OUTSIDE_ROOT",
+        ),
+        (
+            "/v1/media/enqueue",
             serde_json::json!({ "url": format!("http://{inner}/v") }),
             400,
             "SSRF_BLOCKED",
@@ -987,6 +993,31 @@ async fn remote_callers_cannot_act_on_a_local_job_outside_the_jail() {
     let resp = send("DELETE", &format!("{base}?delete_file=true"), None).await;
     assert_eq!(resp.status, 403, "{resp:?}");
     assert!(outside.join("a.zip").is_file(), "the local file is intact");
+
+    // A relative folder means the daemon's working directory, not the root, so it is outside too.
+    let relative = serde_json::from_value(serde_json::json!({
+        "url": format!("http://{server}/b.zip"),
+        "dest_dir": "relative-folder",
+        "allow_private_network": true,
+        "start_paused": true,
+    }))
+    .expect("request");
+    let id = local.enqueue(&relative).await.expect("enqueue").id;
+    for (action, body) in [
+        ("refresh", r#"{"new_url":"http://example.com/b.zip"}"#),
+        ("cancel", r#"{"delete_partial":true}"#),
+    ] {
+        let path = format!("/v1/downloads/{id}/{action}");
+        let resp = send("POST", &path, Some(body.to_owned())).await;
+        assert_eq!(resp.status, 400, "{action}: {resp:?}");
+    }
+    let resp = send(
+        "DELETE",
+        &format!("/v1/downloads/{id}?delete_file=true"),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status, 403, "{resp:?}");
 
     // Installing a binary and pinning a host key are not served remotely at all.
     for path in ["/v1/sidecars/yt-dlp/install", "/v1/sftp/approve-host-key"] {

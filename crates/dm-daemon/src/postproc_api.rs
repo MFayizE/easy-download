@@ -420,8 +420,10 @@ impl DaemonPostProc {
             .verify_before_exec(SidecarKind::Ffmpeg)
             .ok()
             .map(|v| v.exe_path);
-        let dest = PathBuf::from(req.dest_dir.as_deref().unwrap_or(default_dest_dir));
-        let out_tpl = dest.join(req.filename.as_deref().unwrap_or("%(title)s.%(ext)s"));
+        let out_tpl = ytdlp_output_template(
+            req.dest_dir.as_deref().unwrap_or(default_dest_dir),
+            req.filename.as_deref(),
+        )?;
         let opts = YtDlpOptions {
             url: req.url.clone(),
             output_template: out_tpl,
@@ -462,7 +464,7 @@ impl DaemonPostProc {
             .map(PathBuf::from)
             .ok_or_else(|| ApiError::conflict(ErrorCode::Conflict, "missing final_path"))?;
         // Extraction writes beside the archive and may delete it.
-        dm_ipc::caller::jail_required_path(&archive_path.to_string_lossy())?;
+        dm_ipc::caller::jail_stored_path(&archive_path)?;
         let format = ArchiveFormat::detect(&archive_path).ok_or_else(|| {
             ApiError::bad_request(ErrorCode::Conflict, "unsupported archive format")
         })?;
@@ -827,3 +829,52 @@ fn dto_to_runtime(dto: &PostProcSettingsDto) -> PostProcSettings {
 /// Unused helper import guard kept clean.
 #[allow(dead_code)]
 fn _unused_enqueue_resp(_: EnqueueResponse, _: BTreeMap<String, String>) {}
+
+/// `yt-dlp -o` expands `%(field)s`, `$VAR` and a leading `~` wherever they appear, but the folder
+/// is a literal path. `%%` is a literal `%`; there is no escape for `$` (`$$HOME` still expands), so
+/// a folder in which it could start a variable is refused. An absolute path has no leading `~`.
+fn ytdlp_output_template(dir: &str, filename: Option<&str>) -> Result<PathBuf, ApiError> {
+    let folder = std::path::absolute(dir)
+        .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, format!("media folder: {e}")))?;
+    let folder = folder.to_string_lossy();
+    let starts_variable = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '{');
+    if folder.contains("$$")
+        || folder
+            .split('$')
+            .skip(1)
+            .any(|rest| rest.starts_with(starts_variable))
+    {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            "media downloads cannot be saved in a folder whose path contains `$name`",
+        ));
+    }
+    Ok(PathBuf::from(folder.replace('%', "%%")).join(filename.unwrap_or("%(title)s.%(ext)s")))
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::ytdlp_output_template;
+
+    #[test]
+    fn a_folder_name_is_never_a_template() {
+        let root = std::path::absolute("/root").expect("absolute");
+        let render = |dir: &str| ytdlp_output_template(&root.join(dir).to_string_lossy(), None);
+        assert_eq!(
+            render("%(n|..)s").expect("literal percent"),
+            root.join("%%(n|..)s").join("%(title)s.%(ext)s")
+        );
+        assert_eq!(
+            render("Media$").expect("a trailing dollar is no variable"),
+            root.join("Media$").join("%(title)s.%(ext)s")
+        );
+        for dir in ["$HOME", "a$b", "x/${HOME}/y", "a$$HOME", "a$$"] {
+            assert!(render(dir).is_err(), "{dir}");
+        }
+        assert!(
+            ytdlp_output_template("~x", None)
+                .expect("relative")
+                .is_absolute()
+        );
+    }
+}

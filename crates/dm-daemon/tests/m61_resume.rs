@@ -1134,3 +1134,87 @@ async fn a_paused_download_keeps_its_chosen_folder_across_a_restart() {
     assert!(chosen.join("f.bin").is_file(), "the chosen folder was lost");
     daemon.shutdown().await;
 }
+
+/// The row of a paused download can name a folder other than the pinned one (an older run applied a
+/// rule while a remote refresh pinned the folder). After a restart the pinned folder still wins, and
+/// the partial file in the other folder is left alone.
+#[tokio::test]
+async fn a_pinned_folder_wins_over_the_row_after_a_restart() {
+    let dir = TempDir::new().expect("tempdir");
+    let portable = dir.path().join("portable");
+    let (pinned, other) = (dir.path().join("pinned"), dir.path().join("other"));
+    std::fs::create_dir_all(&other).expect("other folder");
+    let stray = other.join("f.bin.edpart");
+    std::fs::write(&stray, b"partial of an older run").expect("stray partial");
+    let payload = pattern(64 * 1024);
+    let mirror = spawn_mirror(Arc::new(payload.clone()), 1).await;
+    let daemon = DaemonGuard::start(&portable).await;
+    let enqueue = serde_json::from_value(serde_json::json!({
+        "url": format!("http://{}/f.bin", mirror.addr),
+        "dest_dir": pinned,
+        "start_paused": true,
+        "allow_private_network": true,
+    }))
+    .expect("request");
+    let id = daemon.client.enqueue(&enqueue).await.expect("enqueue").id;
+    let db = daemon.db_path();
+    daemon.shutdown().await;
+    rusqlite::Connection::open(db)
+        .expect("open db")
+        .execute(
+            "UPDATE downloads SET dest_dir = ?1, temp_path = ?2, final_path = ?3 WHERE id = ?4",
+            rusqlite::params![
+                other.to_string_lossy(),
+                stray.to_string_lossy(),
+                other.join("f.bin").to_string_lossy(),
+                id
+            ],
+        )
+        .expect("move the row");
+
+    let daemon = DaemonGuard::start(&portable).await;
+    daemon
+        .client
+        .resume(&id, ResumeRequest::default())
+        .await
+        .expect("resume");
+    wait_state(&daemon.client, &id, DownloadState::Completed, 30).await;
+    assert_eq!(
+        std::fs::read(pinned.join("f.bin")).expect("file in the pinned folder"),
+        payload
+    );
+    assert!(!other.join("f.bin").exists(), "written outside the pin");
+    assert_eq!(
+        std::fs::read(&stray).expect("stray partial kept"),
+        b"partial of an older run"
+    );
+    daemon.shutdown().await;
+}
+
+/// Until a download completes, a file at its final path belongs to the user.
+#[tokio::test]
+async fn deleting_an_unfinished_download_keeps_an_existing_file_of_that_name() {
+    let dir = TempDir::new().expect("tempdir");
+    let folder = dir.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("f.bin"), b"the user's own file").expect("own file");
+    let daemon = DaemonGuard::start(&dir.path().join("portable")).await;
+    let enqueue = serde_json::from_value(serde_json::json!({
+        "url": "http://127.0.0.1:9/f.bin",
+        "dest_dir": folder,
+        "start_paused": true,
+        "allow_private_network": true,
+    }))
+    .expect("request");
+    let id = daemon.client.enqueue(&enqueue).await.expect("enqueue").id;
+    daemon
+        .client
+        .delete_download(&id, true)
+        .await
+        .expect("delete with files");
+    assert_eq!(
+        std::fs::read(folder.join("f.bin")).expect("own file kept"),
+        b"the user's own file"
+    );
+    daemon.shutdown().await;
+}
