@@ -13,7 +13,6 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::{Command, Stdio};
@@ -299,8 +298,7 @@ impl Job {
         rx: &std::sync::mpsc::Receiver<Result<Vec<u8>, FrameError>>,
     ) -> Result<InvokeResult, PluginError> {
         let start = Instant::now();
-        write_msg(stdin, &ToHost::Invoke(self.request.clone()))
-            .map_err(|_| PluginError::Internal)?;
+        send(stdin, &ToHost::Invoke(self.request.clone()))?;
 
         let mut http_calls = 0u32;
         let mut logs: Vec<(u8, String)> = Vec::new();
@@ -385,9 +383,6 @@ impl Job {
     }
 
     fn send_reply(stdin: &mut std::process::ChildStdin, reply: Reply) -> Result<(), PluginError> {
-        let send = |stdin: &mut std::process::ChildStdin, m: &ToHost| {
-            write_msg(stdin, m).map_err(|_| PluginError::Internal)
-        };
         match reply {
             Reply::Fatal(code) => send(
                 stdin,
@@ -418,9 +413,20 @@ impl Job {
                         }),
                     )?;
                 }
-                stdin.flush().map_err(|_| PluginError::Internal)
+                Ok(())
             }
         }
+    }
+}
+
+/// Writes one frame to the host. A pipe failure is not a verdict: a host that refuses the job
+/// exits without draining stdin and its final frame is still waiting to be read, so the read loop
+/// (bounded by the watchdog) decides the outcome.
+fn send(stdin: &mut std::process::ChildStdin, m: &ToHost) -> Result<(), PluginError> {
+    match write_msg(stdin, m) {
+        Ok(()) | Err(FrameError::Io(_)) => Ok(()),
+        Err(FrameError::TooLarge(_)) => Err(PluginError::FrameTooLarge),
+        Err(_) => Err(PluginError::Internal),
     }
 }
 

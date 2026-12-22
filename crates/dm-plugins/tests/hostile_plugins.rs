@@ -354,9 +354,10 @@ async fn swap_between_verify_and_spawn_is_caught_by_the_host_hash_check() {
     // Verified, then the file is swapped before the supervisor spawns the host.
     std::fs::write(&p.wasm_path, wasm(&module(&extract_fn("(i64.const 0)")))).unwrap();
     let (fetcher, _) = MockFetcher::new(b"");
-    let r = supervisor(fetcher)
-        .invoke(&p, Hook::Extract, "{}".into())
-        .await;
+    // Larger than any OS pipe buffer: the host refuses the module and exits without reading it,
+    // so the parent's write fails and the host's own verdict must still be reported.
+    let input = format!("\"{}\"", "a".repeat(256 * 1024));
+    let r = supervisor(fetcher).invoke(&p, Hook::Extract, input).await;
     assert_eq!(r.unwrap_err(), PluginError::ModuleRejected);
 }
 
