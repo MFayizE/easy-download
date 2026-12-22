@@ -1106,3 +1106,31 @@ async fn restart_from_zero_discards_staged_data_and_still_completes() {
     );
     daemon.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_paused_download_keeps_its_chosen_folder_across_a_restart() {
+    let dir = TempDir::new().expect("tempdir");
+    let portable = dir.path().join("portable");
+    let chosen = dir.path().join("chosen");
+    let mirror = spawn_mirror(Arc::new(pattern(64 * 1024)), 1).await;
+    let daemon = DaemonGuard::start(&portable).await;
+    let enqueue = serde_json::from_value(serde_json::json!({
+        "url": format!("http://{}/f.bin", mirror.addr),
+        "dest_dir": chosen,
+        "start_paused": true,
+        "allow_private_network": true,
+    }))
+    .expect("request");
+    let id = daemon.client.enqueue(&enqueue).await.expect("enqueue").id;
+    daemon.shutdown().await;
+
+    let daemon = DaemonGuard::start(&portable).await;
+    daemon
+        .client
+        .resume(&id, ResumeRequest::default())
+        .await
+        .expect("resume");
+    wait_state(&daemon.client, &id, DownloadState::Completed, 30).await;
+    assert!(chosen.join("f.bin").is_file(), "the chosen folder was lost");
+    daemon.shutdown().await;
+}

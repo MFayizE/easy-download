@@ -748,6 +748,9 @@ jobs:
             grep -Eq "^${d}\$" "$sys" || { echo "::error::$sys lacks ${d}"; exit 1; }
           done
           grep -Eq '^ReadWritePaths=/var/lib/ezdl ' "$sys" || { echo "::error::ReadWritePaths"; exit 1; }
+          for unit in "$sys" "$usr"; do
+            grep -Eq '^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK$' "$unit" || { echo "::error::$unit lacks RestrictAddressFamilies"; exit 1; }
+          done
           grep -Eq '^EnvironmentFile=-/etc/ezdl/daemon.env$' "$sys" || { echo "::error::EnvironmentFile"; exit 1; }
           for d in NoNewPrivileges=yes PrivateTmp=yes ProtectKernelTunables=yes ProtectControlGroups=yes RestrictSUIDSGID=yes LockPersonality=yes MemoryDenyWriteExecute=yes UMask=0077; do
             grep -Eq "^${d}\$" "$usr" || { echo "::error::$usr lacks ${d}"; exit 1; }

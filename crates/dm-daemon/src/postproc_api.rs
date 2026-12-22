@@ -183,6 +183,13 @@ impl DaemonPostProc {
     ) -> Result<PostProcSettingsView, ApiError> {
         // Validate hook timeout bounds cleanly.
         let mut clean = dto;
+        if dm_ipc::caller::is_remote() {
+            // What runs a program or calls out on completion is chosen locally.
+            let current = self.current_settings_dto();
+            clean.hook = current.hook;
+            clean.av = current.av;
+            clean.webhooks = current.webhooks;
+        }
         clean.hook.timeout_secs = clean.hook.timeout_secs.clamp(1, 300);
         let json = serde_json::to_string(&clean).map_err(|e| ApiError::internal(e.to_string()))?;
         store
@@ -454,6 +461,8 @@ impl DaemonPostProc {
             .as_deref()
             .map(PathBuf::from)
             .ok_or_else(|| ApiError::conflict(ErrorCode::Conflict, "missing final_path"))?;
+        // Extraction writes beside the archive and may delete it.
+        dm_ipc::caller::jail_required_path(&archive_path.to_string_lossy())?;
         let format = ArchiveFormat::detect(&archive_path).ok_or_else(|| {
             ApiError::bad_request(ErrorCode::Conflict, "unsupported archive format")
         })?;

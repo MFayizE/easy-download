@@ -862,6 +862,30 @@ async fn remote_callers_cannot_reach_around_the_jail_or_into_private_networks() 
             403,
             "added locally",
         ),
+        (
+            "/v1/downloads",
+            serde_json::json!({ "url": "sftp://user@example.com/a.bin" }),
+            403,
+            "added locally",
+        ),
+        (
+            "/v1/downloads",
+            serde_json::json!({ "url": "s3://bucket/a.bin" }),
+            403,
+            "added locally",
+        ),
+        (
+            "/v1/downloads",
+            serde_json::json!({ "url": "hf://owner/repo/a.bin" }),
+            403,
+            "added locally",
+        ),
+        (
+            "/v1/downloads",
+            serde_json::json!({ "url": "gh://owner/repo/releases/latest/a.bin" }),
+            403,
+            "added locally",
+        ),
     ];
     for (path, body, status, marker) in cases {
         let body = body.to_string();
@@ -885,6 +909,102 @@ async fn remote_callers_cannot_reach_around_the_jail_or_into_private_networks() 
         internal.accept().is_err(),
         "no remote request may reach the internal listener"
     );
+}
+
+/// Serves one small file to any request, so a local download can finish.
+fn serve_small_file() -> SocketAddr {
+    use std::io::{Read as _, Write as _};
+    let listener = StdListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut head = [0u8; 4096];
+            let n = stream.read(&mut head).unwrap_or(0);
+            let body = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            if !head[..n].starts_with(b"HEAD") {
+                let _ = stream.write_all(body);
+            }
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn remote_callers_cannot_act_on_a_local_job_outside_the_jail() {
+    let r = start_remote("admin", &["--remote-admin"]).await;
+    let auth = bearer(&r.key);
+    let local = r.daemon.local_client().await;
+    let outside = r.root.parent().expect("parent").join("outside");
+    let server = serve_small_file();
+    let enqueue = serde_json::from_value(serde_json::json!({
+        "url": format!("http://{server}/a.zip"),
+        "dest_dir": outside,
+        "allow_private_network": true,
+    }))
+    .expect("request");
+    let id = local.enqueue(&enqueue).await.expect("enqueue").id;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while local.get_download(&id).await.expect("get").summary.state
+        != dm_protocol::v1::DownloadState::Completed
+    {
+        assert!(Instant::now() < deadline, "local download did not finish");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let send = async |method: &str, path: &str, body: Option<String>| {
+        tls_request(
+            &r.pki,
+            r.port,
+            method,
+            path,
+            &[
+                ("Authorization", &auth),
+                ("Content-Type", "application/json"),
+            ],
+            body.as_deref(),
+        )
+        .await
+    };
+    let base = format!("/v1/downloads/{id}");
+    for (action, body) in [
+        ("extract", r#"{"delete_archive":true}"#),
+        ("refresh", r#"{"new_url":"http://example.com/a.zip"}"#),
+        ("cancel", r#"{"delete_partial":true}"#),
+    ] {
+        let resp = send("POST", &format!("{base}/{action}"), Some(body.to_owned())).await;
+        assert_eq!(resp.status, 400, "{action}: {resp:?}");
+        assert!(
+            resp.body.contains("DEST_OUTSIDE_ROOT"),
+            "{action}: {resp:?}"
+        );
+    }
+    let resp = send("DELETE", &format!("{base}?delete_file=true"), None).await;
+    assert_eq!(resp.status, 403, "{resp:?}");
+    assert!(outside.join("a.zip").is_file(), "the local file is intact");
+
+    // Installing a binary and pinning a host key are not served remotely at all.
+    for path in ["/v1/sidecars/yt-dlp/install", "/v1/sftp/approve-host-key"] {
+        let resp = send("POST", path, Some("{}".to_owned())).await;
+        assert_eq!(resp.status, 404, "{path}: {resp:?}");
+    }
+
+    // A remote settings update cannot choose a program to run.
+    let before = send("GET", "/v1/postproc/settings", None).await;
+    let before: serde_json::Value = serde_json::from_str(&before.body).expect("settings");
+    let mut wanted = before["settings"].clone();
+    wanted["hook"] = serde_json::json!({ "enabled": true, "executable": "evil" });
+    wanted["av"]["enabled"] = serde_json::json!(true);
+    let resp = send("PUT", "/v1/postproc/settings", Some(wanted.to_string())).await;
+    assert_eq!(resp.status, 200, "{resp:?}");
+    let after: serde_json::Value = serde_json::from_str(&resp.body).expect("settings");
+    assert_eq!(after["settings"]["hook"], before["settings"]["hook"]);
+    assert_eq!(after["settings"]["av"], before["settings"]["av"]);
 }
 
 #[tokio::test]

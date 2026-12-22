@@ -74,17 +74,17 @@ pub fn classify(method: &str, template: &str) -> Option<RouteClass> {
         ("PUT" | "DELETE", "/v1/rules/{id}") => Admin,
         ("POST", "/v1/downloads/{id}/relink") => Admin,
         ("DELETE", "/v1/sidecars/{name}") => Admin,
-        ("POST", "/v1/sidecars/{name}/install") => Admin,
         ("GET", "/v1/postproc/settings" | "/v1/network/settings" | "/v1/network/interfaces") => {
             Admin
         }
-        ("POST", "/v1/sftp/approve-host-key") => Admin,
         // ---- local-only (never routed remotely) ----
         (
             "POST",
             "/v1/sidecars/{name}/approve-path" | "/v1/downloads/{id}/preview" | "/v1/power-action",
         ) => LocalOnly,
         ("POST" | "DELETE", "/v1/vault/{kind}") => LocalOnly,
+        // Installing runs a caller-named binary; a pinned host key receives the vault password.
+        ("POST", "/v1/sidecars/{name}/install" | "/v1/sftp/approve-host-key") => LocalOnly,
         ("POST", "/v1/daemon/shutdown") => LocalOnly,
         ("GET" | "POST", "/v1/remote/keys") => LocalOnly,
         ("DELETE", "/v1/remote/keys/{id8}") => LocalOnly,
@@ -192,6 +192,9 @@ mod tests {
         );
         assert_eq!(classify("DELETE", "/v1/rules/{id}"), Some(Admin));
         assert_eq!(classify("POST", "/v1/media/inspect"), Some(Admin));
+        for path in ["/v1/sidecars/{name}/install", "/v1/sftp/approve-host-key"] {
+            assert_eq!(classify("POST", path), Some(LocalOnly), "{path}");
+        }
         assert_eq!(classify("POST", "/v1/media/enqueue"), Some(Admin));
         assert_eq!(classify("POST", "/v1/downloads/{id}/relink"), Some(Admin));
         assert_eq!(classify("GET", "/v1/postproc/settings"), Some(Admin));

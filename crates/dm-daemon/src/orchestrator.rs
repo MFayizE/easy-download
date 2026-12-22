@@ -887,12 +887,25 @@ impl DownloadManager {
                 || existing_temp
                     .as_deref()
                     .is_some_and(|p| Path::new(p).exists()));
+        // Lost with the in-memory job config on restart.
+        let persisted_dest = if preserve_existing_dest || eph.explicit_dest_dir.is_some() {
+            None
+        } else {
+            self.store
+                .get_setting(&format!("dl_dest:{id}"))
+                .await
+                .ok()
+                .flatten()
+                .map(PathBuf::from)
+        };
         let explicit_dest = if preserve_existing_dest {
             eph.explicit_dest_dir
                 .as_deref()
                 .or(Some(Path::new(&detail.summary.dest_dir)))
         } else {
-            eph.explicit_dest_dir.as_deref()
+            eph.explicit_dest_dir
+                .as_deref()
+                .or(persisted_dest.as_deref())
         };
         let route = match router.route(&RouteInput {
             url: &probe.final_url,
@@ -2060,6 +2073,25 @@ fn remote_row_to_record(row: dm_db::RemoteKeyRow) -> Option<RemoteKeyRecord> {
 #[derive(Clone)]
 pub struct DaemonServiceAdapter(pub Arc<DownloadManager>);
 
+/// The job config a remote refresh runs with: only what the caller sent, no proxy, no private
+/// network, and the stored folder and name pinned.
+fn remote_refresh_config(
+    stored: &EphemeralJobConfig,
+    headers: BTreeMap<String, Redacted<String>>,
+    dest_dir: PathBuf,
+    filename: String,
+) -> EphemeralJobConfig {
+    EphemeralJobConfig {
+        headers,
+        proxy: None,
+        allow_private_network: false,
+        explicit_dest_dir: Some(dest_dir),
+        explicit_filename: Some(filename),
+        max_conns: stored.max_conns,
+        max_bps: stored.max_bps,
+    }
+}
+
 /// The metadata handed to `post_hook` plugins: never a path, URL or header.
 #[cfg(feature = "plugins")]
 fn completed_metadata(
@@ -2170,11 +2202,14 @@ impl DaemonService for DaemonServiceAdapter {
                         "a proxy cannot be set by a remote caller",
                     ));
                 }
-                // FTP(S) logs in with the vault password on whatever host the URL names.
+                // These schemes sign or log in with vault secrets on a host the URL names.
                 let lower = req.url.trim().to_ascii_lowercase();
-                if lower.starts_with("ftps://") || lower.starts_with("ftp://") {
+                if ["ftp://", "ftps://", "sftp://", "s3://", "hf://", "gh://"]
+                    .iter()
+                    .any(|scheme| lower.starts_with(scheme))
+                {
                     return Err(dm_ipc::caller::local_only_error(
-                        "ftp:// and ftps:// downloads can only be added locally",
+                        "downloads that use vault credentials (ftp, sftp, s3, hf, gh) can only be added locally",
                     ));
                 }
             }
@@ -2317,6 +2352,14 @@ impl DaemonService for DaemonServiceAdapter {
                 })
                 .await
                 .map_err(db_to_api_error)?;
+
+            // The chosen folder (no secret) is persisted, so a restart cannot move the file.
+            if let Some(ref dir) = req.dest_dir {
+                mgr.store
+                    .set_setting(&format!("dl_dest:{id}"), dir.clone())
+                    .await
+                    .map_err(db_to_api_error)?;
+            }
 
             // Store ephemeral headers & runtime options strictly in memory (zero SQLite persistence!).
             if req.allow_private_network {
@@ -2586,6 +2629,10 @@ impl DaemonService for DaemonServiceAdapter {
     fn cancel(&self, id: String, req: CancelRequest) -> BoxFuture<'_, Result<(), ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            if req.delete_partial && dm_ipc::caller::is_remote() {
+                let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
+                dm_ipc::caller::jail_required_path(&detail.summary.dest_dir)?;
+            }
             mgr.remove_from_queue(&id);
             let running = mgr.running.lock().ok().and_then(|mut m| m.remove(&id));
             if let Some(entry) = running {
@@ -2632,10 +2679,10 @@ impl DaemonService for DaemonServiceAdapter {
                 if let Ok((Some(tp), _)) = mgr.store.get_temp_path_and_block_cvs(&id).await {
                     targets.push(tp.clone());
                 }
-                if let Ok(detail) = mgr.store.get_download(&id).await
-                    && let Some(fp) = detail.summary.final_path
-                {
-                    targets.push(fp);
+                if let Ok(detail) = mgr.store.get_download(&id).await {
+                    // Staged partials are removed from the folder even without a final path.
+                    targets.push(detail.summary.dest_dir);
+                    targets.extend(detail.summary.final_path);
                 }
                 if targets
                     .iter()
@@ -2717,9 +2764,17 @@ impl DaemonService for DaemonServiceAdapter {
             {
                 eph.allow_private_network = true;
             }
-            if dm_ipc::caller::is_remote() {
-                // The stored per-download private-network opt-in is never honoured remotely.
-                eph.allow_private_network = false;
+            let remote_caller = dm_ipc::caller::is_remote();
+            if remote_caller {
+                // A new URL receives the job's requests, so it gets nothing the local user
+                // supplied and may only write inside the jail.
+                dm_ipc::caller::jail_required_path(&detail.summary.dest_dir)?;
+                eph = remote_refresh_config(
+                    &eph,
+                    req.headers.clone(),
+                    PathBuf::from(&detail.summary.dest_dir),
+                    detail.summary.filename.clone(),
+                );
             }
 
             let _ = validate_request_url(&req.new_url, eph.allow_private_network)
@@ -2740,7 +2795,7 @@ impl DaemonService for DaemonServiceAdapter {
                         referrer_url: req
                             .referrer_url
                             .clone()
-                            .or_else(|| detail.referrer_url.clone()),
+                            .or_else(|| detail.referrer_url.clone().filter(|_| !remote_caller)),
                         headers: merged_headers.clone(),
                         proxy: eph.proxy.clone(),
                         allow_private_network: eph.allow_private_network,
@@ -2808,10 +2863,26 @@ impl DaemonService for DaemonServiceAdapter {
                     .map_err(db_to_api_error)?;
             }
 
+            // The store keeps the old referrer when given none; a remote refresh replaces it.
+            let referrer = req
+                .referrer_url
+                .as_deref()
+                .or_else(|| remote_caller.then_some(req.new_url.as_str()));
             mgr.store
-                .update_download_url(&id, &req.new_url, req.referrer_url.as_deref())
+                .update_download_url(&id, &req.new_url, referrer)
                 .await
                 .map_err(db_to_api_error)?;
+            if remote_caller {
+                for (key, value) in [
+                    (format!("dl_private:{id}"), "false".to_owned()),
+                    (format!("dl_dest:{id}"), detail.summary.dest_dir.clone()),
+                ] {
+                    mgr.store
+                        .set_setting(&key, value)
+                        .await
+                        .map_err(db_to_api_error)?;
+                }
+            }
 
             if let Ok(mut map) = mgr.ephemeral.lock() {
                 let mut updated = eph;
@@ -4032,6 +4103,37 @@ fn spawn_segment_worker(
             ))))
         }
     });
+}
+
+#[cfg(test)]
+mod remote_refresh_tests {
+    #[test]
+    fn a_remote_refresh_carries_nothing_the_local_user_supplied() {
+        let stored = super::EphemeralJobConfig {
+            headers: std::collections::BTreeMap::from([(
+                "Authorization".to_owned(),
+                super::Redacted::new("secret".to_owned()),
+            )]),
+            proxy: None,
+            allow_private_network: true,
+            max_conns: Some(3),
+            max_bps: None,
+            explicit_dest_dir: None,
+            explicit_filename: None,
+        };
+        let out = super::remote_refresh_config(
+            &stored,
+            std::collections::BTreeMap::new(),
+            "d".into(),
+            "f".to_owned(),
+        );
+        assert!(out.headers.is_empty());
+        assert!(out.proxy.is_none());
+        assert!(!out.allow_private_network);
+        assert_eq!(out.explicit_dest_dir, Some(std::path::PathBuf::from("d")));
+        assert_eq!(out.explicit_filename.as_deref(), Some("f"));
+        assert_eq!(out.max_conns, Some(3));
+    }
 }
 
 #[cfg(all(test, feature = "plugins"))]

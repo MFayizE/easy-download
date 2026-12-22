@@ -586,7 +586,13 @@ pub(crate) struct AppState {
 /// extension so the shared `/v1/events` handler needs no feature gating).
 #[derive(Clone, Default)]
 pub(crate) struct WsExtra {
-    guard: Arc<std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>>,
+    guard: Arc<std::sync::Mutex<Option<Box<dyn WsLease>>>>,
+}
+
+/// What an upgraded WebSocket holds for as long as it lives.
+pub(crate) trait WsLease: Send + Sync {
+    /// `true` once the credential that opened the socket has been revoked.
+    fn revoked(&self) -> bool;
 }
 
 impl WsExtra {
@@ -598,7 +604,7 @@ impl WsExtra {
     }
 
     /// Moves the guard (if any) out so it lives exactly as long as the WebSocket connection.
-    fn take(&self) -> Option<Box<dyn std::any::Any + Send>> {
+    fn take(&self) -> Option<Box<dyn WsLease>> {
         self.guard.lock().ok().and_then(|mut g| g.take())
     }
 }
@@ -1207,8 +1213,7 @@ async fn handle_events_ws(
     let rx = state.service.subscribe_events();
     let hold = extra.take();
     Ok(ws.on_upgrade(move |socket| async move {
-        drive_events_ws(socket, rx, interval_ms, permit).await;
-        drop(hold);
+        drive_events_ws(socket, rx, interval_ms, permit, hold).await;
     }))
 }
 
@@ -1217,7 +1222,9 @@ async fn drive_events_ws(
     mut rx: broadcast::Receiver<DownloadEvent>,
     interval_ms: u64,
     _permit: tokio::sync::OwnedSemaphorePermit,
+    lease: Option<Box<dyn WsLease>>,
 ) {
+    let revoked = || lease.as_ref().is_some_and(|l| l.revoked());
     let (mut sink, mut stream) = socket.split();
     let min_gap = Duration::from_millis(interval_ms);
     let mut last_progress_sent: Option<Instant> = None;
@@ -1239,6 +1246,9 @@ async fn drive_events_ws(
                 }
             }
             _ = flush_tick.tick() => {
+                if revoked() {
+                    break;
+                }
                 if let Some(evt) = pending_progress.take() {
                     last_progress_sent = Some(Instant::now());
                     if send_event_json(&mut sink, &evt).await.is_err() {
@@ -1247,6 +1257,9 @@ async fn drive_events_ws(
                 }
             }
             evt_res = rx.recv() => {
+                if revoked() {
+                    break;
+                }
                 match evt_res {
                     Ok(evt @ DownloadEvent::ProgressBatch(_)) => {
                         let due = last_progress_sent.is_none_or(|t| t.elapsed() >= min_gap);

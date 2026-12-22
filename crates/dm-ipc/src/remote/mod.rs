@@ -78,6 +78,19 @@ pub struct RemoteWsGuard {
     _total: OwnedSemaphorePermit,
     counts: Arc<Mutex<HashMap<String, u32>>>,
     keys: Vec<String>,
+    /// The key that opened the socket and the revoked set, so revocation also closes it.
+    watch: Option<(String, Arc<Mutex<HashSet<String>>>)>,
+}
+
+impl crate::server::WsLease for RemoteWsGuard {
+    fn revoked(&self) -> bool {
+        self.watch.as_ref().is_some_and(|(id8, revoked)| {
+            revoked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(id8)
+        })
+    }
 }
 
 impl Drop for RemoteWsGuard {
@@ -113,6 +126,7 @@ impl WsCaps {
             _total: total,
             counts: Arc::clone(&self.counts),
             keys,
+            watch: None,
         })
     }
 }
@@ -134,7 +148,7 @@ pub struct RemoteState {
     pub cache: VerifiedKeyCache,
     pub sessions: SessionStore,
     /// Keys revoked since start. Ids are random and never reissued.
-    revoked: Mutex<HashSet<String>>,
+    revoked: Arc<Mutex<HashSet<String>>>,
     pub limiter: FailureLimiter,
     argon_sem: Arc<Semaphore>,
     dummy_phc: String,
@@ -164,7 +178,7 @@ impl RemoteState {
             cfg,
             cache: VerifiedKeyCache::default(),
             sessions: SessionStore::default(),
-            revoked: Mutex::new(HashSet::new()),
+            revoked: Arc::new(Mutex::new(HashSet::new())),
             limiter: FailureLimiter::default(),
             argon_sem: Arc::new(Semaphore::new(ARGON2_CONCURRENCY)),
             dummy_phc: dummy_phc()?,
@@ -581,7 +595,7 @@ pub(crate) async fn remote_middleware(
         if let Some(sk) = &session_key {
             keys.push(format!("sess:{sk}"));
         }
-        let Some(guard) = remote.ws.try_acquire(keys) else {
+        let Some(mut guard) = remote.ws.try_acquire(keys) else {
             let mut r = api_err(
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::Conflict,
@@ -592,8 +606,10 @@ pub(crate) async fn remote_middleware(
                 .insert(RETRY_AFTER, HeaderValue::from_static("5"));
             return r;
         };
-        req.extensions_mut()
-            .insert(crate::server::WsExtra::with(guard));
+        req.extensions_mut().insert(crate::server::WsExtra::with({
+            guard.watch = Some((identity.id8.clone(), Arc::clone(&remote.revoked)));
+            guard
+        }));
     }
 
     req.extensions_mut().insert(identity);

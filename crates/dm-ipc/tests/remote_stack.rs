@@ -1421,3 +1421,21 @@ async fn a_key_revoked_while_its_verification_is_in_flight_is_never_accepted() {
         assert_eq!(r.status, 401, "via_login={via_login}: {}", r.text());
     }
 }
+
+#[tokio::test]
+async fn revoking_a_key_closes_its_open_event_socket() {
+    let stack = start(DEFAULT_OPTS).await;
+    let (id8, key) = make_key(&stack, RemoteScope::Read).await;
+    let auth = bearer(&key);
+    let (status, socket) = ws_upgrade(stack.addr, &[("Authorization", auth.as_str())]).await;
+    assert_eq!(status, 101);
+    let mut socket = socket.expect("open socket");
+
+    stack.state.revoke_key(&id8);
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut buf = [0u8; 1024];
+        while socket.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+    })
+    .await;
+    assert!(closed.is_ok(), "the socket stayed open after revocation");
+}

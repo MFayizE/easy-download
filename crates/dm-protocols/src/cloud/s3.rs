@@ -85,6 +85,15 @@ pub fn parse_s3_uri(raw: &str) -> Result<ParsedS3Uri, CloudError> {
             "s3:// bucket and key must be non-empty".to_owned(),
         ));
     }
+    // The bucket becomes part of a signed URL, so it must not be able to change the host or path.
+    if !bucket
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return Err(CloudError::InvalidUri(
+            "s3:// bucket name has a character outside [A-Za-z0-9._-]".to_owned(),
+        ));
+    }
     if key.split('/').any(|seg| seg == "..") {
         return Err(CloudError::InvalidUri(
             "parent traversal '..' rejected in s3:// key".to_owned(),
@@ -425,4 +434,22 @@ fn aws_uri_encode_bytes(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_s3_uri;
+
+    #[test]
+    fn a_bucket_name_cannot_change_the_request_host() {
+        for uri in [
+            "s3://attacker.example?/k",
+            "s3://a#b/k",
+            "s3://u@host/k",
+            "s3://a:1/k",
+        ] {
+            assert!(parse_s3_uri(uri).is_err(), "{uri}");
+        }
+        assert!(parse_s3_uri("s3://my-bucket.v2/k").is_ok());
+    }
 }
