@@ -26,6 +26,8 @@ default = []
 remote = ["dm-ipc/remote"]
 # Phase 6 M6.3: embedded same-origin Web UI on the remote listener (needs a built apps/web/dist).
 web-ui = ["remote", "dm-ipc/web-ui"]
+# Phase 6 M6.6: WASM plugins (default OFF; adds `wasmi`/`dm-plugins` only when enabled).
+plugins = ["dep:dm-plugins"]
 
 [dependencies]
 blake3.workspace = true
@@ -35,6 +37,7 @@ dm-core.workspace = true
 dm-db.workspace = true
 dm-ipc = { workspace = true, default-features = false, features = ["server"] }
 dm-net.workspace = true
+dm-plugins = { workspace = true, optional = true, features = ["supervisor"] }
 dm-platform.workspace = true
 dm-postproc.workspace = true
 dm-protocol.workspace = true
@@ -52,6 +55,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+wat.workspace = true
 dm-ipc = { workspace = true, features = ["client", "server"] }
 futures-util.workspace = true
 http.workspace = true

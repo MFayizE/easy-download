@@ -5,6 +5,8 @@
 
 pub mod governor;
 pub mod orchestrator;
+#[cfg(feature = "plugins")]
+pub mod plugins_api;
 pub mod postproc_api;
 pub mod protocols_api;
 pub mod recovery;
@@ -146,6 +148,11 @@ impl DaemonRuntime {
             )
             .await,
         );
+        #[cfg(feature = "plugins")]
+        match plugins_api::PluginService::new(&config.dirs.root_dir) {
+            Ok(service) => manager.set_plugins(service),
+            Err(e) => warn!(code = e.code(), "plugin support unavailable"),
+        }
         let mgr_kill = Arc::clone(&manager);
         let _kill_watcher = protocols_api::spawn_vpn_kill_switch_watcher(
             transport,

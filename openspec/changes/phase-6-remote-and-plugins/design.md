@@ -146,17 +146,15 @@ CSP (response header): `default-src 'none'; script-src 'self'; style-src 'self';
 
 ## 8. `ezdl-plugin-host` Framed Stdio Protocol v1 (`ADR-032`)
 
-Process model: the daemon spawns `ezdl-plugin-host --module <abs .wasm> --sha256 <hex> --manifest <abs plugin.toml>` with a **cleared environment**, stdin/stdout pipes, stderr captured (`<= 64 KiB` ring), OS limits (Windows Job Object memory + kill-on-close + active-process 1; Linux `RLIMIT_AS`/`RLIMIT_CPU`/`prctl(PR_SET_NO_NEW_PRIVS)`, seccomp where available; macOS `setrlimit`) `[UNV→S6.11]`, and a wall-clock watchdog that kills the process. The host reads the module file (`<= 8 MiB`), verifies the SHA-256 and the detached Ed25519 signature (`aws-lc-rs`) **before** `Module::new`.
+Revised at M6.6 (normative requirements: `specs/wasm-plugin-sdk/spec.md`).
 
-Framing = `dm-native-host` framing `[REPO crates/dm-native-host/src/frame.rs]`: 4-byte **little-endian `u32`** length + UTF-8 JSON; inbound cap `1 MiB` checked **before allocation**; outbound cap `1 MiB`; zero-length, non-UTF-8, truncated, stalled (`10 s` after first byte) frames are fatal; `reject_duplicate_keys` before typed decode; JSON depth `<= 64`; `deny_unknown_fields`; the crate denies `clippy::print_stdout` (only frames reach stdout).
+Process model: the daemon re-hashes the installed module, then spawns `ezdl-plugin-host --module <abs .wasm> --sha256 <hex>` with a cleared environment, stdin/stdout pipes, discarded stderr, a `ProcessTreeGuard` and a `30 s` wall-clock watchdog. The host re-checks the SHA-256 on the bytes it compiles. Signature verification stays in the daemon, so the sandbox links no crypto beyond `sha2`. One process serves one invocation.
 
-Messages (`v:1`, `rid:u32`):
-- Daemon → host: `{"v":1,"rid":1,"op":"hello"}` → `{"v":1,"rid":1,"ok":true,"host_version","wasmi_version","protocol":1,"plugin":{"id","version","kind","capabilities"}}`; `{"v":1,"rid":2,"op":"call","export":"run","input":{…},"fuel":50000000,"deadline_ms":5000}` → `{"ok":true,"output":{…},"fuel_used":N}` or `{"ok":false,"error":{"code","message"}}`; `{"op":"shutdown"}`.
-- Host → daemon (mediated capabilities, daemon enforces policy): `{"v":1,"event":"host_call","hid":u32,"kind":"fetch"|"read_file","args":{…}}` ← daemon `{"op":"host_reply","hid":…,"ok":…,"data":…}`. `<= 16` in-flight host calls; every `fetch` goes through `dm-net` (SSRF, redirects, `allowed_hosts` allow-list, response cap `<= 8 MiB`); `read_file` only inside canonical `read_only_paths`.
-- Closed error codes: `invalid_request, unsupported_version, frame_too_large, module_rejected, signature_invalid, capability_denied, fuel_exhausted, memory_exceeded, deadline_exceeded, trap, output_too_large, internal`. Messages are fixed strings (never echo guest/input data).
-- Limits per call: `fuel <= 500,000,000`, `deadline_ms <= 60,000`, output `<= 1 MiB`, linear memory `<= max_memory_bytes` (default 16 MiB, max 64 MiB).
+Framing: 4-byte little-endian `u32` length + UTF-8 JSON, `1 MiB` cap checked before allocation. Daemon -> host: `invoke`, `http_response` (chunked, 256 KiB raw per chunk), `http_failure`. Host -> daemon: `call` (`http_get`, `log`), `done`.
 
-Plugin package: `plugin.toml` (id, version, kind ∈ {`post_processor`, `url_resolver`}, exports, `PluginCapabilities`: `allowed_hosts`, `read_only_paths`, `max_memory_bytes`, `max_fuel`), `plugin.wasm`, `plugin.sig` (detached Ed25519 over SHA-256 of `plugin.toml || plugin.wasm`). Install requires explicit user approval of the SHA-256 + capability list (`ezdl plugin install --approve-sha256 <hex>`); remote install needs `admin`. No WASI is linked (nothing for the guest to import except declared host functions); v1 has no filesystem write and no raw sockets. Gates: hostile-plugin suite, `fuzz_plugin_manifest`, `fuzz_plugin_frame`.
+Not implemented in v1: per-process OS memory/CPU limits (Job Object quotas, `rlimit`, seccomp), stderr capture, custom fuel costs, `read_file` capability. The `30 s` watchdog, fuel and the `ResourceLimiter` are the containment bounds.
+
+Why `supervisor` is a cargo feature of the same crate: it keeps one crate for the protocol types on both sides while CI proves the sandbox binary's tree contains no daemon code.
 
 ## 9. Non-HTTP `resume` Design (`M6.1`, Phase 5 fold)
 

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "example-extractor",
+  "name": "Example Extractor",
+  "version": "1.0.0",
+  "description": "Fetches an index page from its approved host and returns https:// candidates.",
+  "author": "EASY DOWNLOAD Contributors",
+  "wasm_file": "plugin.wasm",
+  "wasm_sha256": "8069221afd5301bc3518df23090c6cfee44ba8cf74f5dbbd6952047a94fad8d1",
+  "hooks": [
+    "extract"
+  ],
+  "capabilities": {
+    "http_get_hosts": [
+      "cdn.example.test"
+    ],
+    "read_completed_metadata": false
+  },
+  "signature_ed25519_b64": "hf4ko+X7WJFzkOCWgO29qpMzkfu2U0YXaXsLxVpp/LJsajKU8Sj2CNpwIuZ9/RFENOqZWd1HBytaAuRDkKBZBg==",
+  "signer_pubkey_ed25519_b64": "Y1VpHBeKj/kQB6dHivuVXvc1LGPnslcDmEz3iybiGlY="
+}

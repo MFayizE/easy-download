@@ -1120,6 +1120,68 @@ pub struct RemoteKeyListResponse {
     pub items: Vec<RemoteKeyView>,
 }
 
+// ---- Phase 6 M6.6: plugins (local IPC only) ----
+
+/// Capabilities a plugin asks for (deny-by-default).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCapabilitiesView {
+    pub http_get_hosts: Vec<String>,
+    pub read_completed_metadata: bool,
+}
+
+/// Non-secret description of an installed (or previewed) plugin.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginView {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub author: String,
+    /// `"extract"` / `"post_hook"`.
+    pub hooks: Vec<String>,
+    pub capabilities: PluginCapabilitiesView,
+    pub wasm_sha256: String,
+    /// `"verified"` or `"unsigned"`.
+    pub signature_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_fingerprint: Option<String>,
+    pub enabled: bool,
+    pub installed_at_ms: i64,
+    /// Result of re-verifying the installed files now: `"ok"` or a closed error code
+    /// (`"tampered_wasm"`, `"unsafe_file"`, ...). Empty for previews.
+    #[serde(default)]
+    pub integrity: String,
+}
+
+/// `GET /v1/plugins`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginListResponse {
+    pub items: Vec<PluginView>,
+}
+
+/// `POST /v1/plugins/install`. Without `approve_sha256` nothing is installed: the daemon returns a
+/// preview the user must approve by repeating the call with the previewed `wasm_sha256`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginInstallRequest {
+    /// Directory holding `manifest.json` and the `.wasm` file (read by the daemon).
+    pub dir: String,
+    #[serde(default)]
+    pub allow_unsigned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_sha256: Option<String>,
+}
+
+/// Preview or installation result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginInstallResponse {
+    pub installed: bool,
+    pub plugin: PluginView,
+    pub wasm_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_from: Option<String>,
+}
+
 /// `POST /v1/auth/session` request body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthSessionRequest {

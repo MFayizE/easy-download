@@ -87,6 +87,13 @@ pub fn classify(method: &str, template: &str) -> Option<RouteClass> {
         ("POST", "/v1/daemon/shutdown") => LocalOnly,
         ("GET" | "POST", "/v1/remote/keys") => LocalOnly,
         ("DELETE", "/v1/remote/keys/{id8}") => LocalOnly,
+        // Installing/enabling code is a local-machine decision: never remote, even with admin.
+        ("GET", "/v1/plugins") => LocalOnly,
+        (
+            "POST",
+            "/v1/plugins/install" | "/v1/plugins/{id}/enable" | "/v1/plugins/{id}/disable",
+        ) => LocalOnly,
+        ("DELETE", "/v1/plugins/{id}") => LocalOnly,
         _ => return None,
     })
 }
@@ -145,6 +152,11 @@ pub const POLICY_ROWS: &[(&str, &str)] = &[
     ("GET", "/v1/remote/keys"),
     ("POST", "/v1/remote/keys"),
     ("DELETE", "/v1/remote/keys/{id8}"),
+    ("GET", "/v1/plugins"),
+    ("POST", "/v1/plugins/install"),
+    ("POST", "/v1/plugins/{id}/enable"),
+    ("POST", "/v1/plugins/{id}/disable"),
+    ("DELETE", "/v1/plugins/{id}"),
 ];
 
 #[cfg(test)]

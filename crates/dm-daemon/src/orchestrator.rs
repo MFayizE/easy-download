@@ -133,6 +133,9 @@ pub struct DownloadManager {
     pub protocols: Arc<DaemonProtocols>,
     /// `true` only under `--insecure-allow-plaintext-remote` (reported by `/v1/health`).
     remote_insecure: AtomicBool,
+    /// WASM plugin registry + sandbox supervisor (feature `plugins`; unset = unavailable).
+    #[cfg(feature = "plugins")]
+    plugins: std::sync::OnceLock<crate::plugins_api::PluginService>,
 }
 
 impl DownloadManager {
@@ -208,6 +211,8 @@ impl DownloadManager {
             postproc,
             protocols,
             remote_insecure: AtomicBool::new(false),
+            #[cfg(feature = "plugins")]
+            plugins: std::sync::OnceLock::new(),
         }
     }
 
@@ -414,7 +419,56 @@ impl DownloadManager {
     }
 
     fn emit(&self, event: DownloadEvent) {
+        #[cfg(feature = "plugins")]
+        self.spawn_post_hooks(&event);
         let _ = self.events_tx.send(event);
+    }
+
+    /// Attaches the plugin service (once, at daemon startup).
+    #[cfg(feature = "plugins")]
+    pub fn set_plugins(&self, service: crate::plugins_api::PluginService) {
+        let _ = self.plugins.set(service);
+    }
+
+    /// Runs enabled `post_hook` plugins for a finished download on a detached task, so a slow or
+    /// hostile plugin can never delay or fail the download itself.
+    #[cfg(feature = "plugins")]
+    fn spawn_post_hooks(&self, event: &DownloadEvent) {
+        let DownloadEvent::Completed {
+            id,
+            final_path,
+            total_bytes,
+            blake3_hex,
+        } = event
+        else {
+            return;
+        };
+        let Some(service) = self.plugins.get().cloned() else {
+            return;
+        };
+        let store = Arc::clone(&self.store);
+        let id = id.clone();
+        let filename = std::path::Path::new(final_path.as_str())
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (total_bytes, blake3) = (*total_bytes, blake3_hex.clone());
+        tokio::spawn(async move {
+            let category = store
+                .get_download(&id)
+                .await
+                .map(|d| d.summary.category)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let meta = crate::plugins_api::CompletedMetadata {
+                filename,
+                total_bytes,
+                blake3,
+                sha256: String::new(),
+                category,
+            };
+            service.run_post_hooks(&meta).await;
+        });
     }
 
     fn emit_state_change(&self, id: &str, from: DownloadState, to: DownloadState) {
@@ -1996,6 +2050,13 @@ fn remote_row_to_record(row: dm_db::RemoteKeyRow) -> Option<RemoteKeyRecord> {
 #[derive(Clone)]
 pub struct DaemonServiceAdapter(pub Arc<DownloadManager>);
 
+#[cfg(feature = "plugins")]
+fn plugins_ready(
+    service: Option<crate::plugins_api::PluginService>,
+) -> Result<crate::plugins_api::PluginService, ApiError> {
+    service.ok_or_else(|| ApiError::internal("plugin support is unavailable"))
+}
+
 impl DaemonService for DaemonServiceAdapter {
     fn health(&self) -> BoxFuture<'_, Result<HealthResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
@@ -3281,6 +3342,37 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<dm_protocol::v1::PowerActionResponse, ApiError>> {
         let pp = Arc::clone(&self.0.postproc);
         Box::pin(async move { Ok(pp.set_power_action(&req)) })
+    }
+
+    #[cfg(feature = "plugins")]
+    fn plugin_list(&self) -> BoxFuture<'_, Result<dm_protocol::v1::PluginListResponse, ApiError>> {
+        let service = self.0.plugins.get().cloned();
+        Box::pin(async move { plugins_ready(service)?.list().await })
+    }
+
+    #[cfg(feature = "plugins")]
+    fn plugin_install(
+        &self,
+        req: dm_protocol::v1::PluginInstallRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::PluginInstallResponse, ApiError>> {
+        let service = self.0.plugins.get().cloned();
+        Box::pin(async move { plugins_ready(service)?.install(req).await })
+    }
+
+    #[cfg(feature = "plugins")]
+    fn plugin_set_enabled(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::PluginView, ApiError>> {
+        let service = self.0.plugins.get().cloned();
+        Box::pin(async move { plugins_ready(service)?.set_enabled(id, enabled).await })
+    }
+
+    #[cfg(feature = "plugins")]
+    fn plugin_remove(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>> {
+        let service = self.0.plugins.get().cloned();
+        Box::pin(async move { plugins_ready(service)?.remove(id).await })
     }
 
     fn enqueue_metalink(

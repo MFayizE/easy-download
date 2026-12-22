@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "example-post-hook",
+  "name": "Example Post-Hook",
+  "version": "1.0.0",
+  "description": "Annotates a completed download with a tag derived from its category.",
+  "author": "EASY DOWNLOAD Contributors",
+  "wasm_file": "plugin.wasm",
+  "wasm_sha256": "5d8b1df0dbc7acaaee489ec473927d2a8d98f35aecc8b62adaaafaf27d95365c",
+  "hooks": [
+    "post_hook"
+  ],
+  "capabilities": {
+    "http_get_hosts": [],
+    "read_completed_metadata": true
+  },
+  "signature_ed25519_b64": "u+h3I15ejIVT9ji2YcgIRiqjgF6lOH08mNG6mXkRb/bJZF1gtu6/3fHUJBQgqD42EqInn6ZWnzdUrV1N7OMdAQ==",
+  "signer_pubkey_ed25519_b64": "Y1VpHBeKj/kQB6dHivuVXvc1LGPnslcDmEz3iybiGlY="
+}

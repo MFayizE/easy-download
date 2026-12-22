@@ -1,0 +1,56 @@
+[package]
+name = "dm-plugins"
+description = "Sandboxed WASM plugin SDK (wasmi) and the out-of-process ezdl-plugin-host for EASY DOWNLOAD"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "dm_plugins"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ezdl-plugin-host"
+path = "src/bin/ezdl-plugin-host.rs"
+
+[[example]]
+name = "sign_plugin"
+required-features = ["supervisor"]
+
+[features]
+default = []
+# Daemon-side half: signing/registry/supervisor. Pulls dm-net/dm-platform/tokio/aws-lc-rs.
+# The sandbox binary `ezdl-plugin-host` MUST be built WITHOUT this feature (CI proves its tree).
+supervisor = ["dep:aws-lc-rs", "dep:dm-net", "dep:dm-platform", "dep:tokio", "dep:tokio-util", "dep:url"]
+
+[dependencies]
+# Host-side minimum: wasmi + serde + sha2 only.
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+wasmi = { workspace = true }
+# Supervisor-side only (feature `supervisor`).
+aws-lc-rs = { workspace = true, optional = true }
+dm-net = { workspace = true, optional = true }
+dm-platform = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["io-util", "process", "rt", "time", "sync", "macros"] }
+tokio-util = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+aws-lc-rs = { workspace = true, optional = true, features = ["prebuilt-nasm"] }
+
+[dev-dependencies]
+# Enable the daemon-side half for this crate's own tests (the binary itself stays feature-free).
+dm-plugins = { path = ".", version = "0.1.0", features = ["supervisor"] }
+dm-platform = { workspace = true }
+tempfile = { workspace = true }
+wat = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "io-util"] }

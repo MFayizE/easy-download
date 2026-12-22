@@ -28,6 +28,9 @@ use dm_protocol::v1::{
     SftpApproveHostKeyResponse, ShutdownRequest, SidecarApprovePathRequest, SidecarInstallRequest,
     SidecarStatusDto, TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest, VerifyResponse,
 };
+use dm_protocol::v1::{
+    PluginInstallRequest, PluginInstallResponse, PluginListResponse, PluginView,
+};
 use dm_protocol::{ErrorCode, ErrorEnvelope, Redacted};
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde::Deserialize;
@@ -450,7 +453,91 @@ pub trait DaemonService: Send + Sync + 'static {
     fn remote_key_touch(&self, _id8: String, _now_ms: i64) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Ok(()) })
     }
+    /// Lists installed plugins (Phase 6 M6.6; default: daemon built without `plugins`).
+    fn plugin_list(&self) -> BoxFuture<'_, Result<PluginListResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(PLUGINS_UNSUPPORTED)) })
+    }
+    /// Previews (no `approve_sha256`) or installs a plugin package.
+    fn plugin_install(
+        &self,
+        _req: PluginInstallRequest,
+    ) -> BoxFuture<'_, Result<PluginInstallResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(PLUGINS_UNSUPPORTED)) })
+    }
+    /// Enables or disables an installed plugin.
+    fn plugin_set_enabled(
+        &self,
+        _id: String,
+        _enabled: bool,
+    ) -> BoxFuture<'_, Result<PluginView, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(PLUGINS_UNSUPPORTED)) })
+    }
+    /// Removes an installed plugin.
+    fn plugin_remove(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(PLUGINS_UNSUPPORTED)) })
+    }
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent>;
+}
+
+const PLUGINS_UNSUPPORTED: &str =
+    "plugins not supported (daemon built without the `plugins` feature)";
+
+/// Cheap syntactic guard on a `{id}` path segment (the registry validates it again).
+fn check_plugin_id(id: &str) -> Result<(), ApiError> {
+    let ok = (2..=64).contains(&id.len())
+        && id.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
+        })
+        && !id.contains("..");
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("plugin not found"))
+    }
+}
+
+async fn handle_plugin_list(
+    State(state): State<AppState>,
+) -> Result<Json<PluginListResponse>, ApiError> {
+    Ok(Json(state.service.plugin_list().await?))
+}
+
+async fn handle_plugin_install(
+    State(state): State<AppState>,
+    Json(req): Json<PluginInstallRequest>,
+) -> Result<Json<PluginInstallResponse>, ApiError> {
+    if req.dir.is_empty() || req.dir.len() > 4096 {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            "invalid plugin directory",
+        ));
+    }
+    Ok(Json(state.service.plugin_install(req).await?))
+}
+
+async fn handle_plugin_enable(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<PluginView>, ApiError> {
+    check_plugin_id(&id)?;
+    Ok(Json(state.service.plugin_set_enabled(id, true).await?))
+}
+
+async fn handle_plugin_disable(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<PluginView>, ApiError> {
+    check_plugin_id(&id)?;
+    Ok(Json(state.service.plugin_set_enabled(id, false).await?))
+}
+
+async fn handle_plugin_remove(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    check_plugin_id(&id)?;
+    state.service.plugin_remove(id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// One stored remote API key (verifier only; timestamps are epoch milliseconds).
@@ -646,7 +733,29 @@ fn core_routes() -> Routes {
             &["GET"],
             get(handle_list_network_interfaces),
         )
-        .add("/v1/events", &["GET"], get(handle_events_ws));
+        .add("/v1/events", &["GET"], get(handle_events_ws))
+        // Phase 6 M6.6: plugin management is LocalOnly (see `remote::policy`).
+        .add("/v1/plugins", &["GET"], get(handle_plugin_list))
+        .add(
+            "/v1/plugins/install",
+            &["POST"],
+            post(handle_plugin_install),
+        )
+        .add(
+            "/v1/plugins/{id}/enable",
+            &["POST"],
+            post(handle_plugin_enable),
+        )
+        .add(
+            "/v1/plugins/{id}/disable",
+            &["POST"],
+            post(handle_plugin_disable),
+        )
+        .add(
+            "/v1/plugins/{id}",
+            &["DELETE"],
+            axum::routing::delete(handle_plugin_remove),
+        );
     #[cfg(feature = "remote")]
     let r = r
         .add(

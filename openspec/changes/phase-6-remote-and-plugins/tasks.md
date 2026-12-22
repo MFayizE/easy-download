@@ -61,15 +61,16 @@
 
 ## 6. Milestone 6.6 — WASM Plugin SDK (`crates/dm-plugins`, `ezdl-plugin-host`)
 
-- [ ] `6.0` **Spike gate:** **S6.10** benchmark `wasmi 2.0.6` vs `wasmtime 48.x` on a representative extractor/post-processor workload (decide runtime; `wasmtime 48.x` only if `wasmi` is too slow); **S6.11** plugin-host OS limits (Windows Job Object / Linux `rlimit`+`no_new_privs`+seccomp / macOS) and `wasmtime` build memory on CI runners. If the gate fails, re-scope per `OQ-6.1` before coding.
-- [ ] `6.1` 13th crate `crates/dm-plugins` (`unsafe_code = "deny"`, `unwrap_used = "deny"`, `clippy::print_stdout = "deny"` in the host bin); `Cargo.toml` workspace + boundary lists updated; CI proves `dm-plugins`/`wasmi` absent from `dm-core`, `dm-cli`, `dm-native-host`, `ezdl-desktop`, default `dm-daemon`.
-- [ ] `6.2` `wasmi::Config`: `enforced_limits(EnforcedLimits::strict())`, `allow_start_fn(false)`, `consume_fuel(true)` + `fuel_cost`, `Module::new` only, `StoreLimitsBuilder` (memory/tables/instances/memories, `trap_on_grow_failure`), `.wasm` cap `<= 8 MiB` on file length (P3).
-- [ ] `6.3` Framed stdio protocol v1 (Design §8): `u32`-LE framing, caps before allocation, `reject_duplicate_keys`, closed error codes, host-call mediation (`fetch` via `dm-net`, `read_file` inside canonical `read_only_paths`), cleared environment, zero `daemon.token`/vault/API key to the host (test inspects the child environment and handles).
-- [ ] `6.4` Plugin package + signature: `plugin.toml`, Ed25519 (`aws-lc-rs`) detached signature, SHA-256 approval (`ezdl plugin install|list|remove --approve-sha256`), version monotonicity; `PluginHost`/`PluginCapabilities` wiring (`register_capabilities`), daemon integration behind feature `plugins` (default off); remote install requires `admin`.
-- [ ] `6.5` Reference plugins (URL resolver + post-processor) and docs.
-- [ ] `6.6` Hostile-plugin suite: fuel exhaustion, memory bomb, deep recursion / stack overflow, giant data segment, undeclared host import, `start` function, host-call flood, output flood, time bomb (watchdog kills process), path traversal via `read_only_paths`, SSRF via `fetch`, malformed/duplicate sections, signature tamper, rollback; fuzz targets `fuzz_plugin_manifest`, `fuzz_plugin_frame` (17 total compile).
-- [ ] `6.7` Budgets: `ezdl-plugin-host` `<= 4,000,000 B`; Desktop installers unchanged; CI `plugin-ci`.
-- **Exit 6.6:** `T39`, `T43` green; containment tests green; default `ezdl-daemon` binary unchanged.
+- [x] `6.1` 13th crate `crates/dm-plugins` (`#![forbid(unsafe_code)]`), `wasmi 2.0.6` verified live, daemon feature `plugins` default OFF, boundary gates on 6 targets, zero-ignore `cargo audit` / `cargo deny`.
+- [x] `6.2` Hardened `wasmi` sandbox, `ResourceLimiter`, two-import ABI, `u32`-LE framing, `ezdl-plugin-host`, supervisor with `ProcessTreeGuard`, watchdog, allow-list and `dm-net` mediation.
+- [x] `6.3` Manifest v1 and Ed25519 signature verification (`aws-lc-rs`).
+- [x] `6.4` Approval registry, local-only `/v1/plugins*`, `ezdl plugin` CLI, daemon `post_hook` trigger and plugin service.
+- [x] `6.5` Example extractor and post-hook plugins (WAT + checked-in `.wasm`) and `examples/plugins/README.md`.
+- [x] `6.6` Hostile-WASM containment suite (12 cases).
+- [x] `6.7` Fuzz targets `fuzz_plugin_manifest`, `fuzz_plugin_frame` + dictionaries (17 total compile).
+- [x] `6.8` CI `plugins-ci` (size `<= 4,000,000 B`, sandbox dependency gate) and extended boundary jobs.
+- [x] `6.9` Spikes `S6.10` / `S6.11` in `docs/benchmarks/phase-6-remote-baseline.md`. (The earlier `wasmtime` comparison was dropped: M6.6 fixes `wasmi`.)
+- **Exit 6.6:** `T39`, `T43` green; containment tests green; default `ezdl-daemon` unchanged.
 
 ## 7. Milestone 6.7 — Phase 6 Exit
 

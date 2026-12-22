@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Acyclic 13-Crate Workspace and Feature-Gated Boundaries
-The 13th crate `crates/dm-plugins` MUST depend only on `dm-protocol`, `dm-core`, `dm-platform`, `wasmi`, `aws-lc-rs`, `serde`, `serde_json` and `thiserror`, and the `remote`, `web-ui`, `plugins`, `tui` features MUST be default-off in `ezdl-daemon` and `dm-cli` as specified, leaving default-build dependency trees unchanged.
+The 13th crate `crates/dm-plugins` MUST depend, without features, only on `wasmi`, `serde`, `serde_json`, `sha2` and `base64`, and with the `supervisor` feature additionally only on `dm-net`, `dm-platform`, `aws-lc-rs`, `tokio`, `tokio-util` and `url`, and the `remote`, `web-ui`, `plugins`, `tui` features MUST be default-off in `ezdl-daemon` and `dm-cli` as specified, leaving default-build dependency trees unchanged.
 
 #### Scenario: Default trees unchanged
 - **WHEN** CI compares `cargo tree` of default `dm-daemon`, `dm-cli`, `dm-core`, `dm-native-host` and `ezdl-desktop` with the Phase 5 baseline

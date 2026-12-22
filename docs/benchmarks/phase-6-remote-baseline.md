@@ -1,6 +1,6 @@
-# Phase 6 Empirical Baseline — Remote Daemon, Auth, `ezdl --remote`, Web UI, TUI & Container (Milestones 6.1–6.5)
+# Phase 6 Empirical Baseline — Remote Daemon, Auth, `ezdl --remote`, Web UI, TUI, Container & WASM Plugins (Milestones 6.1–6.6)
 
-> **Status:** Milestone 6.1 (remote listener, API keys, sessions/CSRF, scope table, P4 proxy trust, P6 destination jail, non-HTTP resume, UDP tracker dual-stack fallback) Milestone 6.2 (`ezdl --remote` HTTPS + WSS client, P7 `--pin-sha256`, spike `S6.5`) Milestone 6.3 (`apps/web` embedded Web UI, peers view, spike `S6.6`) and Milestone 6.4 (`ezdl tui`, `ezdl peers`, terminal-escape sanitizer, spike `S6.7`). Milestone 6.5 (OCI image + systemd units, spike `S6.8`). Later milestones (6.6–6.7) will append OCI image sizes, container `SIGTERM` timing, and WASM plugin metrics. All local paths are redacted.
+> **Status:** Milestone 6.1 (remote listener, API keys, sessions/CSRF, scope table, P4 proxy trust, P6 destination jail, non-HTTP resume, UDP tracker dual-stack fallback) Milestone 6.2 (`ezdl --remote` HTTPS + WSS client, P7 `--pin-sha256`, spike `S6.5`) Milestone 6.3 (`apps/web` embedded Web UI, peers view, spike `S6.6`) and Milestone 6.4 (`ezdl tui`, `ezdl peers`, terminal-escape sanitizer, spike `S6.7`). Milestone 6.5 (OCI image + systemd units, spike `S6.8`). Milestone 6.6 (sandboxed WASM plugins, spikes `S6.10` / `S6.11`). All local paths are redacted.
 
 ---
 
@@ -30,7 +30,7 @@
 
 ---
 
-## 2. Spikes `S6.1`, `S6.2`, `S6.4`, `S6.5`, `S6.6`, `S6.7`, `S6.8`
+## 2. Spikes `S6.1`, `S6.2`, `S6.4`, `S6.5`, `S6.6`, `S6.7`, `S6.8`, `S6.10`, `S6.11`
 
 ### 2.1 `S6.1` — Argon2id Calibration (`m = 19,456 KiB, t = 2, p = 1`)
 
@@ -173,6 +173,33 @@ A first CI attempt of this job measured `22.36 MiB` and `137 ms`; the container-
 
 ---
 
+### 2.9 `S6.10` — `wasmi 2.0.6` plugin host: size, invocation latency, fuel trap
+
+Windows 11 x64, Intel i5-9300H. Reproduce with `cargo test --release -p dm-plugins --test spike_s610 -- --ignored --nocapture --test-threads=1`. These are measurements, not gates.
+
+| Measurement | Result |
+| :--- | :--- |
+| `ezdl-plugin-host.exe` (`--profile dist`) | `1,297,408 B` (`1.30 MB`). Linux x64 is gated at `<= 4,000,000 B` and printed by CI job `plugins-ci` |
+| Cold invocation: registry re-verify, spawn, compile, run, reap (`example-post-hook`, `n = 20`) | min `22.8 ms`, median `28.8 ms`, max `305.9 ms` |
+| Infinite loop to `FuelExhausted` at the default `50,000,000` fuel (in-process, includes compile, `n = 10`) | min `110.6 ms`, median `117.2 ms`, max `122.4 ms` |
+
+- The hostile test `infinite_loop_traps_on_fuel_exhaustion_quickly` asserts `< 100 ms` with a `2,000,000` fuel budget. At the default budget the trap takes about `117 ms` on this machine.
+- `portable-dispatch` is required: without a dispatch feature, long guest loops overflowed the native stack.
+- No `wasmtime` comparison was run; M6.6 fixes `wasmi`.
+
+### 2.10 `S6.11` — Containment: memory bomb and watchdog
+
+| Measurement | Result |
+| :--- | :--- |
+| Host peak working set, trivial module (`n = 10`) | median `5,074,944 B` (`5.07 MB`) |
+| Host peak working set, module that grows to the `32 MiB` cap and writes every byte (`n = 10`) | median `38,207,488 B` (`38.21 MB`), max `38,215,680 B` |
+| Watchdog overshoot past an injected `150 ms` deadline, including process-tree kill and reap (`n = 10`) | min `4.7 ms`, median `18.0 ms`, max `20.2 ms` |
+
+- The default watchdog is `30 s`. The hostile suite checks that no host process survives it.
+- The limits are the `wasmi` store limiter, fuel, and the parent's watchdog. No OS memory or CPU quota (Job Object limit, `rlimit`, `seccomp`) is applied to the host process.
+
+---
+
 ## 3. Milestone 6.1 Local Verification Summary
 
 | Gate | Result |
@@ -247,3 +274,20 @@ A first CI attempt of this job measured `22.36 MiB` and `137 ms`; the container-
 | CI `container-ci` (new, job `25/25`) | **PASS** (policy lint, build, size/user/no-shell/no-secret, hardened live E2E, systemd) |
 | `openspec validate --all --strict` | **`26 passed, 0 failed (26 items)`** |
 | `release.yml` `workflow_dispatch` `dry_run: true` | **PASS** - run `50876915586` on `01450ee`: security gate, six platform builds, extension zips and checksums/attestation all green; `publish-oci` and the draft release **skipped** as designed (tag pushes only) |
+
+---
+
+## 8. Milestone 6.6 Verification Summary (Windows x64 dev host)
+
+| Gate | Result |
+| :--- | :--- |
+| `cargo fmt --all -- --check` | **PASS** |
+| `cargo clippy --workspace --all-targets -- -D warnings` (default; `dm-daemon/web-ui`; `dm-daemon/plugins`; `remote + web-ui + plugins`; `dm-cli --no-default-features` with and without `tui`) | **PASS** |
+| `cargo test --workspace` (default; `dm-daemon/web-ui`; `dm-daemon/plugins`) | **PASS** — `0` failed in each |
+| `cargo test --workspace --features dm-daemon/web-ui,dm-cli/remote` (`EZDL_REQUIRE_REMOTE_E2E=1`) | **PASS** — `472` passed, `0` failed, `5` ignored (spikes) |
+| `apps/web`, `apps/extension`, `apps/desktop` check, lint, test, build and security scripts | **PASS** — `35`, `116` and `73` Vitest tests |
+| Desktop Rust (`apps/desktop/src-tauri`: fmt, clippy `-D warnings`, tests) | **PASS** — `49` + `4` + `9` tests |
+| Fuzz targets (`cargo check --manifest-path fuzz/Cargo.toml --bins`) | **PASS** — `17` targets |
+| 6-target boundary gate | **PASS** — default `ezdl-daemon` is the exact `370`-crate baseline; no `wasmi` / `dm-plugins` in default builds; `0` banned crates with `plugins` |
+| `cargo audit --deny warnings`, `cargo deny check`, Linux x64 host size | CI only (not installed locally) |
+

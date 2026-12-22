@@ -20,6 +20,7 @@ dm-net = { path = "../crates/dm-net" }
 dm-postproc = { path = "../crates/dm-postproc" }
 dm-protocols = { path = "../crates/dm-protocols" }
 dm-protocol = { path = "../crates/dm-protocol" }
+dm-plugins = { path = "../crates/dm-plugins" }
 http = "1.6.0"
 libfuzzer-sys = "0.4.13"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
@@ -128,6 +129,20 @@ bench = false
 [[bin]]
 name = "fuzz_cookie_header"
 path = "fuzz_targets/fuzz_cookie_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_plugin_manifest"
+path = "fuzz_targets/fuzz_plugin_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_plugin_frame"
+path = "fuzz_targets/fuzz_plugin_frame.rs"
 test = false
 doc = false
 bench = false

@@ -202,6 +202,51 @@ jobs:
           diff -u /tmp/remote-crates.txt /tmp/webui-crates.txt \
             || { echo "::error::--features web-ui changed the dependency set (assets are embedded with include_bytes!, no crate)"; exit 1; }
           echo "OK: default tree identical to the Phase 5 baseline (370 crates); remote adds only: ${added}; web-ui adds nothing"
+      - name: Assert dm-plugins / wasmi never reach default builds, and the plugin sandbox links no daemon code (6 targets)
+        run: |
+          set -euo pipefail
+          tree() { cargo tree --locked "$@" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u; }
+          for target in \
+            x86_64-pc-windows-msvc \
+            aarch64-pc-windows-msvc \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin; do
+            # 1. Default (plugins OFF) trees of every shipped package.
+            for spec in "dm-core" "dm-cli" "dm-cli --no-default-features" "dm-native-host" "dm-ipc" "dm-daemon" "dm-daemon --features remote,web-ui"; do
+              # shellcheck disable=SC2086
+              names="$(tree -p $spec --target "$target")"
+              grep -qx "${spec%% *}" <<<"$names" || { echo "::error::vacuous tree for $spec on $target"; exit 1; }
+              for c in dm-plugins wasmi wasmi_core wasmi_ir wasmi_collections wasmparser; do
+                if grep -qx "$c" <<<"$names"; then
+                  echo "::error::'$c' leaked into default $spec on $target"
+                  exit 1
+                fi
+              done
+            done
+            # 2. The `ezdl-plugin-host` sandbox (dm-plugins without `supervisor`).
+            names="$(tree -p dm-plugins --target "$target")"
+            grep -qx wasmi <<<"$names" || { echo "::error::vacuous dm-plugins tree on $target"; exit 1; }
+            for c in dm-net dm-db dm-storage dm-postproc dm-protocols dm-ipc dm-platform dm-core dm-protocol rusqlite axum hyper rustls tokio aws-lc-rs ring reqwest openssl openssl-sys native-tls; do
+              if grep -qx "$c" <<<"$names"; then
+                echo "::error::'$c' is linked into the ezdl-plugin-host sandbox on $target"
+                exit 1
+              fi
+            done
+            # 3. With plugins enabled: still zero banned crates and a single h3.
+            names="$(tree -p dm-daemon --features plugins,remote,web-ui --target "$target")"
+            grep -qx wasmi <<<"$names" || { echo "::error::plugins feature did not add wasmi on $target"; exit 1; }
+            for c in ring reqwest openssl openssl-sys native-tls ssh2 libssh2-sys axum-extra zstd-sys liblzma-sys chrono ringbuf; do
+              if grep -qx "$c" <<<"$names"; then
+                echo "::error::Forbidden crate '$c' in the plugins tree on $target"
+                exit 1
+              fi
+            done
+            h3="$(cargo tree --locked -p dm-daemon --features plugins --target "$target" -e normal,build --prefix none | awk '$1=="h3" {print $1" "$2}' | sort -u | wc -l)"
+            [ "$h3" -eq 1 ] || { echo "::error::expected exactly one h3 version with plugins on $target, found $h3"; exit 1; }
+          done
+          echo "OK: plugins are absent from default builds; sandbox tree is minimal; no banned crates with plugins (6 targets)"
       - name: Assert dm-cli thin-client boundary (released CLI = remote client enabled, and the thin build)
         run: |
           set -euo pipefail
@@ -707,6 +752,59 @@ jobs:
             || { echo "::error::systemd exposure level '${level:-unknown}' is not <= 3.0"; exit 1; }
           echo "OK: systemd units verified"
 
+  # ---------------------------------------------------------------------------
+  # Phase 6 — Milestone 6.6: sandboxed WASM plugin SDK (feature `plugins`, default OFF).
+  # Fork-PR safe: read-only token, no persisted credentials, no secrets.
+  # ---------------------------------------------------------------------------
+  plugins-ci:
+    name: Plugin Sandbox CI (wasmi containment, size budget)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: plugins-ci
+      - name: Clippy (plugin crate and plugin-enabled daemon)
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p dm-plugins --all-targets -- -D warnings
+          cargo clippy --locked -p dm-daemon --features plugins --all-targets -- -D warnings
+      - name: Test dm-plugins (hostile WASM containment suite, signed examples)
+        run: cargo test --locked -p dm-plugins
+      - name: Test ezdl-daemon with plugins (local-only routes, sandboxed post_hook)
+        run: cargo test --locked -p dm-daemon --features plugins
+      - name: Build dist ezdl-plugin-host and enforce the 4 MB budget
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile dist -p dm-plugins --bin ezdl-plugin-host
+          size="$(stat -c %s target/dist/ezdl-plugin-host)"
+          echo "dist ezdl-plugin-host: ${size} bytes"
+          if [ "$size" -gt 4000000 ]; then
+            echo "::error::ezdl-plugin-host is ${size} B, over the 4,000,000 B budget"
+            exit 1
+          fi
+      - name: Assert the sandbox binary links no daemon, network, database or TLS code
+        run: |
+          set -euo pipefail
+          names="$(cargo tree --locked -p dm-plugins -e normal,build --color never --prefix none | awk '{print $1}' | sort -u)"
+          echo "$names" | tr '\n' ' '; echo
+          grep -qx wasmi <<<"$names" || { echo "::error::vacuous tree"; exit 1; }
+          for c in dm-net dm-db dm-storage dm-postproc dm-protocols dm-ipc rusqlite axum hyper rustls tokio aws-lc-rs ring reqwest openssl openssl-sys native-tls; do
+            if grep -qx "$c" <<<"$names"; then
+              echo "::error::'$c' is linked into ezdl-plugin-host"
+              exit 1
+            fi
+          done
+          echo "OK: ezdl-plugin-host has zero dm-net/dm-db/rusqlite/axum/ring/reqwest/openssl"
+
   fuzz-compile:
     name: Fuzz Targets Build Check
     runs-on: ubuntu-latest
@@ -724,7 +822,7 @@ jobs:
         with:
           workspaces: fuzz
           key: fuzz-nightly
-      - name: Compile all 15 cargo-fuzz targets (Phases 1, 3, 4, 5 & 6)
+      - name: Compile all 17 cargo-fuzz targets (Phases 1, 3, 4, 5 & 6)
         working-directory: fuzz
         run: cargo fuzz build --target x86_64-unknown-linux-gnu
 
@@ -873,7 +971,7 @@ jobs:
             done
             # Note: `flate2` is reached solely through `tauri-macros -> tauri-codegen -> png/ico`
             # (compile-time icon embedding, NOT via dm-postproc).
-            for forbidden in ratatui crossterm dm-core dm-db dm-net dm-storage dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver ssh2 libssh2-sys axum-extra zip sevenz-rust2 tar bzip2 ruzstd lzma-rust2 keyring-core tauri-plugin-http tauri-plugin-updater; do
+            for forbidden in dm-plugins wasmi ratatui crossterm dm-core dm-db dm-net dm-storage dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver ssh2 libssh2-sys axum-extra zip sevenz-rust2 tar bzip2 ruzstd lzma-rust2 keyring-core tauri-plugin-http tauri-plugin-updater; do
               if grep -qx "$forbidden" <<<"$names"; then
                 echo "::error::Forbidden dependency '${forbidden}' leaked into ezdl-desktop on ${target}"
                 exit 1
@@ -913,7 +1011,7 @@ jobs:
       - name: Assert dm-native-host dependency boundary on all 6 Tier-1 targets
         run: |
           set -euo pipefail
-          banned="ratatui crossterm ring reqwest openssl openssl-sys native-tls ssh2 libssh2-sys axum-extra rusqlite rustls axum hyper-rustls aws-lc-rs tauri wry clap dm-core dm-db dm-net dm-storage dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core"
+          banned="dm-plugins wasmi ratatui crossterm ring reqwest openssl openssl-sys native-tls ssh2 libssh2-sys axum-extra rusqlite rustls axum hyper-rustls aws-lc-rs tauri wry clap dm-core dm-db dm-net dm-storage dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver zip sevenz-rust2 tar flate2 bzip2 ruzstd lzma-rust2 keyring-core"
           for target in \
             x86_64-pc-windows-msvc \
             aarch64-pc-windows-msvc \

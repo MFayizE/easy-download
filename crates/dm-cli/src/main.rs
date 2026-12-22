@@ -17,10 +17,10 @@ use dm_platform::{AppDirs, AppMode, resolve_app_dirs};
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, ChecksumSpec, DnsModeDto, DownloadEvent, DownloadState,
-    EnqueueRequest, FilePresence, MetalinkEnqueueRequest, PriorityMode, ProxyScheme, ProxySpec,
-    RefreshRequest, RelinkRequest, RemoteKeyCreateRequest, RemoteScope, ResumeRequest,
-    SftpApproveHostKeyRequest, ShutdownRequest, TorrentEnqueueRequest, VaultWriteRequest,
-    VerifyRequest,
+    EnqueueRequest, FilePresence, MetalinkEnqueueRequest, PluginInstallRequest,
+    PluginInstallResponse, PriorityMode, ProxyScheme, ProxySpec, RefreshRequest, RelinkRequest,
+    RemoteKeyCreateRequest, RemoteScope, ResumeRequest, SftpApproveHostKeyRequest, ShutdownRequest,
+    TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest,
 };
 
 #[derive(Debug, Parser)]
@@ -334,6 +334,37 @@ enum Commands {
         #[command(subcommand)]
         action: RemoteAction,
     },
+
+    /// Manage sandboxed WASM plugins (local daemon only; needs a daemon built with `plugins`).
+    Plugin {
+        #[command(subcommand)]
+        action: PluginAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PluginAction {
+    /// List installed plugins and re-verify their files.
+    List,
+    /// Show what a package asks for; installs it only with `--yes`.
+    Install {
+        /// Directory holding `manifest.json` and the `.wasm` file.
+        dir: PathBuf,
+        /// Allow a package without an Ed25519 signature (marked `unsigned`).
+        #[arg(long)]
+        allow_unsigned: bool,
+        /// Approve the shown SHA-256 and capabilities and install.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Enable an installed plugin.
+    Enable { id: String },
+    /// Disable an installed plugin.
+    Disable { id: String },
+    /// Remove an installed plugin and its files.
+    Remove { id: String },
+    /// Re-verify an installed plugin (hash, permissions, signature); exits non-zero if not `ok`.
+    Verify { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -631,6 +662,7 @@ fn local_only_subcommand(cmd: &Commands) -> Option<&'static str> {
         Commands::NativeHost { .. } => Some("native-host"),
         Commands::Vault { .. } => Some("vault"),
         Commands::Remote { .. } => Some("remote"),
+        Commands::Plugin { .. } => Some("plugin"),
         _ => None,
     }
 }
@@ -1210,6 +1242,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
             }
             Ok(())
         }
+        Commands::Plugin { action } => run_plugin_command(&client, action, cli.json).await,
         Commands::Remote { action } => match action {
             RemoteAction::Key { action } => match action {
                 RemoteKeyAction::Create { label, scope } => {
@@ -1947,6 +1980,179 @@ fn encode_base64_std(input: &[u8]) -> String {
         }
     }
     out
+}
+
+/// `ezdl plugin …`. Every daemon-supplied string goes through the terminal sanitizer.
+async fn run_plugin_command(
+    client: &IpcClient,
+    action: PluginAction,
+    json: bool,
+) -> Result<(), String> {
+    match action {
+        PluginAction::List => {
+            let list = client.plugin_list().await.map_err(|e| e.to_string())?;
+            if json {
+                return print_json(&list);
+            }
+            if list.items.is_empty() {
+                println!("No plugins installed.");
+            }
+            for p in &list.items {
+                println!(
+                    "{}  {}  {}  {}  integrity={}",
+                    clean(&p.id),
+                    clean(&p.version),
+                    if p.enabled { "enabled" } else { "disabled" },
+                    clean(&p.signature_status),
+                    clean(&p.integrity),
+                );
+            }
+            Ok(())
+        }
+        PluginAction::Install {
+            dir,
+            allow_unsigned,
+            yes,
+        } => install_plugin(client, &dir, allow_unsigned, yes, json).await,
+        PluginAction::Enable { id } => set_plugin_enabled(client, &id, true, json).await,
+        PluginAction::Disable { id } => set_plugin_enabled(client, &id, false, json).await,
+        PluginAction::Remove { id } => {
+            client.plugin_remove(&id).await.map_err(|e| e.to_string())?;
+            if !json {
+                println!("Removed {}.", clean(&id));
+            }
+            Ok(())
+        }
+        PluginAction::Verify { id } => {
+            let list = client.plugin_list().await.map_err(|e| e.to_string())?;
+            let p = list
+                .items
+                .into_iter()
+                .find(|p| p.id == id)
+                .ok_or_else(|| "plugin not found".to_owned())?;
+            if json {
+                print_json(&p)?;
+            } else {
+                println!(
+                    "{} {}: integrity={} signature={}",
+                    clean(&p.id),
+                    clean(&p.version),
+                    clean(&p.integrity),
+                    clean(&p.signature_status)
+                );
+            }
+            if p.integrity == "ok" {
+                Ok(())
+            } else {
+                Err(format!(
+                    "plugin failed verification: {}",
+                    clean(&p.integrity)
+                ))
+            }
+        }
+    }
+}
+
+/// Preview a plugin package, then install exactly the previewed module when `yes` is set.
+async fn install_plugin(
+    client: &IpcClient,
+    dir: &std::path::Path,
+    allow_unsigned: bool,
+    yes: bool,
+    json: bool,
+) -> Result<(), String> {
+    let dir =
+        std::fs::canonicalize(dir).map_err(|e| format!("cannot open plugin directory: {e}"))?;
+    let mut req = PluginInstallRequest {
+        dir: dir.to_string_lossy().into_owned(),
+        allow_unsigned,
+        approve_sha256: None,
+    };
+    let preview = client
+        .plugin_install(&req)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !json {
+        print_plugin_preview(&preview);
+    }
+    if !yes {
+        if json {
+            return print_json(&preview);
+        }
+        println!("(No changes made. Re-run with `--yes` to approve and install.)");
+        return Ok(());
+    }
+    // Approve exactly the hash that was just shown; the daemon re-verifies the package.
+    req.approve_sha256 = Some(preview.plugin.wasm_sha256.clone());
+    let done = client
+        .plugin_install(&req)
+        .await
+        .map_err(|e| e.to_string())?;
+    if json {
+        return print_json(&done);
+    }
+    println!(
+        "Installed {} {}.",
+        clean(&done.plugin.id),
+        clean(&done.plugin.version)
+    );
+    Ok(())
+}
+
+async fn set_plugin_enabled(
+    client: &IpcClient,
+    id: &str,
+    enabled: bool,
+    json: bool,
+) -> Result<(), String> {
+    let p = client
+        .plugin_set_enabled(id, enabled)
+        .await
+        .map_err(|e| e.to_string())?;
+    if json {
+        return print_json(&p);
+    }
+    println!(
+        "{} is now {}.",
+        clean(&p.id),
+        if p.enabled { "enabled" } else { "disabled" }
+    );
+    Ok(())
+}
+
+fn print_plugin_preview(r: &PluginInstallResponse) {
+    let p = &r.plugin;
+    println!("Plugin:      {} {}", clean(&p.id), clean(&p.version));
+    println!("Name:        {}", clean(&p.name));
+    println!("Author:      {}", clean(&p.author));
+    println!("Description: {}", clean(&p.description));
+    println!(
+        "Hooks:       {}",
+        p.hooks
+            .iter()
+            .map(|h| clean(h))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if p.capabilities.http_get_hosts.is_empty() {
+        println!("Network:     none");
+    } else {
+        for h in &p.capabilities.http_get_hosts {
+            println!("Network:     may GET from {}", clean(h));
+        }
+    }
+    if p.capabilities.read_completed_metadata {
+        println!("Metadata:    may read completed-download metadata");
+    }
+    println!("SHA-256:     {}", clean(&p.wasm_sha256));
+    println!("Size:        {} bytes", r.wasm_bytes);
+    match &p.signer_fingerprint {
+        Some(fp) => println!("Signature:   verified, signer {}", clean(fp)),
+        None => println!("Signature:   UNSIGNED (nothing proves who wrote this code)"),
+    }
+    if let Some(old) = &r.upgrade_from {
+        println!("Replaces:    version {}", clean(old));
+    }
 }
 
 fn print_json<T: serde::Serialize>(val: &T) -> Result<(), String> {

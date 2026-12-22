@@ -716,6 +716,40 @@ impl IpcClient {
             .await
     }
 
+    /// `GET /v1/plugins` (local-only).
+    pub async fn plugin_list(&self) -> Result<dm_protocol::v1::PluginListResponse, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/plugins", None)
+            .await
+    }
+
+    /// `POST /v1/plugins/install` (local-only): preview without `approve_sha256`, else install.
+    pub async fn plugin_install(
+        &self,
+        req: &dm_protocol::v1::PluginInstallRequest,
+    ) -> Result<dm_protocol::v1::PluginInstallResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/plugins/install", Some(req))
+            .await
+    }
+
+    /// `POST /v1/plugins/{id}/enable|disable` (local-only).
+    pub async fn plugin_set_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<dm_protocol::v1::PluginView, IpcError> {
+        check_plugin_id(id)?;
+        let verb = if enabled { "enable" } else { "disable" };
+        self.request_json::<(), _>(Method::POST, &format!("/v1/plugins/{id}/{verb}"), None)
+            .await
+    }
+
+    /// `DELETE /v1/plugins/{id}` (local-only).
+    pub async fn plugin_remove(&self, id: &str) -> Result<(), IpcError> {
+        check_plugin_id(id)?;
+        self.request_empty::<()>(Method::DELETE, &format!("/v1/plugins/{id}"), None)
+            .await
+    }
+
     /// `POST /v1/remote/keys` (local-only): mints a remote API key; the secret is shown once.
     pub async fn remote_key_create(
         &self,
@@ -944,6 +978,20 @@ fn decode_api_error(status: StatusCode, body: &Bytes) -> IpcError {
             message: fallback,
             retryable: false,
         }
+    }
+}
+
+/// Refuses ids that could escape the `/v1/plugins/{id}` path segment.
+fn check_plugin_id(id: &str) -> Result<(), IpcError> {
+    if (2..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        && !id.contains("..")
+    {
+        Ok(())
+    } else {
+        Err(IpcError::Protocol("invalid plugin id".to_owned()))
     }
 }
 

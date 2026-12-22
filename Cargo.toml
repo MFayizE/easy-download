@@ -13,6 +13,7 @@ members = [
     "crates/dm-native-host",
     "crates/dm-postproc",
     "crates/dm-protocols",
+    "crates/dm-plugins",
 ]
 exclude = ["fuzz", "apps/desktop/src-tauri"]
 
@@ -36,6 +37,8 @@ dm-ipc = { path = "crates/dm-ipc", version = "0.1.0", default-features = false }
 dm-native-host = { path = "crates/dm-native-host", version = "0.1.0" }
 dm-postproc = { path = "crates/dm-postproc", version = "0.1.0" }
 dm-protocols = { path = "crates/dm-protocols", version = "0.1.0" }
+# Phase 6 M6.6: out-of-process WASM plugin SDK. Reached ONLY through dm-daemon feature `plugins` (default OFF).
+dm-plugins = { path = "crates/dm-plugins", version = "0.1.0", default-features = false }
 
 # Pure-Rust Archive Extraction & M4.2 Sidecar/Vault Stack (OD-4.2, OD-4.3 — zero C -sys archive builds, zero ring/openssl)
 bzip2 = "0.6.1"
@@ -129,7 +132,13 @@ windows-sys = { version = "0.101.0", default-features = false, features = [
     "Win32_System_Threading",
 ] }
 
+# Phase 6 M6.6 WASM plugin sandbox (dm-plugins only; pure Rust, no WASI, no wat, no SIMD/memory64).
+# `portable-dispatch` = loop dispatch: without a dispatch feature wasmi relies on guaranteed tail calls
+# and a long-running guest loop overflows the native stack (found by the hostile-plugin suite).
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch"] }
+
 # Dev & Testing
+wat = "1.264.0"
 proptest = "1.12.0"
 # Phase 6 M6.4: `ezdl tui` (dm-cli feature `tui` only; never in the daemon, dm-ipc, dm-core or the desktop tree).
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
@@ -160,3 +169,17 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+
+# Phase 6 M6.6: keep the plugin sandbox engine fast in debug/test builds so the hostile-plugin suite
+# measures the real containment timing (fuel traps, watchdog) instead of unoptimised interpreter speed.
+# Affects only dev/test profiles and only when `dm-plugins` is built; never the default daemon.
+[profile.dev.package.wasmi]
+opt-level = 3
+[profile.dev.package.wasmi_core]
+opt-level = 3
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+[profile.dev.package.wasmi_collections]
+opt-level = 3
+[profile.dev.package.wasmparser]
+opt-level = 3
