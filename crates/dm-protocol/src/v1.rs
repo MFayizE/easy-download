@@ -1182,6 +1182,24 @@ pub struct PluginInstallResponse {
     pub upgrade_from: Option<String>,
 }
 
+/// `POST /v1/plugins/{id}/extract` (local-only): runs an enabled `extract` plugin once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginExtractRequest {
+    /// `http`/`https` URL without credentials, handed to the plugin as `{"url": …}`.
+    pub url: String,
+}
+
+/// Result of one `extract` invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginExtractResponse {
+    pub plugin_id: String,
+    /// The plugin's JSON output. It is untrusted data.
+    pub output: serde_json::Value,
+    pub http_calls: u32,
+    pub fuel_used: u64,
+}
+
 /// `POST /v1/auth/session` request body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthSessionRequest {

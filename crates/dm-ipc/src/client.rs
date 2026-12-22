@@ -743,6 +743,24 @@ impl IpcClient {
             .await
     }
 
+    /// `POST /v1/plugins/{id}/extract` (local-only).
+    pub async fn plugin_extract(
+        &self,
+        id: &str,
+        url: &str,
+    ) -> Result<dm_protocol::v1::PluginExtractResponse, IpcError> {
+        check_plugin_id(id)?;
+        let req = dm_protocol::v1::PluginExtractRequest {
+            url: url.to_owned(),
+        };
+        self.request_json(
+            Method::POST,
+            &format!("/v1/plugins/{id}/extract"),
+            Some(&req),
+        )
+        .await
+    }
+
     /// `DELETE /v1/plugins/{id}` (local-only).
     pub async fn plugin_remove(&self, id: &str) -> Result<(), IpcError> {
         check_plugin_id(id)?;

@@ -4,17 +4,28 @@
 
 mod common;
 
+use std::future::Future;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
+use std::pin::Pin;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use common::{ALLOC, Env, HOST_EXE, MockFetcher, SEED, supervisor, wasm, write_package};
+use dm_net::dm_core::error::NetError;
+use dm_net::dm_core::traits::DnsResolver;
+use dm_net::{SecureHttpTransport, TransportConfig};
+use dm_platform::{NetworkBindingPolicy, NetworkInterface};
 use dm_plugins::error::PluginError;
 use dm_plugins::frame::{MAX_FRAME, write_msg};
-use dm_plugins::proto::{ErrorCode, FromHost, Hook, MAX_HTTP_CALLS, ToHost};
+use dm_plugins::proto::{
+    DEFAULT_FUEL, ErrorCode, FromHost, Hook, HostCall, HttpChunk, Invoke, MAX_HTTP_CALLS,
+    PROTOCOL_VERSION, ToHost,
+};
 use dm_plugins::sandbox::{BridgeError, HostBridge, SandboxConfig, run_plugin};
 use dm_plugins::supervisor::{NetFetcher, PluginSupervisor};
 
@@ -830,4 +841,146 @@ async fn oversized_http_response_returns_minus_two_and_keeps_the_stream_in_step(
             .unwrap();
         assert_eq!(out.http_calls, calls);
     }
+}
+
+// T28 ----------------------------------------------------------------------------------------
+/// Counts name lookups; answers with loopback so that even a lookup that happens cannot dial.
+struct CountingResolver {
+    lookups: Arc<AtomicU32>,
+    port: u16,
+}
+
+impl DnsResolver for CountingResolver {
+    fn resolve<'a>(
+        &'a self,
+        _host: &'a str,
+        _port: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, NetError>> + Send + 'a>> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+        Box::pin(async move { Ok(vec![addr]) })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn armed_vpn_kill_switch_on_the_shared_transport_stops_plugin_traffic() {
+    let (port, hits) = hit_counter();
+    let lookups = Arc::new(AtomicU32::new(0));
+    let transport = SecureHttpTransport::with_resolver(
+        Arc::new(CountingResolver {
+            lookups: Arc::clone(&lookups),
+            port,
+        }),
+        TransportConfig::default(),
+    )
+    .unwrap();
+    // The fetcher is built BEFORE the policy changes: it must follow the live transport.
+    let fetcher = Arc::new(NetFetcher::with_transport(transport.clone()));
+    let sup = PluginSupervisor::new(HOST_EXE, fetcher);
+    let env = Env::new();
+    let wat_src = module(&extract_fn(&format!(
+        "(if (i32.ne (call $http (i32.const 16) (i32.const 26) (i32.const 0x8000) (i32.const 256))
+                     (i32.const -1)) (then (unreachable)))
+         {RET_EMPTY_JSON}"
+    )))
+    .replace(
+        "(memory (export",
+        "(import \"env\" \"host_http_get\" (func $http (param i32 i32 i32 i32) (result i32)))\n\
+         (memory (export",
+    );
+    let p = env.install(
+        "kill-switch",
+        &wat_src,
+        Hook::Extract,
+        &["cdn.example.test"],
+        Some(SEED),
+    );
+
+    // Control: unarmed, the request reaches name resolution and dm-net's SSRF guard stops it.
+    let unarmed = sup.invoke(&p, Hook::Extract, "{}".into()).await;
+    assert_eq!(unarmed.unwrap_err(), PluginError::CapabilityDenied);
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+
+    transport.set_network_binding(NetworkBindingPolicy {
+        bind_interface: Some(NetworkInterface::by_name("ezdl-no-such-nic0")),
+        vpn_kill_switch: true,
+    });
+    let armed = sup
+        .invoke(&p, Hook::Extract, "{}".into())
+        .await
+        .expect("the guest sees a failed fetch (-1)");
+    assert_eq!(armed.http_calls, 1);
+    assert_eq!(lookups.load(Ordering::SeqCst), 1, "no DNS query may leave");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "no connection may be opened"
+    );
+}
+
+// Stream desync ------------------------------------------------------------------------------
+#[test]
+fn an_over_limit_response_is_drained_so_the_next_call_stays_in_step() {
+    const CALL: &str =
+        "(call $http (i32.const 16) (i32.const 26) (i32.const 0x8000) (i32.const 256))";
+    let env = Env::new();
+    let wat_src = module(&extract_fn(&format!(
+        "(if (i32.ne {CALL} (i32.const -2)) (then (unreachable)))
+         (if (i32.ne {CALL} (i32.const 2)) (then (unreachable)))
+         {RET_EMPTY_JSON}"
+    )))
+    .replace(
+        "(memory (export",
+        "(import \"env\" \"host_http_get\" (func $http (param i32 i32 i32 i32) (result i32)))\n\
+         (memory (export",
+    );
+    let dir = env.src("drain");
+    let m = write_package(
+        &dir,
+        "drain",
+        &wasm(&wat_src),
+        vec![Hook::Extract],
+        &["cdn.example.test"],
+        None,
+    );
+    let mut child = spawn_host_raw(&dir.join("plugin.wasm"), &m.wasm_sha256);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut next = move || {
+        let frame = dm_plugins::frame::read_frame(&mut stdout).unwrap();
+        dm_plugins::frame::decode::<FromHost>(&frame).unwrap()
+    };
+    let chunk = |seq: u32, last: bool, data: &[u8]| {
+        ToHost::HttpResponse(HttpChunk {
+            status: 200,
+            seq,
+            last,
+            data_b64: B64.encode(data),
+        })
+    };
+
+    write_msg(
+        &mut stdin,
+        &ToHost::Invoke(Invoke {
+            v: PROTOCOL_VERSION,
+            hook: Hook::Extract,
+            input: "{}".into(),
+            fuel: DEFAULT_FUEL,
+            max_memory_bytes: 32 * 1024 * 1024,
+        }),
+    )
+    .unwrap();
+    assert!(matches!(next(), FromHost::Call(HostCall::HttpGet(_))));
+    // 3 MiB in 12 chunks: the 2 MiB cap is crossed with chunks still on the way.
+    let part = vec![b'a'; 256 * 1024];
+    for seq in 0..12 {
+        write_msg(&mut stdin, &chunk(seq, seq == 11, &part)).unwrap();
+    }
+    assert!(matches!(next(), FromHost::Call(HostCall::HttpGet(_))));
+    let _ = write_msg(&mut stdin, &chunk(0, true, b"ok"));
+    let FromHost::Done(o) = next() else {
+        panic!("expected done")
+    };
+    assert!(o.ok, "{:?}", o.error);
+    assert!(child.wait().unwrap().success());
 }

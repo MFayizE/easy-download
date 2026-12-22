@@ -13,7 +13,8 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -79,6 +80,13 @@ impl NetFetcher {
         SecureHttpTransport::new(TransportConfig::default())
             .map(|transport| Self { transport })
             .map_err(|_| PluginError::Internal)
+    }
+
+    /// Fetches through an existing transport. A clone shares the live DNS mode (`DoH`), NIC
+    /// binding and VPN kill-switch, so plugin traffic obeys whatever the daemon has configured.
+    #[must_use]
+    pub const fn with_transport(transport: SecureHttpTransport) -> Self {
+        Self { transport }
     }
 }
 
@@ -246,7 +254,7 @@ fn url_allowed(raw: &str, caps: &Capabilities) -> bool {
 impl Job {
     #[allow(clippy::too_many_lines)]
     fn run(self) -> Result<InvokeResult, PluginError> {
-        let mut cmd = Command::new(&self.host_exe);
+        let mut cmd = Command::new(checked_host_exe(&self.host_exe)?);
         cmd.arg("--module")
             .arg(&self.module)
             .arg("--sha256")
@@ -292,9 +300,9 @@ impl Job {
         result
     }
 
-    fn drive(
+    fn drive<W: Write>(
         &self,
-        stdin: &mut std::process::ChildStdin,
+        stdin: &mut W,
         rx: &std::sync::mpsc::Receiver<Result<Vec<u8>, FrameError>>,
     ) -> Result<InvokeResult, PluginError> {
         let start = Instant::now();
@@ -302,7 +310,6 @@ impl Job {
 
         let mut http_calls = 0u32;
         let mut logs: Vec<(u8, String)> = Vec::new();
-        let mut fatal: Option<ErrorCode> = None;
 
         loop {
             let remaining = self.watchdog.saturating_sub(start.elapsed());
@@ -311,15 +318,12 @@ impl Job {
                 Err(RecvTimeoutError::Timeout) => return Err(PluginError::DeadlineExceeded),
                 Ok(Err(FrameError::TooLarge(_))) => return Err(PluginError::FrameTooLarge),
                 Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
-                    return Err(fatal.map_or(PluginError::Internal, PluginError::from));
+                    return Err(PluginError::Internal);
                 }
             };
             let msg: FromHost = crate::frame::decode(&frame).map_err(|_| PluginError::Internal)?;
             match msg {
                 FromHost::Done(outcome) => {
-                    if let Some(code) = fatal {
-                        return Err(code.into());
-                    }
                     if outcome.ok {
                         let output = outcome.output.ok_or(PluginError::Internal)?;
                         return Ok(InvokeResult {
@@ -348,23 +352,22 @@ impl Job {
                     if http_calls > MAX_HTTP_CALLS {
                         return Err(PluginError::CapabilityLimitExceeded);
                     }
-                    let reply = self.mediate_http(&call.url, start);
-                    if let Some(code) = reply.fatal_code() {
-                        fatal = Some(code);
-                    }
-                    Self::send_reply(stdin, reply)?;
+                    // A forbidden request ends the invocation here: the caller kills the
+                    // process tree without asking the host to stop itself.
+                    let reply = self.mediate_http(&call.url, start)?;
+                    Self::send_reply(stdin, &reply)?;
                 }
             }
         }
     }
 
-    fn mediate_http(&self, url: &str, start: Instant) -> Reply {
+    fn mediate_http(&self, url: &str, start: Instant) -> Result<Reply, PluginError> {
         if !url_allowed(url, &self.caps) {
-            return Reply::Fatal(ErrorCode::CapabilityDenied);
+            return Err(ErrorCode::CapabilityDenied.into());
         }
         let budget = self.watchdog.saturating_sub(start.elapsed());
         if budget.is_zero() {
-            return Reply::Failed;
+            return Ok(Reply::Failed);
         }
         // The supervisor itself bounds the fetch by the remaining watchdog budget: a fetcher that
         // never answers can neither stall the invocation nor outlive the wall-clock deadline.
@@ -376,18 +379,14 @@ impl Job {
             .await
         });
         match fetched {
-            Ok(Ok(body)) => Reply::Body(body),
-            Ok(Err(FetchError::Blocked)) => Reply::Fatal(ErrorCode::CapabilityDenied),
-            Ok(Err(FetchError::Failed)) | Err(_) => Reply::Failed,
+            Ok(Ok(body)) => Ok(Reply::Body(body)),
+            Ok(Err(FetchError::Blocked)) => Err(ErrorCode::CapabilityDenied.into()),
+            Ok(Err(FetchError::Failed)) | Err(_) => Ok(Reply::Failed),
         }
     }
 
-    fn send_reply(stdin: &mut std::process::ChildStdin, reply: Reply) -> Result<(), PluginError> {
+    fn send_reply<W: Write>(stdin: &mut W, reply: &Reply) -> Result<(), PluginError> {
         match reply {
-            Reply::Fatal(code) => send(
-                stdin,
-                &ToHost::HttpFailure(HttpFailure { code, fatal: true }),
-            ),
             Reply::Failed => send(
                 stdin,
                 &ToHost::HttpFailure(HttpFailure {
@@ -422,7 +421,7 @@ impl Job {
 /// Writes one frame to the host. A pipe failure is not a verdict: a host that refuses the job
 /// exits without draining stdin and its final frame is still waiting to be read, so the read loop
 /// (bounded by the watchdog) decides the outcome.
-fn send(stdin: &mut std::process::ChildStdin, m: &ToHost) -> Result<(), PluginError> {
+fn send<W: Write>(stdin: &mut W, m: &ToHost) -> Result<(), PluginError> {
     match write_msg(stdin, m) {
         Ok(()) | Err(FrameError::Io(_)) => Ok(()),
         Err(FrameError::TooLarge(_)) => Err(PluginError::FrameTooLarge),
@@ -433,16 +432,23 @@ fn send(stdin: &mut std::process::ChildStdin, m: &ToHost) -> Result<(), PluginEr
 enum Reply {
     Body(Vec<u8>),
     Failed,
-    Fatal(ErrorCode),
 }
 
-impl Reply {
-    const fn fatal_code(&self) -> Option<ErrorCode> {
-        match self {
-            Self::Fatal(c) => Some(*c),
-            _ => None,
-        }
+/// Resolves the sandbox binary without ever consulting `PATH`: the path must be absolute, and a
+/// symlink may not lead out of the directory it sits in.
+fn checked_host_exe(path: &Path) -> Result<PathBuf, PluginError> {
+    if !path.is_absolute() {
+        return Err(PluginError::SpawnFailed);
     }
+    let dir = path
+        .parent()
+        .and_then(|d| d.canonicalize().ok())
+        .ok_or(PluginError::SpawnFailed)?;
+    let real = path.canonicalize().map_err(|_| PluginError::SpawnFailed)?;
+    if real.parent() != Some(dir.as_path()) || !real.is_file() {
+        return Err(PluginError::SpawnFailed);
+    }
+    Ok(real)
 }
 
 #[cfg(test)]
@@ -481,5 +487,87 @@ mod tests {
             &format!("https://cdn.example.test/{}", "a".repeat(MAX_URL_BYTES)),
             &c
         ));
+    }
+
+    struct Blocking;
+    impl HttpFetcher for Blocking {
+        fn get<'a>(
+            &'a self,
+            _url: &'a str,
+            _max_bytes: usize,
+            _deadline: Duration,
+        ) -> BoxFuture<'a, Result<Vec<u8>, FetchError>> {
+            Box::pin(async { Err(FetchError::Blocked) })
+        }
+    }
+
+    /// A host that asks for something forbidden and then ignores the answer must still be cut
+    /// off at once: the supervisor may not wait for it to report `Done`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_capability_violation_ends_the_invocation_without_the_hosts_cooperation() {
+        for url in ["https://evil.example.test/", "https://cdn.example.test/"] {
+            let job = Job {
+                host_exe: PathBuf::new(),
+                module: PathBuf::new(),
+                sha256: String::new(),
+                caps: caps(&["cdn.example.test"]),
+                fetcher: Arc::new(Blocking),
+                watchdog: Duration::from_secs(2),
+                request: Invoke {
+                    v: PROTOCOL_VERSION,
+                    hook: Hook::Extract,
+                    input: "{}".into(),
+                    fuel: 1,
+                    max_memory_bytes: 1,
+                },
+                on_spawn: None,
+                handle: tokio::runtime::Handle::current(),
+            };
+            let (tx, rx) = channel();
+            let call = FromHost::Call(HostCall::HttpGet(crate::proto::HttpGetCall {
+                url: url.to_owned(),
+            }));
+            tx.send(Ok(serde_json::to_vec(&call).unwrap())).unwrap();
+            let result = tokio::task::spawn_blocking(move || {
+                let mut stdin = Vec::new();
+                job.drive(&mut stdin, &rx).map(|_| ())
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.unwrap_err(), PluginError::CapabilityDenied, "{url}");
+            drop(tx);
+        }
+    }
+
+    #[test]
+    fn the_host_binary_is_never_looked_up_on_the_search_path() {
+        for bare in ["ezdl-plugin-host", "bin/ezdl-plugin-host", ""] {
+            assert_eq!(
+                checked_host_exe(std::path::Path::new(bare)).unwrap_err(),
+                PluginError::SpawnFailed,
+                "{bare}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_symlink_may_not_leave_its_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (inside, outside) = (tmp.path().join("bin"), tmp.path().join("elsewhere"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("evil"), b"x").unwrap();
+        std::fs::write(inside.join("real"), b"x").unwrap();
+        let link = inside.join("ezdl-plugin-host");
+
+        std::os::unix::fs::symlink(outside.join("evil"), &link).unwrap();
+        assert_eq!(
+            checked_host_exe(&link).unwrap_err(),
+            PluginError::SpawnFailed
+        );
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(inside.join("real"), &link).unwrap();
+        assert!(checked_host_exe(&link).is_ok());
     }
 }

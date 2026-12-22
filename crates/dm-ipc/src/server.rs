@@ -29,7 +29,8 @@ use dm_protocol::v1::{
     SidecarStatusDto, TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest, VerifyResponse,
 };
 use dm_protocol::v1::{
-    PluginInstallRequest, PluginInstallResponse, PluginListResponse, PluginView,
+    PluginExtractRequest, PluginExtractResponse, PluginInstallRequest, PluginInstallResponse,
+    PluginListResponse, PluginView,
 };
 use dm_protocol::{ErrorCode, ErrorEnvelope, Redacted};
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -472,6 +473,14 @@ pub trait DaemonService: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<PluginView, ApiError>> {
         Box::pin(async { Err(ApiError::not_found(PLUGINS_UNSUPPORTED)) })
     }
+    /// Runs an enabled `extract` plugin once, on explicit request.
+    fn plugin_extract(
+        &self,
+        _id: String,
+        _url: String,
+    ) -> BoxFuture<'_, Result<PluginExtractResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(PLUGINS_UNSUPPORTED)) })
+    }
     /// Removes an installed plugin.
     fn plugin_remove(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Err(ApiError::not_found(PLUGINS_UNSUPPORTED)) })
@@ -529,6 +538,18 @@ async fn handle_plugin_disable(
 ) -> Result<Json<PluginView>, ApiError> {
     check_plugin_id(&id)?;
     Ok(Json(state.service.plugin_set_enabled(id, false).await?))
+}
+
+async fn handle_plugin_extract(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<PluginExtractRequest>,
+) -> Result<Json<PluginExtractResponse>, ApiError> {
+    check_plugin_id(&id)?;
+    if req.url.is_empty() || req.url.len() > 8192 {
+        return Err(ApiError::bad_request(ErrorCode::InvalidUrl, "invalid URL"));
+    }
+    Ok(Json(state.service.plugin_extract(id, req.url).await?))
 }
 
 async fn handle_plugin_remove(
@@ -750,6 +771,11 @@ fn core_routes() -> Routes {
             "/v1/plugins/{id}/disable",
             &["POST"],
             post(handle_plugin_disable),
+        )
+        .add(
+            "/v1/plugins/{id}/extract",
+            &["POST"],
+            post(handle_plugin_extract),
         )
         .add(
             "/v1/plugins/{id}",

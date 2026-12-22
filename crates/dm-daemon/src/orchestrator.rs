@@ -454,19 +454,8 @@ impl DownloadManager {
             .unwrap_or_default();
         let (total_bytes, blake3) = (*total_bytes, blake3_hex.clone());
         tokio::spawn(async move {
-            let category = store
-                .get_download(&id)
-                .await
-                .map(|d| d.summary.category)
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let meta = crate::plugins_api::CompletedMetadata {
-                filename,
-                total_bytes,
-                blake3,
-                sha256: String::new(),
-                category,
-            };
+            let detail = store.get_download(&id).await.ok();
+            let meta = completed_metadata(detail.as_ref(), filename, total_bytes, blake3);
             service.run_post_hooks(&meta).await;
         });
     }
@@ -1186,6 +1175,25 @@ impl DownloadManager {
                             format!("{proto:?}").to_ascii_lowercase(),
                         )
                         .await;
+                }
+
+                // `commit_finalize` has just verified the expected checksum (a mismatch fails the
+                // download), so a SHA-256 expectation is now the file's computed SHA-256.
+                if let Some(spec) = detail
+                    .expected_checksum
+                    .as_ref()
+                    .filter(|c| c.algo == ChecksumAlgo::Sha256)
+                    && let Err(err) = self
+                        .store
+                        .mark_finalizing_full(
+                            id,
+                            &finalized.blake3_hex,
+                            Some(&spec.hex.to_ascii_lowercase()),
+                            None,
+                        )
+                        .await
+                {
+                    warn!(download_id = %id, error = %err, "failed recording the verified SHA-256");
                 }
 
                 let completed_size = finalized.total_bytes.max(total_bytes);
@@ -2049,6 +2057,27 @@ fn remote_row_to_record(row: dm_db::RemoteKeyRow) -> Option<RemoteKeyRecord> {
 /// Local newtype adapter implementing [`DaemonService`] around `Arc<DownloadManager>`.
 #[derive(Clone)]
 pub struct DaemonServiceAdapter(pub Arc<DownloadManager>);
+
+/// The metadata handed to `post_hook` plugins: never a path, URL or header.
+#[cfg(feature = "plugins")]
+fn completed_metadata(
+    detail: Option<&DownloadDetail>,
+    filename: String,
+    total_bytes: u64,
+    blake3: String,
+) -> crate::plugins_api::CompletedMetadata {
+    crate::plugins_api::CompletedMetadata {
+        filename,
+        total_bytes,
+        blake3,
+        sha256: detail
+            .and_then(|d| d.computed_sha256.clone())
+            .unwrap_or_default(),
+        category: detail
+            .map(|d| d.summary.category.to_ascii_lowercase())
+            .unwrap_or_default(),
+    }
+}
 
 #[cfg(feature = "plugins")]
 fn plugins_ready(
@@ -3370,6 +3399,16 @@ impl DaemonService for DaemonServiceAdapter {
     }
 
     #[cfg(feature = "plugins")]
+    fn plugin_extract(
+        &self,
+        id: String,
+        url: String,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::PluginExtractResponse, ApiError>> {
+        let service = self.0.plugins.get().cloned();
+        Box::pin(async move { plugins_ready(service)?.extract(id, &url).await })
+    }
+
+    #[cfg(feature = "plugins")]
     fn plugin_remove(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         let service = self.0.plugins.get().cloned();
         Box::pin(async move { plugins_ready(service)?.remove(id).await })
@@ -3957,4 +3996,16 @@ fn spawn_segment_worker(
             ))))
         }
     });
+}
+
+#[cfg(all(test, feature = "plugins"))]
+mod plugin_metadata_tests {
+    use super::completed_metadata;
+
+    #[test]
+    fn post_hook_metadata_is_empty_rather_than_invented_without_a_row() {
+        let meta = completed_metadata(None, "a.bin".into(), 7, "b3".into());
+        assert_eq!((meta.sha256.as_str(), meta.category.as_str()), ("", ""));
+        assert_eq!((meta.filename.as_str(), meta.total_bytes), ("a.bin", 7));
+    }
 }

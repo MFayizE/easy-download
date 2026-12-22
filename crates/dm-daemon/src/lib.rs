@@ -149,7 +149,7 @@ impl DaemonRuntime {
             .await,
         );
         #[cfg(feature = "plugins")]
-        match plugins_api::PluginService::new(&config.dirs.root_dir) {
+        match plugins_api::PluginService::new(&config.dirs.root_dir, &transport) {
             Ok(service) => manager.set_plugins(service),
             Err(e) => warn!(code = e.code(), "plugin support unavailable"),
         }

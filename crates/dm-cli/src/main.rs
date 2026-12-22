@@ -365,6 +365,8 @@ enum PluginAction {
     Remove { id: String },
     /// Re-verify an installed plugin (hash, permissions, signature); exits non-zero if not `ok`.
     Verify { id: String },
+    /// Run an enabled `extract` plugin once on a URL and print what it returns.
+    Extract { id: String, url: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -2014,6 +2016,21 @@ async fn run_plugin_command(
             allow_unsigned,
             yes,
         } => install_plugin(client, &dir, allow_unsigned, yes, json).await,
+        PluginAction::Extract { id, url } => {
+            let result = client
+                .plugin_extract(&id, &url)
+                .await
+                .map_err(|e| e.to_string())?;
+            if json {
+                return print_json(&result);
+            }
+            // Plugin output is untrusted: sanitize every line before it reaches the terminal.
+            let text = serde_json::to_string_pretty(&result.output).map_err(|e| e.to_string())?;
+            for line in text.lines() {
+                println!("{}", clean(line));
+            }
+            Ok(())
+        }
         PluginAction::Enable { id } => set_plugin_enabled(client, &id, true, json).await,
         PluginAction::Disable { id } => set_plugin_enabled(client, &id, false, json).await,
         PluginAction::Remove { id } => {

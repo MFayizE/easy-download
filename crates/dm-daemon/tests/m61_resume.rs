@@ -21,8 +21,8 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dm_ipc::IpcClient;
@@ -512,9 +512,13 @@ async fn torrent_pause_resume_complete_reuses_staged_pieces() {
 // SFTP (pure-Rust mock server): pause -> resume from `.edpart` offset -> complete
 // ---------------------------------------------------------------------------------------------
 
+/// Offset of the first `read` of every SFTP session, in session order.
+type FirstReads = Arc<Mutex<Vec<u64>>>;
+
 struct MockSftpFs {
     payload: Arc<Vec<u8>>,
-    served: Arc<AtomicU64>,
+    first_reads: FirstReads,
+    has_read: bool,
 }
 
 #[allow(clippy::unused_async_trait_impl)]
@@ -560,9 +564,11 @@ impl russh_sftp::server::Handler for MockSftpFs {
             return Err(SftpStatus::Eof);
         }
         let end = start.saturating_add(len as usize).min(self.payload.len());
+        if !self.has_read {
+            self.has_read = true;
+            self.first_reads.lock().expect("first_reads").push(offset);
+        }
         tokio::time::sleep(Duration::from_millis(12)).await;
-        self.served
-            .fetch_add((end - start) as u64, Ordering::SeqCst);
         Ok(Data {
             id,
             data: self.payload[start..end].to_vec(),
@@ -581,7 +587,7 @@ impl russh_sftp::server::Handler for MockSftpFs {
 
 struct MockSshHandler {
     payload: Arc<Vec<u8>>,
-    served: Arc<AtomicU64>,
+    first_reads: FirstReads,
     password: String,
     channels: HashMap<ChannelId, Channel<Msg>>,
 }
@@ -621,7 +627,8 @@ impl Handler for MockSshHandler {
             let _ = session.channel_success(channel_id);
             let sftp = MockSftpFs {
                 payload: Arc::clone(&self.payload),
-                served: Arc::clone(&self.served),
+                first_reads: Arc::clone(&self.first_reads),
+                has_read: false,
             };
             tokio::spawn(async move {
                 russh_sftp::server::run(channel.into_stream(), sftp).await;
@@ -637,11 +644,11 @@ async fn spawn_mock_sftp(
     key: PrivateKey,
     payload: Arc<Vec<u8>>,
     password: &str,
-) -> (SocketAddr, Arc<AtomicU64>) {
+) -> (SocketAddr, FirstReads) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ssh");
     let addr = listener.local_addr().expect("ssh addr");
-    let served = Arc::new(AtomicU64::new(0));
-    let served_c = Arc::clone(&served);
+    let first_reads = FirstReads::default();
+    let first_reads_c = Arc::clone(&first_reads);
     let password = password.to_owned();
     let cfg = Arc::new(SshServerConfig {
         keys: vec![key],
@@ -655,7 +662,7 @@ async fn spawn_mock_sftp(
             };
             let handler = MockSshHandler {
                 payload: Arc::clone(&payload),
-                served: Arc::clone(&served_c),
+                first_reads: Arc::clone(&first_reads_c),
                 password: password.clone(),
                 channels: HashMap::new(),
             };
@@ -665,7 +672,7 @@ async fn spawn_mock_sftp(
             });
         }
     });
-    (addr, served)
+    (addr, first_reads)
 }
 
 fn direct_req(url: &str, dl_dir: &Path) -> EnqueueRequest {
@@ -696,7 +703,7 @@ async fn sftp_pause_resume_continues_from_edpart_offset_and_holds_no_secret() {
     std::fs::create_dir_all(&dl_dir).expect("dl");
     let payload = Arc::new(pattern(4 * 1024 * 1024));
     let key = PrivateKey::from(Ed25519Keypair::from_seed(&[7u8; 32]));
-    let (addr, served) = spawn_mock_sftp(key.clone(), Arc::clone(&payload), PASSWORD).await;
+    let (addr, first_reads) = spawn_mock_sftp(key.clone(), Arc::clone(&payload), PASSWORD).await;
 
     let daemon = DaemonGuard::start(&dir.path().join("portable")).await;
     let c = &daemon.client;
@@ -744,7 +751,6 @@ async fn sftp_pause_resume_continues_from_edpart_offset_and_holds_no_secret() {
         staged > 0 && staged < payload.len() as u64,
         "staged={staged}"
     );
-    let served_before = served.load(Ordering::SeqCst);
 
     c.resume(&id, ResumeRequest::default())
         .await
@@ -754,10 +760,20 @@ async fn sftp_pause_resume_continues_from_edpart_offset_and_holds_no_secret() {
         std::fs::read(dl_dir.join("big.bin")).expect("final"),
         *payload
     );
-    let second_phase = served.load(Ordering::SeqCst) - served_before;
+    // Assert on where the resumed session STARTED, not on how many bytes the mock served: the
+    // client keeps several reads in flight, so the paused session's requests are still being
+    // answered after `Paused` and cannot be told apart by a shared byte counter.
+    let first_reads = first_reads.lock().expect("first_reads").clone();
+    assert_eq!(
+        first_reads.len(),
+        2,
+        "one session per phase: {first_reads:?}"
+    );
+    assert_eq!(first_reads[0], 0, "{first_reads:?}");
     assert!(
-        second_phase + staged <= payload.len() as u64 + 256 * 1024,
-        "SFTP resume did not continue from the .edpart offset: staged={staged} second_phase={second_phase}"
+        first_reads[1] >= staged && first_reads[1] < payload.len() as u64,
+        "SFTP resume did not continue from the .edpart offset: staged={staged} resumed_at={}",
+        first_reads[1]
     );
 
     // Sentinel scan: DB, WAL, SHM and `<data>/resume/` hold zero secret bytes.

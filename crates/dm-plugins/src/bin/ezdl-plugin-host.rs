@@ -24,6 +24,9 @@ use dm_plugins::proto::{
 use dm_plugins::sandbox::{BridgeError, HostBridge, SandboxConfig, run_plugin};
 use sha2::{Digest, Sha256};
 
+/// Upper bound on the chunks of one response (the daemon needs at most `2 MiB / 256 KiB = 8`).
+const MAX_RESPONSE_CHUNKS: u32 = 64;
+
 struct StdioBridge<R: Read + Send + 'static, W: Write + Send + 'static> {
     rx: R,
     tx: W,
@@ -44,25 +47,37 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> HostBridge for StdioBr
         }
         let mut body: Vec<u8> = Vec::new();
         let mut next_seq = 0u32;
+        // Once over the limit the remaining chunks are still read (and dropped), so they can
+        // never be mistaken for the answer to a later call.
+        let mut too_large = false;
         loop {
             let Ok(frame) = read_frame(&mut self.rx) else {
                 return Err(BridgeError::Denied(ErrorCode::Internal));
             };
             match dm_plugins::frame::decode::<ToHost>(&frame) {
                 Ok(ToHost::HttpResponse(chunk)) => {
-                    if chunk.seq != next_seq {
+                    if chunk.seq != next_seq || next_seq >= MAX_RESPONSE_CHUNKS {
                         return Err(BridgeError::Denied(ErrorCode::Internal));
                     }
                     next_seq += 1;
-                    let Ok(bytes) = B64.decode(chunk.data_b64.as_bytes()) else {
-                        return Err(BridgeError::Denied(ErrorCode::Internal));
-                    };
-                    if body.len() + bytes.len() > max_response {
-                        return Err(BridgeError::TooLarge);
+                    if !too_large {
+                        let Ok(bytes) = B64.decode(chunk.data_b64.as_bytes()) else {
+                            return Err(BridgeError::Denied(ErrorCode::Internal));
+                        };
+                        match body.len().checked_add(bytes.len()) {
+                            Some(total) if total <= max_response => body.extend_from_slice(&bytes),
+                            _ => {
+                                too_large = true;
+                                body = Vec::new();
+                            }
+                        }
                     }
-                    body.extend_from_slice(&bytes);
                     if chunk.last {
-                        return Ok(body);
+                        return if too_large {
+                            Err(BridgeError::TooLarge)
+                        } else {
+                            Ok(body)
+                        };
                     }
                 }
                 Ok(ToHost::HttpFailure(f)) => {

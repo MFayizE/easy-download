@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dm_ipc::ApiError;
+use dm_net::SecureHttpTransport;
 use dm_plugins::error::PluginError;
 use dm_plugins::proto::Hook;
 use dm_plugins::registry::{InstalledPlugin, PluginRegistry};
 use dm_plugins::supervisor::{InvokeResult, NetFetcher, PluginSupervisor};
 use dm_protocol::ErrorCode;
 use dm_protocol::v1::{
-    PluginCapabilitiesView, PluginInstallRequest, PluginInstallResponse, PluginListResponse,
-    PluginView,
+    PluginCapabilitiesView, PluginExtractResponse, PluginInstallRequest, PluginInstallResponse,
+    PluginListResponse, PluginView,
 };
 
 /// Platform file name of the sandbox binary (installed next to `ezdl-daemon`).
@@ -23,6 +24,8 @@ pub const HOST_BINARY: &str = if cfg!(windows) {
 } else {
     "ezdl-plugin-host"
 };
+
+const MAX_EXTRACT_URL_BYTES: usize = 8192;
 
 /// Non-secret metadata of a finished download handed to `post_hook` plugins.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -42,21 +45,27 @@ pub struct PluginService {
 }
 
 impl PluginService {
-    /// Production wiring: registry in `<data_dir>/plugins`, host binary next to this executable,
-    /// network mediated by `dm-net`.
+    /// Production wiring: registry in `<data_dir>/plugins`, host binary next to this executable
+    /// (never looked up on `PATH`), network through the daemon's own transport.
     ///
     /// # Errors
-    /// If the daemon executable path or the network stack cannot be resolved.
-    pub fn new(data_dir: &Path) -> Result<Self, PluginError> {
+    /// If the daemon executable path cannot be resolved.
+    pub fn new(data_dir: &Path, transport: &SecureHttpTransport) -> Result<Self, PluginError> {
         let exe = std::env::current_exe().map_err(|_| PluginError::SpawnFailed)?;
-        let host = exe
-            .parent()
-            .map_or_else(|| PathBuf::from(HOST_BINARY), |dir| dir.join(HOST_BINARY));
-        let fetcher = Arc::new(NetFetcher::new()?);
-        Ok(Self::with_parts(
+        let dir = exe.parent().ok_or(PluginError::SpawnFailed)?;
+        Ok(Self::with_transport(
             data_dir.join("plugins"),
-            PluginSupervisor::new(host, fetcher),
+            dir.join(HOST_BINARY),
+            transport,
         ))
+    }
+
+    /// Wiring against a shared transport: plugin requests follow its live `DoH`, NIC binding and
+    /// VPN kill-switch settings.
+    #[must_use]
+    pub fn with_transport(root: PathBuf, host: PathBuf, transport: &SecureHttpTransport) -> Self {
+        let fetcher = Arc::new(NetFetcher::with_transport(transport.clone()));
+        Self::with_parts(root, PluginSupervisor::new(host, fetcher))
     }
 
     /// Explicit wiring (tests inject the host path and a fetcher).
@@ -197,6 +206,42 @@ impl PluginService {
             .blocking(move |reg| reg.verify_for_invoke(&owned, hook))
             .await?;
         self.supervisor.invoke(&plugin, hook, input).await
+    }
+
+    /// `POST /v1/plugins/{id}/extract`: one explicitly requested `extract` run. Nothing calls
+    /// this automatically.
+    pub async fn extract(&self, id: String, url: &str) -> Result<PluginExtractResponse, ApiError> {
+        let parsed = (url.len() <= MAX_EXTRACT_URL_BYTES)
+            .then(|| url::Url::parse(url).ok())
+            .flatten()
+            .filter(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.username().is_empty()
+                    && u.password().is_none()
+            })
+            .ok_or_else(|| {
+                ApiError::bad_request(
+                    ErrorCode::InvalidUrl,
+                    "extract needs an http(s) URL without credentials",
+                )
+            })?;
+        let input = serde_json::json!({ "url": parsed.as_str() }).to_string();
+        let run = self
+            .invoke(&id, Hook::Extract, input)
+            .await
+            .map_err(|e| api_error(&e))?;
+        let output = serde_json::from_str(&run.output).map_err(|_| {
+            ApiError::conflict(
+                ErrorCode::Conflict,
+                "plugin_invalid_output: the plugin did not return JSON",
+            )
+        })?;
+        Ok(PluginExtractResponse {
+            plugin_id: id,
+            output,
+            http_calls: run.http_calls,
+            fuel_used: run.fuel_used,
+        })
     }
 
     /// Runs every enabled `post_hook` plugin that was granted `read_completed_metadata`.
