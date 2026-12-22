@@ -618,6 +618,9 @@ jobs:
           grep -Eq '^CMD \["' "$f"                 || { echo "::error::CMD must be exec form"; exit 1; }
           grep -Eq '^HEALTHCHECK ' "$f"            || { echo "::error::HEALTHCHECK missing"; exit 1; }
           grep -Eq '^  CMD \["/usr/local/bin/ezdl"' "$f" || { echo "::error::HEALTHCHECK must be exec form (no shell, no curl)"; exit 1; }
+          # ADR-039: the runtime base carries no OpenSSL or libstdc++.
+          grep -Eq '^FROM gcr\.io/distroless/base-nossl-debian13:nonroot@sha256:[0-9a-f]{64} AS runtime$' "$f" \
+            || { echo "::error::runtime base must be the digest-pinned base-nossl-debian13:nonroot"; exit 1; }
           # The last stage is the runtime: no shell-form instructions and no network tools in it.
           runtime="$(awk '/^FROM /{buf=""} {buf=buf"\n"$0} END{print buf}' "$f" | grep -Ev '^[[:space:]]*#')"
           if grep -Eq '^(RUN|SHELL) ' <<<"$runtime"; then echo "::error::the runtime stage must not contain RUN/SHELL"; exit 1; fi
@@ -671,6 +674,10 @@ jobs:
             echo "::error::secret-looking text in image metadata/history"; exit 1
           fi
           echo "OK: image <= 60 MB, user 65532:65532, no shell, no secret in inspect/history"
+      - name: Runtime libraries, package inventory and sidecars under a noexec /tmp (S7.5, RF-4)
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: bash docker/check-runtime-image.sh ezdl:ci "$EXPECTED_ARCH"
       - name: Hardened runtime E2E (read-only, cap-drop ALL, no-new-privileges, SIGTERM)
         run: |
           set -euo pipefail

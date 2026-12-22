@@ -17,7 +17,10 @@ verifiers**, **no secret in an environment variable, a unit file, an image layer
 ## 1. Docker Compose quick start
 
 The image (`ghcr.io/mfayize/easy-download:<version>`) contains `ezdl-daemon` (remote API + Web UI) and
-the thin `ezdl` CLI, on a **distroless** base: no shell, no package manager, no `curl`.
+the thin `ezdl` CLI, on a **distroless** base: no shell, no package manager, no `curl`, and no OpenSSL.
+The base is `distroless/base-nossl-debian13`, plus two libraries copied from a pinned Debian 13
+distroless image: `libgcc_s.so.1` and `libz.so.1`, with their package status and license files, so
+scanners still report both packages. There is no `libssl`, `libcrypto` or `libstdc++`.
 
 ```sh
 mkdir -p ezdl/{data,downloads,certs} && cd ezdl
@@ -74,6 +77,32 @@ docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart rem
 `SIGTERM` directly; graceful stop in well under a second), no published port other than `8443`.
 Do **not** pass `--privileged`, mount the Docker socket, or add capabilities: nothing needs them.
 
+### Adding `yt-dlp` to the container: set `TMPDIR`
+
+The image ships no sidecar tools. The official standalone `yt-dlp` build unpacks itself into the
+temporary folder and loads libraries from there, which the `noexec` `/tmp` above forbids. It then stops
+with `Failed to extract libcrypto.so.3`. Keep `/tmp` as it is, and give the container a temporary folder
+on the data volume instead:
+
+```sh
+sudo install -d -m 0700 -o 65532 -g 65532 data/tmp
+```
+
+```yaml
+services:
+  ezdl:
+    environment:
+      TMPDIR: /data/tmp
+```
+
+Deno needs no setting. Results with `/tmp` mounted `noexec` (`yt-dlp` 2026.12.12, Deno 2.9.9, the same
+on `linux/amd64` and `linux/arm64`), repeated by CI on both architectures:
+
+| Command | `TMPDIR` unset | `TMPDIR` on the data volume |
+| :--- | :--- | :--- |
+| `yt-dlp --version` | fails | works |
+| `deno --version` | works | works |
+
 ### Backup and restore
 
 State lives in the `/data` volume: the SQLite database (`data/db`, with its `-wal`/`-shm` files), config
@@ -124,6 +153,10 @@ Every `FROM` in `docker/Dockerfile` carries a content digest. To refresh one:
 `@sha256:`. CI (`container-ci`) fails on any `FROM` without a digest and on any runtime image that has a
 shell, runs as root or exceeds the size budget. The build stage refuses a binary that needs a newer glibc
 than the distroless runtime (2.41) or any shared library the runtime lacks.
+
+Two Debian 13 images are pinned for the runtime: `base-nossl-debian13` (the base) and `cc-debian13` (only
+the source of `libgcc_s` and `libz`). Re-pin both together, then run
+`bash docker/check-runtime-image.sh <image> <amd64|arm64>`.
 
 ## 2. systemd
 

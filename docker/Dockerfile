@@ -30,7 +30,7 @@ RUN cargo build --locked --profile dist -p dm-daemon --features remote,web-ui \
  && install -D target/dist/ezdl-daemon /out/usr/local/bin/ezdl-daemon \
  && cargo build --locked --profile dist -p dm-cli --no-default-features \
  && install -D target/dist/ezdl /out/usr/local/bin/ezdl
-# The runtime image has libc / libm / libgcc_s only: refuse any other shared library, and any symbol
+# The runtime image has libc / libm and the copied libgcc_s / libz only: refuse any other shared library, and any symbol
 # newer than the runtime's glibc (2.41).
 RUN for b in /out/usr/local/bin/ezdl-daemon /out/usr/local/bin/ezdl; do \
       extra="$(ldd "$b" | awk '{print $1}' | grep -vE '^(linux-vdso|ld-linux|libc\.so|libm\.so|libgcc_s\.so|libdl\.so|libpthread\.so|librt\.so|libutil\.so|/lib)' || true)"; \
@@ -43,13 +43,36 @@ RUN for b in /out/usr/local/bin/ezdl-daemon /out/usr/local/bin/ezdl; do \
 RUN install -d -m 0700 -o 65532 -g 65532 /out/data \
  && install -d -m 0755 -o 65532 -g 65532 /out/downloads
 
-# ---- Stage 3: runtime (distroless, no shell, no package manager, non-root) -----------------------
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
+# ---- Stage 3: the two shared libraries the runtime base lacks ------------------------------------
+# base-nossl ships glibc but not libgcc_s (needed by our binaries and Deno) or libz (needed by
+# yt-dlp). Take only those two from a pinned Debian 13 distroless image, together with their dpkg
+# status entries and license files so that scanners and SBOM tools still see both packages.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS debian-libs
+
+FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS runtime-libs
+COPY --from=debian-libs /usr/lib /debian/usr/lib
+COPY --from=debian-libs /usr/share/doc /debian/usr/share/doc
+COPY --from=debian-libs /var/lib/dpkg/status.d /debian/var/lib/dpkg/status.d
+RUN set -eu; \
+    lib="usr/lib/$(gcc -print-multiarch)"; \
+    install -d "/out/$lib" /out/var/lib/dpkg/status.d /out/usr/share/doc/gcc-14-base /out/usr/share/doc/zlib1g; \
+    cp -P "/debian/$lib/libgcc_s.so.1" "/debian/$lib/libz.so.1" /debian/$lib/libz.so.1.* "/out/$lib/"; \
+    for pkg in libgcc-s1 gcc-14-base zlib1g; do \
+      cp "/debian/var/lib/dpkg/status.d/$pkg" "/debian/var/lib/dpkg/status.d/$pkg.md5sums" /out/var/lib/dpkg/status.d/; \
+    done; \
+    cp /debian/usr/share/doc/gcc-14-base/copyright /out/usr/share/doc/gcc-14-base/copyright; \
+    cp /debian/usr/share/doc/zlib1g/copyright /out/usr/share/doc/zlib1g/copyright; \
+    ln -s gcc-14-base /out/usr/share/doc/libgcc-s1; \
+    for f in "/out/$lib/libgcc_s.so.1" "/out/$lib/libz.so.1"; do test -e "$f" || { echo "missing $f"; exit 1; }; done
+
+# ---- Stage 4: runtime (distroless, no shell, no package manager, no OpenSSL, non-root) -----------
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b AS runtime
 LABEL org.opencontainers.image.title="EASY DOWNLOAD" \
       org.opencontainers.image.description="Headless EASY DOWNLOAD daemon (remote API + Web UI) on distroless, non-root" \
       org.opencontainers.image.source="https://github.com/MFayizE/easy-download" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
       org.opencontainers.image.vendor="EASY DOWNLOAD"
+COPY --from=runtime-libs /out/ /
 COPY --from=rust-builder /out/usr/local/bin/ezdl-daemon /usr/local/bin/ezdl-daemon
 COPY --from=rust-builder /out/usr/local/bin/ezdl /usr/local/bin/ezdl
 COPY --from=rust-builder --chown=65532:65532 /out/data /data
