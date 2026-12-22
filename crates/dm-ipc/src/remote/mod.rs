@@ -15,10 +15,10 @@ pub mod tls;
 #[cfg(feature = "web-ui")]
 pub mod web_ui;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
@@ -133,6 +133,8 @@ pub struct RemoteState {
     pub cfg: RemoteConfig,
     pub cache: VerifiedKeyCache,
     pub sessions: SessionStore,
+    /// Keys revoked since start. Ids are random and never reissued.
+    revoked: Mutex<HashSet<String>>,
     pub limiter: FailureLimiter,
     argon_sem: Arc<Semaphore>,
     dummy_phc: String,
@@ -162,6 +164,7 @@ impl RemoteState {
             cfg,
             cache: VerifiedKeyCache::default(),
             sessions: SessionStore::default(),
+            revoked: Mutex::new(HashSet::new()),
             limiter: FailureLimiter::default(),
             argon_sem: Arc::new(Semaphore::new(ARGON2_CONCURRENCY)),
             dummy_phc: dummy_phc()?,
@@ -181,6 +184,9 @@ impl RemoteState {
 
     /// Immediately invalidates a key: verified-key cache AND every cookie session it issued.
     pub fn revoke_key(&self, id8: &str) -> usize {
+        // Held until the eviction is done, so a verification in flight cannot re-add the key.
+        let mut revoked = self.revoked.lock().unwrap_or_else(PoisonError::into_inner);
+        revoked.insert(id8.to_owned());
         self.cache.evict_id8(id8);
         if let Ok(mut t) = self.touched.lock() {
             t.remove(id8);
@@ -255,10 +261,20 @@ impl RemoteState {
             return Err(AuthError::Unauthorized);
         };
         let now = Instant::now();
-        self.cache.insert(digest, &record.id8, record.scope, now);
+        // The key may have been revoked while Argon2 ran on the record read before it.
+        self.unless_revoked(&record.id8, || {
+            self.cache.insert(digest, &record.id8, record.scope, now);
+        })
+        .ok_or(AuthError::Unauthorized)?;
         self.limiter.record_success(ip);
         self.touch_if_due(&record.id8, now, service);
         Ok((record.id8, record.scope))
+    }
+
+    /// Runs `f` only if `id8` has not been revoked, with revocation held off until it returns.
+    fn unless_revoked<T>(&self, id8: &str, f: impl FnOnce() -> T) -> Option<T> {
+        let revoked = self.revoked.lock().unwrap_or_else(PoisonError::into_inner);
+        (!revoked.contains(id8)).then(f)
     }
 
     fn touch_if_due(&self, id8: &str, now: Instant, service: &Arc<dyn DaemonService>) {
@@ -683,10 +699,15 @@ pub(crate) async fn handle_login(
     {
         Ok((id8, scope)) => {
             let previous = extract_session_cookie(&headers);
-            let Ok((sid, csrf)) = remote
-                .sessions
-                .create(&id8, scope, previous, Instant::now())
-            else {
+            let created = remote.unless_revoked(&id8, || {
+                remote
+                    .sessions
+                    .create(&id8, scope, previous, Instant::now())
+            });
+            let Some(created) = created else {
+                return unauthorized();
+            };
+            let Ok((sid, csrf)) = created else {
                 return ApiError::internal("session creation failed").into_response();
             };
             let mut resp = Json(AuthSessionResponse {

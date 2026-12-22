@@ -57,6 +57,38 @@ pub fn outside_root_error() -> ApiError {
     err
 }
 
+/// `403` for something only local callers may ask for.
+#[must_use]
+pub fn local_only_error(message: &'static str) -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        ErrorCode::Unauthorized,
+        message,
+        false,
+    )
+}
+
+/// Remote callers may only name a plain file for a tool that writes it itself: no separators,
+/// drive or stream `:`, traversal, or the `%`, `$` and `~` that `yt-dlp -o` expands. Local callers
+/// are not restricted.
+pub fn check_remote_file_name(name: Option<&str>) -> Result<(), ApiError> {
+    let Some(name) = name.filter(|_| is_remote()) else {
+        return Ok(());
+    };
+    if is_plain_file_name(name) {
+        Ok(())
+    } else {
+        Err(outside_root_error())
+    }
+}
+
+fn is_plain_file_name(name: &str) -> bool {
+    !name.trim_end_matches([' ', '.']).is_empty()
+        && !name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':' | '%' | '$' | '~') || c.is_control())
+}
+
 /// Resolves `candidate` against `root` and proves it stays inside the canonical `root`.
 ///
 /// * relative paths are joined onto the root; `..` components are refused outright;
@@ -184,6 +216,31 @@ mod tests {
         assert!(confine_to_root(Path::new("sub/../../x"), &r).is_err());
         assert!(confine_to_root(d.path(), &r).is_err());
         assert!(confine_to_root(&d.path().join("downloads-evil"), &r).is_err());
+    }
+
+    #[test]
+    fn remote_file_names_are_plain_names() {
+        for ok in ["clip.mp4", "my video (1).mkv", ".hidden", "a..b"] {
+            assert!(is_plain_file_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            ".. ",
+            "../x",
+            "..\\x",
+            "/etc/cron.d/x",
+            "C:\\x",
+            "x:ads",
+            "%(title)s",
+            "$HOME",
+            "~",
+            "a\u{0}b",
+            "a\nb",
+        ] {
+            assert!(!is_plain_file_name(bad), "{bad:?}");
+        }
     }
 
     #[test]

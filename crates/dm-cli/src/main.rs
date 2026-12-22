@@ -2174,6 +2174,43 @@ fn print_plugin_preview(r: &PluginInstallResponse) {
 
 fn print_json<T: serde::Serialize>(val: &T) -> Result<(), String> {
     let text = serde_json::to_string_pretty(val).map_err(|e| e.to_string())?;
-    println!("{text}");
+    println!("{}", escape_terminal_controls(&text));
     Ok(())
+}
+
+/// `serde_json` leaves `DEL`, C1 and bidi characters raw inside strings. Writes them as `\uXXXX`,
+/// which parses back to the same value and cannot drive the terminal.
+fn escape_terminal_controls(json: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c != '\n' && (c.is_control() || dm_cli::tui::sanitize::is_bidi_control(c)) {
+            // Writing into a `String` cannot fail.
+            let _ = write!(out, "\\u{:04x}", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod json_escape_tests {
+    use super::escape_terminal_controls;
+
+    #[test]
+    fn json_output_carries_no_terminal_controls_and_keeps_its_value() {
+        let value = serde_json::json!({ "name": "a\u{9b}31mb\u{202e}c\u{7f}d\u{1b}]0;x" });
+        let text = serde_json::to_string_pretty(&value).unwrap();
+        let safe = escape_terminal_controls(&text);
+        assert!(
+            safe.chars()
+                .all(|c| c == '\n' || !(c.is_control() || ('\u{202a}'..='\u{202e}').contains(&c)))
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&safe).unwrap(),
+            value
+        );
+    }
 }

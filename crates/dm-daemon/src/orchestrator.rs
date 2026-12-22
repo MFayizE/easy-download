@@ -550,6 +550,11 @@ impl DownloadManager {
         let cancel_clone = cancel.clone();
         let pause_clone = Arc::clone(&pause_requested);
 
+        // Hold the registry lock across spawn + insert, as `start_protocol_job` does: the task
+        // removes its own entry and must not do so before the entry exists.
+        let Ok(mut registry) = self.running.lock() else {
+            return;
+        };
         let handle = tokio::spawn(async move {
             Arc::clone(&mgr)
                 .run_download_lifecycle(&id_clone, restart_from_zero, cancel_clone, pause_clone)
@@ -562,17 +567,14 @@ impl DownloadManager {
             }
             mgr.drain_queue();
         });
-
-        if let Ok(mut map) = self.running.lock() {
-            map.insert(
-                id,
-                RunningTaskEntry {
-                    cancel,
-                    pause_requested,
-                    handle,
-                },
-            );
-        }
+        registry.insert(
+            id,
+            RunningTaskEntry {
+                cancel,
+                pause_requested,
+                handle,
+            },
+        );
     }
 
     /// Best-effort removal of the staged `.edpart` data of a non-HTTP download (called before its
@@ -2160,6 +2162,21 @@ impl DaemonService for DaemonServiceAdapter {
                 // Remote callers: no private-network access, destination confined to the jail root.
                 req.allow_private_network = false;
                 req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+                // A proxy endpoint may be a private address, so a remote-chosen one would reach
+                // the daemon's own network.
+                if req.proxy.is_some() {
+                    return Err(ApiError::bad_request(
+                        ErrorCode::SsrfBlocked,
+                        "a proxy cannot be set by a remote caller",
+                    ));
+                }
+                // FTP(S) logs in with the vault password on whatever host the URL names.
+                let lower = req.url.trim().to_ascii_lowercase();
+                if lower.starts_with("ftps://") || lower.starts_with("ftp://") {
+                    return Err(dm_ipc::caller::local_only_error(
+                        "ftp:// and ftps:// downloads can only be added locally",
+                    ));
+                }
             }
             let trimmed_url = req.url.trim().to_owned();
             // Direct scheme dispatch for sftp://, ftps://, ftp:// using SecretVault credentials.
@@ -3212,7 +3229,13 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<dm_protocol::v1::MediaInspectResponse, ApiError>> {
         let pp = Arc::clone(&self.0.postproc);
         let cancel = self.0.shutdown_token.child_token();
-        Box::pin(async move { pp.inspect_media(req, cancel).await })
+        Box::pin(async move {
+            let mut req = req;
+            if dm_ipc::caller::is_remote() {
+                req.allow_private_network = false;
+            }
+            pp.inspect_media(req, cancel).await
+        })
     }
 
     fn enqueue_media(
@@ -3223,6 +3246,18 @@ impl DaemonService for DaemonServiceAdapter {
         Box::pin(async move {
             let mut req = req;
             req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+            dm_ipc::caller::check_remote_file_name(req.filename.as_deref())?;
+            if dm_ipc::caller::is_remote() {
+                // `yt-dlp` does its own networking, so this checks the address it is given (not
+                // later redirects, which is why the route also needs the `admin` scope).
+                let url = validate_request_url(&req.url, false).map_err(net_to_api_error)?;
+                let host = url.host_str().unwrap_or_default();
+                let port = url.port_or_known_default().unwrap_or(443);
+                let resolver = mgr.transport.resolver();
+                dm_net::dns::resolve_and_validate(&*resolver, host, port, false)
+                    .await
+                    .map_err(net_to_api_error)?;
+            }
             let settings = mgr.current_settings();
             let (exe, args) = mgr
                 .postproc
@@ -3443,6 +3478,7 @@ impl DaemonService for DaemonServiceAdapter {
             let mut req = req;
             if dm_ipc::caller::is_remote() {
                 req.allow_private_network = false;
+                req.allow_lan_peers = false;
             }
             req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
             let (resp, job) = mgr.protocols.enqueue_torrent(&mgr.store, req).await?;

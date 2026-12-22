@@ -801,6 +801,93 @@ async fn remote_enqueue_is_ssrf_blocked_and_confined_to_the_destination_jail() {
 }
 
 #[tokio::test]
+async fn remote_callers_cannot_reach_around_the_jail_or_into_private_networks() {
+    let r = start_remote("admin", &["--remote-admin"]).await;
+    let auth = bearer(&r.key);
+    // Stands in for an internal service: nothing remote may ever connect to it.
+    let internal = StdListener::bind("127.0.0.1:0").expect("bind");
+    internal.set_nonblocking(true).expect("nonblocking");
+    let inner = internal.local_addr().expect("addr");
+    let outside = r.root.parent().expect("parent").join("escaped.mp4");
+
+    let cases = [
+        (
+            "/v1/media/enqueue",
+            serde_json::json!({ "url": "https://example.com/v", "filename": outside }),
+            400,
+            "DEST_OUTSIDE_ROOT",
+        ),
+        (
+            "/v1/media/enqueue",
+            serde_json::json!({ "url": "https://example.com/v", "filename": "../escaped.mp4" }),
+            400,
+            "DEST_OUTSIDE_ROOT",
+        ),
+        (
+            "/v1/media/enqueue",
+            serde_json::json!({ "url": format!("http://{inner}/v") }),
+            400,
+            "SSRF_BLOCKED",
+        ),
+        (
+            "/v1/media/enqueue",
+            serde_json::json!({ "url": "http://169.254.169.254/latest/meta-data" }),
+            400,
+            "SSRF_BLOCKED",
+        ),
+        (
+            "/v1/media/inspect",
+            serde_json::json!({ "url": format!("http://{inner}/x.m3u8"), "allow_private_network": true }),
+            400,
+            "SSRF_BLOCKED",
+        ),
+        (
+            "/v1/downloads",
+            serde_json::json!({
+                "url": "http://example.com/a.bin",
+                "proxy": { "scheme": "http", "host": "127.0.0.1", "port": inner.port() },
+            }),
+            400,
+            "SSRF_BLOCKED",
+        ),
+        (
+            "/v1/downloads",
+            serde_json::json!({ "url": "ftps://user@example.com/a.bin" }),
+            403,
+            "added locally",
+        ),
+        (
+            "/v1/downloads",
+            serde_json::json!({ "url": "FTP://user@example.com/a.bin" }),
+            403,
+            "added locally",
+        ),
+    ];
+    for (path, body, status, marker) in cases {
+        let body = body.to_string();
+        let resp = tls_request(
+            &r.pki,
+            r.port,
+            "POST",
+            path,
+            &[
+                ("Authorization", &auth),
+                ("Content-Type", "application/json"),
+            ],
+            Some(&body),
+        )
+        .await;
+        assert_eq!(resp.status, status, "{path} {body}: {resp:?}");
+        assert!(resp.body.contains(marker), "{path} {body}: {}", resp.body);
+    }
+    assert!(!outside.exists(), "nothing may be written outside the jail");
+    assert!(
+        internal.accept().is_err(),
+        "no remote request may reach the internal listener"
+    );
+}
+
+#[tokio::test]
 async fn revoking_over_local_ipc_cuts_remote_access_immediately() {
     let r = start_remote("read", &[]).await;
     let local = r.daemon.local_client().await;

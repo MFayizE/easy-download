@@ -51,7 +51,6 @@ pub fn classify(method: &str, template: &str) -> Option<RouteClass> {
         ("POST", "/v1/rules/test") => Read,
         // ---- control ----
         ("POST", "/v1/downloads" | "/v1/protocols/metalink" | "/v1/protocols/torrent") => Control,
-        ("POST", "/v1/media/inspect" | "/v1/media/enqueue") => Control,
         (
             "POST",
             "/v1/downloads/{id}/pause"
@@ -65,6 +64,8 @@ pub fn classify(method: &str, template: &str) -> Option<RouteClass> {
         ) => Control,
         ("DELETE", "/v1/downloads/{id}") => Control,
         // ---- admin (only with --remote-admin) ----
+        // Both run `yt-dlp`, whose redirects the daemon cannot police.
+        ("POST", "/v1/media/inspect" | "/v1/media/enqueue") => Admin,
         (
             "PUT",
             "/v1/settings" | "/v1/schedule" | "/v1/postproc/settings" | "/v1/network/settings",
@@ -190,6 +191,8 @@ mod tests {
             Some(Control)
         );
         assert_eq!(classify("DELETE", "/v1/rules/{id}"), Some(Admin));
+        assert_eq!(classify("POST", "/v1/media/inspect"), Some(Admin));
+        assert_eq!(classify("POST", "/v1/media/enqueue"), Some(Admin));
         assert_eq!(classify("POST", "/v1/downloads/{id}/relink"), Some(Admin));
         assert_eq!(classify("GET", "/v1/postproc/settings"), Some(Admin));
         assert_eq!(classify("GET", "/v1/network/interfaces"), Some(Admin));

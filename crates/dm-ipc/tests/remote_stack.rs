@@ -1394,3 +1394,30 @@ async fn default_build_serves_no_web_ui() {
         assert!(!r.text().contains("<div id=\"app\">"), "{path}");
     }
 }
+
+#[tokio::test]
+async fn a_key_revoked_while_its_verification_is_in_flight_is_never_accepted() {
+    for via_login in [false, true] {
+        let stack = start(DEFAULT_OPTS).await;
+        let (id8, key) = make_key(&stack, RemoteScope::Read).await;
+        // The record handed to the verifier is the one from before the revocation.
+        let state = Arc::clone(&stack.state);
+        *stack.svc.after_key_lookup.lock().unwrap() = Some(Box::new(move || {
+            state.revoke_key(&id8);
+        }));
+        let mut c = Client::new(stack.addr);
+        let auth = bearer(&key);
+        let headers = [("Authorization", auth.as_str())];
+
+        let r = if via_login {
+            login(&mut c, &key, &[]).await
+        } else {
+            c.request("GET", "/v1/health", &headers, None).await
+        };
+        assert_eq!(r.status, 401, "via_login={via_login}: {}", r.text());
+        assert!(r.all("set-cookie").is_empty(), "no session may be issued");
+        // And nothing was left behind in the verified-key cache.
+        let r = c.request("GET", "/v1/health", &headers, None).await;
+        assert_eq!(r.status, 401, "via_login={via_login}: {}", r.text());
+    }
+}

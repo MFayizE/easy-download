@@ -865,13 +865,28 @@ async fn kill_switch_pause_then_interface_recovery_resume_completes() {
     c.update_network_settings(&net_settings(false))
         .await
         .expect("disarm kill-switch");
-    let d = c.get_download(&id).await.expect("get");
-    if d.summary.state != DownloadState::Running {
-        c.resume(&id, ResumeRequest::default())
-            .await
-            .expect("resume after recovery");
+    // The resume attempted while armed may still be unwinding: it fails closed and parks the row
+    // as `Paused` only after this disarm. So resume whenever the row is parked, until it is done.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        let state = c.get_download(&id).await.expect("get").summary.state;
+        match state {
+            DownloadState::Completed => break,
+            // A `409` here only means the state moved on since it was read.
+            DownloadState::Paused => {
+                let _ = c.resume(&id, ResumeRequest::default()).await;
+            }
+            DownloadState::Failed | DownloadState::Cancelled => {
+                panic!("download reached {state:?} after the interface recovered")
+            }
+            _ => {}
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for Completed; state {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    wait_state(c, &id, DownloadState::Completed, 40).await;
     assert_eq!(
         std::fs::read(dl_dir.join("ks.bin")).expect("final"),
         *payload

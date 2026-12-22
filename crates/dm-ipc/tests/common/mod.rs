@@ -20,6 +20,8 @@ pub struct MockDaemon {
     pub keys: Mutex<HashMap<String, RemoteKeyRecord>>,
     pub touches: AtomicUsize,
     pub enqueues: AtomicUsize,
+    /// Runs once, after a key record has been read and before the caller receives it.
+    pub after_key_lookup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl MockDaemon {
@@ -30,6 +32,7 @@ impl MockDaemon {
             keys: Mutex::new(HashMap::new()),
             touches: AtomicUsize::new(0),
             enqueues: AtomicUsize::new(0),
+            after_key_lookup: Mutex::new(None),
         })
     }
 }
@@ -215,6 +218,9 @@ impl DaemonService for MockDaemon {
         id8: String,
     ) -> BoxFuture<'_, Result<Option<RemoteKeyRecord>, ApiError>> {
         let r = self.keys.lock().unwrap().get(&id8).cloned();
+        if let Some(hook) = self.after_key_lookup.lock().unwrap().take() {
+            hook();
+        }
         Box::pin(async move { Ok(r) })
     }
     fn remote_key_touch(&self, _id8: String, _now_ms: i64) -> BoxFuture<'_, Result<(), ApiError>> {
