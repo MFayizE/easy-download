@@ -172,6 +172,14 @@ codegen-units = 1
 strip = "symbols"
 panic = "abort"
 
+# Phase 7 M7.1: the native stream engine is optimised for size, to keep the container image growth
+# within 600 KB. `dist` inherits this, and the CI speed checks run in `release`, so they measure the
+# code that ships.
+[profile.release.package.dm-protocols]
+opt-level = "s"
+[profile.release.package.shiguredo_mp4]
+opt-level = "s"
+
 # Phase 6 M6.6: keep the plugin sandbox engine fast in debug/test builds so the hostile-plugin suite
 # measures the real containment timing (fuel traps, watchdog) instead of unoptimised interpreter speed.
 # Affects only dev/test profiles and only when `dm-plugins` is built; never the default daemon.
