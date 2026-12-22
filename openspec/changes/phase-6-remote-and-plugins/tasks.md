@@ -28,7 +28,7 @@
 
 - [x] `2.1` `dm-cli` feature `remote` (on by default in the released CLI): `--remote <https-URL>`, `--token-env EZDL_REMOTE_TOKEN` (no `--token` argv), HTTPS-only (plaintext `--remote` refused before any socket), CLI never prints the key; the typed `dm-ipc` client (`IpcClient::connect_remote`, feature `remote-client`) serves HTTPS and WSS `/v1/events` over one shared `Arc<rustls::ClientConfig>`. Implemented directly on `tokio-rustls` (the client already hand-rolls the `hyper` HTTP/1.1 handshake over any stream, so `hyper-rustls`'s connector would only wrap the same step and is not added: `0` new crates).
 - [x] `2.2` P7 `--pin-sha256`: custom `rustls::client::danger::ServerCertVerifier` (leaf SHA-256 `subtle` compare, validity-time check, `verify_tls12/13_signature` delegation to the `aws-lc-rs` provider); tests: matching pin works, wrong pin fails, **valid pin + wrong handshake signature fails**, expired self-signed fails; no skip-verify flag exists (CLI help scan test).
-- [x] `2.3` Boundary: `dm-cli` tree may add only the whitelisted TLS crates (`hyper-rustls`, `tokio-rustls`, `rustls*`, `aws-lc-*`, `subtle`, `zeroize`, …); thin-client leak gate (no `rusqlite`/`axum`/`quinn`/`dm-core`/`dm-db`/`dm-net`/`dm-storage`); `ezdl` `<= 7,000,000 B` with `tui+remote`.
+- [x] `2.3` Boundary: `dm-cli` tree may add only the whitelisted TLS crates (`hyper-rustls`, `tokio-rustls`, `rustls*`, `aws-lc-*`, `subtle`, `zeroize`, …); thin-client leak gate (no `rusqlite`/`axum`/`quinn`/`dm-core`/`dm-db`/`dm-net`/`dm-storage`); `ezdl` `<= 7,000,000 B` with `remote` (`<= 8,000,000 B` with `tui+remote` since M6.4).
 - [x] `2.4` Docs `06`/`07` conformance pass; **S6.5** platform-verifier vs pinned self-signed UX on Windows/macOS/Linux.
 - **Exit 6.2:** plaintext `--remote` refused; pinned self-signed works end-to-end against the `M6.1` listener; CLI boundary + size gates green.
 
@@ -74,7 +74,7 @@
 
 ## 7. Milestone 6.7 — Phase 6 Exit
 
-- [x] `7.1` Live 6-target `release.yml` (`dry_run=true`, run `51000972571`): all native installers `< 20,000,000 B`, SLSA provenance. The image job runs on version tags only, so there is no image digest yet; image size and smoke (both architectures) and the default daemon `<= 23,000,000 B` gate come from `ci.yml` run `51000955759`.
+- [x] `7.1` Live 6-target `release.yml` (`dry_run=true`, run `51025122257`): all native installers `< 20,000,000 B`, SLSA provenance. The image job runs on version tags only, so there is no image digest yet; image size and smoke (both architectures) and the default daemon `<= 23,000,000 B` gate come from `ci.yml` run `51025124622`.
 - [x] `7.2` `docs/benchmarks/phase-6-remote-baseline.md` (sizes, idle RSS with/without remote, Argon2 latency, image sizes, container `SIGTERM` timing; cache-hit latency listed as not measured), README/`07`/`09` sync, ledger update.
 - [ ] `7.3` `openspec-verify-change`, `openspec validate --all --strict`, `audit_phase6_exit.txt`, wait for Architect Phase 6 exit sign-off, then archive.
 

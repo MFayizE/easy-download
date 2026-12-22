@@ -183,12 +183,52 @@ A remote enqueue that names a proxy MUST be refused. Remote media inspect and me
 - **THEN** the request is refused without connecting to it
 
 ### Requirement: Remote Callers Cannot Use Local Credentials or File Paths
-Remote callers MUST NOT add `ftp://` or `ftps://` downloads, which would send the vault FTP password to the named host. A remote media file name MUST be a plain name: no separators, drive or stream colons, variables, `~`, control characters or dot-only names.
+Remote callers MUST NOT add `ftp`, `ftps`, `sftp`, `s3`, `hf` or `gh` downloads, which sign or log in with vault secrets on a host the URL names. A remote media file name MUST be a plain name: no separators, drive or stream colons, variables, `~`, control characters or dot-only names. A remote media folder MUST NOT contain `%` or `$`.
 
 #### Scenario: FTP refused remotely
-- **WHEN** a remote caller enqueues an `ftps://` URL
+- **WHEN** a remote caller enqueues an `ftps://`, `sftp://` or `s3://` URL
 - **THEN** the response is `403` and nothing is sent to the host
 
 #### Scenario: Media file name escaping the jail
-- **WHEN** a remote caller sets a media file name such as `../x` or `%USERPROFILE%`
+- **WHEN** a remote caller sets a media file name such as `../x` or `%USERPROFILE%`, or a media folder such as `%(n|..)s/x`
 - **THEN** the request is refused with `DEST_OUTSIDE_ROOT`
+
+### Requirement: Remote Actions on Existing Downloads Stay Inside the Jail
+A remote refresh, extract, `resume` with `restart_from_zero`, `cancel` with `delete_partial` or delete with `delete_file` MUST be refused when the download's files are outside `--remote-dest-root`. The folder chosen at enqueue, or pinned by a remote refresh, MUST survive a daemon restart and win over the stored row.
+
+#### Scenario: Local download outside the root
+- **WHEN** a remote caller extracts, refreshes or cancels with `delete_partial` a local download outside the root
+- **THEN** the response is `400 DEST_OUTSIDE_ROOT` and the files are unchanged
+
+#### Scenario: Restart keeps the folder
+- **WHEN** a download with a chosen folder has no bytes yet and the daemon restarts
+- **THEN** resuming it writes into the chosen folder
+
+#### Scenario: Relative stored folder
+- **WHEN** a local download was added with a relative folder and a remote caller refreshes it or deletes its files
+- **THEN** the request is refused, because the folder is not under the root
+
+### Requirement: Remote Refresh Carries No Stored Data
+A remote refresh MUST send only the headers and referrer in the request, MUST NOT use a stored proxy, and MUST drop the download's private-network opt-in. A download's URL and its request config MUST be replaced and read together, also when requests overlap or the caller disconnects. Downloads other than `http(s)` MUST NOT be refreshable.
+
+#### Scenario: Stored headers stay local
+- **WHEN** a remote caller refreshes a download that holds stored headers to a new URL without headers
+- **THEN** the new URL receives none of the stored headers
+
+#### Scenario: Overlapping refresh and resume
+- **WHEN** a download is refreshed while another request starts it
+- **THEN** the URL is only ever requested with the headers of its own refresh
+
+### Requirement: Host-Level Changes Are Local Only
+Sidecar install and SFTP host-key approval MUST be `local-only`. A remote post-processing settings update MUST keep the local hook, antivirus and webhook settings.
+
+#### Scenario: Install refused remotely
+- **WHEN** a remote `admin` key posts to a sidecar install or host-key approval route
+- **THEN** the response is `404`
+
+### Requirement: Revocation Closes Open Event Sockets
+Revoking a key MUST close the event WebSockets it opened, not only reject its next request.
+
+#### Scenario: Socket closed
+- **WHEN** a key with an open `/v1/events` socket is revoked
+- **THEN** the socket closes
