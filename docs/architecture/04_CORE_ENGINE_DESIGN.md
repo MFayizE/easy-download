@@ -225,3 +225,18 @@ Modern cloud hosts (S3 presigned URLs, Google Drive, CDN tokenized links) expire
      2. If both strong `ETag`s exist and match -> **verified**.
      3. If `ETag` is absent or differs across CDN edge mirrors -> daemon fetches a **verification sample** (`Range: bytes=0-1048575`, i.e., Block 0, or `0-65535` if Block 0 isn't complete yet) from `new_url` and compares its **BLAKE3 digest** against the locally verified Block 0 chaining value/sample on disk!
    - **Only if identity matches** does `dm-daemon` atomically update `url` + ephemeral auth headers in memory/DB and resume seamlessly from the exact remaining byte offsets. If identity fails, reject with `409 Conflict (RefreshIdentityMismatch)` without touching `.edpart`.
+
+---
+
+## 5. Native Stream Jobs *(Phase 7, `M7.1`)*
+
+An HLS or DASH stream is saved as one `.mp4` with no other program. The code is in `dm-protocols` (`stream/`) and `dm-daemon` (`orchestrator/streams.rs`). A job has the scheme `stream` and the state path `Queued → Running → Finalizing → Completed`, with `Paused`, `Failed` and `Cancelled` as for any download. It has no `Probing` or `Verifying` step.
+
+1. **Plan.** The playlist or manifest becomes a finite list of segments per track before any media is requested. Limits: playlist `2 MiB`, `128` variants, `20,000` segments per track, init section `1 MiB`, `1,024` keys. Live streams, multi-period manifests and anything but clear or `identity` `AES-128` are refused. A second DRM check runs on every playlist text and on every init section.
+2. **Fetch.** Every request goes through `dm-net`. Parallel segments are limited by the per-download connection setting and by what the host has been seen to accept. Each segment is written to the staging folder `.ezdl-<id>.stream` beside the target, synced, and only then recorded in the `stream_segments` table.
+3. **Resume.** A new run plans again. If the plan's fingerprint is unchanged, only segments without a record are fetched; otherwise the job starts over. Keys are fetched again and are never stored.
+4. **Assemble (`Finalizing`).** The first pass reads only metadata and fixes the exact size of the `moov` box. The second pass writes the file with `moov` in front and hashes the bytes with `BLAKE3` as they are written. Progress is reported as media bytes written. The hash is stored in one transaction before the rename.
+5. **Finalize.** The OS download mark is applied, the file is renamed without replacing another one, and the staging folder is removed before the row says `Completed`. A daemon that stops during assembly leaves no file under the target name; the job is `Paused` after restart and assembles again from the staged segments.
+
+Cancel and delete remove the staging folder. The daemon removes left-over folders of finished jobs when it starts.
+

@@ -55,6 +55,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+aws-lc-rs.workspace = true
 wat.workspace = true
 dm-ipc = { workspace = true, features = ["client", "server"] }
 futures-util.workspace = true

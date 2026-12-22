@@ -164,6 +164,50 @@ describe("App shell (M2.3)", () => {
     });
   });
 
+  it("shows Finalizing with a percentage while a stream is assembled (M7.1)", async () => {
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    listenMock.mockImplementation(async (name: string, handler: (e: { payload: unknown }) => void) => {
+      handlers.set(name, handler);
+      return () => {};
+    });
+    render(App);
+    await screen.findByText("ubuntu-24.04.iso");
+    await waitFor(() => expect(handlers.has("progress")).toBe(true));
+
+    handlers.get("download-event")?.({
+      payload: {
+        type: "state_changed",
+        id: sampleRow.id,
+        from: "Running",
+        to: "Finalizing",
+        tsMs: 1,
+      },
+    });
+    handlers.get("progress")?.({
+      payload: {
+        seq: 1,
+        tsMs: 2,
+        globalBps: 0,
+        items: [
+          {
+            id: sampleRow.id,
+            downloadedBytes: 370_000,
+            totalBytes: 1_000_000,
+            speedBps: 0,
+            etaSecs: null,
+            activeWorkers: 1,
+            protocol: "unknown",
+          },
+        ],
+      },
+    });
+
+    // Both are plain grid-cell text, so a screen reader reads them with the row.
+    expect(await screen.findByText("37%")).toBeTruthy();
+    const row = screen.getByText("ubuntu-24.04.iso").closest('[role="row"]');
+    expect(row?.textContent).toContain("Finalizing");
+  });
+
   it("shows Disconnected banner with Retry when daemon is unavailable", async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "get_connection_state") {

@@ -236,14 +236,14 @@ Remote callers are further limited: no `proxy` on enqueue, no `ftp`/`ftps`/`sftp
   - **Server-side authority is unchanged:** the scope table, `--remote-dest-root` jail and forced `allow_private_network = false` apply to the CLI exactly as to any other remote caller (`ezdl --remote … add http://127.0.0.1:9/x --allow-private-network` ⇒ `SSRF_BLOCKED`).
   - **Library entry point:** `dm_ipc::IpcClient::connect_remote(base_url, Redacted<String>, TlsPolicy)` (feature `remote-client`; `TlsPolicy::{PlatformVerifier, PinnedLeaf(LeafPin)}`; validation is synchronous, each request then dials its own verified TLS session).
 
-### 5.3 Phase 7 — Native Streams, Provenance, Hand-Off & MCP *(locked at Gate 2; not implemented yet)*
+### 5.3 Phase 7 — Native Streams, Provenance, Hand-Off & MCP *(locked at Gate 2; the two stream routes shipped in `M7.1`, the rest are not implemented yet)*
 
 **Additive routes (14).** No existing route changes its meaning or class. The policy table grows from 58 to 72 rows. `J` = destination jail.
 
 | Method & Path | Class | Purpose | Request → Response |
 | :--- | :--- | :--- | :--- |
-| `POST /v1/streams/inspect` | `control` | Inspect an HLS or DASH stream; starts no program | `{ url, referrer_url?, headers?, allow_private_network? }` → qualities, audio tracks, duration, estimated size, support or refusal reason |
-| `POST /v1/streams` | `control`, `J` | Save a stream as `.mp4` | `{ url, variant_id, audio_id?, dest_dir?, filename?, referrer_url?, headers?, proxy?, allow_private_network?, start_paused? }` → `201 { id, state }` |
+| `POST /v1/streams/inspect` | `control` | Inspect an HLS or DASH stream; starts no program | `{ url, referrer_url?, headers?, proxy?, allow_private_network? }` → `{ supported, reason?, kind?, variants, audio, duration_ms?, estimated_bytes? }` |
+| `POST /v1/streams` | `control`, `J` | Save a stream as `.mp4` | `{ url, variant_id?, audio_id?, dest_dir?, filename?, source_title?, referrer_url?, headers?, proxy?, allow_private_network?, start_paused? }` → `201 { id, state, dedup_warning? }` |
 | `POST /v1/sidecars/{name}/check-update` | `local-only` | Compare installed and latest version | → `{ installed, latest, minimum, update_available }` |
 | `POST /v1/sidecars/{name}/rollback` | `local-only` | Restore the previous version | → sidecar status |
 | `GET /v1/downloads/{id}/diagnostics` | `read` | Main cause of the current speed | → `{ cause, measurements, suggested_action? }` |
@@ -258,6 +258,7 @@ Remote callers are further limited: no `proxy` on enqueue, no `ftp`/`ftps`/`sftp
 | `POST /v1/downloads/{id}/handoff` | `local-only` | Send a download to a remote | `{ remote_id, send_headers?: false, idempotency_key }` → `{ remote_download_id }` |
 
 - **Optional fields on existing types:** `allowed_hosts` on enqueue; a signature option on verify; metered status in `GET /v1/stats`; the metered policy and `overflow_dir` in settings. Clients send a new settings field only when the user changes it, because older daemons reject unknown settings fields.
+- **Stream requests (`M7.1`):** unknown fields are refused (`400`, without echoing the body). Without `variant_id` the best supported quality is saved; without `audio_id`, the default track. Inspection answers `200` with `supported: false` and a reason for a stream that cannot be saved; enqueue answers `422` with `details.reason` (`LIMIT`, `MANIFEST`, `LIVE`, `DRM` or `UNSUPPORTED`) and creates nothing.
 - **Remote stream requests (`RF-2`):** `allow_private_network` forced to `false`; `proxy` refused; folder, staging data and output inside `--remote-dest-root`; space check for twice the media size; headers validated by `validate_request_headers`.
 - **`/v1/media/*` stays `admin`**, because those routes start `yt-dlp`.
 - **`--base-path /ezdl`:** the prefix is removed once, before routing, authentication and policy. Requests without it receive `404`. `ezdl --remote` and saved remotes then accept `https://host/ezdl`; any path that is not a valid base path is still refused.
@@ -302,7 +303,7 @@ Canonical binary names (locked in Stage 0B review to avoid POSIX `/bin/ed` colli
 | `ezdl plugin list` / `install <DIR> [--allow-unsigned] [--yes]` / `enable\|disable\|remove\|verify <ID>` / `extract <ID> <URL>` | *(Phase 6, M6.6–M6.7, local IPC only)* Manage and run WASM plugins executed by the out-of-process `ezdl-plugin-host`. `install` without `--yes` only shows what the package asks for; `extract` is the only way an `extract` hook runs. Needs a daemon built with `--features plugins`. |
 | `ezdl add --curl -` | *(Phase 7, planned)* Read one `curl` command from standard input. It is never accepted as an argument. `-o` is used only as a plain file name; `-u`, `@file`, `-K` and request bodies are refused. |
 | `ezdl mcp [--allow-write] [--allow-host <HOST>…]` | *(Phase 7, planned, local IPC only)* MCP server on standard input and output (see §5.3). |
-| `ezdl stream inspect\|add <URL>` | *(Phase 7, planned)* Inspect or save an HLS or DASH stream with the native engine. |
+| `ezdl stream inspect <URL>` / `ezdl stream add <URL>` | *(Phase 7, `M7.1`)* Inspect or save an HLS or DASH stream with the native engine. Both take `-H/--header`, `--referer`, `--proxy`, `--allow-private-network`; `add` also takes `--variant <ID>`, `--audio <ID>`, `-o/--dir`, `-f/--filename` and `--wait`. |
 | `ezdl why <ID>` | *(Phase 7, planned)* Explain the current speed of a download. |
 | `ezdl receipt export\|verify` / `signing-key list\|add\|remove` | *(Phase 7, planned)* Signed receipts, and approved minisign keys. Key commands are local IPC only. |
 | `ezdl remotes list\|add\|remove` / `handoff <ID> <REMOTE> [--send-headers]` | *(Phase 7, planned, local IPC only)* Saved remotes and hand-off. The API key is read from an environment variable or standard input. |

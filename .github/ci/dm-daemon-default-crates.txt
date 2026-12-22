@@ -284,6 +284,7 @@ sha2
 sha3
 shake
 sharded-slab
+shiguredo_mp4
 shlex
 signal-hook-registry
 signature

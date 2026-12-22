@@ -1,0 +1,1 @@
+<MPD type="static" mediaPresentationDuration="PT20S"><Period><AdaptationSet mimeType="audio/mp4"><SegmentTemplate timescale="48000" media="a-$Time$-$Bandwidth$.m4s"><SegmentTimeline><S t="0" d="96000" r="3"/><S d="48000" r="-1"/></SegmentTimeline></SegmentTemplate><Representation id="a" bandwidth="128000" codecs="mp4a.40.2"/></AdaptationSet></Period></MPD>

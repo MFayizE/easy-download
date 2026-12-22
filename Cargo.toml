@@ -59,6 +59,8 @@ bytes = "1.12.2"
 md-5 = "0.11.0"
 regex = "1.13.2"
 roxmltree = "0.21.3"
+# Phase 7 (OD-7.1): MP4 demux/mux for the native stream engine. Exact pin; used only by dm-protocols.
+shiguredo_mp4 = "=2026.5.0"
 # Modular BitTorrent sub-crates (M5.2 / OD-5.1 Option A — zero librqbit top-level, zero tracker-comms, zero reqwest/ring/openssl)
 librqbit-bencode = "9.1.0"
 librqbit-buffers = "9.1.0"

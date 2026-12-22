@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Extension;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode};
@@ -26,7 +27,8 @@ use dm_protocol::v1::{
     ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse, ScheduleConfig,
     SearchResponse, SettingsPatch, SettingsView, SftpApproveHostKeyRequest,
     SftpApproveHostKeyResponse, ShutdownRequest, SidecarApprovePathRequest, SidecarInstallRequest,
-    SidecarStatusDto, TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest, VerifyResponse,
+    SidecarStatusDto, StreamEnqueueRequest, StreamInspectRequest, StreamInspectResponse,
+    TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest, VerifyResponse,
 };
 use dm_protocol::v1::{
     PluginExtractRequest, PluginExtractResponse, PluginInstallRequest, PluginInstallResponse,
@@ -358,6 +360,18 @@ pub trait DaemonService: Send + Sync + 'static {
         _req: MediaEnqueueRequest,
     ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
         Box::pin(async { Err(ApiError::not_found("media enqueue not supported")) })
+    }
+    fn inspect_stream(
+        &self,
+        _req: StreamInspectRequest,
+    ) -> BoxFuture<'_, Result<StreamInspectResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("streams not supported")) })
+    }
+    fn enqueue_stream(
+        &self,
+        _req: StreamEnqueueRequest,
+    ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("streams not supported")) })
     }
     fn extract_download(
         &self,
@@ -713,6 +727,12 @@ fn core_routes() -> Routes {
         )
         .add("/v1/media/inspect", &["POST"], post(handle_inspect_media))
         .add("/v1/media/enqueue", &["POST"], post(handle_enqueue_media))
+        .add(
+            "/v1/streams/inspect",
+            &["POST"],
+            post(handle_inspect_stream),
+        )
+        .add("/v1/streams", &["POST"], post(handle_enqueue_stream))
         .add(
             "/v1/downloads/{id}/extract",
             &["POST"],
@@ -1342,6 +1362,45 @@ async fn handle_inspect_media(
 ) -> Result<Json<MediaInspectResponse>, ApiError> {
     validate_request_headers(&req.headers)?;
     Ok(Json(state.service.inspect_media(req).await?))
+}
+
+/// The stream routes answer any unreadable body, unknown fields included, with `400`, and do not
+/// quote it back: it may hold a cookie.
+fn stream_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    match body {
+        Ok(Json(req)) => Ok(req),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ErrorCode::PayloadTooLarge,
+                "request body is too large",
+                false,
+            ))
+        }
+        Err(_) => Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            "invalid stream request body (unknown or malformed field)",
+        )),
+    }
+}
+
+async fn handle_inspect_stream(
+    State(state): State<AppState>,
+    body: Result<Json<StreamInspectRequest>, JsonRejection>,
+) -> Result<Json<StreamInspectResponse>, ApiError> {
+    let req = stream_body(body)?;
+    validate_request_headers(&req.headers)?;
+    Ok(Json(state.service.inspect_stream(req).await?))
+}
+
+async fn handle_enqueue_stream(
+    State(state): State<AppState>,
+    body: Result<Json<StreamEnqueueRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<EnqueueResponse>), ApiError> {
+    let req = stream_body(body)?;
+    validate_request_headers(&req.headers)?;
+    let resp = state.service.enqueue_stream(req).await?;
+    Ok((StatusCode::CREATED, Json(resp)))
 }
 
 async fn handle_enqueue_media(

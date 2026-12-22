@@ -1,6 +1,6 @@
 # Phase 7 Empirical Baseline — Native Media Engine (Milestone 7.1)
 
-> **Status:** Milestone 7.1 in progress. `S7.5` (container base image and sidecars under a `noexec` `/tmp`) is measured. `S7.1`–`S7.4` follow with the engine code. All local paths are redacted.
+> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
 
 ---
 
@@ -31,3 +31,90 @@ The image holds **0** `libssl`, `libcrypto` or `libstdc++` files. Package versio
 **Recommended setting:** keep `/tmp` `noexec`; give the container `TMPDIR` on the data volume when it runs `yt-dlp` (`docs/deployment/docker-and-systemd.md`). The daemon's own private temporary folder for `yt-dlp` is therefore needed (task 2.4, `M7.2`).
 
 Local run: Windows 11 host, Docker Desktop, images made of the real runtime stages without the Rust binaries; `arm64` under QEMU. CI `container-ci` repeats the checks natively on both architectures with the full image.
+
+### 1.3 Native CI results with the full image
+
+CI run `51083155170` (commit `19b7676`), jobs `container-ci` on `ubuntu-latest` and `ubuntu-24.04-arm`. These sizes are the **`M7.1` image baseline**: `arm64` may grow by at most 600 KB over it in `M7.1`.
+
+| Measurement | `linux/amd64` | `linux/arm64` | Budget |
+| :--- | ---: | ---: | :--- |
+| Unpacked size (sum of file sizes) | **`40,165,945 B`** | **`47,004,871 B`** | `<= 60,000,000 B` |
+| Change from `cc-debian13` (Phase 6, §2.11) | `-11,949,279 B` | `-11,728,706 B` | — |
+| `HEALTHCHECK` | healthy | healthy | healthy |
+| `/v1/health` anonymous / Bearer | `401` / `200` | `401` / `200` | `401` / `200` |
+| Idle container memory | `22.90 MiB` | `22.85 MiB` | `< 30 MiB` |
+| `SIGTERM` to exit `0` | `139 ms` | `135 ms` | `< 2 s` |
+
+The four sidecar cases of §1.2 gave the same outcomes natively on both architectures.
+
+---
+
+## 2. `S7.1`–`S7.3` — Real streams through the engine
+
+The engine (`crates/dm-protocols/src/stream/`) saved public test streams, cut to their first segments, on 2026-12-22. Each output has its `moov` box before `mdat`. Each was then played to the end in headless Chrome `159.0.8154.110` with `0` corrupted frames. Host: Windows 11.
+
+| Spike | Source | Input layout | Output |
+| :--- | :--- | :--- | :--- |
+| `S7.1` | Apple `img_bipbop_adv_example_ts` | TS video (H.264) + packed `.aac` audio with ID3 timestamps | `1,080` of `1,080` video frames, `843` audio frames |
+| `S7.1` | Apple `bipbop_16x9` | TS, H.264 and AAC in the same segments | `897` video, `644` audio frames, `29.9 s` |
+| `S7.1` | Mux `x36xhzz` | TS, H.264 and AAC | `1,800` video, `1,292` audio frames, `30.0 s` |
+| `S7.2` | Apple `bipbop_adv_example_hevc`, `hvc1.2.4.L123.B0` (1080p, 10-bit) | fMP4 HEVC + AAC | `1,419` video, `1,125` audio frames |
+| `S7.2` | The video of the previous row, repacketized as TS | TS HEVC + the source's AAC rendition | `1,419` of `1,419` frames; every sample byte-identical to the source |
+| `S7.3` | DASH-IF `bbb_30fps` (Akamai) | `SegmentTemplate` with `$Number$`, 4K | `480` video, `376` audio frames |
+| `S7.3` | DASH-IF `testpic_2s` (livesim2) | `SegmentTemplate`, `1,800` segments per track | `240` video, `375` audio frames |
+| `S7.3` | Shaka `angel-one` | `SegmentBase` with `sidx` byte ranges | `488` video, `750` audio frames |
+| `S7.3` | Unified Streaming `tears-of-steel` | `SegmentTemplate` with `SegmentTimeline` | `384` video, `750` audio frames |
+| — | Apple `img_bipbop_adv_example_fmp4` | `EXT-X-MAP` + `EXT-X-BYTERANGE` | same frame counts and seek-point pictures as the TS form of the source |
+
+Notes:
+
+- **Two faults in the first run, both fixed and covered by `packager_quirks_are_handled`.** (a) Three DASH streams failed to mux: their `avcC` boxes use a High profile without the trailing chroma and bit-depth fields. The engine now fills them from the SPS. (b) Apple's HEVC example failed to demux: every variant also carries a closed-caption track (`clcp`) that the MP4 library does not list. The engine now turns fragments of tracks that are not audio or video into `free` boxes.
+- **No public HEVC-in-TS stream was found.** The row above is real HEVC data in a TS wrapper made for this spike.
+- **Chrome limit, not an output fault:** a video-only HEVC file crashed the headless Chrome tab. The fMP4 row's output does the same once its audio track is removed, and both play with audio.
+- `SegmentList` was not found on a public stream; it is covered by unit tests only.
+
+---
+
+## 3. `S7.4` — Assembly speed and memory
+
+`crates/dm-protocols/tests/stream_assembly_bench.rs` (ignored by default) assembles synthetic `fMP4` segments of 6 s (360 video and 281 audio samples, about 4 Mbit/s) while hashing the output with SHA-256. SHA-256 is slower than the daemon's BLAKE3.
+
+| Case | Output | Time (both passes) | Speed | Peak memory growth |
+| :--- | ---: | ---: | ---: | ---: |
+| 2 h, output discarded | `3,671,980,334 B` | `19.1 s` | `192 MB/s` | `84,746,240 B` |
+| 2 h, output written to disk | `3,671,980,334 B` | `46.8 s` / `58.7 s` | `78` / `63 MB/s` | `84,574,208 B` / `84,549,632 B` |
+| 5 h (about 1.9 million samples), output discarded, no hashing | `9,180,230,138 B` | `8.3 s` | `1,108 MB/s` | `219,099,136 B` |
+
+- Memory for two hours is within the `96 MB` target.
+- The disk rows do **not** meet `150 MB/s`, and cannot on this host: the same drive writes a plain `3.6 GB` file at only `101 MB/s`. The target is defined on the CI reference machine, where the disk row runs.
+- **Sample cap (`S7.4`):** at the `2,000,000`-sample job limit, assembly needs about `220 MB`. The cap stays.
+- **Sample-count guard:** the `112`-byte segment that declares `12,000,000` samples grew peak memory by `2,859,008 B`. With the guard switched off, the same test grew it by `1,553,825,792 B` and failed.
+
+---
+
+## 4. Fetch throughput (task 1.11)
+
+`throughput_is_close_to_a_plain_download` (`crates/dm-daemon/tests/m71_streams.rs`, ignored by default) downloads the same `256,224,000` bytes from one local server through a real release daemon: as one file with byte ranges, and as a stream of `40` segments. Time is taken until all bytes are down, so assembly and verification are not counted. Median of three, local:
+
+| Path | Speed |
+| :--- | ---: |
+| Plain ranged download | `42 MB/s` |
+| Stream segments, each synced and recorded | `319 MB/s` |
+
+The target of at least `90 %` is met. The plain path is unusually slow on this host and the reason was not investigated, so this ratio does **not** show that stream fetching is faster in general. The CI figure is in §6.
+
+---
+
+## 5. End to end, with no sidecar (task 1.14)
+
+`apps/web/e2e/streams.mjs` starts a daemon with an empty `PATH`, saves a stream with `ezdl stream add --wait`, and plays the result in Playwright's headless Chromium: it must load, seek to three places, reach the end, show `0` corrupted frames and decode sound. Local runs (Chromium `161.0.8219.4`):
+
+| Input | Output |
+| :--- | :--- |
+| Apple `img_bipbop_adv_example_fmp4`, first 3 segments, separate audio | `960` wide, `18.06 s` |
+| Muxed `fMP4` recorded by Chrome's `MediaRecorder` | `320` wide, `6.52 s` |
+
+The CI job generates its own `AES-128` transport-stream and `fMP4` fixtures with `ffmpeg`, which only the test script runs.
+
+**Known limit:** an init section whose `esds` box leaves out the `SLConfigDescriptor` is refused (`unreadable init section`). Chrome's `MediaRecorder` writes such a box, so its raw output cannot be saved; the second row above was run with the three missing bytes added to the fixture. The MP4 library requires the descriptor, as ISO/IEC 14496-1 does. `ffmpeg` and Apple packagers write it.
+

@@ -737,3 +737,55 @@ proptest! {
         });
     }
 }
+
+#[tokio::test]
+async fn an_interrupted_stream_assembly_is_resumable_not_corrupted() {
+    let dir = TempDir::new().expect("tempdir");
+    let dest = dir.path().to_string_lossy().into_owned();
+    let db = dir.path().join("stream.db");
+    let (store, _) = SqliteStore::open(DbConfig::new(db.clone())).expect("open");
+    let mut record = sample_record(Some("stream-1"), "https://e.test/v.m3u8", "v.mp4", &dest);
+    record.total_bytes = None;
+    store.insert_download(record).await.expect("insert");
+    store
+        .record_stream_segment("stream-1", 0, 0, 100)
+        .await
+        .expect("record");
+    // The same segment recorded again is not counted twice.
+    store
+        .record_stream_segment("stream-1", 0, 0, 100)
+        .await
+        .expect("record");
+    store
+        .record_stream_segment("stream-1", 1, 0, 20)
+        .await
+        .expect("record");
+    store
+        .update_state("stream-1", DownloadState::Finalizing, true, None, None)
+        .await
+        .expect("assembling");
+    store.shutdown().await.expect("shutdown");
+
+    let (store, _) = SqliteStore::open(DbConfig::new(db)).expect("reopen");
+    let report = store
+        .reconcile_startup(Arc::new(FsRecoveryHooks))
+        .await
+        .expect("reconcile");
+
+    assert_eq!(report.marked_corrupted.len(), 0);
+    let detail = store.get_download("stream-1").await.expect("row");
+    assert_eq!(detail.summary.state, DownloadState::Paused);
+    assert_eq!(detail.summary.downloaded_bytes, 120);
+    let mut segments = store.stream_segments("stream-1").await.expect("segments");
+    segments.sort_unstable();
+    assert_eq!(segments, [(0, 0), (1, 0)]);
+
+    store
+        .reset_progress_for_restart("stream-1")
+        .await
+        .expect("reset");
+    assert_eq!(
+        store.stream_segments("stream-1").await.expect("none").len(),
+        0
+    );
+}

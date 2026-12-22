@@ -5,7 +5,9 @@ use dm_core::error::DbError;
 use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
 
-use crate::schema::{MIGRATION_V001_SQL, MIGRATION_V002_SQL, MIGRATION_V003_SQL};
+use crate::schema::{
+    MIGRATION_V001_SQL, MIGRATION_V002_SQL, MIGRATION_V003_SQL, MIGRATION_V004_SQL,
+};
 
 struct Migration {
     version: i64,
@@ -28,6 +30,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 3,
         name: "v003_phase6_remote_keys",
         sql: MIGRATION_V003_SQL,
+    },
+    Migration {
+        version: 4,
+        name: "v004_phase7_stream_segments",
+        sql: MIGRATION_V004_SQL,
     },
 ];
 

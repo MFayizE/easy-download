@@ -86,7 +86,10 @@ pub fn reconcile_on_startup(
     let candidates = load_recovery_candidates(conn)?;
 
     for cand in candidates {
-        if cand.state == "Finalizing" {
+        // A native stream job reports `Finalizing` while it assembles, before there is a hash to
+        // promise. Such a row is interrupted work, not a finished file waiting for its rename.
+        let assembling = cand.computed_blake3.is_none() && has_stream_segments(conn, &cand.id)?;
+        if cand.state == "Finalizing" && !assembling {
             reconcile_finalizing_row(conn, &cand, hooks, &mut report)?;
         } else {
             reconcile_active_or_dirty_row(conn, &cand, hooks, &mut report)?;
@@ -554,11 +557,21 @@ pub(crate) fn load_block_cvs(
     Ok(out)
 }
 
+fn has_stream_segments(conn: &Connection, download_id: &str) -> Result<bool, DbError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM stream_segments WHERE download_id = ?1)",
+        params![download_id],
+        |row| row.get(0),
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))
+}
+
 fn compute_verified_downloaded_bytes(conn: &Connection, download_id: &str) -> Result<u64, DbError> {
     let sum: i64 = conn
         .query_row(
-            "SELECT COALESCE(SUM(MAX(0, verified_cursor - start_offset)), 0)
-             FROM segments WHERE download_id = ?1",
+            "SELECT (SELECT COALESCE(SUM(MAX(0, verified_cursor - start_offset)), 0)
+                     FROM segments WHERE download_id = ?1)
+                  + (SELECT COALESCE(SUM(bytes), 0) FROM stream_segments WHERE download_id = ?1)",
             params![download_id],
             |row| row.get(0),
         )

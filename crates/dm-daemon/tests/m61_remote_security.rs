@@ -1468,3 +1468,140 @@ async fn web_ui_is_served_only_by_a_web_ui_build_with_the_locked_csp() {
         assert!(!resp.body.contains("<div id=\"app\">"));
     }
 }
+
+/// `RF-2`: the remote rules of the native stream routes (Phase 7). Each request is refused before
+/// anything is fetched or created.
+#[tokio::test]
+async fn remote_stream_requests_get_the_same_jail_and_network_rules() {
+    let r = start_remote("control", &[]).await;
+    let auth = bearer(&r.key);
+    let post = |path: &'static str, body: serde_json::Value| {
+        let auth = auth.clone();
+        let pki = &r.pki;
+        let port = r.port;
+        async move {
+            tls_request(
+                pki,
+                port,
+                "POST",
+                path,
+                &[
+                    ("Authorization", &auth),
+                    ("Content-Type", "application/json"),
+                ],
+                Some(&body.to_string()),
+            )
+            .await
+        }
+    };
+    let public = "https://example.com/v.m3u8";
+    let outside = r.root.parent().expect("parent").join("outside-jail");
+    let target = r.root.parent().expect("parent").join("escape-target");
+    std::fs::create_dir_all(&target).expect("target");
+    std::fs::create_dir_all(&r.root).expect("root");
+    let link = r.root.join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).expect("symlink");
+    #[cfg(windows)]
+    {
+        let st = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .stdout(Stdio::null())
+            .status()
+            .expect("mklink");
+        assert!(st.success(), "mklink /J failed");
+    }
+
+    // A private address is refused even when the caller asks to allow it.
+    for url in ["http://127.0.0.1:9/v.m3u8", "http://10.0.0.1/v.mpd"] {
+        for path in ["/v1/streams", "/v1/streams/inspect"] {
+            let resp = post(
+                path,
+                serde_json::json!({ "url": url, "allow_private_network": true }),
+            )
+            .await;
+            assert_eq!(resp.status, 400, "{path} {url}: {resp:?}");
+            assert!(resp.body.contains("SSRF_BLOCKED"), "{}", resp.body);
+        }
+    }
+    let proxy = serde_json::json!({ "scheme": "http", "host": "127.0.0.1", "port": 9 });
+    for path in ["/v1/streams", "/v1/streams/inspect"] {
+        let resp = post(path, serde_json::json!({ "url": public, "proxy": proxy })).await;
+        assert_eq!(resp.status, 400, "{path}: {resp:?}");
+        assert!(resp.body.contains("proxy"), "{}", resp.body);
+    }
+    for dir in [outside.clone(), link.join("sub")] {
+        let resp = post(
+            "/v1/streams",
+            serde_json::json!({ "url": public, "dest_dir": dir.to_string_lossy() }),
+        )
+        .await;
+        assert_eq!(resp.status, 400, "{}: {resp:?}", dir.display());
+        assert!(resp.body.contains("DEST_OUTSIDE_ROOT"), "{}", resp.body);
+    }
+    let resp = post(
+        "/v1/streams",
+        serde_json::json!({ "url": public, "filename": "../out.mp4" }),
+    )
+    .await;
+    assert_eq!(resp.status, 400, "{resp:?}");
+
+    let many: std::collections::BTreeMap<String, String> = (0..33)
+        .map(|i| (format!("X-{i}"), "v".to_owned()))
+        .collect();
+    for headers in [
+        serde_json::json!({ "Host": "internal" }),
+        serde_json::json!(many),
+    ] {
+        for path in ["/v1/streams", "/v1/streams/inspect"] {
+            let resp = post(
+                path,
+                serde_json::json!({ "url": public, "headers": headers }),
+            )
+            .await;
+            assert_eq!(resp.status, 400, "{path}: {resp:?}");
+        }
+    }
+    // An unknown field is `400`, and its value is not quoted back.
+    let resp = post(
+        "/v1/streams",
+        serde_json::json!({ "url": public, "cookie_jar": "SECRETVALUE" }),
+    )
+    .await;
+    assert_eq!(resp.status, 400, "{resp:?}");
+    assert!(!resp.body.contains("SECRETVALUE"), "{}", resp.body);
+
+    assert!(!outside.exists());
+    assert_eq!(std::fs::read_dir(&target).map_or(0, Iterator::count), 0);
+    let list = tls_request(
+        &r.pki,
+        r.port,
+        "GET",
+        "/v1/downloads",
+        &[("Authorization", &auth)],
+        None,
+    )
+    .await;
+    assert!(list.body.contains("\"items\":[]"), "{}", list.body);
+
+    // The routes need the `control` scope.
+    let reader = start_remote("read", &[]).await;
+    let auth = bearer(&reader.key);
+    for path in ["/v1/streams", "/v1/streams/inspect"] {
+        let resp = tls_request(
+            &reader.pki,
+            reader.port,
+            "POST",
+            path,
+            &[
+                ("Authorization", &auth),
+                ("Content-Type", "application/json"),
+            ],
+            Some(r#"{"url":"https://example.com/v.m3u8"}"#),
+        )
+        .await;
+        assert_eq!(resp.status, 403, "{path}: {resp:?}");
+    }
+}

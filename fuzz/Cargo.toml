@@ -146,3 +146,17 @@ path = "fuzz_targets/fuzz_plugin_frame.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_hls_segment_plan"
+path = "fuzz_targets/fuzz_hls_segment_plan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_mp4_fmp4_demux"
+path = "fuzz_targets/fuzz_mp4_fmp4_demux.rs"
+test = false
+doc = false
+bench = false

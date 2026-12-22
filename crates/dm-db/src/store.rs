@@ -108,6 +108,17 @@ enum WriteCmd {
         block_cvs: Vec<VerifiedBlockCv>,
         reply: oneshot::Sender<Result<(), DbError>>,
     },
+    RecordStreamSegment {
+        download_id: String,
+        track: u32,
+        seq: u32,
+        bytes: u64,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    ClearStreamSegments {
+        download_id: String,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
     MarkFinalizing {
         download_id: String,
         computed_blake3: String,
@@ -706,6 +717,88 @@ impl SqliteStore {
         .map_err(|e| DbError::Backend(format!("get_download_scheme panicked: {e}")))?
     }
 
+    /// Records one durable segment of a native stream job and refreshes `downloaded_bytes`.
+    pub async fn record_stream_segment(
+        &self,
+        download_id: &str,
+        track: u32,
+        seq: u32,
+        bytes: u64,
+    ) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::RecordStreamSegment {
+                download_id: download_id.to_owned(),
+                track,
+                seq,
+                bytes,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// `(track, segment)` pairs recorded for a native stream job.
+    pub async fn stream_segments(&self, download_id: &str) -> Result<Vec<(u32, u32)>, DbError> {
+        let reader = self.acquire_reader();
+        let id = download_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            let mut stmt = conn
+                .prepare("SELECT track, seq FROM stream_segments WHERE download_id = ?1")
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| DbError::Backend(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("stream_segments panicked: {e}")))?
+    }
+
+    /// Forgets the segments of a job, once its staging folder is gone.
+    pub async fn clear_stream_segments(&self, download_id: &str) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::ClearStreamSegments {
+                download_id: download_id.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Completed stream jobs whose staging folder has not been removed yet (a crash can fall
+    /// between the two), as `(id, dest_dir)`.
+    pub async fn completed_streams_with_staging(&self) -> Result<Vec<(String, String)>, DbError> {
+        let reader = self.acquire_reader();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, dest_dir FROM downloads d WHERE state = 'Completed'
+                     AND EXISTS (SELECT 1 FROM stream_segments s WHERE s.download_id = d.id)",
+                )
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| DbError::Backend(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("completed_streams_with_staging panicked: {e}")))?
+    }
+
     /// Reads a JSON-encoded setting value from the `settings` table.
     pub async fn get_setting(&self, key: &str) -> Result<Option<String>, DbError> {
         let reader = self.acquire_reader();
@@ -1240,6 +1333,31 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
                 &block_cvs,
             ));
         }
+        WriteCmd::RecordStreamSegment {
+            download_id,
+            track,
+            seq,
+            bytes,
+            reply,
+        } => {
+            let _ = reply.send(exec_record_stream_segment(
+                conn,
+                &download_id,
+                track,
+                seq,
+                bytes,
+            ));
+        }
+        WriteCmd::ClearStreamSegments { download_id, reply } => {
+            let _ = reply.send(
+                conn.execute(
+                    "DELETE FROM stream_segments WHERE download_id = ?1",
+                    params![download_id],
+                )
+                .map(|_| ())
+                .map_err(|e| DbError::Backend(e.to_string())),
+            );
+        }
         WriteCmd::MarkFinalizing {
             download_id,
             computed_blake3,
@@ -1565,6 +1683,39 @@ fn exec_commit_checkpoint(
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))
 }
 
+fn exec_record_stream_segment(
+    conn: &mut Connection,
+    download_id: &str,
+    track: u32,
+    seq: u32,
+    bytes: u64,
+) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "INSERT OR REPLACE INTO stream_segments (download_id, track, seq, bytes)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            download_id,
+            track,
+            seq,
+            i64::try_from(bytes).unwrap_or(i64::MAX)
+        ],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "UPDATE downloads
+         SET downloaded_bytes =
+                 (SELECT COALESCE(SUM(bytes), 0) FROM stream_segments WHERE download_id = ?1),
+             updated_at = ?2
+         WHERE id = ?1",
+        params![download_id, now_epoch_ms()],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
 fn exec_mark_finalizing(
     conn: &mut Connection,
     download_id: &str,
@@ -1875,6 +2026,11 @@ fn exec_reset_progress_for_restart(conn: &mut Connection, id: &str) -> Result<()
     }
     tx.execute("DELETE FROM segments WHERE download_id = ?1", params![id])
         .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "DELETE FROM stream_segments WHERE download_id = ?1",
+        params![id],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
     tx.execute(
         "DELETE FROM download_block_hashes WHERE download_id = ?1",
         params![id],

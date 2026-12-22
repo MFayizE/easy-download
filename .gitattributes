@@ -1,2 +1,5 @@
 # Shell scripts run by bash on every platform, including Git Bash on Windows.
 *.sh text eol=lf
+
+# Fuzz seed inputs are exact bytes.
+fuzz/seeds/** -text

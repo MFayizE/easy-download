@@ -678,6 +678,22 @@ impl IpcClient {
             .await
     }
 
+    pub async fn inspect_stream(
+        &self,
+        req: &dm_protocol::v1::StreamInspectRequest,
+    ) -> Result<dm_protocol::v1::StreamInspectResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/streams/inspect", Some(req))
+            .await
+    }
+
+    pub async fn enqueue_stream(
+        &self,
+        req: &dm_protocol::v1::StreamEnqueueRequest,
+    ) -> Result<EnqueueResponse, IpcError> {
+        self.request_json(Method::POST, "/v1/streams", Some(req))
+            .await
+    }
+
     pub async fn extract_download(
         &self,
         id: &str,

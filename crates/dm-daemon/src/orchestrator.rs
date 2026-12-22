@@ -48,6 +48,8 @@ use crate::protocols_api::{
 };
 use crate::resume::{self, ResumeDescriptor, ResumeKind};
 
+mod streams;
+
 const SETTINGS_DB_KEY: &str = "global_settings_v1";
 const SCHEDULE_DB_KEY: &str = "schedule_config_v1";
 /// Periodic checkpoint byte threshold (`16 MiB`, within locked `<= 8–16 MiB` rollback SLO).
@@ -202,7 +204,7 @@ impl DownloadManager {
             .await,
         );
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
-        Self {
+        let manager = Self {
             store,
             transport,
             storage,
@@ -225,7 +227,9 @@ impl DownloadManager {
             remote_insecure: AtomicBool::new(false),
             #[cfg(feature = "plugins")]
             plugins: std::sync::OnceLock::new(),
-        }
+        };
+        manager.sweep_stream_staging().await;
+        manager
     }
 
     /// Marks the daemon as serving a plaintext remote listener (`/v1/health` `insecure: true`).
@@ -807,7 +811,13 @@ impl DownloadManager {
         let Ok((detail, eph)) = self.job_snapshot(id).await else {
             return;
         };
-        if let Ok(Some(scheme)) = self.store.get_download_scheme(id).await
+        let scheme = self.store.get_download_scheme(id).await.ok().flatten();
+        if scheme.as_deref() == Some(streams::STREAM_SCHEME) {
+            self.run_stream_job(id, eph, restart_from_zero, &cancel, &pause_requested)
+                .await;
+            return;
+        }
+        if let Some(scheme) = scheme
             && ResumeKind::from_scheme(&scheme).is_some()
         {
             self.run_protocol_resume(
@@ -2284,10 +2294,7 @@ impl DaemonService for DaemonServiceAdapter {
                 // A proxy endpoint may be a private address, so a remote-chosen one would reach
                 // the daemon's own network.
                 if req.proxy.is_some() {
-                    return Err(ApiError::bad_request(
-                        ErrorCode::SsrfBlocked,
-                        "a proxy cannot be set by a remote caller",
-                    ));
+                    return Err(remote_proxy_error());
                 }
                 // These schemes sign or log in with vault secrets on a host the URL names.
                 let lower = req.url.trim().to_ascii_lowercase();
@@ -2754,6 +2761,11 @@ impl DaemonService for DaemonServiceAdapter {
             if let Some(tp) = partial.and_then(|files| files.temp_path) {
                 let _ = std::fs::remove_file(tp);
             }
+            // A cancelled stream cannot be resumed, so its segments go either way.
+            if dm_ipc::caller::jail_stored_path(Path::new(&detail.summary.dest_dir)).is_ok() {
+                mgr.remove_stream_staging(&id, Path::new(&detail.summary.dest_dir))
+                    .await;
+            }
             mgr.store
                 .update_state(&id, DownloadState::Cancelled, false, None, None)
                 .await
@@ -2788,6 +2800,12 @@ impl DaemonService for DaemonServiceAdapter {
                 None
             };
             mgr.scrub_ephemeral(&id);
+            if let Ok(detail) = mgr.store.get_download(&id).await
+                && dm_ipc::caller::jail_stored_path(Path::new(&detail.summary.dest_dir)).is_ok()
+            {
+                mgr.remove_stream_staging(&id, Path::new(&detail.summary.dest_dir))
+                    .await;
+            }
             if let Some(files) = files {
                 for path in [files.temp_path, files.final_path].into_iter().flatten() {
                     let _ = std::fs::remove_file(path);
@@ -2801,7 +2819,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .delete_download(&id)
                 .await
                 .map_err(db_to_api_error)?;
-            for key in ["dl_dest", "dl_private"] {
+            for key in ["dl_dest", "dl_private", streams::DESCRIPTOR_KEY] {
                 let _ = mgr.store.delete_setting(&format!("{key}:{id}")).await;
             }
             if !deleted {
@@ -2824,7 +2842,9 @@ impl DaemonService for DaemonServiceAdapter {
                 .get_download_scheme(&id)
                 .await
                 .map_err(db_to_api_error)?;
-            if scheme.is_some_and(|s| ResumeKind::from_scheme(&s).is_some()) {
+            if scheme.is_some_and(|s| {
+                s == streams::STREAM_SCHEME || ResumeKind::from_scheme(&s).is_some()
+            }) {
                 return Err(ApiError::conflict(
                     ErrorCode::Conflict,
                     "only http and https downloads can be refreshed",
@@ -3496,6 +3516,44 @@ impl DaemonService for DaemonServiceAdapter {
         })
     }
 
+    fn inspect_stream(
+        &self,
+        req: dm_protocol::v1::StreamInspectRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::StreamInspectResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            let mut req = req;
+            if dm_ipc::caller::is_remote() {
+                req.allow_private_network = false;
+                if req.proxy.is_some() {
+                    return Err(remote_proxy_error());
+                }
+            }
+            mgr.inspect_stream_request(req).await
+        })
+    }
+
+    fn enqueue_stream(
+        &self,
+        req: dm_protocol::v1::StreamEnqueueRequest,
+    ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            let mut req = req;
+            // RF-2: a remote caller reaches no private network, chooses no proxy, and keeps the
+            // output and its staging folder (which sits beside it) inside the root.
+            if dm_ipc::caller::is_remote() {
+                req.allow_private_network = false;
+                if req.proxy.is_some() {
+                    return Err(remote_proxy_error());
+                }
+                req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+                dm_ipc::caller::check_remote_file_name(req.filename.as_deref())?;
+            }
+            mgr.enqueue_stream_request(req).await
+        })
+    }
+
     fn extract_download(
         &self,
         id: String,
@@ -3735,6 +3793,15 @@ impl DaemonService for DaemonServiceAdapter {
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent> {
         self.0.events_tx.subscribe()
     }
+}
+
+/// A proxy endpoint may be a private address, so a remote-chosen one would reach the daemon's own
+/// network.
+fn remote_proxy_error() -> ApiError {
+    ApiError::bad_request(
+        ErrorCode::SsrfBlocked,
+        "a proxy cannot be set by a remote caller",
+    )
 }
 
 fn validate_rule_spec(rule: &RoutingRuleSpec, default_dest_dir: &str) -> Result<(), ApiError> {

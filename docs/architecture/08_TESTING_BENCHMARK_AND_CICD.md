@@ -46,6 +46,9 @@ All automated tests run **100% deterministically against local in-process mocks*
 Fuzz targets maintained in `fuzz/fuzz_targets/` (compiled on every PR via `cargo fuzz build`; executed on scheduled weekly/nightly CI runs):
 - **Phase 1 Targets:** `fuzz_url_redirect_parser`, `fuzz_content_disposition`, `fuzz_content_range_retry_after`, `fuzz_filename_template_sanitizer`, `fuzz_fts5_query_sanitizer`, `fuzz_ipc_json_payloads`.
 - **Phase 4–5 Targets:** `fuzz_archive_member_paths` (including NTFS ADS `:Zone.Identifier:$DATA` vectors), `fuzz_metalink_xml`, `fuzz_torrent_bencode`.
+- **Phase 7 (`M7.1`) Targets:** `fuzz_hls_segment_plan` and `fuzz_mp4_fmp4_demux`, with dictionaries, committed seeds (`fuzz/seeds/`) and a `512 MiB` memory limit (`19` targets in all). The same bodies replay the seeds and `proptest` mutations of them on stable Rust in `stream_fuzz_replay.rs`.
+
+**Native streams (`M7.1`):** the `web-e2e` job saves AES-128 TS and fMP4 HLS fixtures through a daemon started with an empty `PATH` and decodes the results in headless Chromium (`apps/web/e2e/streams.mjs`). `ffmpeg` is installed there only to make the fixtures. The same job measures assembly speed and memory for two hours of media and fetch throughput against a plain download, in release.
 
 ---
 

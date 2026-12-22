@@ -5,6 +5,7 @@ mod remote_cert;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io::{self, BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -20,6 +21,7 @@ use dm_protocol::v1::{
     EnqueueRequest, FilePresence, MetalinkEnqueueRequest, PluginInstallRequest,
     PluginInstallResponse, PriorityMode, ProxyScheme, ProxySpec, RefreshRequest, RelinkRequest,
     RemoteKeyCreateRequest, RemoteScope, ResumeRequest, SftpApproveHostKeyRequest, ShutdownRequest,
+    StreamEnqueueRequest, StreamInspectRequest, StreamInspectResponse, StreamKind,
     TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest,
 };
 
@@ -335,11 +337,63 @@ enum Commands {
         action: RemoteAction,
     },
 
+    /// Inspect and save HLS / DASH streams with the built-in engine.
+    Stream {
+        #[command(subcommand)]
+        action: StreamAction,
+    },
     /// Manage sandboxed WASM plugins (local daemon only; needs a daemon built with `plugins`).
     Plugin {
         #[command(subcommand)]
         action: PluginAction,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum StreamAction {
+    /// List the qualities and audio tracks of an on-demand HLS or DASH stream.
+    Inspect {
+        #[command(flatten)]
+        source: StreamSource,
+    },
+    /// Save a stream as one `.mp4` with the built-in engine (no `FFmpeg`, no `yt-dlp`).
+    Add {
+        #[command(flatten)]
+        source: StreamSource,
+        /// Video quality id from `inspect` (default: the best supported one).
+        #[arg(long)]
+        variant: Option<u32>,
+        /// Audio track id from `inspect` (default: the stream's default track).
+        #[arg(long)]
+        audio: Option<u32>,
+        /// Destination directory override.
+        #[arg(short = 'o', long = "dir", value_name = "PATH")]
+        dir: Option<PathBuf>,
+        /// Destination filename override.
+        #[arg(short = 'f', long = "filename", value_name = "NAME")]
+        filename: Option<String>,
+        /// Block until the file is saved (or the download fails).
+        #[arg(long)]
+        wait: bool,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+struct StreamSource {
+    /// Playlist or manifest URL.
+    url: String,
+    /// Custom request header (`Key: Value`, repeatable; kept memory-only in daemon).
+    #[arg(short = 'H', long = "header", value_name = "K:V")]
+    headers: Vec<String>,
+    /// Referer URL.
+    #[arg(long, value_name = "URL")]
+    referer: Option<String>,
+    /// Proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`).
+    #[arg(long, value_name = "URL")]
+    proxy: Option<String>,
+    /// Explicitly allow loopback/RFC1918/private network targets.
+    #[arg(long)]
+    allow_private_network: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -774,6 +828,73 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
     };
 
     match cli.command {
+        Commands::Stream {
+            action: StreamAction::Inspect { source },
+        } => {
+            let found = client
+                .inspect_stream(&stream_inspect_request(source)?)
+                .await
+                .map_err(|e| e.to_string())?;
+            if cli.json {
+                print_json(&found)?;
+            } else {
+                println!("{}", stream_report(&found));
+            }
+            Ok(())
+        }
+        Commands::Stream {
+            action:
+                StreamAction::Add {
+                    source,
+                    variant,
+                    audio,
+                    dir,
+                    filename,
+                    wait,
+                },
+        } => {
+            let source = stream_inspect_request(source)?;
+            let resp = client
+                .enqueue_stream(&StreamEnqueueRequest {
+                    url: source.url,
+                    referrer_url: source.referrer_url,
+                    headers: source.headers,
+                    proxy: source.proxy,
+                    allow_private_network: source.allow_private_network,
+                    variant_id: variant,
+                    audio_id: audio,
+                    dest_dir: dir.map(|p| p.to_string_lossy().into_owned()),
+                    filename,
+                    source_title: None,
+                    start_paused: false,
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            if !wait {
+                if cli.json {
+                    print_json(&resp)?;
+                } else {
+                    println!("{}", resp.id);
+                }
+                return Ok(());
+            }
+            let detail = wait_until_terminal(&client, &resp.id, cli.quiet || cli.json).await?;
+            if detail.summary.state != DownloadState::Completed {
+                let msg = detail
+                    .error_message
+                    .unwrap_or_else(|| format!("ended in state {:?}", detail.summary.state));
+                return Err(format!("download `{}` failed: {}", resp.id, clean(&msg)));
+            }
+            if cli.json {
+                print_json(&detail)?;
+            } else {
+                println!(
+                    "{}",
+                    clean(detail.summary.final_path.as_deref().unwrap_or(""))
+                );
+            }
+            Ok(())
+        }
         Commands::Add {
             urls,
             metalink,
@@ -1798,6 +1919,66 @@ fn resolve_daemon_binary_path() -> Result<PathBuf, String> {
         }
     }
     Ok(Path::new(bin_name).to_path_buf())
+}
+
+fn stream_inspect_request(source: StreamSource) -> Result<StreamInspectRequest, String> {
+    Ok(StreamInspectRequest {
+        url: source.url,
+        referrer_url: source.referer,
+        headers: parse_headers(&source.headers)?,
+        proxy: source.proxy.as_deref().map(parse_proxy_spec).transpose()?,
+        allow_private_network: source.allow_private_network,
+    })
+}
+
+/// The choices a stream offers. Every text from the stream is stripped of terminal controls.
+fn stream_report(found: &StreamInspectResponse) -> String {
+    if !found.supported {
+        return format!(
+            "cannot be saved: {}",
+            clean(found.reason.as_deref().unwrap_or("unsupported stream"))
+        );
+    }
+    let kind = match found.kind {
+        Some(StreamKind::Hls) => "HLS",
+        Some(StreamKind::Dash) => "DASH",
+        None => "stream",
+    };
+    let seconds = found.duration_ms.unwrap_or(0) / 1000;
+    let mut out = format!(
+        "{kind}, {}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    if let Some(bytes) = found.estimated_bytes {
+        let _ = write!(out, ", about {} MB", bytes.div_ceil(1_000_000));
+    }
+    for v in &found.variants {
+        let size = match (v.width, v.height) {
+            (Some(w), Some(h)) => format!("{w}x{h}"),
+            _ => "-".to_owned(),
+        };
+        let _ = write!(
+            out,
+            "\n  video {}  {size}  {} kb/s  {}{}",
+            v.id,
+            v.bandwidth.unwrap_or(0) / 1000,
+            clean(v.codecs.as_deref().unwrap_or("")),
+            if v.supported { "" } else { "  (unsupported)" }
+        );
+    }
+    for a in &found.audio {
+        let _ = write!(
+            out,
+            "\n  audio {}  {}  {}{}",
+            a.id,
+            clean(&a.name),
+            clean(a.language.as_deref().unwrap_or("")),
+            if a.default { "  (default)" } else { "" }
+        );
+    }
+    out
 }
 
 async fn wait_until_terminal(

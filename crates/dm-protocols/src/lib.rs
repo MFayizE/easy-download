@@ -9,4 +9,5 @@ pub mod cloud;
 pub mod ftps;
 pub mod metalink;
 pub mod sftp;
+pub mod stream;
 pub mod torrent;

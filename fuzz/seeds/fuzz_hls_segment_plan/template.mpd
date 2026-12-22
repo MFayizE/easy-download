@@ -1,0 +1,1 @@
+<MPD type="static" mediaPresentationDuration="PT20S"><Period><AdaptationSet mimeType="video/mp4"><SegmentTemplate timescale="1000" duration="4000" startNumber="1" initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/$Number%05d$.m4s"/><Representation id="v" bandwidth="1000" codecs="avc1.42c00a"/></AdaptationSet></Period></MPD>

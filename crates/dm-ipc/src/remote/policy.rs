@@ -63,6 +63,8 @@ pub fn classify(method: &str, template: &str) -> Option<RouteClass> {
             | "/v1/downloads/resume-all",
         ) => Control,
         ("DELETE", "/v1/downloads/{id}") => Control,
+        // The native engine starts no process, and every request it makes is policed by `dm-net`.
+        ("POST", "/v1/streams/inspect" | "/v1/streams") => Control,
         // ---- admin (only with --remote-admin) ----
         // Both run `yt-dlp`, whose redirects the daemon cannot police.
         ("POST", "/v1/media/inspect" | "/v1/media/enqueue") => Admin,
@@ -124,6 +126,8 @@ pub const POLICY_ROWS: &[(&str, &str)] = &[
     ("POST", "/v1/protocols/torrent"),
     ("POST", "/v1/media/inspect"),
     ("POST", "/v1/media/enqueue"),
+    ("POST", "/v1/streams/inspect"),
+    ("POST", "/v1/streams"),
     ("POST", "/v1/downloads/{id}/pause"),
     ("POST", "/v1/downloads/{id}/resume"),
     ("POST", "/v1/downloads/{id}/cancel"),
@@ -196,6 +200,9 @@ mod tests {
             assert_eq!(classify("POST", path), Some(LocalOnly), "{path}");
         }
         assert_eq!(classify("POST", "/v1/media/enqueue"), Some(Admin));
+        assert_eq!(classify("POST", "/v1/streams/inspect"), Some(Control));
+        assert_eq!(classify("POST", "/v1/streams"), Some(Control));
+        assert_eq!(POLICY_ROWS.len(), 60);
         assert_eq!(classify("POST", "/v1/downloads/{id}/relink"), Some(Admin));
         assert_eq!(classify("GET", "/v1/postproc/settings"), Some(Admin));
         assert_eq!(classify("GET", "/v1/network/interfaces"), Some(Admin));

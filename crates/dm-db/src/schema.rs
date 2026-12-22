@@ -212,6 +212,18 @@ CREATE TABLE IF NOT EXISTS remote_keys (
 CREATE INDEX IF NOT EXISTS idx_remote_keys_active ON remote_keys(revoked_at);
 ";
 
+/// Forward-only Phase 7 migration (`v004_phase7_stream_segments`): which segment files of a
+/// native stream job are durable. A row is written only after its file has been synced.
+pub const MIGRATION_V004_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS stream_segments (
+    download_id TEXT NOT NULL REFERENCES downloads(id) ON DELETE CASCADE,
+    track       INTEGER NOT NULL,
+    seq         INTEGER NOT NULL,
+    bytes       INTEGER NOT NULL,
+    PRIMARY KEY (download_id, track, seq)
+) WITHOUT ROWID;
+";
+
 /// Forward-only Phase 4 migration (`v002_phase4_postproc`).
 ///
 /// Strictly nullable non-secret columns only — API keys, webhook URLs/tokens,
