@@ -6,7 +6,7 @@
 
 ---
 
-## 1. Master 6-Phase Roadmap
+## 1. Master 7-Phase Roadmap
 
 Each phase is strictly gated by measurable exit criteria tied back to [01_PRODUCT_SCOPE_AND_SLOS.md](01_PRODUCT_SCOPE_AND_SLOS.md). Detailed designs for Phases 2–6 are authored **Just-In-Time (JIT)** as OpenSpec change proposals at the start of their respective phase, building cleanly on the Phase 0 trait & IPC contracts without rewriting `dm-core`.
 
@@ -18,6 +18,7 @@ flowchart LR
     P3 --> P4["Phase 4: Media Sidecars, LinkGrabber & Safe Auto-Extract"]
     P4 --> P5["Phase 5: Multi-Protocol (BT, Metalink, SFTP, S3, HF, DoH)"]
     P5 --> P6["Phase 6: Remote NAS/Docker Web UI, TUI & WASM Plugins"]
+    P6 --> P7["Phase 7: Native Media Engine & v1.1 Pack"]
 ```
 
 ---
@@ -134,6 +135,18 @@ flowchart LR
 - **Milestones:** `M6.1` remote core + Phase 5 folds · `M6.2` `ezdl --remote` · `M6.3` `apps/web` + peers · `M6.4` `ezdl tui` · `M6.5` OCI + systemd · `M6.6` WASM plugins (spike-gated) · `M6.7` exit.
 - **Exit Criteria:** Hostile WASM plugin containment tests, remote auth rate-limit / CSRF / scope-matrix tests, Docker ARM64/x64 smoke tests passing; Desktop installers `< 20 MB` unchanged; all banned-crate/`h3`/`audit`/`deny` gates green with and without the new features.
 
+### Phase 7 — Native Media Engine & v1.1 Pack *(Gate 2 locked — OpenSpec change `phase-7-native-media-and-ux`; implementation not started)*
+- **Entry Criteria:** Phase 6 complete (met: archived `4217767`).
+- **JIT Gate:** ADR-034…039, threats `T44`–`T51`, rulings `OD-7.1`–`OD-7.6`, refinements `RF-1`–`RF-4`. Research: [12_PHASE_7_NATIVE_MEDIA_AND_UX_RESEARCH.md](12_PHASE_7_NATIVE_MEDIA_AND_UX_RESEARCH.md).
+- **Milestones:**
+  - `M7.1` container base spike `S7.5`, then the native HLS/DASH engine
+  - `M7.2` Deno and `yt-dlp` updates, extension badge and picker
+  - `M7.3` `curl` import, recent folders, slow-download explanation, metered networks
+  - `M7.4` `--base-path`, installable Web UI, hand-off, `ezdl mcp`
+  - `M7.5` minisign, receipts, space check, `overflow_dir`, package-manager files
+  - `M7.6` exit
+- **Exit Criteria:** supported streams saved without sidecars; `T44`–`T51` tests green; 20 fuzz targets; images `<= 60,000,000 B`; installers `< 20,000,000 B` with at most `1,000,000 B` growth; all standing checks green.
+
 ---
 
 ## 2. Consolidated Open Questions & Risk Register (Pre-Stage 0D)
@@ -163,6 +176,12 @@ flowchart LR
 | **OQ-6.14** | **systemd (Phase 6)** | Service templates. | **Resolved:** hardened `packaging/systemd/` templates validated with `systemd-analyze security`; `CAP_NET_RAW` documented, off. | **Phase 6 (resolved at Gate 1 approval)** |
 | **OQ-6.15** | **Auth rate limiting (Phase 6)** | Brute-force/DoS controls. | **Resolved:** per-IP bucket + lockout, `Semaphore(4)` Argon2, verified-key cache, `>256`-byte pre-reject (P1). | **Phase 6 (resolved at Gate 1 approval)** |
 | **OQ-6.16** | **Remote dest jail (Phase 6)** | Path confinement. | **Resolved:** `--remote-dest-root` on all path-bearing routes, symlink-safe (P6). | **Phase 6 (resolved at Gate 1 approval)** |
+| **OD-7.1** | **Media crates (Phase 7)** | Which crates may the stream engine use? | **Resolved:** `shiguredo_mp4 =2026.5.0` behind a splitter, guard and two-pass layout; in-house HLS, DASH and TS; Linux baseline 371 crates; assembly `>= 150 MB/s` replaces the 50 ms target for stream jobs. | **Phase 7 (resolved at Gate 1 approval)** |
+| **OD-7.2** | **JavaScript runtime (Phase 7)** | Which runtime for `yt-dlp`, and how is it trusted? | **Resolved:** managed Deno `v2.9.9` (minimum `2.8.1`) after a prompt, checked against two hash sources, with an explicit path; user-approved Node `>= 22` or Deno `>= 2.8.1` also accepted. | **Phase 7 (resolved at Gate 1 approval)** |
+| **OD-7.3** | **Metered networks (Phase 7)** | Default behaviour and macOS binding? | **Resolved:** off by default, one suggestion, unknown means not metered; `block2 0.6.2` on macOS only, daemon only. | **Phase 7 (resolved at Gate 1 approval)** |
+| **OD-7.4** | **MCP server (Phase 7)** | `rmcp` or a thin server? | **Resolved:** thin stdio server for `2025-11-25` and `2026-07-28`; read-only unless `--allow-write`; not in the container. | **Phase 7 (resolved at Gate 1 approval)** |
+| **OD-7.5** | **Cookie and PWA (Phase 7)** | Cookie scope under a base path; service worker? | **Resolved:** `__Host-` with `Path=/` and an optional instance suffix; manifest only, no service worker; `manifest-src 'self'`. | **Phase 7 (resolved at Gate 1 approval)** |
+| **OD-7.6** | **`arm64` image budget (Phase 7)** | How to stay under 60 MB? | **Resolved:** spike `S7.5` first: `base-nossl-debian13` plus `libgcc_s` and `libz`; gate unchanged; `mcp` excluded. | **Phase 7 (resolved at Gate 1 approval)** |
 
 ---
 
@@ -178,4 +197,4 @@ flowchart LR
 | [06_DAEMON_IPC_AND_CLI_CONTRACT.md](06_DAEMON_IPC_AND_CLI_CONTRACT.md) | **Locked** | UDS / Windows `NamedPipeListener`, bearer token, `/v1/...` HTTP+WS API, `ezdl` CLI |
 | [07_SECURITY_THREAT_MODEL.md](07_SECURITY_THREAT_MODEL.md) | **Locked** | Trust boundaries, STRIDE matrix, `CVE-2026-58052`/Tauri/SSRF/IPC mitigations, DoS bounds |
 | [08_TESTING_BENCHMARK_AND_CICD.md](08_TESTING_BENCHMARK_AND_CICD.md) | **Locked** | 5-tier testing pyramid, `proptest`/fault/fuzz plans, reproducible benchmarks, CI vs Release |
-| [09_PHASED_ROADMAP_AND_OPEN_QUESTIONS.md](09_PHASED_ROADMAP_AND_OPEN_QUESTIONS.md) | **Locked** | 6-phase roadmap, JIT skill/OpenSpec gates, open questions & risk register |
+| [09_PHASED_ROADMAP_AND_OPEN_QUESTIONS.md](09_PHASED_ROADMAP_AND_OPEN_QUESTIONS.md) | **Locked** | 7-phase roadmap, JIT skill/OpenSpec gates, open questions & risk register |

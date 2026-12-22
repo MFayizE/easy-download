@@ -236,6 +236,43 @@ Remote callers are further limited: no `proxy` on enqueue, no `ftp`/`ftps`/`sftp
   - **Server-side authority is unchanged:** the scope table, `--remote-dest-root` jail and forced `allow_private_network = false` apply to the CLI exactly as to any other remote caller (`ezdl --remote … add http://127.0.0.1:9/x --allow-private-network` ⇒ `SSRF_BLOCKED`).
   - **Library entry point:** `dm_ipc::IpcClient::connect_remote(base_url, Redacted<String>, TlsPolicy)` (feature `remote-client`; `TlsPolicy::{PlatformVerifier, PinnedLeaf(LeafPin)}`; validation is synchronous, each request then dials its own verified TLS session).
 
+### 5.3 Phase 7 — Native Streams, Provenance, Hand-Off & MCP *(locked at Gate 2; not implemented yet)*
+
+**Additive routes (14).** No existing route changes its meaning or class. The policy table grows from 58 to 72 rows. `J` = destination jail.
+
+| Method & Path | Class | Purpose | Request → Response |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/streams/inspect` | `control` | Inspect an HLS or DASH stream; starts no program | `{ url, referrer_url?, headers?, allow_private_network? }` → qualities, audio tracks, duration, estimated size, support or refusal reason |
+| `POST /v1/streams` | `control`, `J` | Save a stream as `.mp4` | `{ url, variant_id, audio_id?, dest_dir?, filename?, referrer_url?, headers?, proxy?, allow_private_network?, start_paused? }` → `201 { id, state }` |
+| `POST /v1/sidecars/{name}/check-update` | `local-only` | Compare installed and latest version | → `{ installed, latest, minimum, update_available }` |
+| `POST /v1/sidecars/{name}/rollback` | `local-only` | Restore the previous version | → sidecar status |
+| `GET /v1/downloads/{id}/diagnostics` | `read` | Main cause of the current speed | → `{ cause, measurements, suggested_action? }` |
+| `GET /v1/folders/recent` | `read` | Up to 5 recent folders; remote callers see only folders inside the root | → `{ folders }` |
+| `GET /v1/downloads/{id}/receipt` | `read` | Signed receipt | → receipt JSON without URL query |
+| `GET /v1/signing-keys` | `local-only` | Approved minisign keys | → `{ keys }` |
+| `POST /v1/signing-keys` | `local-only` | Approve a key | `{ public_key, label }` → key entry |
+| `DELETE /v1/signing-keys/{id}` | `local-only` | Remove a key | → `204` |
+| `GET /v1/remotes` | `local-only` | Saved remotes, never their keys | → `{ remotes }` |
+| `POST /v1/remotes` | `local-only` | Save a remote | `{ name, url (https), api_key, pin_sha256? }` → entry without the key |
+| `DELETE /v1/remotes/{id}` | `local-only` | Remove a remote and its stored key | → `204` |
+| `POST /v1/downloads/{id}/handoff` | `local-only` | Send a download to a remote | `{ remote_id, send_headers?: false, idempotency_key }` → `{ remote_download_id }` |
+
+- **Optional fields on existing types:** `allowed_hosts` on enqueue; a signature option on verify; metered status in `GET /v1/stats`; the metered policy and `overflow_dir` in settings. Clients send a new settings field only when the user changes it, because older daemons reject unknown settings fields.
+- **Remote stream requests (`RF-2`):** `allow_private_network` forced to `false`; `proxy` refused; folder, staging data and output inside `--remote-dest-root`; space check for twice the media size; headers validated by `validate_request_headers`.
+- **`/v1/media/*` stays `admin`**, because those routes start `yt-dlp`.
+- **`--base-path /ezdl`:** the prefix is removed once, before routing, authentication and policy. Requests without it receive `404`. `ezdl --remote` and saved remotes then accept `https://host/ezdl`; any path that is not a valid base path is still refused.
+- **Session cookie:** `__Host-ezdl_session[_<suffix>]`, always with `Path=/`.
+- **Native messaging:** the closed RPC `enqueue_stream` is added; `inspect_stream` moves to `/v1/streams/inspect`.
+
+**`ezdl mcp`** *(local IPC only, feature `mcp`, absent from the container image)* serves MCP over standard input and output for revisions `2025-11-25` and `2026-07-28`.
+
+| Mode | Tools |
+| :--- | :--- |
+| Default | `list_downloads`, `get_download`, `search_history`, `diagnose_download` |
+| `--allow-write` | adds `add_download`, `pause_download`, `resume_download` |
+
+`--allow-host <HOST>` (repeatable) limits `add_download`, including redirects. Results contain no headers, URL queries or credentials.
+
 ---
 
 ## 6. `dm-cli` (`ezdl`) Command Surface (Phase 1 MVP)
@@ -263,6 +300,13 @@ Canonical binary names (locked in Stage 0B review to avoid POSIX `/bin/ed` colli
 | `ezdl tui` | *(Phase 6, M6.4, feature `tui`, on in the released CLI)* Terminal UI (`ratatui` + `crossterm`) over local IPC or `--remote` (same `IpcClient`, so `--token-env` / `--pin-sha256` apply). Keys: `j/k`/arrows move, `g/G`/`Home/End`, `d`/`Enter` details + peers, `a` add URL (http/https), `/` search history, `p`/`r`/`c` pause/resume/cancel, `P`/`R` pause-all/resume-all, `x` remove (confirm), `?` help, `q`/`Ctrl+C` quit. Refuses to run unless stdin **and** stdout are TTYs (exit `2`, no escape bytes written). Every server-supplied string is sanitized (CSI/OSC/DCS/APC sequences, C0/C1 and bidi controls removed). Live `/v1/events` with `250 ms..5 s` reconnect backoff and a resync on `Lagged`; redraw `<= 10 Hz`; a `403` (read-only key) is shown as a footer notice. |
 | `ezdl peers <ID>` | *(Phase 6, M6.4)* Swarm view of a BitTorrent download: peer count, byte totals, web seeds by host; peer addresses only over local IPC (`peers_redacted` over `--remote`). `--json` prints the raw response. |
 | `ezdl plugin list` / `install <DIR> [--allow-unsigned] [--yes]` / `enable\|disable\|remove\|verify <ID>` / `extract <ID> <URL>` | *(Phase 6, M6.6–M6.7, local IPC only)* Manage and run WASM plugins executed by the out-of-process `ezdl-plugin-host`. `install` without `--yes` only shows what the package asks for; `extract` is the only way an `extract` hook runs. Needs a daemon built with `--features plugins`. |
+| `ezdl add --curl -` | *(Phase 7, planned)* Read one `curl` command from standard input. It is never accepted as an argument. `-o` is used only as a plain file name; `-u`, `@file`, `-K` and request bodies are refused. |
+| `ezdl mcp [--allow-write] [--allow-host <HOST>…]` | *(Phase 7, planned, local IPC only)* MCP server on standard input and output (see §5.3). |
+| `ezdl stream inspect\|add <URL>` | *(Phase 7, planned)* Inspect or save an HLS or DASH stream with the native engine. |
+| `ezdl why <ID>` | *(Phase 7, planned)* Explain the current speed of a download. |
+| `ezdl receipt export\|verify` / `signing-key list\|add\|remove` | *(Phase 7, planned)* Signed receipts, and approved minisign keys. Key commands are local IPC only. |
+| `ezdl remotes list\|add\|remove` / `handoff <ID> <REMOTE> [--send-headers]` | *(Phase 7, planned, local IPC only)* Saved remotes and hand-off. The API key is read from an environment variable or standard input. |
+| `ezdl sidecar check-update\|update\|rollback <NAME>` | *(Phase 7, planned, local IPC only)* Explicit sidecar updates. |
 | `ezdl cancel <ID>` | Cancel download and remove `.edpart` (`--keep-partial` optional). |
 | `ezdl refresh <ID> <NEW_URL>` | Trigger 1-Click Smart Refresh with a newly signed URL + optional `-H` headers. |
 | `ezdl relink <ID> <NEW_PATH>` | Update a `Missing` history entry to its relocated file path (verifying `BLAKE3` by default; `--skip-blake3` trusts the file as-is). |

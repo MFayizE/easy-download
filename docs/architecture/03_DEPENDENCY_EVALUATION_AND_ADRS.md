@@ -331,6 +331,40 @@
 - **Status:** `ACCEPTED`
 - **Decision:** default `ezdl-daemon <= 23.0 MB`; `remote+web-ui <= 24.0 MB`; `ezdl <= 8.0 MB` (raised from `7.0 MB` at M6.4 for the TUI); `ezdl-plugin-host <= 4.0 MB`; OCI `<= 100 MB`; Desktop installers `< 20 MB` with no growth above `0.05 MB`; idle RSS `< 25 MB` (remote off) / `< 30 MB` (remote on, `[UNV→S6.2]`); banned-crate/`h3`/`audit`/`deny` gates run with and without each new feature.
 
+### ADR-034: Native Stream Engine — `shiguredo_mp4` Behind a Guard, In-House HLS/DASH/TS
+- **Status:** `ACCEPTED` (Phase 7 Gate 1, `OD-7.1`)
+- **Decision:** `dm-protocols::stream` plans, fetches, decrypts and remuxes on-demand streams. `shiguredo_mp4 =2026.5.0` (`Apache-2.0`, 0 dependencies, 0 `unsafe`) is the only new crate in the default Linux daemon (370 → 371). Our box splitter and sample-count guard run before it; a metadata-only first pass finds the exact `moov` size for faststart. HLS, DASH (`roxmltree`) and TS parsing are in-house and fuzzed. Clear `AES-128` uses the locked `aws-lc-rs`.
+- **Evidence `[EMP]`:** a 112-byte segment made the unguarded crate allocate 1,491 MiB; Apple fMP4 and TS reference streams remuxed and decoded in Chrome.
+- **Rejected:** `shiguredo_m3u8` (canary only), `mpeg2ts-reader`, `mpeg2ts`, `m3u8-rs` (`chrono`), `dash-mpd` (`reqwest`), linking FFmpeg.
+- **SLO:** assembly at `>= 150 MB/s` replaces the 50 ms completion target for stream jobs only.
+
+### ADR-035: JavaScript Runtime for `yt-dlp` and Sidecar Updates
+- **Status:** `ACCEPTED` (`OD-7.2`)
+- **Decision:** managed Deno `v2.9.9` (minimum `2.8.1`), installed only after a prompt and checked against the release checksum file and the GitHub digest; one file is extracted from the archive. A user may instead approve a local Deno `>= 2.8.1` or Node `>= 22`. `yt-dlp` always receives `--no-js-runtimes --js-runtimes <name>:<verified absolute path> --no-remote-components`, because on Windows it otherwise searches the working directory. Updates are explicit, have a minimum version, and keep one version for rollback.
+- **Rejected:** QuickJS-NG (no Windows arm64 build, no checksum file), bundling a runtime, silent updates.
+
+### ADR-036: Metered-Network Policy
+- **Status:** `ACCEPTED` (`OD-7.3`, option C)
+- **Decision:** off by default, one suggestion, unknown means not metered. Windows uses a small hand-written `INetworkCostManager` interface over `windows-sys`; Linux uses the locked `zbus 6.8.0`; macOS uses `nw_path_monitor` with `block2 0.6.2`. The code sits behind the `dm-platform` feature `metered`, which only `dm-daemon` enables.
+- **Dependency effect:** 0 crates on Linux and Windows; `block2`, `objc2` and `objc2-encode` (all `MIT`) on macOS.
+- **Rejected:** WinRT through `windows`, on by default, a hand-built Objective-C block.
+
+### ADR-037: `ezdl mcp` — Thin Stdio Server
+- **Status:** `ACCEPTED` (`OD-7.4`)
+- **Decision:** a JSON-RPC server in `dm-cli` over `serde_json` and `dm-ipc`, with 0 new crates. It supports revisions `2025-11-25` (handshake) and `2026-07-28` (stateless). Four read tools by default; three write tools only with `--allow-write`; destructive and configuration actions never. Not built into the container.
+- **Rejected:** `rmcp 3.16.0` (+1,222,208 B on `arm64`, 10 crates), HTTP transport.
+
+### ADR-038: Sub-Path Hosting, Installable Web UI and Remote Hand-Off
+- **Status:** `ACCEPTED` (`OD-7.5`, `RF-3`)
+- **Decision:** `--base-path` is removed once before routing, so the policy table does not change. The session cookie keeps the `__Host-` prefix and `Path=/`, with an optional instance suffix. The Web UI gains relative URLs and a manifest, but no service worker; the CSP gains `manifest-src 'self'` (amends ADR-029). Hand-off goes through the local daemon over verified HTTPS (platform trust store or `PinnedLeafCertVerifier`), and sends headers only with `send_headers: true`.
+- **Rejected:** nested router, `__Secure-` cookie with a path, service worker, plaintext or unverified remotes.
+
+### ADR-039: Provenance, Distribution and Phase 7 Size Budget
+- **Status:** `ACCEPTED` (`OD-7.6`, `RF-4`)
+- **Decision:** minisign checks use the locked `aws-lc-rs` and `blake2` with user-approved keys. Receipts are signed with a per-installation key. `release.yml` generates package-manager files and publishes nothing. The container base becomes digest-pinned `gcr.io/distroless/base-nossl-debian13:nonroot` plus `libgcc_s.so.1` and `libz.so.1` (amends ADR-031), after spike `S7.5`.
+- **Budgets:** image `<= 60,000,000 B` (unchanged); `arm64` growth in Phase 7 `<= 1,150,000 B`; installers `< 20,000,000 B` with at most `1,000,000 B` growth in Phase 7 (replaces the `0.05 MB` limit of ADR-033 for this phase); other ADR-033 limits unchanged.
+- **Evidence `[EMP]`:** the new base is 11,803,047 B smaller on `arm64` after both libraries are copied back.
+
 > ADR-017…ADR-026 (Phases 4–5) are recorded in the archived OpenSpec change designs (`openspec/changes/archive/*-phase-4-*`, `*-phase-5-multi-protocol`).
 
 ---

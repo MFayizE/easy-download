@@ -179,6 +179,27 @@ Controls and tests are specified in `openspec/changes/phase-3-browser-integratio
 | **T42** | **Slowloris / handshake & connection exhaustion; remote WS starvation of local clients** (D) | `10 s` handshake timeout, `256`-connection semaphore, h2 limits, `2 MiB` body cap, remote WS `8`/`4` sub-caps inside `32` | slow-handshake and 300-connection flood tests; WS starvation test — **Implemented (M6.1; M6.2):** `slow_handshakes_and_a_connection_flood_do_not_starve_the_daemon`, `websocket_requires_credential_checks_origin_and_enforces_remote_sub_caps`; `TCP_NODELAY` is set on every accepted remote socket (no Nagle/delayed-ACK stalls on small HTTP/1.1 and WebSocket frames) |
 | **T43** | **Plugin update tampering / rollback** (T) | detached Ed25519 signature, SHA-256 user approval, version monotonicity, unchanged signer; Web assets compiled into the attested release binaries | tamper/rollback tests — **Implemented (M6.6):** `install_requires_matching_approval_and_monotonic_versions`, `forged_signature_is_refused_on_install`, `tampered_wasm_after_install_is_refused_before_spawn`, `swap_between_verify_and_spawn_is_caught_by_the_host_hash_check` |
 
+### 2.9 Phase 7 — Native Media, Sidecar Updates, MCP, Hand-Off & Provenance Threats T44–T51
+
+Locked at Gate 2. The gates are planned; `M7.6` replaces this column with the names of the passing tests.
+
+| ID | Threat (STRIDE) | Mitigation | Planned gate |
+| :--- | :--- | :--- | :--- |
+| **T44** | **A playlist points at internal addresses or draws credentials to another host** (I, E) | every playlist, key, init and segment URL uses the `dm-net` checks; `http`/`https` only; credentials dropped across origins; remote callers (`RF-2`): private network forced off, `proxy` refused, folder and staging inside `--remote-dest-root`, headers validated | SSRF, rebinding and redirect tests for each URL type; remote stream matrix |
+| **T45** | **A tiny playlist or segment exhausts memory, CPU or disk** (D) | fixed limits; sample-count guard before `shiguredo_mp4`; checked arithmetic; space check for twice the media size | `fuzz_hls_segment_plan`, `fuzz_mp4_fmp4_demux` with a 512 MiB limit; 112-byte regression test |
+| **T46** | **DRM boundary eroded, or clear keys leaked** (I) | independent refusal in the classifier and the engine; only identity `AES-128`; keys in memory as `Redacted` | one refusal test per DRM signal; marker-key scan of database, logs and staging |
+| **T47** | **Tampered, downgraded or planted sidecar runs** (T, E) | checksum file and GitHub digest; minimum versions; one-file extraction; absolute runtime path; hash check before each start; no `PATH` or working-directory search | hostile archive, disagreeing hash, old version and planted `deno.exe` tests |
+| **T48** | **A pasted `curl` command writes outside the folder, reads files, weakens TLS or leaks secrets** (T, I) | closed option list; `-o` is a plain file name through `SafeDestPath` (`RF-1`); `-u`, `@file`, `-K` and bodies refused; `-k` has no effect; standard input only; redacted errors | `fuzz_curl_parser`; path, file-reference and secret-scan tests |
+| **T49** | **Text in a page or file name steers an AI assistant into misusing `ezdl mcp`** (E, I) | read-only by default; fixed tool list enforced per call; no headers, proxy or private network; URL queries removed; rate limit; host list including redirects | tool-list snapshot; forbidden-tool, output and redirect tests |
+| **T50** | **Base path bypasses policy; cookie overwritten from a sibling domain; hand-off leaks credentials** (S, E, I) | prefix removed once before policy; `__Host-` cookie; hand-off only over verified HTTPS (platform trust store or `PinnedLeafCertVerifier`), no redirects, headers only with `send_headers: true` (`RF-3`), key in the OS credential store | policy matrix with and without a prefix; path-confusion, wrong-pin, plaintext and header-consent tests |
+| **T51** | **False assurance from a signature, receipt or package manifest** (S, R) | only user-approved keys; `local-only` key routes; receipts described as evidence of later changes, not origin; hashes taken from the built files; nothing published | unknown-key, wrong-key, changed-comment and edited-receipt tests; manifest hash comparison |
+
+**Accepted limits:**
+- `yt-dlp` runs with the user's rights, and the daemon cannot check its redirects. Its routes stay `admin`.
+- An AI assistant that also has a shell can bypass `ezdl mcp`.
+- Apps that share an origin with the Web UI can act as the signed-in user. Use a dedicated host name.
+- A local attacker with the user's rights can use the receipt-signing key.
+
 ---
 
 ## 3. Hard Resource-Exhaustion DoS Bounds (Secure Defaults)
@@ -196,6 +217,10 @@ Every untrusted parser and queue enforces strict compile-time or bounded-default
 | **IPC HTTP JSON Request Body** | `2 MiB` (`axum::extract::DefaultBodyLimit`) | Reject with `413 Payload Too Large` |
 | **Concurrent Local WS Subscribers** | `32` max, `256`-event bounded channel each | Lagged client receives `Lagged` frame & resyncs |
 | **FTS5 Search Query Input** | `256` chars / `16` sanitized tokens | Deterministically truncated/quoted; never throws syntax error |
+| **Stream playlist or manifest** *(Phase 7)* | `2 MiB`, `128` variants, `20,000` segments per track, `1,024` keys | Reject before any segment is requested |
+| **Stream segment** *(Phase 7)* | `256 MiB`; `65,536` samples per segment; `2,000,000` per job | Reject before the MP4 library reads it |
+| **Pasted `curl` command** *(Phase 7)* | `64 KiB`; `32` headers and `16 KiB` of headers | Typed error without header values |
+| **MCP input** *(Phase 7)* | `1 MiB` per line; `10` `add_download` calls per minute | Protocol error or rate-limit error |
 | **Smart Refresh Verification Sample** | `<= 1 MiB` (Block 0) | Hard `Take` byte limit on verification stream |
 
 ---
