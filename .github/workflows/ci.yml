@@ -780,7 +780,11 @@ jobs:
       - name: Test dm-plugins (hostile WASM containment suite, signed examples)
         run: cargo test --locked -p dm-plugins
       - name: Test ezdl-daemon with plugins (local-only routes, sandboxed post_hook)
-        run: cargo test --locked -p dm-daemon --features plugins
+        run: |
+          set -euo pipefail
+          # The daemon E2E drives the real `ezdl` CLI, which `-p dm-daemon` alone does not build.
+          cargo build --locked -p dm-cli
+          cargo test --locked -p dm-daemon --features plugins
       - name: Build dist ezdl-plugin-host and enforce the 4 MB budget
         run: |
           set -euo pipefail
