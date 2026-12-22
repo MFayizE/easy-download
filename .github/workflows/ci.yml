@@ -648,11 +648,12 @@ jobs:
           echo "S6.9 runner: $(uname -m), image architecture: ${arch}"
           [ "$arch" = "$EXPECTED_ARCH" ] || { echo "::error::image is ${arch}, expected ${EXPECTED_ARCH}"; exit 1; }
           # `.Size` is the compressed size under the containerd image store and the unpacked size
-          # under overlay2, so measure the exported root filesystem instead.
+          # under overlay2, so sum the file sizes of the exported root filesystem instead.
           cid="$(docker create ezdl:ci)"
-          size="$(docker export "$cid" | wc -c)"
+          size="$(docker export "$cid" | tar -tv | awk '{ s += $3 } END { printf "%d", s }')"
           docker rm "$cid" >/dev/null
-          echo "S6.8 image size: ${size} bytes (uncompressed root filesystem)"
+          echo "S6.8 image size: ${size} bytes (uncompressed, sum of file sizes)"
+          [ "$size" -ge 20000000 ] || { echo "::error::implausible image size ${size} B"; exit 1; }
           [ "$size" -le 60000000 ] || { echo "::error::image is ${size} B, over the 60,000,000 B budget"; exit 1; }
           user="$(docker image inspect ezdl:ci --format '{{.Config.User}}')"
           echo "S6.8 Config.User: ${user}"
