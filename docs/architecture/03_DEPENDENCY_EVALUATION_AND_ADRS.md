@@ -363,7 +363,7 @@
 ### ADR-039: Provenance, Distribution and Phase 7 Size Budget
 - **Status:** `ACCEPTED` (`OD-7.6`, `RF-4`)
 - **Decision:** minisign checks use the locked `aws-lc-rs` and `blake2` with user-approved keys. Receipts are signed with a per-installation key. `release.yml` generates package-manager files and publishes nothing. The container base becomes digest-pinned `gcr.io/distroless/base-nossl-debian13:nonroot` plus `libgcc_s.so.1` and `libz.so.1` (amends ADR-031), after spike `S7.5`.
-- **Budgets:** image `<= 60,000,000 B` (unchanged); `arm64` growth in Phase 7 `<= 1,150,000 B`; installers `< 20,000,000 B` with at most `1,000,000 B` growth in Phase 7 (replaces the `0.05 MB` limit of ADR-033 for this phase); other ADR-033 limits unchanged.
+- **Budgets:** image `<= 60,000,000 B` (unchanged); `arm64` growth in Phase 7 `<= 1,500,000 B` (raised from `1,150,000 B` after `M7.5`); installers `< 20,000,000 B` with at most `1,000,000 B` growth in Phase 7 (replaces the `0.05 MB` limit of ADR-033 for this phase); other ADR-033 limits unchanged.
 - **Evidence `[EMP]`:** the new base is 11,803,047 B smaller on `arm64` after both libraries are copied back.
 
 > ADR-017…ADR-026 (Phases 4–5) are recorded in the archived OpenSpec change designs (`openspec/changes/archive/*-phase-4-*`, `*-phase-5-multi-protocol`).

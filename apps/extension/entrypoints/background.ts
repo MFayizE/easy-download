@@ -920,6 +920,19 @@ export default defineBackground(() => {
     void ensureOptionalListeners();
   });
 
+  // Without the permission nothing is detected, so what was found before goes as well.
+  browser.permissions.onRemoved.addListener(() => {
+    void browser.permissions
+      .contains({ permissions: ["webRequest"], origins: ["<all_urls>"] })
+      .then((granted) => {
+        if (granted) return;
+        memoryStreamStore = emptyStreamStore();
+        persistStreamStore();
+        return renderBadge();
+      })
+      .catch(() => {});
+  });
+
   browser.downloads.onCreated.addListener((item) => {
     void handleDownloadCreated(item as unknown as DownloadLike);
   });

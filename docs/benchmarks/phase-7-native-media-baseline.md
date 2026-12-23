@@ -318,7 +318,7 @@ Measured by `container-ci` in run `51273263133`:
 | `arm64` | `47,594,823 B` | `47,594,951 B` | `+128 B` |
 | `amd64` | `40,743,361 B` | `40,795,345 B` | `+51,984 B` |
 
-The limits, `60,000,000 B` for each image and `48,154,871 B` for `arm64` at the end of the phase, are judged at `M7.6`; both are met now. The code grew more than these numbers show, because the linker fills up existing `64 KiB` steps on `arm64` (§8.5).
+The limits, `60,000,000 B` for each image and the `arm64` limit at the end of the phase, are judged at `M7.6` (§12.1). The `arm64` limit was `48,154,871 B` when this was measured; both were met. The code grew more than these numbers show, because the linker fills up existing `64 KiB` steps on `arm64` (§8.5).
 
 ---
 
@@ -406,7 +406,7 @@ Measured by the CI run `51338175024`.
 | `arm64` image | `47,922,631 B` | `48,381,383 B` | `48,154,871 B` at the end of the phase; `60,000,000 B` hard |
 | `amd64` image | `41,195,729 B` | `41,709,321 B` | `60,000,000 B` hard |
 
-**The `arm64` image is `226,512 B` above the limit of the phase.** It grew by `458,752 B`, seven steps of `64 KiB`; the exit line of `M7.5` allowed `150 KB`. The code that is now used for the first time, the post-download steps, is part of this, next to the new routes, minisign, receipts, and the space checks. No limit was changed. A decision is needed before `M7.6`, which judges this limit.
+**The `arm64` image is `226,512 B` above the limit of the phase.** It grew by `458,752 B`, seven steps of `64 KiB`; the exit line of `M7.5` allowed `150 KB`. The code that is now used for the first time, the post-download steps, is part of this, next to the new routes, minisign, receipts, and the space checks. No limit was changed. **Ruling after `M7.5`:** the Architect raised the limit of the phase to `+1,500 KB`, `48,504,871 B`, because of the post-download steps (`design.md` §8).
 
 ### 11.5 Actions cache
 

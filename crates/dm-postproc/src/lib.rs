@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Post-download processing crate for `EASY DOWNLOAD`.
 //!
 //! Milestone 4.1 provides the audited, 100% pure-Rust safe archive extraction

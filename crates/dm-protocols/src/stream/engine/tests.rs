@@ -506,6 +506,14 @@ async fn internal_addresses_are_refused_for_every_kind_of_url() {
             matches!(result, Err(StreamError::Net(NetError::SsrfBlocked(_)))),
             "case {i}: {result:?}"
         );
+        // An address that the playlist names itself is refused by the inspection already.
+        if !body.contains("redirected") {
+            let result = inspect(&context, &url).await;
+            assert!(
+                matches!(result, Err(StreamError::Net(NetError::SsrfBlocked(_)))),
+                "case {i}: {result:?}"
+            );
+        }
     }
     // The playlist itself answering with a redirect to an internal address.
     let url = Url::parse("http://media.example/redirected.m3u8").expect("url");

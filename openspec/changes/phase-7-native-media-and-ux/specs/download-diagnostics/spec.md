@@ -7,7 +7,7 @@ Defines the "Why is this slow?" explanation: one main cause for a download's cur
 ## ADDED Requirements
 
 ### Requirement: One Evidence-Based Cause
-`GET /v1/downloads/{id}/diagnostics` SHALL return one primary cause with the measurements that support it. The causes are: user speed limit, schedule limit, server limit per connection, server throttling, slow disk, metered pause, retries, too few peers, not slow, and unknown. When the evidence does not clearly favour one cause, the result MUST be unknown.
+`GET /v1/downloads/{id}/diagnostics` SHALL return one primary cause with the measurements that support it. The causes are: user speed limit, schedule limit, server limit per connection, server throttling, slow disk, metered pause, retries, too few peers, the automatic limit that keeps the connection responsive, not slow, and unknown. When the evidence does not clearly favour one cause, the result MUST be unknown.
 
 #### Scenario: User limit identified
 - **WHEN** a download runs at a configured speed limit
@@ -34,7 +34,7 @@ Diagnostics MUST use only measurements already taken for the transfer. They MUST
 
 #### Scenario: Remote response
 - **WHEN** a remote `read` key requests diagnostics
-- **THEN** the response contains only the cause, its measurements and a suggested action
+- **THEN** the response contains only the identifier and state of the download, the cause, its measurements and a suggested action
 
 ### Requirement: Low Cost
 A diagnostics request SHALL complete in `< 50 ms` at p95 with `16` active downloads and MUST NOT reduce transfer speed by more than `1 %`.

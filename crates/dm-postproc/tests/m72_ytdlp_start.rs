@@ -2,8 +2,9 @@
 //! the test process and starts scripts it has just written.
 //!
 //! The stand-in `yt-dlp` reports its arguments, working directory and temporary folder. The planted
-//! `deno` writes a marker when something starts it by name, which is what the real `yt-dlp` does
-//! when it is left to look for a runtime.
+//! `deno` and `ffmpeg` write a marker when something starts them by name, which is what the real
+//! `yt-dlp` does when it is left to look for them. They are in the working directory and in the
+//! `PATH`, so the test runs itself again with that `PATH`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,15 +20,18 @@ const YTDLP: &str = "@echo off\r\n\
     echo CWD=%CD%\r\n\
     echo TEMP=%TEMP%\r\n\
     set RUNTIMES=search\r\n\
+    set FFMPEG=search\r\n\
     :next\r\n\
     if \"%~1\"==\"\" goto done\r\n\
     echo ARG=%~1\r\n\
     if \"%~1\"==\"--no-js-runtimes\" set RUNTIMES=\r\n\
+    if \"%~1\"==\"--ffmpeg-location\" set FFMPEG=\r\n\
     set LAST=%~1\r\n\
     shift\r\n\
     goto next\r\n\
     :done\r\n\
-    if defined RUNTIMES deno.cmd\r\n\
+    if defined RUNTIMES call deno.cmd\r\n\
+    if defined FFMPEG call ffmpeg.cmd\r\n\
     echo x> \"%TEMP%\\unpacked\"\r\n\
     if \"%LAST%\"==\"https://e.test/fail\" (echo No supported JavaScript runtime could be found 1>&2 & exit 3)\r\n\
     if \"%LAST%\"==\"https://e.test/hang\" ping -n 60 127.0.0.1 >nul\r\n";
@@ -36,12 +40,15 @@ const YTDLP: &str = "#!/bin/sh\n\
     echo \"CWD=$(pwd -P)\"\n\
     echo \"TEMP=$TMPDIR\"\n\
     runtimes=search\n\
+    ffmpeg=search\n\
     for arg in \"$@\"; do\n\
       echo \"ARG=$arg\"\n\
       [ \"$arg\" = --no-js-runtimes ] && runtimes=\n\
+      [ \"$arg\" = --ffmpeg-location ] && ffmpeg=\n\
       last=$arg\n\
     done\n\
-    [ -n \"$runtimes\" ] && ./deno\n\
+    [ -n \"$runtimes\" ] && deno\n\
+    [ -n \"$ffmpeg\" ] && ffmpeg\n\
     echo x > \"$TMPDIR/unpacked\"\n\
     case $last in\n\
       */fail) echo 'No supported JavaScript runtime could be found' >&2; exit 3;;\n\
@@ -102,8 +109,31 @@ async fn run(
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn ytdlp_gets_only_the_verified_runtime_and_a_private_folder() {
-    let bed = tempfile::tempdir().expect("bed");
-    let root = bed.path().canonicalize().expect("canonical");
+    const BED: &str = "EZDL_TEST_M72_BED";
+    let Some(bed) = std::env::var_os(BED).map(PathBuf::from) else {
+        let bed = tempfile::tempdir().expect("bed");
+        let mut path = vec![bed.path().join("downloads")];
+        path.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        let run = std::process::Command::new(std::env::current_exe().expect("this program"))
+            .args([
+                "--exact",
+                "ytdlp_gets_only_the_verified_runtime_and_a_private_folder",
+                "--nocapture",
+            ])
+            .env(BED, bed.path())
+            .env("PATH", std::env::join_paths(path).expect("PATH"))
+            .output()
+            .expect("second run");
+        let output = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.success() && output.contains("1 passed"),
+            "{output}"
+        );
+        return;
+    };
+    let root = bed.canonicalize().expect("canonical");
     let data = root.join("data");
     let tools = root.join("tools");
     let here = root.join("downloads");
@@ -121,7 +151,15 @@ async fn ytdlp_gets_only_the_verified_runtime_and_a_private_folder() {
     } else {
         format!("#!/bin/sh\necho x > '{}'\n", marker.display())
     };
-    for name in ["deno", "deno.exe", "deno.cmd", "node", "node.exe"] {
+    for name in [
+        "deno",
+        "deno.exe",
+        "deno.cmd",
+        "node",
+        "node.exe",
+        "ffmpeg",
+        "ffmpeg.cmd",
+    ] {
         script(&here.join(name), &planted);
     }
     std::env::set_current_dir(&here).expect("working directory");
@@ -172,6 +210,9 @@ async fn ytdlp_gets_only_the_verified_runtime_and_a_private_folder() {
     };
     let args: Vec<&str> = seen.iter().filter_map(|l| l.strip_prefix("ARG=")).collect();
     let runtime = format!("deno:{}", shown(&deno));
+    // Nobody approved an FFmpeg, so the location is a file that does not exist.
+    let none = manager.data_dir().join("no-approved-ffmpeg");
+    assert!(!none.exists());
     assert_eq!(
         args,
         [
@@ -184,6 +225,8 @@ async fn ytdlp_gets_only_the_verified_runtime_and_a_private_folder() {
             &runtime,
             "--no-remote-components",
             "--no-playlist",
+            "--ffmpeg-location",
+            &none.display().to_string(),
             "-o",
             &here.join("video.mp4").display().to_string(),
             "--",
@@ -233,7 +276,29 @@ async fn ytdlp_gets_only_the_verified_runtime_and_a_private_folder() {
         Err(RunnerError::Sidecar(SidecarError::BelowMinimum { .. }))
     ));
 
-    assert!(!marker.exists(), "the planted runtime was never started");
+    // An approved FFmpeg is used by its path. A changed one stops the run; nothing replaces it.
+    approve(SidecarKind::Deno, &deno, "2.9.9");
+    let ffmpeg = script(&tools.join("ffmpeg-verified"), "the approved FFmpeg");
+    approve(SidecarKind::Ffmpeg, &ffmpeg, "8.0");
+    let (_, args) = prepare_ytdlp(&manager, &url).expect("approved");
+    let at = args.iter().position(|a| a == "--ffmpeg-location");
+    let given = Path::new(&args[at.expect("a location") + 1]);
+    assert_eq!(given.file_name(), ffmpeg.file_name());
+    std::fs::write(&ffmpeg, "something else").expect("replace");
+    let (result, seen) = run(&manager, &url, CancellationToken::new()).await;
+    assert!(
+        matches!(
+            result,
+            Err(RunnerError::Sidecar(SidecarError::TamperedBinary(
+                SidecarKind::Ffmpeg,
+                _
+            )))
+        ),
+        "{result:?}"
+    );
+    assert!(seen.is_empty() && temp_is_empty());
+
+    assert!(!marker.exists(), "a planted program was started");
 
     // The version question: programs are asked, and only real answers at or above the minimum
     // are approved.
@@ -276,4 +341,28 @@ async fn ytdlp_gets_only_the_verified_runtime_and_a_private_folder() {
         assert_eq!(result.is_ok(), accepted, "{answer}: {result:?}");
         assert!(temp_is_empty());
     }
+}
+
+/// What a volume mounted with `noexec` answers, here because the file has no execute bit.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_program_that_may_not_be_started_names_the_cause() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bed = tempfile::tempdir().expect("bed");
+    let program = script(&bed.path().join("yt-dlp"), "#!/bin/sh\n");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).expect("mode");
+    let (lines, _rest) = mpsc::channel(1);
+    let error = dm_postproc::media::runner::run_process_tree_with_cancel(
+        &program,
+        &[],
+        CancellationToken::new(),
+        lines,
+    )
+    .await
+    .expect_err("not executable")
+    .to_string();
+    assert!(
+        error.contains("yt-dlp") && error.contains("noexec"),
+        "{error}"
+    );
 }

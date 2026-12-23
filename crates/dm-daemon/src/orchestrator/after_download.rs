@@ -767,3 +767,17 @@ fn plain_address(raw: &str) -> String {
     url.set_fragment(None);
     url.into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::plain_address;
+
+    #[test]
+    fn the_address_in_a_receipt_has_no_credentials_and_no_query() {
+        assert_eq!(
+            plain_address("https://user:secret@files.example/a%20b.zip?token=1#part"),
+            "https://files.example/a%20b.zip"
+        );
+        assert_eq!(plain_address("not an address"), "");
+    }
+}

@@ -185,7 +185,6 @@
           : null;
       await onSaveSettings({
         defaultDestDir: destDir.trim(),
-        overflowDir: overflowDir.trim() || null,
         maxConcurrentDownloads: Math.max(1, Math.min(16, maxConcurrent)),
         defaultMaxConnsPerDownload: Math.max(1, Math.min(16, maxConns)),
         writeBufferMb: Math.max(4, Math.min(32, writeBufferMb)),
@@ -193,7 +192,12 @@
         http3Mode,
         overwriteExisting,
         sqliteSynchronousFull: sqliteFull,
-        pauseOnMetered,
+        // Newer settings are sent only when they change, so an older daemon gets no field that it
+        // does not know.
+        ...((overflowDir.trim() || null) !== (settings?.overflowDir ?? null) && {
+          overflowDir: overflowDir.trim() || null,
+        }),
+        ...(pauseOnMetered !== (settings?.pauseOnMetered ?? false) && { pauseOnMetered }),
       });
       savedMsg = "Settings saved.";
     } catch (err) {

@@ -421,3 +421,38 @@ impl SecretVault for OsKeyringVault {
         false
     }
 }
+
+#[cfg(test)]
+mod default_vault_tests {
+    use super::build_default_vault;
+
+    /// Only portable mode keeps secrets in memory; an installed daemon uses the system's store.
+    #[test]
+    fn an_installed_daemon_uses_the_credential_store_of_the_system() {
+        assert!(!build_default_vault(false).is_memory_only());
+        assert!(build_default_vault(true).is_memory_only());
+    }
+
+    /// Writes to the real store, so it runs only where CI asks for it.
+    #[cfg(windows)]
+    #[test]
+    fn the_key_of_a_saved_remote_survives_in_the_system_store() {
+        use super::SecretKind;
+        use dm_protocol::Redacted;
+        if std::env::var_os("EZDL_TEST_OS_KEYRING").is_none() {
+            eprintln!("SKIPPED: set EZDL_TEST_OS_KEYRING=1 to use the real credential store");
+            return;
+        }
+        let kind = SecretKind::RemoteApiKey(format!("ezdl-test-{}", std::process::id()));
+        let first = build_default_vault(false);
+        first
+            .set(&kind, &Redacted::new("SENTINEL-KEY".to_owned()))
+            .expect("set");
+        // Another instance finds it: it is not in the memory of the first.
+        let second = build_default_vault(false);
+        let found = second.get(&kind).expect("get").expect("a key");
+        assert_eq!(found.expose_secret(), "SENTINEL-KEY");
+        assert!(second.delete(&kind).expect("delete"));
+        assert!(first.get(&kind).expect("get").is_none());
+    }
+}

@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Stream Count on the Toolbar Badge
-When the optional stream detection permission is granted, the extension SHALL show the number of streams detected on the active tab on its toolbar badge. The badge MUST show the first that applies of: the `!` error mark, the `✓` capture mark, the stream count, `OFF`, nothing.
+When the optional stream detection permission is granted, the extension SHALL show the number of streams detected on the active tab on its toolbar badge. The badge MUST show the first that applies of: the `!` error mark, the `✓` capture mark, the stream count, `OFF`, the number of downloads that wait for a new address, nothing.
 
 #### Scenario: Count follows the tab
 - **WHEN** the user switches between a tab with three detected streams and a tab with none
@@ -19,7 +19,7 @@ When the optional stream detection permission is granted, the extension SHALL sh
 
 #### Scenario: Permission not granted
 - **WHEN** the optional permission has not been granted
-- **THEN** no count is shown, and the extension does not ask for the permission without a user action
+- **THEN** no count is shown, also not for streams detected before the permission was withdrawn, and the extension does not ask for the permission without a user action
 
 ### Requirement: Stream Picker Shortcut
 The extension SHALL provide a command with the suggested shortcut `Alt+Shift+V` that opens the stream picker for the active tab. It MUST add no manifest permission and no content script.

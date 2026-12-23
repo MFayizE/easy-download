@@ -133,6 +133,11 @@ pub enum RunnerError {
     NonZeroExit(String),
     #[error("platform error: {0}")]
     Platform(#[from] dm_platform::PlatformError),
+    #[error(
+        "the system refuses to start `{0}`: its folder may be on a volume mounted with `noexec`. \
+         Streams that EASY DOWNLOAD saves by itself need no such program"
+    )]
+    NotExecutable(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -414,7 +419,14 @@ pub(crate) async fn run_command(
         .stderr(Stdio::piped());
     configure_command_process_group(&mut cmd);
 
-    let mut child = cmd.spawn()?;
+    let mut child = cmd.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            let name = Path::new(cmd.get_program()).file_name();
+            RunnerError::NotExecutable(name.unwrap_or_default().to_string_lossy().into_owned())
+        } else {
+            RunnerError::Io(error)
+        }
+    })?;
     let guard = ProcessTreeGuard::attach(&child)?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -513,10 +525,13 @@ pub fn prepare_ytdlp(
             .verify_js_runtime()?
             .map(|runtime| JsRuntime::from_verified(&runtime))
             .transpose()?,
-        verified_ffmpeg: sidecars
-            .verify_before_exec(SidecarKind::Ffmpeg)
-            .ok()
-            .map(|ffmpeg| ffmpeg.exe_path),
+        verified_ffmpeg: Some(match sidecars.verify_before_exec(SidecarKind::Ffmpeg) {
+            Ok(ffmpeg) => ffmpeg.exe_path,
+            // Without a location `yt-dlp` starts any `ffmpeg` in the `PATH`. With one that does not
+            // exist it goes on without FFmpeg.
+            Err(SidecarError::NotInstalled(_)) => sidecars.data_dir().join(NO_FFMPEG),
+            Err(changed) => return Err(changed.into()),
+        }),
         ..opts.clone()
     };
     Ok((ytdlp.exe_path, build_ytdlp_args(&opts)?))
@@ -557,6 +572,9 @@ pub async fn run_ytdlp(
         other => other,
     }
 }
+
+/// Name of a file that never exists.
+const NO_FFMPEG: &str = "no-approved-ffmpeg";
 
 const NO_RUNTIME_HINT: &str = "this site needs a JavaScript runtime: install Deno, or approve a \
      local Deno or Node, in Settings under Media & Sidecars";

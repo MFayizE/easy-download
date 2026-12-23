@@ -164,6 +164,9 @@ jobs:
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Six more caches would push those of ci.yml over the 10 GB limit of the repository.
+          save-if: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -518,6 +521,7 @@ jobs:
           node packaging/manifests/generate.mjs --version "$VERSION" --dist dist-release --out manifests
           node packaging/manifests/validate.mjs --version "$VERSION" --dist dist-release --out manifests
           bash packaging/manifests/native-checks.sh manifests
+          bash packaging/manifests/check-portable.sh manifests dist-release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-manager-manifests

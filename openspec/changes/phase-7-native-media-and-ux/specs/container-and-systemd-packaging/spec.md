@@ -28,7 +28,7 @@ The `Dockerfile` MUST use `gcr.io/distroless/base-nossl-debian13:nonroot@sha256:
 ## ADDED Requirements
 
 ### Requirement: Image Size Budget
-The uncompressed image MUST be `<= 60,000,000 B` on `linux/amd64` and `linux/arm64`. CI SHALL record the size for both. The growth of the `linux/arm64` image during Phase 7, measured from the first image on the new base, MUST be `<= 1,150,000 B`.
+The uncompressed image MUST be `<= 60,000,000 B` on `linux/amd64` and `linux/arm64`. CI SHALL record the size for both. The growth of the `linux/arm64` image during Phase 7, measured from the first image on the new base, MUST be `<= 1,500,000 B` (`48,504,871 B` in total).
 
 #### Scenario: Size gate
 - **WHEN** either image exceeds its limit

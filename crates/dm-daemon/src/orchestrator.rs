@@ -119,6 +119,23 @@ struct EphemeralJobConfig {
 /// Settings key prefix of a job's host list (JSON).
 const HOSTS_KEY: &str = "dl_hosts";
 
+/// Every settings-table key prefix that holds data of one download (`prefix:id`). The rows go with
+/// the download; the resume descriptor has its own cleanup in [`crate::resume`].
+const DOWNLOAD_KEYS: &[&str] = &[
+    "dl_dest",
+    "dl_private",
+    "dl_motw",
+    "dl_proto",
+    HOSTS_KEY,
+    MEDIA_DB_KEY,
+    streams::DESCRIPTOR_KEY,
+    handoff::VAULT_JOB_KEY,
+    handoff::HANDOFF_KEY,
+    after_download::OVERFLOW_KEY,
+    after_download::SIGNATURE_KEY,
+    after_download::POSTPROC_KEY,
+];
+
 /// Paths of one download, checked by [`DownloadManager::deletable_files`].
 struct DeletableFiles {
     dest_dir: String,
@@ -662,6 +679,13 @@ impl DownloadManager {
         }
         if let Ok(mut guard) = self.ephemeral.lock() {
             guard.remove(id);
+        }
+    }
+
+    /// Removes every settings row of one download ([`DOWNLOAD_KEYS`]).
+    async fn delete_download_settings(&self, id: &str) {
+        for key in DOWNLOAD_KEYS {
+            let _ = self.store.delete_setting(&format!("{key}:{id}")).await;
         }
     }
 
@@ -2810,15 +2834,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .await;
             if let Err(err) = inserted {
                 mgr.scrub_ephemeral(&id);
-                for key in [
-                    "dl_dest",
-                    "dl_private",
-                    HOSTS_KEY,
-                    handoff::VAULT_JOB_KEY,
-                    after_download::OVERFLOW_KEY,
-                ] {
-                    let _ = mgr.store.delete_setting(&format!("{key}:{id}")).await;
-                }
+                mgr.delete_download_settings(&id).await;
                 // There is no download, but its idempotency key goes too.
                 let _ = mgr.store.delete_download(&id).await;
                 return Err(db_to_api_error(err));
@@ -3200,20 +3216,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .await
                 .map_err(db_to_api_error)?;
             mgr.release_metered([id.as_str()]).await;
-            for key in [
-                "dl_dest",
-                "dl_private",
-                HOSTS_KEY,
-                MEDIA_DB_KEY,
-                streams::DESCRIPTOR_KEY,
-                handoff::VAULT_JOB_KEY,
-                handoff::HANDOFF_KEY,
-                after_download::OVERFLOW_KEY,
-                after_download::SIGNATURE_KEY,
-                after_download::POSTPROC_KEY,
-            ] {
-                let _ = mgr.store.delete_setting(&format!("{key}:{id}")).await;
-            }
+            mgr.delete_download_settings(&id).await;
             if !deleted {
                 return Err(ApiError::not_found(format!("download `{id}` not found")));
             }

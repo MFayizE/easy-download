@@ -77,12 +77,17 @@ docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart rem
 `SIGTERM` directly; graceful stop in well under a second), no published port other than `8443`.
 Do **not** pass `--privileged`, mount the Docker socket, or add capabilities: nothing needs them.
 
-### Adding `yt-dlp` to the container: set `TMPDIR`
+### Adding `yt-dlp` to the container
 
 The image ships no sidecar tools. The official standalone `yt-dlp` build unpacks itself into the
 temporary folder and loads libraries from there, which the `noexec` `/tmp` above forbids. It then stops
-with `Failed to extract libcrypto.so.3`. Keep `/tmp` as it is, and give the container a temporary folder
-on the data volume instead:
+with `Failed to extract libcrypto.so.3`.
+
+**The daemon handles this itself:** it starts every helper program with a private temporary folder on the
+data volume. Keep `/tmp` as it is. The data volume must allow programs to run; if it is mounted `noexec`,
+the download fails with a message that says so.
+
+Only when you start `yt-dlp` by hand in the container do you need a temporary folder of your own:
 
 ```sh
 sudo install -d -m 0700 -o 65532 -g 65532 data/tmp
@@ -95,7 +100,7 @@ services:
       TMPDIR: /data/tmp
 ```
 
-Deno needs no setting. Results with `/tmp` mounted `noexec` (`yt-dlp` 2026.12.12, Deno 2.9.9, the same
+Deno needs no setting. Results of programs started by hand with `/tmp` mounted `noexec` (`yt-dlp` 2026.12.12, Deno 2.9.9, the same
 on `linux/amd64` and `linux/arm64`), repeated by CI on both architectures:
 
 | Command | `TMPDIR` unset | `TMPDIR` on the data volume |

@@ -431,6 +431,9 @@ jobs:
       - name: Build dm-cli and dm-daemon binaries for E2E tests
         run: cargo build -p dm-cli -p dm-daemon --locked
       - name: Run workspace test suite
+        env:
+          # A test on Windows writes one entry to the credential store of the runner and removes it.
+          EZDL_TEST_OS_KEYRING: "1"
         run: cargo test --workspace --locked
       - name: Show what this system answers about metered connections (S7.6 on macOS, S7.7 on Linux)
         # Part of the suite above; here its measurements are printed.
@@ -612,7 +615,9 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: web-e2e
+          # Reads the cache that the Ubuntu test-matrix job writes, and writes none.
+          shared-key: test-x86_64-unknown-linux-gnu-test-matrix
+          save-if: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
@@ -665,6 +670,8 @@ jobs:
         with:
           key: perf-benchmarks
           save-if: false
+      - name: Plan the largest playlist (Phase 7, M7.6)
+        run: cargo test -p dm-protocols --release --locked --test stream_plan_bench -- --ignored --nocapture
       # One test per process, so that each memory peak belongs to one case.
       - name: Stream assembly speed and memory (Phase 7, M7.1)
         run: cargo test -p dm-protocols --release --locked --test stream_assembly_bench two_hours -- --exact --ignored --nocapture
@@ -672,6 +679,17 @@ jobs:
         run: cargo test -p dm-daemon --release --locked --test m71_streams throughput -- --ignored --nocapture
       - name: Cost of polling the diagnostics (Phase 7, M7.3)
         run: cargo test -p dm-daemon --release --locked --test m73 speed::polling -- --ignored --nocapture
+      - name: Idle memory of the default daemon (Phase 7, M7.6)
+        run: |
+          cargo build -p dm-daemon --release --locked --bin ezdl-daemon
+          target/release/ezdl-daemon --portable "$RUNNER_TEMP/idle" &
+          pid=$!
+          sleep 10
+          rss=$(awk '/^VmRSS:/ { print $2 * 1024 }' "/proc/$pid/status")
+          kill "$pid"
+          echo "idle memory of ezdl-daemon after 10 s: $rss B"
+          test "$rss" -gt 0
+          test "$rss" -lt 25000000
 
   # ---------------------------------------------------------------------------
   # Phase 6 — Milestone 6.5: OCI image + systemd units (fork-PR safe: read-only token, no secrets,
@@ -765,6 +783,10 @@ jobs:
           echo "S6.8 image size: ${size} bytes (uncompressed, sum of file sizes)"
           [ "$size" -ge 20000000 ] || { echo "::error::implausible image size ${size} B"; exit 1; }
           [ "$size" -le 60000000 ] || { echo "::error::image is ${size} B, over the 60,000,000 B budget"; exit 1; }
+          # Limit of Phase 7 for the growth of this image (design.md, section 8).
+          if [ "$EXPECTED_ARCH" = arm64 ] && [ "$size" -gt 48504871 ]; then
+            echo "::error::arm64 image is ${size} B, over the 48,504,871 B limit of Phase 7"; exit 1
+          fi
           user="$(docker image inspect ezdl:ci --format '{{.Config.User}}')"
           echo "S6.8 Config.User: ${user}"
           [ "$user" = "65532:65532" ] || { echo "::error::Config.User is '${user}'"; exit 1; }

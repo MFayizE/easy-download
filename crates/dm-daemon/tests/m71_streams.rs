@@ -690,6 +690,25 @@ async fn stream_routes_start_no_program() {
         .await
         .expect("enqueue");
     completed(&client, &created.id).await;
+    // Neither does a stream that cannot be saved: it is refused with the reason.
+    bed.site
+        .put("/live.m3u8", playlist(|_| String::new(), false));
+    let live = bed.url("/live.m3u8");
+    let inspection = client
+        .inspect_stream(&StreamInspectRequest {
+            url: live.clone(),
+            allow_private_network: true,
+            ..StreamInspectRequest::default()
+        })
+        .await
+        .expect("inspect");
+    assert!(!inspection.supported && inspection.reason.is_some());
+    let refused = client.enqueue_stream(&bed.request(live, "live.mp4")).await;
+    assert!(
+        matches!(&refused, Err(IpcError::Api { status: 422, .. })),
+        "{refused:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!mark.exists(), "a stream route started a program");
 
     client
@@ -770,4 +789,64 @@ async fn throughput_is_close_to_a_plain_download() {
         100.0 * stream / plain
     );
     assert!(stream >= 0.9 * plain, "stream fetching is too slow");
+}
+
+/// The ids that an inspection returns select what is saved; without one it is the best quality.
+#[tokio::test]
+async fn the_chosen_quality_is_saved_and_the_best_one_without_a_choice() {
+    let bed = Bed::new().await;
+    clear_stream(&bed.site, 2, 100);
+    bed.site.put(
+        "/better.m3u8",
+        "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nbetter.aac\n#EXT-X-ENDLIST\n",
+    );
+    bed.site.put("/better.aac", audio_segment(0, 2, 200));
+    bed.site.put(
+        "/master.m3u8",
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nindex.m3u8\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=256000\nbetter.m3u8\n",
+    );
+    let (_daemon, client) = start_daemon(&bed.portable, &bed.log).await;
+    let url = bed.url("/master.m3u8");
+    let inspection = client
+        .inspect_stream(&StreamInspectRequest {
+            url: url.clone(),
+            allow_private_network: true,
+            ..StreamInspectRequest::default()
+        })
+        .await
+        .expect("inspect");
+    let small = inspection
+        .variants
+        .iter()
+        .find(|v| v.bandwidth == Some(64_000))
+        .expect("the small one");
+
+    let mut request = bed.request(url.clone(), "chosen.mp4");
+    request.variant_id = Some(small.id);
+    let created = client.enqueue_stream(&request).await.expect("enqueue");
+    completed(&client, &created.id).await;
+    assert_eq!(bed.site.requests("/s0.aac"), 1);
+    assert_eq!(bed.site.requests("/better.aac"), 0);
+
+    let created = client
+        .enqueue_stream(&bed.request(url.clone(), "best.mp4"))
+        .await
+        .expect("enqueue");
+    completed(&client, &created.id).await;
+    assert_eq!(bed.site.requests("/s0.aac"), 1);
+    assert_eq!(bed.site.requests("/better.aac"), 1);
+
+    request.variant_id = Some(99);
+    let refused = client.enqueue_stream(&request).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(IpcError::Api {
+                status: 400..=422,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
 }

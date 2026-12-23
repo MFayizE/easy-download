@@ -145,6 +145,15 @@ async fn resume_anyway_lasts_until_the_connection_changes() {
     tokio::time::sleep(SETTLE).await;
     assert_eq!(bed.state(&id).await, DownloadState::Running);
 
+    // One question without an answer is not another connection.
+    bed.cost.set(Err(()));
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(status(&bed).await, MeteredStatus::Unknown);
+    bed.cost.set(Ok(Metered));
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(status(&bed).await, MeteredStatus::Metered);
+    assert_eq!(bed.state(&id).await, DownloadState::Running);
+
     bed.cost.set(Ok(Unmetered));
     tokio::time::sleep(SETTLE).await;
     assert_eq!(bed.state(&id).await, DownloadState::Running);

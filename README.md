@@ -2,7 +2,7 @@
 
 A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager written in Rust — engineered as a modern, high-reliability successor to Internet Download Manager (IDM).
 
-> **Current Status:** ✅ **Phase 1 MVP Complete & Archived** (`phase-1-core-engine-mvp`, [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md)) · ✅ **Phase 2 Desktop App Complete & Archived** (`phase-2-desktop-app`, Tauri v2.13.1 + Svelte 5.61.1; [`docs/benchmarks/phase-2-desktop-baseline.md`](docs/benchmarks/phase-2-desktop-baseline.md)) · ✅ **Phase 3 Browser Integration Complete & Archived** (`phase-3-browser-integration`, [`docs/benchmarks/phase-3-browser-baseline.md`](docs/benchmarks/phase-3-browser-baseline.md)) · ✅ **Phase 4 Media, Safe Auto-Extraction & Automation Complete & Archived** (`phase-4-media-and-automation`, [`docs/benchmarks/phase-4-media-baseline.md`](docs/benchmarks/phase-4-media-baseline.md)) · ✅ **Phase 5 Multi-Protocol, Cloud/AI Resolvers, DoH & VPN Kill-Switch Complete & Archived** (`phase-5-multi-protocol`, Milestones 5.1–5.5: `dm-protocols` Metalink/BitTorrent+WebSeed/SFTP/FTPS/S3/HF/GH, `hickory-resolver` DoH, cross-platform NIC binding & kill-switch, 11-kind write-only `SecretVault`; `21/21` CI GREEN, all 6 Tier-1 native installers `8.00–14.52 MB` — [`docs/benchmarks/phase-5-multi-protocol-baseline.md`](docs/benchmarks/phase-5-multi-protocol-baseline.md)) · ✅ **Phase 6 Remote Daemon, Web UI, TUI, Container Image & WASM Plugins Complete & Archived** (`phase-6-remote-and-plugins`, [`docs/benchmarks/phase-6-remote-baseline.md`](docs/benchmarks/phase-6-remote-baseline.md)). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–026) remains locked.
+> **Current Status:** ✅ **Phase 1 MVP Complete & Archived** (`phase-1-core-engine-mvp`, [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md)) · ✅ **Phase 2 Desktop App Complete & Archived** (`phase-2-desktop-app`, Tauri v2.13.1 + Svelte 5.61.1; [`docs/benchmarks/phase-2-desktop-baseline.md`](docs/benchmarks/phase-2-desktop-baseline.md)) · ✅ **Phase 3 Browser Integration Complete & Archived** (`phase-3-browser-integration`, [`docs/benchmarks/phase-3-browser-baseline.md`](docs/benchmarks/phase-3-browser-baseline.md)) · ✅ **Phase 4 Media, Safe Auto-Extraction & Automation Complete & Archived** (`phase-4-media-and-automation`, [`docs/benchmarks/phase-4-media-baseline.md`](docs/benchmarks/phase-4-media-baseline.md)) · ✅ **Phase 5 Multi-Protocol, Cloud/AI Resolvers, DoH & VPN Kill-Switch Complete & Archived** (`phase-5-multi-protocol`, Milestones 5.1–5.5: `dm-protocols` Metalink/BitTorrent+WebSeed/SFTP/FTPS/S3/HF/GH, `hickory-resolver` DoH, cross-platform NIC binding & kill-switch, 11-kind write-only `SecretVault`; `21/21` CI GREEN, all 6 Tier-1 native installers `8.00–14.52 MB` — [`docs/benchmarks/phase-5-multi-protocol-baseline.md`](docs/benchmarks/phase-5-multi-protocol-baseline.md)) · ✅ **Phase 6 Remote Daemon, Web UI, TUI, Container Image & WASM Plugins Complete & Archived** (`phase-6-remote-and-plugins`, [`docs/benchmarks/phase-6-remote-baseline.md`](docs/benchmarks/phase-6-remote-baseline.md)) · 🟡 **Phase 7 Native Media Engine & v1.1 Pack Implemented, awaiting the Architect's final sign-off and archive** (`phase-7-native-media-and-ux`, [`docs/benchmarks/phase-7-native-media-baseline.md`](docs/benchmarks/phase-7-native-media-baseline.md)). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–026) remains locked.
 
 ---
 
@@ -24,6 +24,19 @@ Everything that listens on a network or runs third-party code is off by default.
 - **Clients:** `ezdl --remote https://…` (key from `EZDL_REMOTE_TOKEN`, optional `--pin-sha256`), `ezdl tui`, and the same-origin Web UI.
 - **Container and systemd:** [`docker/`](docker/), [`packaging/systemd/`](packaging/systemd/), [`docs/deployment/docker-and-systemd.md`](docs/deployment/docker-and-systemd.md).
 - **WASM plugins:** source builds only (`--features plugins` plus the `ezdl-plugin-host` binary); the release installers and the container image do not include them. See [`examples/plugins/`](examples/plugins/).
+
+---
+
+## Streams, Hand-Off, MCP & Package Managers (Phase 7)
+
+- **HLS and DASH without extra programs:** `ezdl stream inspect <url>` and `ezdl stream add <url>` save a finished, unprotected stream as `.mp4`. Live and DRM-protected streams are refused. Other sites still need the optional `yt-dlp` sidecar.
+- **`curl` import:** paste a copied `curl` command into the desktop app or give it to `ezdl add`. The command is read as text and never run.
+- **Why is it slow?** Each download can explain what limits it, from the numbers the daemon already has.
+- **Metered connections:** an optional setting pauses downloads on a metered connection and resumes only those.
+- **Hand-off:** `ezdl handoff` moves a download to another EASY DOWNLOAD daemon.
+- **`ezdl mcp`:** a local MCP server over standard input and output, read-only unless started with `--allow-write`.
+- **After the download:** checksum files, minisign signatures, antivirus scan, extraction, hooks, webhooks and signed receipts, each only when you ask for it.
+- **Package managers:** each release build makes Winget, Scoop, Homebrew and AUR files ([`packaging/manifests/`](packaging/manifests/README.md)). Nothing is submitted automatically.
 
 ---
 

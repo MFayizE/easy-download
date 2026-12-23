@@ -264,3 +264,35 @@ proptest! {
         }
     }
 }
+
+/// A track is planned from the manifest without the other adaptation sets. Whatever stands
+/// between them, and a byte order mark before them, must not matter.
+#[test]
+fn each_adaptation_set_is_planned_on_its_own() {
+    let set = |id: &str, kind: &str| {
+        format!(
+            "<AdaptationSet mimeType=\"{kind}/mp4\"><Representation id=\"{id}-low\"/>\
+             <Representation id=\"{id}\"/></AdaptationSet>"
+        )
+    };
+    let body = format!(
+        "<BaseURL>médias/</BaseURL>{}<!-- <AdaptationSet> -->{}<SegmentTemplate duration=\"5\" \
+         media=\"$RepresentationID$/$Number$.m4s\"/>{}",
+        set("v1", "video"),
+        set("v2", "video"),
+        set("a1", "audio"),
+    );
+    let text = format!(
+        "\u{feff}{}",
+        mpd("mediaPresentationDuration=\"PT5S\"", &body)
+    );
+    let m = manifest(&text);
+    let path = |rep| {
+        let track = m.track(rep, Role::Muxed);
+        urls(&track.unwrap_or_else(|e| unreachable!("{e}")))[0].to_owned()
+    };
+    let all: Vec<String> = m.video.iter().chain(&m.audio).map(path).collect();
+    let expected = ["v1-low", "v1", "v2-low", "v2", "a1-low", "a1"]
+        .map(|id| format!("/dash/m%C3%A9dias/{id}/1.m4s"));
+    assert_eq!(all, expected);
+}

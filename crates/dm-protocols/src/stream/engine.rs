@@ -284,7 +284,35 @@ async fn plan_dash(
     Ok(plan)
 }
 
+/// Refuses a plan that names an internal address, before anything of it is requested. A name that
+/// leads to one is refused when it is resolved.
+fn check_addresses(context: &RequestContext, plan: &Plan) -> Result<(), StreamError> {
+    let media = plan.tracks.iter().flat_map(|track| {
+        let inits = track.inits.iter().map(|init| &init.resource.url);
+        inits.chain(track.segments.iter().map(|segment| &segment.resource.url))
+    });
+    let mut last = None;
+    for url in plan.keys.iter().chain(media) {
+        let host = url.host_str().unwrap_or_default();
+        if last != Some(host) {
+            dm_net::validate_target_host(host, context.allow_private_network)?;
+            last = Some(host);
+        }
+    }
+    Ok(())
+}
+
 async fn build(
+    context: &RequestContext,
+    source: &Source,
+    selection: Selection,
+) -> Result<Plan, StreamError> {
+    let plan = plan_source(context, source, selection).await?;
+    check_addresses(context, &plan)?;
+    Ok(plan)
+}
+
+async fn plan_source(
     context: &RequestContext,
     source: &Source,
     selection: Selection,

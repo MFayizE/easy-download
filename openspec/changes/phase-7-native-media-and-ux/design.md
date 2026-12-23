@@ -211,7 +211,9 @@ One target covers both container formats, which keeps the total at 20. The first
 
 | `M7.1` | `M7.2` | `M7.3` | `M7.4` | `M7.5` | Total |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 600 KB | 80 KB | 170 KB | 150 KB | 150 KB | **1,150 KB** |
+| 600 KB | 80 KB | 170 KB | 150 KB | 150 KB | **1,150 KB**, raised to **1,500 KB** |
+
+**Ruling after `M7.5`:** the Architect raised the total from `1,150 KB` (`48,154,871 B`) to `1,500 KB`, so the `arm64` image may have at most **`48,504,871 B`** in Phase 7. The extra `350 KB` covers the six post-download steps of Phase 4 (`PostProcessor::run`): nothing called them before `M7.5`, so the linker had left them out of the daemon. All other limits stay: images `60,000,000 B`, default daemon `23,000,000 B`, `ezdl` `8,000,000 B`, installers `< 20,000,000 B` and at most `1,000,000 B` of growth.
 
 After the base change, about 11.9 MB stays free under the 60,000,000 B gate, which does not change. Binary limits do not change either (research §9.5).
 

@@ -402,8 +402,15 @@ describe("metered setting", () => {
     render(SettingsModal, props as never);
     const box = screen.getByRole<HTMLInputElement>("checkbox", { name: /metered connections/ });
     expect(box.checked).toBe(false);
+    // An older daemon gets no field that it does not know, as long as the user leaves them alone.
+    await fireEvent.click(button("Save settings"));
+    const unchanged = save.mock.calls[0]?.[0] ?? {};
+    expect(unchanged).toMatchObject({ globalMaxBps: null });
+    expect(unchanged).not.toHaveProperty("pauseOnMetered");
+    expect(unchanged).not.toHaveProperty("overflowDir");
+    await waitFor(() => expect(button("Save settings").hasAttribute("disabled")).toBe(false));
     await fireEvent.click(box);
     await fireEvent.click(button("Save settings"));
-    expect(save.mock.calls[0]?.[0]).toMatchObject({ pauseOnMetered: true, globalMaxBps: null });
+    expect(save.mock.calls[1]?.[0]).toMatchObject({ pauseOnMetered: true, globalMaxBps: null });
   });
 });

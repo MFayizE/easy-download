@@ -114,11 +114,18 @@ impl MeteredPolicy {
         let mut state = self.lock();
         if state.status != status {
             info!(?status, "connection cost changed");
-            if status != MeteredStatus::Metered {
+            // "Unknown" is an answer that did not come, not another connection.
+            if status == MeteredStatus::Unmetered {
                 state.overridden.clear();
             }
             state.status = status;
         }
+    }
+
+    /// Nobody asks for the status now, so what the user said about this connection ends too.
+    fn switched_off(&self) {
+        self.set_status(MeteredStatus::Unknown);
+        self.lock().overridden.clear();
     }
 }
 
@@ -149,7 +156,7 @@ pub fn spawn_metered_watcher(
                 policy.set_status(status);
                 manager.apply_metered_policy().await;
             } else {
-                policy.set_status(MeteredStatus::Unknown);
+                policy.switched_off();
             }
             tokio::select! {
                 () = shutdown.cancelled() => return,

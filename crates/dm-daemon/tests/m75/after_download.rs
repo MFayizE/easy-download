@@ -335,3 +335,57 @@ async fn running_steps_stop_with_the_download_and_with_the_daemon() {
     assert_eq!(detail.summary.state, DownloadState::Completed);
     assert_eq!(detail.postproc_status.as_deref(), Some("interrupted"));
 }
+
+#[tokio::test]
+async fn a_deleted_download_leaves_no_settings_row() {
+    let bed = Bed::new().await;
+    let signer = Signer::new(1);
+    bed.client
+        .add_signing_key(&signer.request("Publisher"))
+        .await
+        .unwrap();
+    // A scanner that objects, because only a failed step stores a message.
+    bed.everything_on(1).await;
+    let file = zip();
+    bed.site.put("/data.zip", file.clone());
+    bed.site.put("/data.zip.minisig", signer.sign(&file));
+    let mut request = bed.request("/data.zip");
+    request.dest_dir = Some(text(&bed.files()));
+    request.allowed_hosts = Some(vec!["127.0.0.1".to_owned()]);
+    let id = bed.client.enqueue(&request).await.unwrap().id;
+    let done = bed.finished(&id).await;
+    assert_eq!(done.postproc_status.as_deref(), Some("blocked"));
+
+    let dirs = dm_platform::resolve_app_dirs(Some(&bed.root.path().join("portable")), None);
+    let db = rusqlite::Connection::open(dirs.unwrap().db_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let rows = || {
+        db.prepare("SELECT key FROM settings WHERE key LIKE '%:' || ?1")
+            .unwrap()
+            .query_map([&id], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|key| key.unwrap().split(':').next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let written = rows();
+    for key in ["dl_dest", "dl_private", "dl_hosts", "dl_post", "dl_sig"] {
+        assert!(written.iter().any(|k| k == key), "no {key} in {written:?}");
+    }
+    // Rows that this download does not have by itself: remote callers, streams, media, hand-off.
+    for key in [
+        "dl_overflow",
+        "dl_proto",
+        "dl_media",
+        "dl_stream",
+        "dl_vault",
+        "dl_handoff",
+    ] {
+        db.execute(
+            "INSERT OR REPLACE INTO settings (key, value_json, updated_at) VALUES (?1, '{}', 0)",
+            [format!("{key}:{id}")],
+        )
+        .unwrap();
+    }
+    bed.client.delete_download(&id, false).await.unwrap();
+    assert_eq!(rows(), Vec::<String>::new());
+}

@@ -27,7 +27,7 @@ Desktop installers MUST stay `< 20,000,000 B` (AppImage, which bundles its runti
 ## ADDED Requirements
 
 ### Requirement: Phase 7 Dependency Baseline
-The default Linux daemon MUST contain exactly the reviewed list of `371` crates; `shiguredo_mp4` at exactly `2026.5.0` is the only addition. On macOS the daemon MAY also contain `block2`, `objc2` and `objc2-encode`. Phase 7 MUST add no other crate to any shipped program. All banned-crate, single-`h3`, advisory and license checks MUST pass on all six targets without exceptions.
+The default Linux daemon MUST contain exactly the reviewed list of `371` crates; `shiguredo_mp4` at exactly `2026.5.0` is the only addition. On macOS the daemon MAY also contain `block2`, `objc2` and `objc2-encode`. Phase 7 MUST add no other package to `Cargo.lock`. `ezdl` MAY use the already locked `blake3`, `arrayvec` and `constant_time_eq` for `ezdl receipt verify`. All banned-crate, single-`h3`, advisory and license checks MUST pass on all six targets without exceptions.
 
 #### Scenario: Unreviewed crate
 - **WHEN** a change adds a crate outside this list
@@ -42,7 +42,7 @@ The default Linux daemon MUST contain exactly the reviewed list of `371` crates;
 - **THEN** `shiguredo_mp4` is absent from all of them
 
 ### Requirement: Phase 7 Unsafe Code Boundary
-New `unsafe` code MUST be limited to the metered-network code in `dm-platform`. The stream engine, `curl` parser, MCP server, signature and receipt code MUST contain none.
+New `unsafe` code MUST be limited to `dm-platform`: the metered-network code, the creation of a private folder on Windows, and the question whether a folder accepts files on Unix. The stream engine, `curl` parser, MCP server, signature and receipt code MUST contain none.
 
 #### Scenario: Unsafe outside the boundary
 - **WHEN** `unsafe` is added to the stream engine, parser or MCP module

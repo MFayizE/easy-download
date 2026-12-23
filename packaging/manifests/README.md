@@ -14,7 +14,7 @@
 - Each hash comes from `SHA256SUMS`, and `generate.mjs` hashes the built files again to compare.
 - A missing artifact, or one built as another version, stops the run and is named.
 - A version must match `[0-9]+.[0-9]+.[0-9]+` with an optional `-` and letters, digits or dots. Anything else is refused, so no text from a tag can reach a manifest.
-- `validate.mjs` checks the files against the published schemas in `schemas/` and against `SHA256SUMS`. `native-checks.sh` then runs `brew style`, `ruby -c`, `bash -n` and `makepkg --printsrcinfo`.
+- `validate.mjs` checks the files against the published schemas in `schemas/` and against `SHA256SUMS`. `native-checks.sh` then runs `brew style`, `ruby -c`, `bash -n` and `makepkg --printsrcinfo`. `check-portable.sh` opens the built portable ZIP files and checks that `extract_dir`, `bin` and the shortcuts of the Scoop file exist in them.
 
 ## Where the files may go
 

@@ -531,6 +531,21 @@ async fn a_remote_that_redirects_refuses_or_is_too_old_changes_nothing() {
     let limited = local.add(limited).await;
     let (status, _, message) = refusal(local.handoff(&limited, &saved, false).await);
     assert_eq!(status, 409, "{message}");
+    // The mark of a job that uses credentials from the vault, for example an `s3://` one.
+    let vault = local.add(json!({ "url": URL, "start_paused": true })).await;
+    let dirs = resolve_app_dirs(Some(&local.root.path().join("portable")), None).unwrap();
+    rusqlite::Connection::open(dirs.db_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO settings (key, value_json, updated_at) VALUES (?1, 'true', 0)",
+            [format!("dl_vault:{vault}")],
+        )
+        .unwrap();
+    let before = front.requests.lock().unwrap().len();
+    let (status, _, message) = refusal(local.handoff(&vault, &saved, true).await);
+    assert_eq!(status, 409, "{message}");
+    assert!(message.contains("vault"), "{message}");
+    assert_eq!(front.requests.lock().unwrap().len(), before, "nothing sent");
     assert_eq!(
         refusal(local.handoff("unknown", &saved, false).await).0,
         404

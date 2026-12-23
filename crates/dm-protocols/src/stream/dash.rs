@@ -3,6 +3,7 @@
 //! ever expanded. Dynamic and multi-period manifests and any `ContentProtection` are refused.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use dm_net::headers::MAX_URL_BYTES;
 use roxmltree::{Document, Node, ParsingOptions};
@@ -37,6 +38,8 @@ pub struct Representation {
 #[derive(Debug, Clone)]
 pub struct Manifest {
     text: String,
+    /// Where each adaptation set stands in `text`.
+    sets: Vec<Range<usize>>,
     url: Url,
     pub duration_ms: Option<u64>,
     pub video: Vec<Representation>,
@@ -73,12 +76,14 @@ pub fn parse(bytes: &[u8], url: &Url) -> Result<Manifest, StreamError> {
 
     let mut manifest = Manifest {
         text: String::new(),
+        sets: Vec::new(),
         url: url.clone(),
         duration_ms,
         video: Vec::new(),
         audio: Vec::new(),
     };
     for (set_index, set) in children(period, "AdaptationSet").enumerate() {
+        manifest.sets.push(set.range());
         let main = children(set, "Role").any(|r| r.attribute("value") == Some("main"));
         for (index, rep) in children(set, "Representation").enumerate() {
             let attr = |name| rep.attribute(name).or_else(|| set.attribute(name));
@@ -157,6 +162,21 @@ impl<'a, 'i> Levels<'a, 'i> {
 }
 
 impl Manifest {
+    /// The manifest with only one of its adaptation sets. Reading a large manifest takes most of
+    /// the planning time, so the sets that were not chosen are not read again.
+    fn only_set(&self, chosen: usize) -> String {
+        let mut text = String::with_capacity(self.text.len());
+        let mut copied = 0;
+        for (index, set) in self.sets.iter().enumerate() {
+            if index != chosen {
+                text.push_str(&self.text[copied..set.start]);
+                copied = set.end;
+            }
+        }
+        text.push_str(&self.text[copied..]);
+        text
+    }
+
     /// Builds the segment list of `rep`.
     pub fn track(&self, rep: &Representation, role: Role) -> Result<Track, StreamError> {
         if !rep.readable {
@@ -164,11 +184,12 @@ impl Manifest {
                 "segment container is not MP4 or MPEG-TS".to_owned(),
             ));
         }
-        let doc = document(&self.text)?;
+        let text = self.only_set(rep.set);
+        let doc = document(&text)?;
         let root = doc.root_element();
         let period = only_period(root)?;
         let set = children(period, "AdaptationSet")
-            .nth(rep.set)
+            .next()
             .ok_or_else(|| bad("adaptation set vanished"))?;
         let node = children(set, "Representation")
             .nth(rep.index)
