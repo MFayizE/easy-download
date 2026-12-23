@@ -1,6 +1,6 @@
 # Tasks: Phase 7 — Native Media Engine & v1.1 Category-Killer Pack
 
-> **Status:** Milestones 7.1–7.5 are approved. Milestone 7.6 is implemented and awaits the exit sign-off. Each milestone starts only after the Architect approves the previous one.
+> **Status:** All milestones, 7.1–7.6, are approved. The Architect signed off Phase 7 on 2026-12-23 (10/10), and the change is archived. Each milestone starts only after the Architect approves the previous one.
 >
 > **Standing checks for every milestone:** `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace --locked -j 1`; `cargo audit --deny warnings`; `cargo deny check`; desktop Rust and frontend suites; extension suite; `apps/web` suite including `check-web-security.mjs`; banned-crate and dependency checks on all 6 targets; `openspec validate --all --strict`; full CI green.
 >

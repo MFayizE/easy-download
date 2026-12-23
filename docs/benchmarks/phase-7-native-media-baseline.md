@@ -1,6 +1,6 @@
 # Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.6)
 
-> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Milestone 7.3: `S7.6`, `S7.7`, speed limit, diagnostics and fuzzing (§8). Milestone 7.4a: `S7.8`, the Web UI below a path (§9). Milestone 7.4b: `ezdl mcp` and hand-off (§10). Milestone 7.5: `S7.10`, provenance and the CI cache (§11). Milestone 7.6: the exit summary (§12). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
+> **Status:** Phase 7 is signed off and archived (2026-12-23). Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Milestone 7.3: `S7.6`, `S7.7`, speed limit, diagnostics and fuzzing (§8). Milestone 7.4a: `S7.8`, the Web UI below a path (§9). Milestone 7.4b: `ezdl mcp` and hand-off (§10). Milestone 7.5: `S7.10`, provenance and the CI cache (§11). Milestone 7.6: the exit summary (§12). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
 
 ---
 
@@ -423,7 +423,11 @@ The run took 24 minutes, against 27 for the last run with code changes. `lint-an
 
 ## 12. Milestone 7.6 — Phase 7 exit
 
-CI figures come from commit `e04fcfb`: CI on demand with the benchmarks, run `51376268173`; release dry run, run `51376261919`. The one-hour fuzz run `51367158961` used commit `aedc5b2`, whose parsers are the same. The run of the last commit of this milestone is named in the hand-over.
+CI figures come from commit `e04fcfb`: CI on demand with the benchmarks, run `51376268173`; release dry run, run `51376261919`. The one-hour fuzz run `51367158961` used commit `aedc5b2`, whose parsers are the same. After `e04fcfb` only documents and one test changed.
+
+**Final commit `e4ea69b`:** CI run `51389214018`, `27/27` jobs green on the first attempt, including `Test Matrix (macos-15)`.
+
+**Architect Phase 7 exit sign-off: 2026-12-23, 10/10. The change is archived** as `openspec/changes/archive/2026-12-23-phase-7-native-media-and-ux`. Rulings: the two corrected texts of the specification (the functions of `dm-platform` with `unsafe`, and the three crates of `ezdl` that were already locked) are approved; the limits in §12.6, the metered reaction time by construction and the missing test on Android are accepted; the size of the Actions cache is accepted as it is.
 
 ### 12.1 Every target of `design.md` §8
 

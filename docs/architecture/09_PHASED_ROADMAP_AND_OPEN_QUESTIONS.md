@@ -135,7 +135,7 @@ flowchart LR
 - **Milestones:** `M6.1` remote core + Phase 5 folds · `M6.2` `ezdl --remote` · `M6.3` `apps/web` + peers · `M6.4` `ezdl tui` · `M6.5` OCI + systemd · `M6.6` WASM plugins (spike-gated) · `M6.7` exit.
 - **Exit Criteria:** Hostile WASM plugin containment tests, remote auth rate-limit / CSRF / scope-matrix tests, Docker ARM64/x64 smoke tests passing; Desktop installers `< 20 MB` unchanged; all banned-crate/`h3`/`audit`/`deny` gates green with and without the new features.
 
-### Phase 7 — Native Media Engine & v1.1 Pack *(Implemented, `M7.1`–`M7.6` — OpenSpec change `phase-7-native-media-and-ux`; awaiting the Architect's final sign-off and archive)*
+### Phase 7 — Native Media Engine & v1.1 Pack *(Implemented, `M7.1`–`M7.6` — OpenSpec change `phase-7-native-media-and-ux`; signed off and archived 2026-12-23)*
 - **Entry Criteria:** Phase 6 complete (met: archived `4217767`).
 - **JIT Gate:** ADR-034…039, threats `T44`–`T51`, rulings `OD-7.1`–`OD-7.6`, refinements `RF-1`–`RF-4`. Research: [12_PHASE_7_NATIVE_MEDIA_AND_UX_RESEARCH.md](12_PHASE_7_NATIVE_MEDIA_AND_UX_RESEARCH.md).
 - **Milestones:**
