@@ -96,7 +96,7 @@ Delivered in two parts: `M7.4a` is `4.1`, `4.2`, `4.3` and `4.5`; `M7.4b` is `4.
 - [x] 5.3 Free-space check before extraction. Verify: too large, understated, overflowing and undeclared sizes.
 - [x] 5.4 `overflow_dir`. Verify: each scenario of "Overflow Folder"; remote callers stay inside the root.
 - [x] 5.5 Winget, Scoop, Homebrew-tap and AUR generators in `release.yml`. **Spike `S7.10`.** Verify: hashes match `SHA256SUMS`; validators pass; hostile version text refused; no publishing credentials in the workflow.
-- **Exit 7.5:** `T51` tests green; `arm64` growth ≤ 150 KB; standing checks green.
+- **Exit 7.5:** `T51` tests green; `arm64` growth ≤ 150 KB (missed: `+458,752 B`; the image is `226,512 B` above the limit of the phase and needs a ruling, see §11.4 of the baseline); standing checks green.
 
   ```bash
   cargo test -p dm-postproc -p dm-core --locked && cargo test -p dm-daemon --locked -j 1

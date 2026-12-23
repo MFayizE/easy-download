@@ -394,3 +394,27 @@ An unsigned file cannot inherit reputation from a certificate, so the first two 
 ### 11.3 Steps after a download
 
 `dm-daemon/tests/m75` downloads files from a local server and shows that the checksum file is requested, the scanner runs, the archive is extracted, and the hook and the webhook fire; that the default settings send no other request; and that a failed signature, checksum or scan stops everything after it.
+
+### 11.4 Sizes
+
+Measured by the CI run `51338175024`.
+
+| | `M7.4b` | `M7.5` | Limit |
+| :--- | ---: | ---: | ---: |
+| `ezdl` (`dist`, Linux x64) | `7,176,624 B` | `7,405,416 B` | `8,000,000 B` |
+| Default `ezdl-daemon` (`dist`, Linux x64) | `22,002,560 B` | `22,445,184 B` | `23,000,000 B` |
+| `arm64` image | `47,922,631 B` | `48,381,383 B` | `48,154,871 B` at the end of the phase; `60,000,000 B` hard |
+| `amd64` image | `41,195,729 B` | `41,709,321 B` | `60,000,000 B` hard |
+
+**The `arm64` image is `226,512 B` above the limit of the phase.** It grew by `458,752 B`, seven steps of `64 KiB`; the exit line of `M7.5` allowed `150 KB`. The code that is now used for the first time, the post-download steps, is part of this, next to the new routes, minisign, receipts, and the space checks. No limit was changed. A decision is needed before `M7.6`, which judges this limit.
+
+### 11.5 Actions cache
+
+| | Total | Entries |
+| :--- | ---: | ---: |
+| Before | `10,520,677,346 B` | 72 |
+| After the first run with the smaller cache | `11,121,644,392 B` | 73 |
+
+The total after the run still contains entries that this run no longer writes or reads for the last time, and GitHub removes entries only some time after the limit of 10 GB is passed. What one generation needs is the better measure: about `8.5 GB` for the eleven Rust caches present after the run, `0.9 GB` for Rust on the Windows desktop job, whose entry had already been removed, and about `1.0 GB` for BuildKit and npm. That is about `10.3 GB`, so the change helps but **does not reach the limit of 10 GB**. `remote-ci` found its cache in this run.
+
+The run took 24 minutes, against 27 for the last run with code changes. `lint-and-fmt` and the two extension tests, which now read the cache of the Ubuntu test matrix, took one to two minutes.

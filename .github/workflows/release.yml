@@ -488,7 +488,7 @@ jobs:
   package-manifests:
     name: Package-manager manifests (attached to the run, never published)
     needs: attest-and-package
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:

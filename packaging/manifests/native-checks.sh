@@ -22,6 +22,7 @@ command -v makepkg >/dev/null || {
 }
 cd aur/easy-download-bin
 bash -n PKGBUILD
-makepkg --printsrcinfo > .SRCINFO
+# makepkg stops when it finds no pacman, although printing needs none.
+PACMAN=true makepkg --printsrcinfo > .SRCINFO
 test "$(grep -c 'sha256sums_' .SRCINFO)" = 2
 echo "PKGBUILD: OK"
