@@ -66,6 +66,8 @@ describe("tauri.conf.json negative fixtures", () => {
     failsWith((i) => { i.conf.app.windows.push({ label: "evil" }); }, "only the \"main\" window");
     failsWith((i) => { i.conf.build.devUrl = "http://0.0.0.0:1420"; }, "devUrl");
     failsWith((i) => { i.conf.bundle.externalBin = ["binaries/other"]; }, "externalBin");
+    failsWith((i) => { i.conf.bundle.resources = { "../../../": "all/" }; }, "bundle.resources");
+    failsWith((i) => { delete i.conf.bundle.resources; }, "bundle.resources");
     failsWith((i) => { i.conf.bundle.externalBin = ["binaries/downdeck-daemon"]; }, "externalBin");
     failsWith(
       (i) => {

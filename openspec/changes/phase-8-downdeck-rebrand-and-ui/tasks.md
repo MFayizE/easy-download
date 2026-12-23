@@ -2,23 +2,23 @@
 
 ## 1. Milestone 8.1a — Rename
 
-- [ ] 1.1 Ignore the brand kit archive. Verify: `git check-ignore Downdeck-Brand-Kit.zip`.
-- [ ] 1.2 Write this change and amend `docs/design/MASTER.md`. Verify: `openspec validate --all --strict`.
-- [ ] 1.3 Rename every identifier of `design.md` §3 in crates, apps, workflows, packaging, docs and living specs. Verify: `cargo test --workspace` and all frontend suites.
-- [ ] 1.4 Build and sign the example plugins again. Verify: `cargo test -p dm-plugins --all-features`.
-- [ ] 1.5 Regenerate the MCP snapshots. Verify: `cargo test -p dm-cli mcp`.
-- [ ] 1.6 Add the guard against former names to CI. Verify: `bash .github/ci/check-old-names.sh`.
-- [ ] 1.7 Compare installers with Phase 7 and a limit of `320,000 B`. Verify: `.github/ci/phase-7-installer-sizes.txt` is the only size list.
+- [x] 1.1 Ignore the brand kit archive. Verify: `git check-ignore Downdeck-Brand-Kit.zip`.
+- [x] 1.2 Write this change and amend `docs/design/MASTER.md`. Verify: `openspec validate --all --strict`.
+- [x] 1.3 Rename every identifier of `design.md` §3 in crates, apps, workflows, packaging, docs and living specs. Verify: `cargo test --workspace` and all frontend suites.
+- [x] 1.4 Build and sign the example plugins again. Verify: `cargo test -p dm-plugins --all-features`.
+- [x] 1.5 Regenerate the MCP snapshots. Verify: `cargo test -p dm-cli mcp`.
+- [x] 1.6 Add the guard against former names to CI. Verify: `bash .github/ci/check-old-names.sh`.
+- [x] 1.7 Compare installers with Phase 7 and a limit of `320,000 B`. Verify: `.github/ci/phase-7-installer-sizes.txt` is the only size list.
 
 ## 2. Milestone 8.1b — Brand assets
 
-- [ ] 2.1 New tokens in all three applications. Verify: 48 contrast checks, equal dark blocks and `tokens:parity`.
-- [ ] 2.2 Desktop icons and tray icons. Verify: sizes and transparent corners checked, `cargo test` in `src-tauri`.
-- [ ] 2.3 Web icons with a separate maskable image. Verify: `npm run security` and `npm run size` in `apps/web`.
-- [ ] 2.4 Extension icons in the manifest. Verify: `npm run security` in `apps/extension`.
-- [ ] 2.5 One icon set and `BrandMark` in the desktop sidebar, Web login and header, and extension popup. Verify: component tests.
-- [ ] 2.6 `Manrope` subset of at most `40,000 B` with its source, checksum, command and licence. Verify: size gate and a licence file in every package.
-- [ ] 2.7 New social preview and README banner with outlined text. Verify: no live text in either image.
+- [x] 2.1 New tokens in all three applications. Verify: 48 contrast checks, equal dark blocks and `tokens:parity`.
+- [x] 2.2 Desktop icons and tray icons. Verify: sizes and transparent corners checked, `cargo test` in `src-tauri`.
+- [x] 2.3 Web icons with a separate maskable image. Verify: `npm run security` and `npm run size` in `apps/web`.
+- [x] 2.4 Extension icons in the manifest. Verify: `npm run security` in `apps/extension`.
+- [x] 2.5 One icon set and `BrandMark` in the desktop sidebar, Web login and header, and extension popup. Verify: component tests.
+- [x] 2.6 `Manrope` subset of at most `40,000 B` with its source, checksum, command and licence. Verify: size gate and a licence file in every package.
+- [x] 2.7 New social preview and README banner with outlined text. Verify: no live text in either image.
 - **Exit 8.1:** both commits pushed, 27 of 27 CI jobs green, Architect sign-off.
 
   ```bash

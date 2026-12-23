@@ -620,7 +620,7 @@
     padding: var(--sp-3);
     background: var(--bg-app);
     color: var(--text-primary);
-    font-family: var(--font-sans);
+    font-family: var(--font-system);
     font-size: var(--fs-sm);
     display: flex;
     flex-direction: column;

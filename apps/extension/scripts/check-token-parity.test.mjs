@@ -36,7 +36,7 @@ describe("token parity", () => {
 
   it("rejects a changed value", () => failsWith(real.extensionCss.replace("--accent: #1f5fd1;", "--accent: #ff0000;"), "value differs from desktop"));
   it("rejects a changed dark-theme value", () =>
-    failsWith(real.extensionCss.replace("--bg-surface: #1b1e23;", "--bg-surface: #000000;"), "value differs from desktop"));
+    failsWith(real.extensionCss.replace("--bg-surface: #111b2e;", "--bg-surface: #000000;"), "value differs from desktop"));
   it("rejects a token that is not in desktop", () =>
     failsWith(real.extensionCss.replace(":root {", ":root {\n  --ext-only: 1px;"), "not present in desktop tokens.css"));
   it("rejects a renamed token", () => failsWith(real.extensionCss.replace("--bg-app:", "--background-app:"), "not present in desktop"));

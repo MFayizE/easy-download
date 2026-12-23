@@ -1,8 +1,10 @@
-// Gzip budget gate for the built frontend: JS <= 120 KB, CSS <= 20 KB (KB = 1000 bytes, strict).
+// Gzip budget gate for the built frontend: JS <= 120 KB, CSS <= 20 KB (KB = 1000 bytes, strict),
+// one font <= 40 KB, and the third-party notices.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { join, extname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkFontAndNotices, FONT_LIMIT } from "../../web/scripts/check-bundle-size.mjs";
 
 const LIMITS = { ".js": 120_000, ".css": 20_000 };
 const BANNED_CSS = [
@@ -43,5 +45,12 @@ for (const [ext, limit] of Object.entries(LIMITS)) {
   const ok = totals[ext] <= limit;
   console.log(`TOTAL ${ext} gzip=${totals[ext]} B (limit ${limit} B) -> ${ok ? "PASS" : "FAIL"}`);
   if (!ok) failed = true;
+}
+const sizes = walk(root).map((p) => ({ path: p.replace(/\\/g, "/").split("/dist/")[1], size: statSync(p).size }));
+const font = sizes.find((f) => f.path.endsWith(".woff2"));
+console.log(`FONT ${font?.path}: ${font?.size} B (limit ${FONT_LIMIT} B)`);
+for (const f of checkFontAndNotices(sizes)) {
+  console.error(`FAIL ${f}`);
+  failed = true;
 }
 process.exit(failed ? 1 : 0);

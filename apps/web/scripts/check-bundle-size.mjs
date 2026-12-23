@@ -13,6 +13,17 @@ const walk = (dir) =>
     return statSync(p).isDirectory() ? walk(p) : [p];
   });
 
+/** One bundled font of at most 40 KB, and the licences of the font and the icons. */
+export const FONT_LIMIT = 40_000;
+export const NOTICES = ["licenses/Manrope-OFL.txt", "licenses/Feather-MIT.txt"];
+export function checkFontAndNotices(files) {
+  const fonts = files.filter((f) => /\.(woff2?|ttf|otf)$/.test(f.path));
+  const failures = NOTICES.filter((n) => !files.some((f) => f.path === n && f.size > 0)).map((n) => `${n} is missing`);
+  if (fonts.length !== 1 || !fonts[0].path.endsWith(".woff2")) failures.push(`expected one .woff2 font, found ${fonts.length} font files`);
+  for (const f of fonts) if (f.size > FONT_LIMIT) failures.push(`${f.path} is ${f.size} B, over ${FONT_LIMIT} B`);
+  return failures;
+}
+
 /** Pure budget evaluation over `[{ path, raw: Buffer }]`. */
 export function measure(files) {
   const totals = { jsGzip: 0, cssGzip: 0, rawTotal: 0 };
@@ -31,8 +42,10 @@ export function measure(files) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const root = fileURLToPath(new URL("../dist/", import.meta.url));
   const files = walk(root).map((path) => ({ path, raw: readFileSync(path) }));
-  for (const f of files) console.log(`${f.path.replace(/\\/g, "/").split("/dist/")[1]}: raw=${f.raw.length} B`);
+  const sizes = files.map((f) => ({ path: f.path.replace(/\\/g, "/").split("/dist/")[1], size: f.raw.length }));
+  for (const f of sizes) console.log(`${f.path}: raw=${f.size} B`);
   const { totals, failures } = measure(files);
+  failures.push(...checkFontAndNotices(sizes));
   console.log(
     `TOTAL js gzip=${totals.jsGzip} B (limit ${LIMITS.jsGzip}), css gzip=${totals.cssGzip} B (limit ${LIMITS.cssGzip}), raw=${totals.rawTotal} B (limit ${LIMITS.rawTotal})`,
   );

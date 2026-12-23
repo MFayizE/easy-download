@@ -73,6 +73,8 @@ LABEL org.opencontainers.image.title="Downdeck" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
       org.opencontainers.image.vendor="Downdeck"
 COPY --from=runtime-libs /out/ /
+# Licences of the font and the icons in the embedded Web UI.
+COPY --from=web-builder /src/apps/web/public/licenses /usr/share/doc/downdeck/licenses
 COPY --from=rust-builder /out/usr/local/bin/downdeck-daemon /usr/local/bin/downdeck-daemon
 COPY --from=rust-builder /out/usr/local/bin/downdeck /usr/local/bin/downdeck
 COPY --from=rust-builder --chown=65532:65532 /out/data /data

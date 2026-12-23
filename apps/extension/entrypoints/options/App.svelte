@@ -264,7 +264,7 @@
     padding: var(--sp-4);
     background: var(--bg-app);
     color: var(--text-primary);
-    font-family: var(--font-sans);
+    font-family: var(--font-system);
     font-size: var(--fs-md);
     display: flex;
     flex-direction: column;
@@ -346,6 +346,10 @@
     background: var(--accent);
     color: var(--on-accent);
     border-color: var(--accent);
+  }
+  .btn-accent:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
   }
   .btn:focus-visible,
   input:focus-visible {

@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-banner-dark.svg" />
+  <img src="docs/assets/readme-banner-light.svg" alt="Downdeck: multi-protocol download manager, written in Rust" width="100%" />
+</picture>
+
 # Downdeck (`downdeck` / `downdeck-daemon`)
 
 A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager written in Rust — engineered as a modern, high-reliability successor to Internet Download Manager (IDM).

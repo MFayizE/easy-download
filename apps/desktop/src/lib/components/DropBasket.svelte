@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "../brand/Icon.svelte";
   import { formatSpeed, formatStateLabel } from "../format";
   import type { BasketItemView, CommandError } from "../types";
 
@@ -72,7 +73,7 @@
     {#if isWayland}
       <span class="wayland" title="Wayland compositors may restrict always-on-top windows">Wayland</span>
     {/if}
-    <button type="button" class="close" aria-label="Close drop basket" onclick={onClose}>×</button>
+    <button type="button" class="close" aria-label="Close drop basket" onclick={onClose}><Icon name="close" size={16} /></button>
   </div>
 
   {#if statusMsg}

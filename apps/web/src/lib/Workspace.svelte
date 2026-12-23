@@ -1,7 +1,8 @@
 <script lang="ts">
   import AddUrlDialog from "./AddUrlDialog.svelte";
   import DownloadTable from "./DownloadTable.svelte";
-  import Icon from "./Icon.svelte";
+  import BrandMark from "./brand/BrandMark.svelte";
+  import Icon from "./brand/Icon.svelte";
   import PeersPanel from "./PeersPanel.svelte";
   import SettingsDialog from "./SettingsDialog.svelte";
   import { api } from "./api";
@@ -104,17 +105,17 @@
 
 <div class="app">
   <header class="toolbar" role="toolbar" aria-label="Main toolbar">
-    <strong class="brand">Downdeck</strong>
+    <span class="brand"><BrandMark wordmark size={22} /></span>
     {#if ws.canControl}
-      <button class="btn primary" type="button" onclick={() => (adding = true)}><Icon name="plus" size={14} /> Add</button>
-      <button class="btn icon-only" type="button" aria-label="Pause all" title="Pause all" onclick={() => void ws.act(() => api.pauseAll(), "Paused all active downloads.")}><Icon name="pause" size={14} /></button>
-      <button class="btn icon-only" type="button" aria-label="Resume all" title="Resume all" onclick={() => void ws.act(() => api.resumeAll(), "Resumed all paused downloads.")}><Icon name="play" size={14} /></button>
+      <button class="btn primary" type="button" onclick={() => (adding = true)}><Icon name="plus" size={16} /> Add</button>
+      <button class="btn icon-only" type="button" aria-label="Pause all" title="Pause all" onclick={() => void ws.act(() => api.pauseAll(), "Paused all active downloads.")}><Icon name="pause" size={16} /></button>
+      <button class="btn icon-only" type="button" aria-label="Resume all" title="Resume all" onclick={() => void ws.act(() => api.resumeAll(), "Resumed all paused downloads.")}><Icon name="play" size={16} /></button>
     {:else}
       <span class="badge" title="This key can only view">view only</span>
     {/if}
     <label class="search">
       <span class="sr-only">Search history</span>
-      <Icon name="search" size={14} />
+      <Icon name="search" size={16} />
       <input type="search" placeholder="Search" value={ws.query} oninput={(e) => ws.setQuery(e.currentTarget.value)} />
     </label>
     <span class="spacer"></span>
@@ -122,10 +123,10 @@
     <span class={`link ${ws.link}`} role="status" aria-label={`Live updates: ${ws.link}`}>{ws.link === "live" ? "live" : ws.link}</span>
     <span class="badge" aria-label={`Key scope ${scope}`}>{scope}</span>
     <button class="btn icon-only" type="button" aria-label="Toggle theme" title="Toggle theme" onclick={() => (theme = theme === "dark" ? "light" : "dark")}>
-      <Icon name={theme === "dark" ? "sun" : "moon"} size={14} />
+      <Icon name={theme === "dark" ? "sun" : "moon"} size={16} />
     </button>
     {#if ws.isAdmin}
-      <button class="btn icon-only" type="button" aria-label="Settings" title="Settings" onclick={() => (settingsOpen = true)}><Icon name="settings" size={14} /></button>
+      <button class="btn icon-only" type="button" aria-label="Settings" title="Settings" onclick={() => (settingsOpen = true)}><Icon name="settings" size={16} /></button>
     {/if}
     <button class="btn" type="button" onclick={() => void signOut()}>Sign out</button>
   </header>
@@ -169,17 +170,17 @@
             <span class="spacer"></span>
             {#if ws.canControl}
               {#if canPause(selected)}
-                <button class="btn" type="button" onclick={() => selected && void ws.act(() => api.pause(selected.id))}><Icon name="pause" size={14} /> Pause</button>
+                <button class="btn" type="button" onclick={() => selected && void ws.act(() => api.pause(selected.id))}><Icon name="pause" size={16} /> Pause</button>
               {/if}
               {#if canResume(selected)}
-                <button class="btn" type="button" onclick={() => selected && void ws.act(() => api.resume(selected.id))}><Icon name="play" size={14} /> Resume</button>
+                <button class="btn" type="button" onclick={() => selected && void ws.act(() => api.resume(selected.id))}><Icon name="play" size={16} /> Resume</button>
               {/if}
               {#if canCancel(selected)}
-                <button class="btn" type="button" onclick={() => selected && void ws.act(() => api.cancel(selected.id))}><Icon name="ban" size={14} /> Cancel</button>
+                <button class="btn" type="button" onclick={() => selected && void ws.act(() => api.cancel(selected.id))}><Icon name="ban" size={16} /> Cancel</button>
               {/if}
-              <button class="btn danger" type="button" onclick={() => selected && void ws.act(async () => { await api.remove(selected.id, false); selectedId = null; }, "Removed from the list.")}><Icon name="trash" size={14} /> Remove</button>
+              <button class="btn danger" type="button" onclick={() => selected && void ws.act(async () => { await api.remove(selected.id, false); selectedId = null; }, "Removed from the list.")}><Icon name="trash" size={16} /> Remove</button>
             {/if}
-            <button class="btn icon-only" type="button" aria-label="Close details" onclick={() => (selectedId = null)}><Icon name="x" size={14} /></button>
+            <button class="btn icon-only" type="button" aria-label="Close details" onclick={() => (selectedId = null)}><Icon name="close" size={16} /></button>
           </div>
           <div class="tabs" role="tablist" aria-label="Detail sections">
             <button type="button" role="tab" class="tab" class:active={detailTab === "overview"} aria-selected={detailTab === "overview"} onclick={() => (detailTab = "overview")}>Overview</button>
@@ -206,7 +207,7 @@
   {#if ws.notice}
     <div class="toast" role="status">
       <span>{ws.notice}</span>
-      <button class="btn icon-only" type="button" aria-label="Dismiss" onclick={() => (ws.notice = null)}><Icon name="x" size={12} /></button>
+      <button class="btn icon-only" type="button" aria-label="Dismiss" onclick={() => (ws.notice = null)}><Icon name="close" size={16} /></button>
     </div>
   {/if}
 </div>

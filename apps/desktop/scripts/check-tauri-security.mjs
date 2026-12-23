@@ -196,6 +196,10 @@ function checkConf(conf, fail) {
   )
     fail('bundle.externalBin must be ["binaries/downdeck-daemon", "binaries/downdeck-native-host"]');
 
+  // Only the third-party notices are installed beside the programs.
+  if (JSON.stringify(conf.bundle?.resources) !== JSON.stringify({ "../public/licenses/*": "licenses/" }))
+    fail('bundle.resources must be {"../public/licenses/*": "licenses/"}');
+
   const csp = typeof sec.csp === "string" ? sec.csp : null;
   if (!csp) return fail("app.security.csp must be a string");
   const d = parseCsp(csp);

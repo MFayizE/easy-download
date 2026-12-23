@@ -19,6 +19,9 @@ const CSP = [
 /** Stable Firefox add-on ID (design Q1). */
 const GECKO_ID = "downdeck@mfayize.github.io";
 
+/** Toolbar and store icons, copied from `public/`. */
+const ICONS = { 16: "icon-16.png", 32: "icon-32.png", 48: "icon-48.png", 128: "icon-128.png" };
+
 /** Public half of the development keypair; its derived ID is `DEV_EXTENSION_IDS` in ids.rs. */
 function devPublicKey(): string {
   return readFileSync(new URL("./dev/dev-public-key.txt", import.meta.url), "utf8").trim();
@@ -33,6 +36,8 @@ export default defineConfig({
   manifest: ({ browser, mode }) => ({
     name: "Downdeck",
     description: "Send downloads to your local Downdeck manager.",
+    icons: ICONS,
+    action: { default_icon: ICONS },
     permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms"],
     optional_permissions: ["webRequest", "cookies"],
     optional_host_permissions: ["<all_urls>"],

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { browser } from "wxt/browser";
+  import BrandMark from "../../src/lib/brand/BrandMark.svelte";
   import { parseHttpUrl } from "../../src/lib/classify";
   import { formatAge, formatSpeed } from "../../src/lib/format";
   import { isOneShotBypassActive } from "../../src/lib/settings";
@@ -394,7 +395,7 @@
 
 <main class="popup">
   <header class="row header">
-    <h1 class="title">Downdeck</h1>
+    <h1 class="title"><BrandMark wordmark size={20} /></h1>
     {#if snap}
       {@const pill = connLabel(snap.connection)}
       <span class="pill pill-{pill.tone}">
@@ -684,7 +685,7 @@
     padding: var(--sp-3);
     background: var(--bg-surface);
     color: var(--text-primary);
-    font-family: var(--font-sans);
+    font-family: var(--font-system);
     font-size: var(--fs-md);
     display: flex;
     flex-direction: column;
@@ -782,7 +783,7 @@
   }
   .btn,
   .switch {
-    font-family: var(--font-sans);
+    font-family: var(--font-system);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     padding: var(--sp-1) var(--sp-2);
@@ -809,6 +810,10 @@
     background: var(--accent);
     color: var(--on-accent);
     border-color: var(--accent);
+  }
+  .btn-accent:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
   }
   .btn:focus-visible,
   .switch:focus-visible,

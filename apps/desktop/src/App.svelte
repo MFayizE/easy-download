@@ -37,7 +37,9 @@
   import AddUrlDialog from "./lib/components/AddUrlDialog.svelte";
   import CommandPalette, { type PaletteCommand } from "./lib/components/CommandPalette.svelte";
   import DownloadTable from "./lib/components/DownloadTable.svelte";
-  import Icon, { type IconName } from "./lib/components/Icon.svelte";
+  import BrandMark from "./lib/brand/BrandMark.svelte";
+  import Icon from "./lib/brand/Icon.svelte";
+  import type { IconName } from "./lib/brand/icons";
   import InspectorDrawer from "./lib/components/InspectorDrawer.svelte";
   import RefreshDialog from "./lib/components/RefreshDialog.svelte";
   import HandoffDialog from "./lib/components/HandoffDialog.svelte";
@@ -1096,7 +1098,7 @@
   >
     <div class="sidebar-top">
       {#if !sidebarCollapsed}
-        <span class="brand">Downdeck</span>
+        <span class="brand"><BrandMark wordmark size={22} /></span>
       {/if}
       <button
         type="button"
@@ -1125,7 +1127,7 @@
           title={sidebarCollapsed ? `${f.label} (${count})` : undefined}
           onclick={() => selectQueueFilter(f.id)}
         >
-          <Icon name={f.icon} size={15} />
+          <Icon name={f.icon} size={16} />
           {#if !sidebarCollapsed}
             <span class="nav-label">{f.label}</span>
             <span class="num nav-count">{count.toLocaleString()}</span>
@@ -1198,26 +1200,26 @@
             addOpen = true;
           }}
         >
-          <Icon name="plus" size={14} />
+          <Icon name="plus" size={16} />
           <span>Add URL</span>
         </button>
         <button type="button" class="btn secondary" onclick={resumeSelected}>
-          <Icon name="play" size={14} />
+          <Icon name="play" size={16} />
           <span>Resume</span>
         </button>
         <button type="button" class="btn secondary" onclick={pauseSelected}>
-          <Icon name="pause" size={14} />
+          <Icon name="pause" size={16} />
           <span>Pause</span>
         </button>
         <button type="button" class="btn secondary" onclick={pauseAll}>
-          <Icon name="pause-circle" size={14} />
+          <Icon name="pause-circle" size={16} />
           <span>Pause all</span>
         </button>
       </div>
 
       <div class="toolbar-right">
         <div class="search-wrap">
-          <Icon name="search" size={14} />
+          <Icon name="search" size={16} />
           <input
             bind:this={searchInputEl}
             type="search"
@@ -1237,7 +1239,7 @@
           title="Command palette (Ctrl+K)"
           onclick={() => (paletteOpen = true)}
         >
-          <Icon name="command" size={15} />
+          <Icon name="command" size={16} />
         </button>
         <button
           type="button"
@@ -1246,7 +1248,7 @@
           title="Toggle floating drop basket"
           onclick={() => void toggleBasket()}
         >
-          <Icon name="pin" size={15} />
+          <Icon name="pin" size={16} />
         </button>
         <button
           type="button"
@@ -1255,7 +1257,7 @@
           title={`Row density: ${density}`}
           onclick={toggleDensity}
         >
-          <Icon name="layers" size={15} />
+          <Icon name="layers" size={16} />
         </button>
         <button
           type="button"
@@ -1264,7 +1266,7 @@
           title="Settings (Ctrl+,)"
           onclick={() => void openSettings("general")}
         >
-          <Icon name="settings" size={15} />
+          <Icon name="settings" size={16} />
         </button>
         <button
           type="button"
@@ -1273,7 +1275,7 @@
           title={`Theme: ${theme}`}
           onclick={cycleTheme}
         >
-          <Icon name={theme === "dark" ? "moon" : "sun"} size={15} />
+          <Icon name={theme === "dark" ? "moon" : "sun"} size={16} />
         </button>
       </div>
     </header>
@@ -1707,10 +1709,7 @@
     border-bottom: var(--hairline) solid var(--line-hairline);
   }
   .brand {
-    font-size: var(--fs-sm);
-    font-weight: var(--fw-semibold);
-    letter-spacing: 0.02em;
-    white-space: nowrap;
+    padding-left: var(--sp-1);
   }
   .nav-group {
     padding: var(--sp-2) var(--sp-1);

@@ -40,6 +40,8 @@ describe("Design tokens WCAG AA contrast & forbidden CSS rules", () => {
   const darkBlock = /:root\[data-theme="dark"\]\s*\{([\s\S]*?)\}/.exec(tokensCss)?.[1] ?? "";
   const light = extractVars(lightBlock);
   const dark = extractVars(darkBlock);
+  const systemDarkBlock =
+    /@media \(prefers-color-scheme: dark\)\s*\{\s*:root:not\(\[data-theme="light"\]\)\s*\{([\s\S]*?)\}/.exec(tokensCss)?.[1] ?? "";
 
   const textPairs = [
     ["--text-primary", "--bg-surface"],
@@ -55,6 +57,11 @@ describe("Design tokens WCAG AA contrast & forbidden CSS rules", () => {
     ["--status-warning", "--bg-surface"],
     ["--status-danger", "--bg-surface"],
     ["--status-info", "--bg-surface"],
+    ...["--status-success", "--status-warning", "--status-danger", "--status-info"].flatMap((status) => [
+      [status, "--bg-hover"],
+      [status, "--bg-selected"],
+    ]),
+    ["--on-accent", "--accent-hover"],
   ];
 
   const graphicPairs = [
@@ -62,24 +69,33 @@ describe("Design tokens WCAG AA contrast & forbidden CSS rules", () => {
     ["--focus-ring", "--bg-app"],
   ];
 
-  it("satisfies >= 4.5:1 text contrast and >= 3.0:1 UI graphic contrast in light & dark modes", () => {
-    for (const [mode, vars] of [
-      ["light", light],
-      ["dark", dark],
-    ]) {
-      for (const [fg, bg] of textPairs) {
-        expect(vars[fg], `${mode} missing ${fg}`).toBeDefined();
-        expect(vars[bg], `${mode} missing ${bg}`).toBeDefined();
-        const ratio = contrastRatio(vars[fg], vars[bg]);
-        expect(ratio, `${mode} ${fg} on ${bg} = ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(4.5);
-      }
-      for (const [fg, bg] of graphicPairs) {
-        expect(vars[fg], `${mode} missing ${fg}`).toBeDefined();
-        expect(vars[bg], `${mode} missing ${bg}`).toBeDefined();
-        const ratio = contrastRatio(vars[fg], vars[bg]);
-        expect(ratio, `${mode} ${fg} on ${bg} = ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(3.0);
-      }
-    }
+  // One test for each pair and theme: text needs 4.5:1, lines and focus rings need 3:1.
+  const checks = [
+    ["light", light],
+    ["dark", dark],
+  ].flatMap(([mode, vars]) => [
+    ...textPairs.map(([fg, bg]) => ({ mode, vars, fg, bg, min: 4.5 })),
+    ...graphicPairs.map(([fg, bg]) => ({ mode, vars, fg, bg, min: 3 })),
+  ]);
+
+  it("covers 24 different pairs in 2 themes", () => {
+    expect(new Set(checks.map((c) => `${c.mode} ${c.fg} ${c.bg}`)).size).toBe(48);
+  });
+
+  it.each(checks)("$mode: $fg on $bg is at least $min:1", ({ vars, fg, bg, min }) => {
+    expect(vars[fg], `missing ${fg}`).toBeDefined();
+    expect(vars[bg], `missing ${bg}`).toBeDefined();
+    expect(contrastRatio(vars[fg], vars[bg])).toBeGreaterThanOrEqual(min);
+  });
+
+  it("has the same declarations in both dark blocks", () => {
+    const declarations = (block) =>
+      block
+        .split(";")
+        .map((d) => d.replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+    expect(declarations(darkBlock).length).toBeGreaterThan(20);
+    expect(declarations(systemDarkBlock)).toEqual(declarations(darkBlock));
   });
 
   it("bans backdrop-filter, blur(), gradients, and remote URLs in tokens.css", () => {

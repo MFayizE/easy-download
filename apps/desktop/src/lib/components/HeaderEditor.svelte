@@ -1,7 +1,7 @@
 <script lang="ts">
   import { SvelteSet } from "svelte/reactivity";
   import { isSensitiveHeader, type HeaderDraft } from "../requestHeaders";
-  import Icon from "./Icon.svelte";
+  import Icon from "../brand/Icon.svelte";
 
   let { headers = $bindable() }: { headers: HeaderDraft[] } = $props();
 
@@ -77,7 +77,7 @@
         aria-label={`Remove ${label}`}
         onclick={() => remove(header.key)}
       >
-        <Icon name="x" size={12} />
+        <Icon name="close" size={16} />
       </button>
     </div>
   {/each}

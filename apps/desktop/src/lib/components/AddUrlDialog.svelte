@@ -2,7 +2,7 @@
   import { headersToSend, type HeaderDraft } from "../requestHeaders";
   import type { AddUrlArgs, CurlImportView } from "../types";
   import HeaderEditor from "./HeaderEditor.svelte";
-  import Icon from "./Icon.svelte";
+  import Icon from "../brand/Icon.svelte";
 
   let {
     open,
@@ -167,7 +167,7 @@
       <div class="dialog-head">
         <h2 id="add-url-title">Add download URL</h2>
         <button type="button" class="icon-btn" aria-label="Close" onclick={onClose}>
-          <Icon name="x" size={14} />
+          <Icon name="close" size={16} />
         </button>
       </div>
 
@@ -251,7 +251,7 @@
               autocomplete="off"
             />
             <button type="button" class="btn secondary" onclick={pickFolder}>
-              <Icon name="folder" size={14} />
+              <Icon name="folder" size={16} />
               <span>Browse…</span>
             </button>
           </div>
@@ -281,7 +281,7 @@
 
         {#if error}
           <p class="error" role="alert">
-            <Icon name="alert" size={14} />
+            <Icon name="alert" size={16} />
             <span>{error}</span>
           </p>
         {/if}

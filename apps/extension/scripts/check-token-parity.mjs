@@ -117,5 +117,11 @@ if (invokedDirectly) {
     console.error("Token parity FAILED:\n - " + errors.join("\n - "));
     process.exit(1);
   }
+  const mark = ["src/lib/brand/BrandMark.svelte", "../desktop/src/lib/brand/BrandMark.svelte"];
+  const [own, desktop] = mark.map((p) => readFileSync(p, "utf8").replace(/\r\n/g, "\n"));
+  if (own !== desktop) {
+    console.error(`${mark[0]} differs from the desktop file`);
+    process.exit(1);
+  }
   console.log(`Token parity PASSED (${parseTokens(extensionCss).size} extension declarations all match apps/desktop verbatim).`);
 }

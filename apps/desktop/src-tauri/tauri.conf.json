@@ -45,6 +45,9 @@
     "externalBin": [
       "binaries/downdeck-daemon",
       "binaries/downdeck-native-host"
-    ]
+    ],
+    "resources": {
+      "../public/licenses/*": "licenses/"
+    }
   }
 }

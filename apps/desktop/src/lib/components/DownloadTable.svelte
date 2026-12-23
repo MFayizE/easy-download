@@ -28,7 +28,8 @@
     type DownloadRow,
     type SortPref,
   } from "../types";
-  import Icon, { type IconName } from "./Icon.svelte";
+  import Icon from "../brand/Icon.svelte";
+  import type { IconName } from "../brand/icons";
 
   let {
     rowOrder,
@@ -372,7 +373,7 @@
             <button type="button" class="sort-btn" onclick={() => handleHeaderClick(col)}>
               <span>{meta.label}</span>
               {#if isSorted}
-                <Icon name={sort.dir === "asc" ? "chevron-up" : "chevron-down"} size={12} />
+                <Icon name={sort.dir === "asc" ? "chevron-up" : "chevron-down"} size={16} />
               {/if}
             </button>
           {:else}
@@ -459,7 +460,7 @@
                   <div class="td mono-center" role="gridcell">{formatProtocol(row.protocol)}</div>
                 {:else if col.id === "status"}
                   <div class={`td status-cell tone-${tone}`} role="gridcell">
-                    <Icon name={stateIcon(row.state)} size={13} />
+                    <Icon name={stateIcon(row.state)} size={16} />
                     <span class="ellipsis">{formatStateLabel(row.state, row.pauseReason)}</span>
                   </div>
                 {:else if col.id === "added"}
@@ -506,8 +507,8 @@
             <span>{meta?.label ?? col.id}</span>
           </label>
           <span class="menu-order">
-            <button type="button" class="mini" aria-label={`Move ${meta?.label} left`} onclick={() => shiftColumn(col.id, -1)}>‹</button>
-            <button type="button" class="mini" aria-label={`Move ${meta?.label} right`} onclick={() => shiftColumn(col.id, 1)}>›</button>
+            <button type="button" class="mini" aria-label={`Move ${meta?.label} left`} onclick={() => shiftColumn(col.id, -1)}><Icon name="chevron-left" size={16} /></button>
+            <button type="button" class="mini" aria-label={`Move ${meta?.label} right`} onclick={() => shiftColumn(col.id, 1)}><Icon name="chevron-right" size={16} /></button>
           </span>
         </div>
       {/if}
@@ -536,7 +537,7 @@
         closeMenus();
       }}
     >
-      <Icon name={r.state === "Paused" || r.state === "Failed" ? "play" : "pause"} size={14} />
+      <Icon name={r.state === "Paused" || r.state === "Failed" ? "play" : "pause"} size={16} />
       <span>
         {r.state === "Paused" && r.pauseReason === "metered"
           ? "Resume anyway"
@@ -554,7 +555,7 @@
         closeMenus();
       }}
     >
-      <Icon name="copy" size={14} />
+      <Icon name="copy" size={16} />
       <span>Copy URL</span>
     </button>
     <button
@@ -566,7 +567,7 @@
         closeMenus();
       }}
     >
-      <Icon name="ban" size={14} />
+      <Icon name="ban" size={16} />
       <span>Cancel download</span>
     </button>
     <hr class="menu-sep" />
@@ -579,7 +580,7 @@
         closeMenus();
       }}
     >
-      <Icon name="trash" size={14} />
+      <Icon name="trash" size={16} />
       <span>Remove from list</span>
     </button>
     <button
@@ -591,7 +592,7 @@
         closeMenus();
       }}
     >
-      <Icon name="trash" size={14} />
+      <Icon name="trash" size={16} />
       <span>Delete file…</span>
     </button>
   </div>

@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   EXPECTED_CSP,
   GECKO_ID,
+  ICONS,
   ZIP_BUDGET_BYTES,
   POPUP_JS_GZIP_BUDGET_BYTES,
   checkAll,
@@ -21,6 +22,8 @@ const common = () => ({
   manifest_version: 3,
   name: "Downdeck",
   version: "0.1.0",
+  icons: { ...ICONS },
+  action: { default_icon: { ...ICONS } },
   permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms"],
   optional_permissions: ["webRequest", "cookies"],
   optional_host_permissions: ["<all_urls>"],
@@ -49,8 +52,8 @@ const base = () =>
       { dir: "firefox-mv3", browser: "firefox", dev: false, manifest: firefoxManifest() },
     ],
     zips: [
-      { name: "dist-chrome.zip", size: 14_000, entries: ["manifest.json", "background.js"], manifest: chromeManifest() },
-      { name: "dist-firefox.zip", size: 14_000, entries: ["manifest.json", "background.js"], manifest: firefoxManifest() },
+      { name: "dist-chrome.zip", size: 14_000, entries: ["manifest.json", "background.js", ...Object.values(ICONS)], manifest: chromeManifest() },
+      { name: "dist-firefox.zip", size: 14_000, entries: ["manifest.json", "background.js", ...Object.values(ICONS)], manifest: firefoxManifest() },
     ],
     sources: {
       "entrypoints/background.ts": "export default defineBackground(() => {});\n",
@@ -91,6 +94,13 @@ describe("R-1 manifest_version 3 for every target", () => {
   it("rejects MV2 Chromium", () => failsWith((i) => (chrome(i).manifest_version = 2), "R-1:"));
   it("rejects a missing target build", () => failsWith((i) => i.manifests.pop(), "R-1: missing production build for firefox"));
   it("rejects no builds at all", () => failsWith((i) => (i.manifests = []), "R-1:"));
+});
+
+describe("extension icons", () => {
+  it("rejects a manifest without icons", () => failsWith((i) => delete chrome(i).icons, "R-1: chrome-mv3: icons"));
+  it("rejects a remote toolbar icon", () =>
+    failsWith((i) => (firefox(i).action.default_icon[16] = "https://example.com/i.png"), "R-1: firefox-mv3: action.default_icon"));
+  it("rejects a zip without a declared icon", () => failsWith((i) => zipFirefox(i).entries.pop(), "R-13: dist-firefox.zip: declared icon icon-128.png"));
 });
 
 describe("R-2 permission allow-list", () => {

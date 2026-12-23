@@ -120,7 +120,16 @@ function storageSetArguments(code) {
   return out;
 }
 
+/** The only icons the manifest may declare. */
+export const ICONS = { 16: "icon-16.png", 32: "icon-32.png", 48: "icon-48.png", 128: "icon-128.png" };
+
 function checkManifestCommon(label, m, errors) {
+  for (const [key, icons] of [
+    ["icons", m.icons],
+    ["action.default_icon", m.action?.default_icon],
+  ]) {
+    if (JSON.stringify(icons) !== JSON.stringify(ICONS)) errors.push(`R-1: ${label}: ${key} must be the local 16, 32, 48 and 128 px icons`);
+  }
   // R-1
   if (m.manifest_version !== 3) errors.push(`R-1: ${label}: manifest_version must be 3 (got ${JSON.stringify(m.manifest_version)})`);
   // R-2
@@ -213,6 +222,9 @@ export function checkAll(inputs) {
     if ("key" in z.manifest) errors.push(`R-13: ${name}: store zip manifest must not contain "key"`);
     if ((z.entries ?? []).some((e) => /dev-public-key|\.pem$/i.test(e)))
       errors.push(`R-13: ${name}: zip must not contain key material`);
+    for (const icon of Object.values(ICONS)) {
+      if (!(z.entries ?? []).includes(icon)) errors.push(`R-13: ${name}: declared icon ${icon} is missing from the zip`);
+    }
     checkManifestCommon(name, z.manifest, errors);
     if (name.includes("firefox")) checkFirefox(name, z.manifest, errors);
     else checkChromium(name, z.manifest, errors);

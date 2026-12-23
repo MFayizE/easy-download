@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "../brand/Icon.svelte";
   import type { CommandError, RoutingRuleDto, RuleTestView } from "../types";
 
   let {
@@ -213,14 +214,14 @@
                   aria-label={`Move ${r.name} up`}
                   disabled={idx === 0}
                   onclick={() => void moveRule(idx, -1)}
-                >↑</button>
+                ><Icon name="arrow-up" size={16} /></button>
                 <button
                   type="button"
                   class="mini"
                   aria-label={`Move ${r.name} down`}
                   disabled={idx === sortedRules.length - 1}
                   onclick={() => void moveRule(idx, 1)}
-                >↓</button>
+                ><Icon name="arrow-down" size={16} /></button>
                 <button
                   type="button"
                   class="mini"

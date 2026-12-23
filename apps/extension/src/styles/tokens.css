@@ -8,35 +8,36 @@
   color-scheme: light dark;
 
   /* Surfaces */
-  --bg-app: #f6f7f9;
+  --bg-app: #f5f8ff;
   --bg-surface: #ffffff;
-  --bg-subtle: #eef0f3;
-  --bg-hover: #e8ebef;
-  --bg-selected: #dce8fb;
+  --bg-subtle: #edf2fc;
+  --bg-hover: #e6f0ff;
+  --bg-selected: #d8e7ff;
 
   /* Lines */
-  --line-hairline: #d9dde3;
-  --line-strong: #8a93a1;
+  --line-hairline: #d6e2f5;
+  --line-strong: #73839e;
 
   /* Text */
-  --text-primary: #14171c;
-  --text-secondary: #4a5260;
-  --text-muted: #5b6471;
+  --text-primary: #0b1220;
+  --text-secondary: #33415c;
+  --text-muted: #52607a;
 
   /* Accent & Status */
   --accent: #1f5fd1;
+  --accent-hover: #184db0;
   --on-accent: #ffffff;
-  --status-success: #176b30;
-  --status-warning: #7a5000;
-  --status-danger: #b42318;
+  --status-success: #0f7050;
+  --status-warning: #945700;
+  --status-danger: #bd2f25;
   --on-danger: #ffffff;
-  --status-info: #0b63a8;
+  --status-info: #184db0;
   --focus-ring: #1f5fd1;
 
   /* Typography */
-  --font-sans: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "SF Pro Text",
+  --font-system: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "SF Pro Text",
     Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas,
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas,
     "Liberation Mono", monospace;
 
   --fs-xs: 11px;
@@ -69,53 +70,55 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg-app: #14161a;
-  --bg-surface: #1b1e23;
-  --bg-subtle: #23272d;
-  --bg-hover: #2a2f36;
-  --bg-selected: #1a3050;
+  --bg-app: #0b1220;
+  --bg-surface: #111b2e;
+  --bg-subtle: #18243b;
+  --bg-hover: #1e2c45;
+  --bg-selected: #19325c;
 
-  --line-hairline: #2e333b;
-  --line-strong: #6b7380;
+  --line-hairline: #243554;
+  --line-strong: #6c80a1;
 
-  --text-primary: #e6e8eb;
-  --text-secondary: #a9b0bb;
-  --text-muted: #9ba3af;
+  --text-primary: #f1f5fd;
+  --text-secondary: #c3d2ec;
+  --text-muted: #9aaec9;
 
-  --accent: #6aa3ff;
+  --accent: #6ea4ff;
+  --accent-hover: #8ab6ff;
   --on-accent: #0b1220;
-  --status-success: #4cc26b;
-  --status-warning: #e0a83a;
+  --status-success: #3dd69f;
+  --status-warning: #f0b43a;
   --status-danger: #ff7b72;
   --on-danger: #0b1220;
-  --status-info: #5cb8f5;
-  --focus-ring: #6aa3ff;
+  --status-info: #6cc0ff;
+  --focus-ring: #6ea4ff;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg-app: #14161a;
-    --bg-surface: #1b1e23;
-    --bg-subtle: #23272d;
-    --bg-hover: #2a2f36;
-    --bg-selected: #1a3050;
+    --bg-app: #0b1220;
+    --bg-surface: #111b2e;
+    --bg-subtle: #18243b;
+    --bg-hover: #1e2c45;
+    --bg-selected: #19325c;
 
-    --line-hairline: #2e333b;
-    --line-strong: #6b7380;
+    --line-hairline: #243554;
+    --line-strong: #6c80a1;
 
-    --text-primary: #e6e8eb;
-    --text-secondary: #a9b0bb;
-    --text-muted: #9ba3af;
+    --text-primary: #f1f5fd;
+    --text-secondary: #c3d2ec;
+    --text-muted: #9aaec9;
 
-    --accent: #6aa3ff;
+    --accent: #6ea4ff;
+    --accent-hover: #8ab6ff;
     --on-accent: #0b1220;
-    --status-success: #4cc26b;
-    --status-warning: #e0a83a;
+    --status-success: #3dd69f;
+    --status-warning: #f0b43a;
     --status-danger: #ff7b72;
     --on-danger: #0b1220;
-    --status-info: #5cb8f5;
-    --focus-ring: #6aa3ff;
+    --status-info: #6cc0ff;
+    --focus-ring: #6ea4ff;
   }
 }
 
@@ -151,6 +154,7 @@
     --text-secondary: CanvasText;
     --text-muted: CanvasText;
     --accent: LinkText;
+    --accent-hover: LinkText;
     --on-accent: Canvas;
     --on-danger: Canvas;
     --focus-ring: Highlight;

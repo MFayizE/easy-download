@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "../brand/Icon.svelte";
   import type {
     Http3Mode,
     NativeHostPlanView,
@@ -224,7 +225,7 @@
     >
       <div class="head">
         <h2>Settings</h2>
-        <button type="button" class="close-btn" aria-label="Close settings" onclick={onClose}>×</button>
+        <button type="button" class="close-btn" aria-label="Close settings" onclick={onClose}><Icon name="close" size={16} /></button>
       </div>
 
       <div class="tabs" role="tablist" aria-label="Settings sections">

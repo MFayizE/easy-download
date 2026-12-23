@@ -16,7 +16,7 @@ Query: `"desktop utility dense data table download manager" --design-system`.
 | :--- | :--- | :--- |
 | Pattern **"Enterprise Gateway"** (hero, solutions-by-industry, client logos, "Contact Sales") | **REJECTED** | SaaS marketing landing pattern; irrelevant to a local utility. No landing/hero/CTA sections exist. |
 | Style **"Data-Dense Dashboard"** (minimal padding, grid layout, row highlight on hover, max data visibility) | **ACCEPTED** | Matches the 34–36 px dense table. Its a11y requirements are adopted verbatim: contrast-text-4.5, keyboard, visible-focus, reduced-motion. |
-| Palette primary `#1E40AF`, accent `#D97706` "CTA" | **ADAPTED** | Neutral cool-gray surfaces + one blue accent (`#1F5FD1` light / `#6AA3FF` dark). Amber is demoted to the *warning* status color, never a CTA. All values re-verified for WCAG AA (§2). |
+| Palette primary `#1E40AF`, accent `#D97706` "CTA" | **ADAPTED** | Neutral cool-gray surfaces + one blue accent (`#1f5fd1` light / `#6ea4ff` dark). Amber is demoted to the *warning* status color, never a CTA. All values re-verified for WCAG AA (§2). |
 | Typography **Fira Code / Fira Sans** via Google Fonts `@import` | **REJECTED (network font fetch)** | The WebView CSP forbids remote fonts/styles and the app must work offline. Since Phase 8, a local Latin subset of the variable font `Manrope` (WOFF2, ≤ 40,000 B, OFL-1.1) is bundled; the OS UI stack is the fallback, and numbers use the OS monospace font (§3). |
 | UX rule: visible focus ring on every interactive control | **ACCEPTED** (High severity) | §7. |
 | UX rule: WCAG 2.2 AA *Focus Not Obscured (Minimum)* — offset sticky UI with `scroll-padding` | **ACCEPTED** | Sticky table header + bottom drawer both obscure focus; `scroll-padding-block` is mandatory (§5.2). |
@@ -40,69 +40,63 @@ Query: `"desktop utility dense data table download manager" --design-system`.
 
 Theme resolution order: `data-theme="light|dark"` attribute on `<html>` (manual toggle persisted in desktop UI state) → else `prefers-color-scheme`. Tokens are the **only** place raw hex appears; components reference semantic names.
 
-All foreground/background pairs below were computed (WCAG 2.x relative luminance). `AA` = ≥ 4.5:1 for text, ≥ 3:1 for UI graphics/focus.
+This is the Downdeck palette. `check-tokens.test.mjs` computes 24 pairs in both themes (48 checks, WCAG 2.x relative luminance), including every status colour on hovered and selected rows. `AA` = ≥ 4.5:1 for text, ≥ 3:1 for UI graphics/focus.
 
 ```css
 :root {
-  color-scheme: light dark;
-
-  /* Surfaces */
-  --bg-app:       #F6F7F9;   /* window background / sidebar */
-  --bg-surface:   #FFFFFF;   /* table, drawer, dialogs */
-  --bg-subtle:    #EEF0F3;   /* table header, inputs, zebra-off hover */
-  --bg-hover:     #E8EBEF;
-  --bg-selected:  #DCE8FB;   /* selected row */
-  --bg-overlay:   rgba(20, 23, 28, 0.40); /* modal scrim — flat, NO blur */
-
-  /* Lines */
-  --line-hairline: #D9DDE3;  /* 1px separators (decorative; not relied on for meaning) */
-  --line-strong:   #8A93A1;  /* input borders, segment-map outline: 3.1:1 on --bg-surface */
-
-  /* Text */
-  --text-primary:   #14171C; /* 18.0:1 on surface, 14.5:1 on selected */
-  --text-secondary: #4A5260; /*  7.9:1 on surface */
-  --text-muted:     #5B6471; /*  6.0:1 on surface, 4.8:1 on selected */
-
-  /* Accent & status (text-on-surface contrast: accent 5.8, success 6.6, warning 7.1, danger 6.6, info 6.2) */
-  --accent:         #1F5FD1;  --on-accent: #FFFFFF;   /* 5.8:1 */
-  --status-success: #176B30;
-  --status-warning: #7A5000;
-  --status-danger:  #B42318;
-  --status-info:    #0B63A8;
-  --focus-ring:     #1F5FD1;  /* 2px solid, 2px offset; 5.4:1 on --bg-app */
+  --bg-app:          #f5f8ff;                  /* window background, sidebar */
+  --bg-surface:      #ffffff;                  /* table, drawer, dialogs */
+  --bg-subtle:       #edf2fc;                  /* headers, secondary buttons */
+  --bg-hover:        #e6f0ff;                  /* row and control hover */
+  --bg-selected:     #d8e7ff;                  /* selected row, active filter */
+  --bg-overlay:      rgba(11, 18, 32, 0.45);   /* modal scrim, flat, NO blur */
+  --line-hairline:   #d6e2f5;                  /* 1px separators, decoration only */
+  --line-strong:     #73839e;                  /* 3.83:1 on surface; input borders, segment-map outline */
+  --text-primary:    #0b1220;                  /* 18.72:1 on surface */
+  --text-secondary:  #33415c;                  /* 10.23:1 on surface */
+  --text-muted:      #52607a;                  /* 6.33:1 on surface */
+  --accent:          #1f5fd1;                  /* 5.80:1 on surface */
+  --accent-hover:    #184db0;                  /* 7.69:1 below --on-accent */
+  --on-accent:       #ffffff;                  /* 5.80:1 on accent */
+  --status-success:  #0f7050;                  /* 6.08:1 on surface */
+  --status-warning:  #945700;                  /* 5.79:1 on surface */
+  --status-danger:   #bd2f25;                  /* 5.83:1 on surface */
+  --on-danger:       #ffffff;                  /* 5.83:1 on danger */
+  --status-info:     #184db0;                  /* 7.69:1 on surface */
+  --focus-ring:      #1f5fd1;                  /* 2px solid, 2px offset; 5.46:1 on app */
 }
 
-/* Dark token block. Implementation emits it twice from one source (a Vite/PostCSS-free
-   build step or a Svelte-side token map): once under `:root[data-theme="dark"]`, and once under
-   `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { … } }`. */
+/* The implementation holds these values twice: under `:root[data-theme="dark"]` and under
+   `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { … } }`.
+   `check-tokens.test.mjs` compares both blocks. */
 :root[data-theme="dark"] {
-  --bg-app:       #14161A;
-  --bg-surface:   #1B1E23;
-  --bg-subtle:    #23272D;
-  --bg-hover:     #2A2F36;
-  --bg-selected:  #1A3050;
-  --bg-overlay:   rgba(0, 0, 0, 0.55);
-
-  --line-hairline: #2E333B;
-  --line-strong:   #6B7380;   /* 3.5:1 on surface */
-
-  --text-primary:   #E6E8EB;  /* 13.6:1 on surface, 10.8:1 on selected */
-  --text-secondary: #A9B0BB;  /*  7.7:1 on surface */
-  --text-muted:     #9BA3AF;  /*  6.6:1 on surface, 5.2:1 on selected */
-
-  --accent:         #6AA3FF;  --on-accent: #0B1220;   /* 7.4:1 */
-  --status-success: #4CC26B;
-  --status-warning: #E0A83A;
-  --status-danger:  #FF7B72;
-  --status-info:    #5CB8F5;
-  --focus-ring:     #6AA3FF;
+  --bg-app:          #0b1220;                  /* window background, sidebar */
+  --bg-surface:      #111b2e;                  /* table, drawer, dialogs */
+  --bg-subtle:       #18243b;                  /* headers, secondary buttons */
+  --bg-hover:        #1e2c45;                  /* row and control hover */
+  --bg-selected:     #19325c;                  /* selected row, active filter */
+  --bg-overlay:      rgba(0, 0, 0, 0.6);       /* modal scrim, flat, NO blur */
+  --line-hairline:   #243554;                  /* 1px separators, decoration only */
+  --line-strong:     #6c80a1;                  /* 4.29:1 on surface; input borders, segment-map outline */
+  --text-primary:    #f1f5fd;                  /* 15.75:1 on surface */
+  --text-secondary:  #c3d2ec;                  /* 11.27:1 on surface */
+  --text-muted:      #9aaec9;                  /* 7.59:1 on surface */
+  --accent:          #6ea4ff;                  /* 6.89:1 on surface */
+  --accent-hover:    #8ab6ff;                  /* 9.10:1 below --on-accent */
+  --on-accent:       #0b1220;                  /* 7.50:1 on accent */
+  --status-success:  #3dd69f;                  /* 9.27:1 on surface */
+  --status-warning:  #f0b43a;                  /* 9.25:1 on surface */
+  --status-danger:   #ff7b72;                  /* 6.82:1 on surface */
+  --on-danger:       #0b1220;                  /* 7.42:1 on danger */
+  --status-info:     #6cc0ff;                  /* 8.70:1 on surface */
+  --focus-ring:      #6ea4ff;                  /* 2px solid, 2px offset; 7.50:1 on app */
 }
 ```
 
 **Rules**
 - Status is **never color-only**: every status color is paired with an icon glyph and a text label (`Active`, `Paused`, `Failed`, …).
-- `--line-hairline` is decoration (1.3:1 by design, like native OS separators); anything that conveys *interactive boundary* (inputs, buttons, segment-map frame) uses `--line-strong`.
-- Hover = `--bg-hover`; selected = `--bg-selected`; selected + hover = selected (no stacking). Muted text on a selected row is acceptable (≥ 4.8:1).
+- `--line-hairline` is decoration (about 1.3:1 by design, like native OS separators); anything that conveys *interactive boundary* (inputs, buttons, segment-map frame) uses `--line-strong`.
+- Hover = `--bg-hover`; selected = `--bg-selected`; selected + hover = selected (no stacking). Muted text on a selected row is acceptable (≥ 5:1).
 - Windows High Contrast / `forced-colors: active`: drop custom backgrounds; rely on system colors (`Canvas`, `CanvasText`, `Highlight`, `LinkText`); keep 1 px borders and focus ring via `outline: 2px solid Highlight`.
 - Forbidden: `backdrop-filter`, `filter: blur()`, `linear-gradient/radial-gradient` backgrounds, `box-shadow` glows. A single `0 4px 16px rgba(0,0,0,.18)` elevation shadow is allowed *only* for popovers, menus, and the palette.
 
@@ -113,12 +107,12 @@ All foreground/background pairs below were computed (WCAG 2.x relative luminance
 | Role | Stack | Notes |
 | :--- | :--- | :--- |
 | UI sans | `"Manrope", system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif` | `Manrope` is a local WOFF2 file with `font-display: swap`. It covers Latin; other scripts use the native stack. No remote fonts. The extension uses only the native stack. |
-| Numeric / mono | `ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace` | **All** speeds, sizes, percentages, ETAs, counts, hashes, segment offsets. |
+| Numeric / mono | `"JetBrains Mono" (only if installed), ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace` | **All** speeds, sizes, percentages, ETAs, counts, hashes, segment offsets. |
 
 ```css
 :root {
   --font-sans: "Manrope", system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
 
   --fs-xs: 11px;  /* badges, column hints   — line-height 14px */
   --fs-sm: 12px;  /* table cells, sidebar   — line-height 16px */

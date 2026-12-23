@@ -125,8 +125,7 @@ try {
   popupPage.on("pageerror", (e) => pageErrors.push(e.message));
   await popupPage.goto(`chrome-extension://${extId}/popup.html`);
   await popupPage.waitForSelector("h1");
-  const title = await popupPage.textContent("h1");
-  assert.equal(title?.trim(), "Downdeck");
+  assert.equal(await popupPage.getByRole("heading", { level: 1, name: "Downdeck", exact: true }).count(), 1);
   await popupPage.close();
 
   const optPage = await ctx.newPage();

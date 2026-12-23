@@ -25,11 +25,11 @@ export function computeBadge(input: BadgeInput): BadgeView {
     input.connection === "daemon_offline" ||
     input.connection === "update_required"
   ) {
-    return { text: "!", color: "#b42318" };
+    return { text: "!", color: "#bd2f25" };
   }
-  if (input.mark === "ok") return { text: "✓", color: "#176b30" };
-  if (input.streamCount > 0) return { text: String(input.streamCount), color: "#1d4ed8" };
-  if (!input.captureEnabled) return { text: "OFF", color: "#4a5260" };
-  if (input.awaitingRefresh > 0) return { text: String(input.awaitingRefresh), color: "#7a5000" };
+  if (input.mark === "ok") return { text: "✓", color: "#0f7050" };
+  if (input.streamCount > 0) return { text: String(input.streamCount), color: "#1f5fd1" };
+  if (!input.captureEnabled) return { text: "OFF", color: "#33415c" };
+  if (input.awaitingRefresh > 0) return { text: String(input.awaitingRefresh), color: "#945700" };
   return { text: "" };
 }

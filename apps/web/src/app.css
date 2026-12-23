@@ -83,6 +83,10 @@ select {
   border-color: var(--accent);
   color: var(--on-accent);
 }
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
 .btn.danger {
   background: var(--status-danger);
   border-color: var(--status-danger);

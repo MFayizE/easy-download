@@ -52,11 +52,11 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const bgSubtle = cssVar("--bg-subtle", "#eef0f3");
+    const bgSubtle = cssVar("--bg-subtle", "#edf2fc");
     const accent = cssVar("--accent", "#1f5fd1");
-    const success = cssVar("--status-success", "#176b30");
-    const info = cssVar("--status-info", "#0b63a8");
-    const lineStrong = cssVar("--line-strong", "#8a93a1");
+    const success = cssVar("--status-success", "#0f7050");
+    const info = cssVar("--status-info", "#184db0");
+    const lineStrong = cssVar("--line-strong", "#73839e");
 
     ctx.fillStyle = bgSubtle;
     ctx.fillRect(0, 0, width, height);

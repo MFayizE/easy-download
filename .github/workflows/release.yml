@@ -307,6 +307,7 @@ jobs:
           if [ -f "apps/desktop/src-tauri/target/${TARGET}/release/downdeck-desktop${BIN_EXT}" ]; then
             cp "apps/desktop/src-tauri/target/${TARGET}/release/downdeck-desktop${BIN_EXT}" "$PORT_DIR/"
           fi
+          cp -R apps/desktop/public/licenses "$PORT_DIR/licenses"
           if [[ "$PLATFORM_KEY" == windows-* ]]; then
             (cd portable-stage && 7z a -tzip "../${OUT}/downdeck-portable-${PLATFORM_KEY}.zip" "downdeck-${PLATFORM_KEY}" >/dev/null)
           else

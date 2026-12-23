@@ -49,3 +49,7 @@ select {
   white-space: nowrap;
   border: 0;
 }
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}

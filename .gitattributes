@@ -7,6 +7,11 @@ fuzz/seeds/** -text
 # Copied into the Web UI as they are, so the build has the same bytes on every system.
 apps/web/public/** text=auto eol=lf
 apps/web/public/*.png binary
+apps/web/src/** text=auto eol=lf
+apps/desktop/public/** text=auto eol=lf
+apps/desktop/src/assets/** text=auto eol=lf
+apps/desktop/src/lib/brand/** text=auto eol=lf
+*.woff2 binary
 
 # Signature fixtures are exact bytes.
 crates/dm-postproc/tests/fixtures/** -text

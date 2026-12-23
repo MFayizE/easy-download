@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from "./api";
+  import BrandMark from "./brand/BrandMark.svelte";
   import { explainLoginError as explain } from "./explain";
   import type { Scope } from "./types";
 
@@ -28,7 +29,7 @@
 
 <main class="login">
   <form class="card" onsubmit={submit}>
-    <h1>Downdeck</h1>
+    <h1><BrandMark wordmark size={36} /></h1>
     <p class="muted">Sign in with a remote API key. It is sent once and never stored by this page.</p>
     {#if banner}
       <p class="banner" role="status">{banner}</p>

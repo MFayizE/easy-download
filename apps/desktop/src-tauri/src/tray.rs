@@ -8,6 +8,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
+use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -21,6 +22,14 @@ pub const ID_RESUME_ALL: &str = "resume_all";
 pub const ID_SILENT: &str = "silent_mode";
 pub const ID_QUIT: &str = "quit";
 pub const ID_QUIT_STOP: &str = "quit_stop_daemon";
+
+/// macOS: a monochrome template image, which the system recolours for the menu bar.
+#[cfg(target_os = "macos")]
+const TRAY_ICON: Image<'static> = tauri::include_image!("icons/tray-dark@2x.png");
+/// Windows and Linux: the coloured tile. Template icons exist only on macOS, and the theme that
+/// Tauri reports is the theme of the app, not of the taskbar; the tile is visible on both.
+#[cfg(not(target_os = "macos"))]
+const TRAY_ICON: Image<'static> = tauri::include_image!("icons/32x32.png");
 
 /// Managed handle to the tray's "Silent mode" check item so UI toggles can keep it in sync.
 pub struct TraySilentItem<R: Runtime>(pub Mutex<Option<CheckMenuItem<R>>>);
@@ -69,7 +78,8 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<TrayIcon<R>> {
         ],
     )?;
 
-    let mut builder = TrayIconBuilder::with_id("main-tray")
+    let tray = TrayIconBuilder::with_id("main-tray")
+        .icon_templated(TRAY_ICON)
         .tooltip("Downdeck")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -87,11 +97,8 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<TrayIcon<R>> {
             {
                 let _ = show_main_window(tray.app_handle());
             }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
-    let tray = builder.build(app)?;
+        })
+        .build(app)?;
     app.manage(TraySilentItem(Mutex::new(Some(silent))));
 
     if let Some(state) = app.try_state::<AppState>() {

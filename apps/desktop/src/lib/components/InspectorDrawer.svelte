@@ -18,7 +18,7 @@
     SlowAction,
     VerifyView,
   } from "../types";
-  import Icon from "./Icon.svelte";
+  import Icon from "../brand/Icon.svelte";
   import SegmentMap from "./SegmentMap.svelte";
   import WhySlow from "./WhySlow.svelte";
 
@@ -300,7 +300,7 @@
         {/if}
         {#if detail?.motwMechanism}
           <span class="badge info" title="Mark-of-the-Web applied">
-            <Icon name="shield" size={11} />
+            <Icon name="shield" size={16} />
             <span>{detail.motwMechanism}</span>
           </span>
         {/if}
@@ -309,25 +309,25 @@
       <div class="header-actions">
         {#if canOpen}
           <button type="button" class="btn secondary small" onclick={() => onOpenFile(effectiveRow.id)}>
-            <Icon name="external" size={12} />
+            <Icon name="external" size={16} />
             <span>Open</span>
           </button>
         {/if}
         {#if canPreviewMedia && onPreviewMedia}
           <button type="button" class="btn secondary small" onclick={() => onPreviewMedia(effectiveRow.id)}>
-            <Icon name="play" size={12} />
+            <Icon name="play" size={16} />
             <span>Preview in player</span>
           </button>
         {/if}
         {#if canExtract && onExtract}
           <button type="button" class="btn secondary small" onclick={() => onExtract(effectiveRow.id)}>
-            <Icon name="folder" size={12} />
+            <Icon name="folder" size={16} />
             <span>Extract</span>
           </button>
         {/if}
         {#if canReveal}
           <button type="button" class="btn secondary small" onclick={() => onRevealInFolder(effectiveRow.id)}>
-            <Icon name="folder" size={12} />
+            <Icon name="folder" size={16} />
             <span>Reveal</span>
           </button>
         {/if}
@@ -338,31 +338,31 @@
             aria-expanded={verifyOpen}
             onclick={() => (verifyOpen = !verifyOpen)}
           >
-            <Icon name="check" size={12} />
+            <Icon name="check" size={16} />
             <span>{verifying ? "Verifying…" : "Verify"}</span>
           </button>
         {/if}
         {#if canRefresh}
           <button type="button" class="btn primary small" onclick={() => onOpenRefresh(effectiveRow)}>
-            <Icon name="refresh" size={12} />
+            <Icon name="refresh" size={16} />
             <span>Smart Refresh</span>
           </button>
         {/if}
         {#if canRelink}
           <button type="button" class="btn primary small" onclick={() => onOpenRelink(effectiveRow)}>
-            <Icon name="folder" size={12} />
+            <Icon name="folder" size={16} />
             <span>Relink</span>
           </button>
         {/if}
         {#if canPause}
           <button type="button" class="btn secondary small" onclick={() => onPause(effectiveRow)}>
-            <Icon name="pause" size={12} />
+            <Icon name="pause" size={16} />
             <span>Pause</span>
           </button>
         {/if}
         {#if canResume}
           <button type="button" class="btn primary small" onclick={() => onResume(effectiveRow)}>
-            <Icon name="play" size={12} />
+            <Icon name="play" size={16} />
             <span>{pausedByMetered ? "Resume anyway" : "Resume"}</span>
           </button>
         {/if}
@@ -377,13 +377,13 @@
             class="btn secondary small"
             onclick={() => onOpenHandoff(effectiveRow)}
           >
-            <Icon name="external" size={12} />
+            <Icon name="external" size={16} />
             <span>Hand off…</span>
           </button>
         {/if}
         {#if canCancel}
           <button type="button" class="btn secondary small" onclick={() => onCancel(effectiveRow)}>
-            <Icon name="ban" size={12} />
+            <Icon name="ban" size={16} />
             <span>Cancel</span>
           </button>
         {/if}
@@ -412,7 +412,7 @@
           title={dock === "bottom" ? "Dock right" : "Dock bottom"}
           onclick={onDockToggle}
         >
-          <Icon name="sidebar" size={14} />
+          <Icon name="sidebar" size={16} />
         </button>
         <button
           type="button"
@@ -421,7 +421,7 @@
           title="Close (Ctrl+I)"
           onclick={onClose}
         >
-          <Icon name="x" size={14} />
+          <Icon name="close" size={16} />
         </button>
       </div>
     </div>
