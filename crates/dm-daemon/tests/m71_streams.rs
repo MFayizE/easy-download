@@ -713,11 +713,12 @@ async fn stream_routes_start_no_program() {
 }
 
 /// Task 1.11: fetching a stream is at least 90 % as fast as a plain download of the same bytes
-/// from the same server. Ignored by default because it writes about 1.5 GB; run it in release:
+/// from the same server. Ignored by default because it writes about 3.6 GB; run it in release:
 /// `cargo test -p dm-daemon --release --test m71_streams throughput -- --ignored --nocapture`
 #[tokio::test]
-#[ignore = "writes 1.5 GB"]
+#[ignore = "writes 3.6 GB"]
 async fn throughput_is_close_to_a_plain_download() {
+    const ROUNDS: usize = 7;
     let bed = Bed::new().await;
     let segment = clear_stream(&bed.site, 800, 8_000);
     let whole: Vec<u8> = (0..SEGMENTS)
@@ -735,7 +736,8 @@ async fn throughput_is_close_to_a_plain_download() {
     };
 
     let (mut plain, mut stream) = (Vec::new(), Vec::new());
-    for round in 0..3 {
+    // One round takes about half a second, and single rounds differ by more than 10 %.
+    for round in 0..ROUNDS {
         let request: EnqueueRequest = serde_json::from_value(serde_json::json!({
             "url": bed.url("/plain.bin"),
             "dest_dir": bed.dest.to_string_lossy(),
@@ -762,9 +764,9 @@ async fn throughput_is_close_to_a_plain_download() {
     stream.sort();
     #[allow(clippy::cast_precision_loss)] // a speed for a report
     let speed = |d: Duration| total as f64 / 1e6 / d.as_secs_f64();
-    let (plain, stream) = (speed(plain[1]), speed(stream[1]));
+    let (plain, stream) = (speed(plain[ROUNDS / 2]), speed(stream[ROUNDS / 2]));
     println!(
-        "{total} bytes, median of 3: plain {plain:.0} MB/s, stream {stream:.0} MB/s = {:.0} %",
+        "{total} bytes, median of {ROUNDS}: plain {plain:.0} MB/s, stream {stream:.0} MB/s = {:.0} %",
         100.0 * stream / plain
     );
     assert!(stream >= 0.9 * plain, "stream fetching is too slow");

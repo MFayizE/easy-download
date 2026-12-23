@@ -60,8 +60,10 @@ async fn the_shared_limit_bounds_segments_and_explains_itself() {
     println!(
         "8 MiB at {CAP} B/s: {limited:.2} s, ideal {ideal:.2} s; unlimited 4 MiB {unlimited:.2} s"
     );
-    // The pacer may be ahead by its burst of 100 ms, and by one 16 KiB chunk for each worker.
-    assert!(limited >= ideal - 0.6, "too fast: {limited} s");
+    // A chunk is paid for by those after it, so the last one is ahead of schedule. hyper reads at
+    // most 408 KiB at once (0.8 s here); the burst of 100 ms comes on top.
+    let ahead = seconds(408 * KIB, CAP) + 0.1;
+    assert!(limited >= ideal - ahead, "too fast: {limited} s");
     assert!(limited <= ideal * 1.5, "too slow: {limited} s");
     assert!(unlimited < ideal / 4.0, "{unlimited} s without a limit");
 }
