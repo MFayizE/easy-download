@@ -25,6 +25,9 @@ use crate::schema::{
     assert_safe_sqlite_version, configure_reader_pragmas, configure_writer_pragmas,
 };
 
+/// How many of the newest rows [`SqliteStore::recent_folders`] looks at.
+const RECENT_FOLDER_ROWS: i64 = 500;
+
 /// Configuration for opening [`SqliteStore`].
 #[derive(Debug, Clone)]
 pub struct DbConfig {
@@ -695,6 +698,36 @@ impl SqliteStore {
         })
         .await
         .map_err(|e| DbError::Backend(format!("list_paused_ids_in_order panicked: {e}")))?
+    }
+
+    /// Distinct destination folders of the newest downloads, newest first. Looks at the last
+    /// [`RECENT_FOLDER_ROWS`] rows, so the cost does not grow with the history.
+    pub async fn recent_folders(&self, limit: usize) -> Result<Vec<String>, DbError> {
+        let reader = self.acquire_reader();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            let mut stmt = conn
+                .prepare("SELECT dest_dir FROM downloads ORDER BY rowid_pk DESC LIMIT ?1")
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            let mut rows = stmt
+                .query(params![RECENT_FOLDER_ROWS])
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            let mut folders: Vec<String> = Vec::new();
+            while let Some(row) = rows.next().map_err(|e| DbError::Backend(e.to_string()))? {
+                let folder: String = row.get(0).map_err(|e| DbError::Backend(e.to_string()))?;
+                if !folder.is_empty() && !folders.contains(&folder) {
+                    folders.push(folder);
+                    if folders.len() == limit {
+                        break;
+                    }
+                }
+            }
+            Ok(folders)
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("recent_folders panicked: {e}")))?
     }
 
     /// Returns the `downloads.scheme` of row `id` (`None` when the row does not exist).
@@ -2520,6 +2553,7 @@ fn map_download_summary(row: &Row<'_>) -> rusqlite::Result<DownloadSummary> {
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
         completed_at: row.get(15)?,
+        pause_reason: None,
     })
 }
 

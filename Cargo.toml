@@ -51,6 +51,10 @@ zip = { version = "9.10.0", default-features = false, features = ["aes-crypto", 
 keyring-core = "1.1.0"
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
 apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["keychain"] }
+# Phase 7 M7.3: `dm-platform` feature `metered`. `zbus` is the one `secret-service` already brings;
+# `block2` (with `objc2` and `objc2-encode`) is macOS only.
+zbus = { version = "6.8.0", default-features = false, features = ["proxy", "tokio"] }
+block2 = { version = "0.6.2", default-features = false, features = ["std"] }
 secret-service = { version = "6.0.0", default-features = false, features = ["rt-tokio", "crypto-rust"] }
 
 # Serialization, Parsing, Hashing, Database & Async Runtime (Milestones 1.1–1.4)
@@ -125,6 +129,7 @@ windows-sys = { version = "0.101.0", default-features = false, features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_JobObjects",

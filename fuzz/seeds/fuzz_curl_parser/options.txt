@@ -1,0 +1,1 @@
+curl -kLsS -x http://p:1 --resolve a:443:1.2.3.4 -A ua -e 'https://r.example/;auto' -b 'a=1' -o report.pdf https://example.com/a

@@ -102,7 +102,7 @@ pub fn sanitize_filename_hint(raw: &str) -> Result<String, SanitizeError> {
 }
 
 /// Validates a folder: absolute, at most 1 KiB, no control characters and no `.` or `..` part.
-/// Whether it lies inside the download folder is checked by [`is_inside_folder`].
+/// Whether it lies inside the download folder is checked by [`resolve_inside_folder`].
 pub fn validate_folder(raw: &str) -> Result<PathBuf, SanitizeError> {
     if raw.is_empty() || raw.len() > MAX_FOLDER_BYTES || raw.chars().any(char::is_control) {
         return Err(SanitizeError::InvalidFolder);
@@ -121,12 +121,54 @@ pub fn validate_folder(raw: &str) -> Result<PathBuf, SanitizeError> {
     Ok(path)
 }
 
-/// Whether `folder` is `root` or below it, compared part by part.
-#[must_use]
-pub fn is_inside_folder(folder: &Path, root: &Path) -> bool {
-    root.is_absolute()
-        && !root.components().any(|c| c == Component::ParentDir)
-        && folder.starts_with(root)
+/// Proves that `folder` is `root` or below it once links are followed, and returns where it is.
+///
+/// The rules are those of `dm_ipc::caller::confine_to_root`, which jails remote callers:
+/// * the root must exist; it and the deepest existing ancestor of `folder` are canonicalized, so
+///   a symlink or junction that leads out of the root is refused even below a folder that does
+///   not exist yet, and so is a dangling link;
+/// * on Windows no part may contain `:` (an alternate data stream); parts that do not exist yet
+///   may contain neither `:` nor control characters on any system.
+///
+/// The result is spelled from `root` as given, so it carries no `\\?\` prefix on Windows.
+pub fn resolve_inside_folder(folder: &Path, root: &Path) -> Result<PathBuf, SanitizeError> {
+    let refused = SanitizeError::InvalidFolder;
+    let has_parent = |p: &Path| p.components().any(|c| c == Component::ParentDir);
+    if !root.is_absolute() || !folder.is_absolute() || has_parent(root) || has_parent(folder) {
+        return Err(refused);
+    }
+    #[cfg(windows)]
+    if folder
+        .components()
+        .any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().contains(':')))
+    {
+        return Err(refused);
+    }
+    let canon_root = std::fs::canonicalize(root).map_err(|_| refused)?;
+    let mut existing = folder.to_path_buf();
+    let mut tail = Vec::new();
+    while std::fs::symlink_metadata(&existing).is_err() {
+        let name = existing.file_name().ok_or(refused)?.to_os_string();
+        if name
+            .to_string_lossy()
+            .chars()
+            .any(|c| c == ':' || c.is_control())
+        {
+            return Err(refused);
+        }
+        tail.push(name);
+        if !existing.pop() {
+            return Err(refused);
+        }
+    }
+    let mut resolved = std::fs::canonicalize(&existing).map_err(|_| refused)?;
+    resolved.extend(tail.iter().rev());
+    let inside = resolved.strip_prefix(&canon_root).map_err(|_| refused)?;
+    Ok(if inside.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(inside)
+    })
 }
 
 /// Validates a daemon download id (UUID `8-4-4-4-12` hex shape).
@@ -317,6 +359,100 @@ mod tests {
             Err(SanitizeError::InvalidFilename)
         );
         assert!(sanitize_filename_hint(&"x".repeat(255)).is_ok());
+    }
+
+    #[test]
+    fn a_folder_inside_the_root_is_accepted_even_before_it_exists() {
+        let root = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join("have")).unwrap();
+        for inside in ["", "have", "have/new", "new/newer"] {
+            let folder = if inside.is_empty() {
+                root.path().to_path_buf()
+            } else {
+                root.path().join(inside)
+            };
+            let found = resolve_inside_folder(&folder, root.path()).unwrap();
+            assert_eq!(found, folder, "{inside:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_outside_the_root_is_refused() {
+        let base = tempfile::TempDir::new().unwrap();
+        let root = base.path().join("dl");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(base.path().join("dl-other")).unwrap();
+        for folder in [
+            base.path().to_path_buf(),
+            base.path().join("dl-other"),
+            root.join("..").join("dl-other"),
+            PathBuf::from("dl"),
+        ] {
+            assert_eq!(
+                resolve_inside_folder(&folder, &root),
+                Err(SanitizeError::InvalidFolder),
+                "{folder:?}"
+            );
+        }
+        // A root that does not exist proves nothing.
+        let gone = base.path().join("gone");
+        assert!(resolve_inside_folder(&gone.join("a"), &gone).is_err());
+    }
+
+    #[test]
+    fn a_colon_in_a_new_folder_name_is_refused() {
+        let root = tempfile::TempDir::new().unwrap();
+        assert_eq!(
+            resolve_inside_folder(&root.path().join("a:b"), root.path()),
+            Err(SanitizeError::InvalidFolder)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_alternate_data_stream_is_refused_even_on_an_existing_folder() {
+        let root = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join("have")).unwrap();
+        for name in ["have:stream", "have::$INDEX_ALLOCATION", "have:s/below"] {
+            assert_eq!(
+                resolve_inside_folder(&root.path().join(name), root.path()),
+                Err(SanitizeError::InvalidFolder),
+                "{name}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_that_leaves_the_root_is_refused() {
+        use std::os::unix::fs::symlink;
+        let base = tempfile::TempDir::new().unwrap();
+        let root = base.path().join("dl");
+        let outside = base.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir(root.join("real")).unwrap();
+        symlink(&outside, root.join("escape")).unwrap();
+        symlink(base.path().join("nowhere"), root.join("dangling")).unwrap();
+        symlink(root.join("real"), root.join("alias")).unwrap();
+        for bad in ["escape", "escape/new", "dangling", "dangling/new"] {
+            assert_eq!(
+                resolve_inside_folder(&root.join(bad), &root),
+                Err(SanitizeError::InvalidFolder),
+                "{bad}"
+            );
+        }
+        // A link that stays inside is followed, and a root that is itself a link still works.
+        assert_eq!(
+            resolve_inside_folder(&root.join("alias/new"), &root),
+            Ok(root.join("real/new"))
+        );
+        symlink(&root, base.path().join("root-link")).unwrap();
+        let linked = base.path().join("root-link");
+        assert_eq!(
+            resolve_inside_folder(&linked.join("new"), &linked),
+            Ok(linked.join("new"))
+        );
     }
 
     #[test]

@@ -3,8 +3,10 @@
 //! Versioned zero-I/O wire DTOs, error envelopes, WebSocket event types,
 //! and secret redaction primitives for `EASY DOWNLOAD`.
 
+pub mod curl;
 pub mod error;
 pub mod redacted;
+pub mod request_headers;
 pub mod v1;
 
 /// Current local and remote IPC API major version (`/v1/...`).

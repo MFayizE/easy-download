@@ -1,0 +1,18 @@
+curl $'https://downloads.example.com/files/report%20(final)\041.zip?token=a%2Fb&part=[1]&sig=x^y' \
+  --globoff \
+  --compressed \
+  -H 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0' \
+  -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' \
+  -H 'Accept-Language: en-US,en;q=0.5' \
+  -H 'Accept-Encoding: gzip, deflate, br, zstd' \
+  -H 'Referer: https://www.example.com/library?q=a&b=c' \
+  -H 'Connection: keep-alive' \
+  -H $'Cookie: sid=ABC123%3D; theme="dark"; pct=100%off; it\'s=ok' \
+  -H 'Upgrade-Insecure-Requests: 1' \
+  -H 'Sec-Fetch-Dest: document' \
+  -H 'Sec-Fetch-Mode: navigate' \
+  -H 'Sec-Fetch-Site: same-site' \
+  -H 'Priority: u=0, i' \
+  -H 'TE: trailers' \
+  -H 'X-Path: ends-with\' \
+  -H 'Authorization: Bearer eyJ.TEST-ONLY.sig'

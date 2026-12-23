@@ -6,7 +6,7 @@
 //! target and recorded in SQLite once durable. The assembled file gets the OS download mark and
 //! is renamed into place without overwriting. Keys, cookies and headers are never written.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +18,7 @@ use dm_core::sanitize::{SafeDestPath, resolve_safe_dest};
 use dm_core::traits::{BoxFuture, MetadataStore as _, OriginInfo};
 use dm_db::{NewDownloadRecord, ProbeMetadataUpdate, SqliteStore};
 use dm_ipc::ApiError;
+use dm_net::meter::Connections;
 use dm_net::validate_request_url;
 use dm_platform::{FileSystemKind, VolumeInfo};
 use dm_postproc::media::manifest::{DrmVerdict, inspect_manifest};
@@ -353,6 +354,8 @@ struct Reporter {
     events: tokio::sync::broadcast::Sender<DownloadEvent>,
     seq: Arc<std::sync::atomic::AtomicU64>,
     state: Arc<Mutex<(Instant, u64)>>,
+    /// Speeds of all downloads, for `GET /v1/stats`.
+    speeds: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
 }
 
 impl Reporter {
@@ -368,6 +371,9 @@ impl Reporter {
         let speed = u64::try_from(speed).unwrap_or(u64::MAX);
         *state = (Instant::now(), done);
         drop(state);
+        if let Ok(mut speeds) = self.speeds.lock() {
+            speeds.insert(self.id.clone(), (speed, Instant::now()));
+        }
         let _ = self
             .events
             .send(DownloadEvent::ProgressBatch(ProgressBatch {
@@ -444,6 +450,7 @@ impl DownloadManager {
             http3_mode: self.current_settings().http3_mode,
             cancel,
             screen: Some(drm_screen()),
+            meter: Arc::default(),
         }
     }
 
@@ -695,8 +702,9 @@ impl DownloadManager {
         let url = url::Url::parse(&detail.summary.original_url).map_err(|e| internal(&e))?;
         self.enter_state(id, state, DownloadState::Running).await?;
 
-        let context =
+        let mut context =
             self.stream_context(&url, detail.referrer_url.clone(), &config, cancel.clone());
+        context.meter = self.meter(id);
         let plan = engine::plan(&context, &url, descriptor.selection()).await?;
         let estimate = plan.estimated_bytes();
         let fingerprint = engine::fingerprint(&plan);
@@ -762,6 +770,7 @@ impl DownloadManager {
             events: self.events_tx.clone(),
             seq: Arc::clone(&self.progress_seq),
             state: Arc::new(Mutex::new((Instant::now(), held))),
+            speeds: Arc::clone(&self.active_bps),
         };
         let parallel = self.stream_parallelism(&url).await;
         let ledger = Arc::new(DbLedger {
@@ -770,6 +779,13 @@ impl DownloadManager {
         });
         let workers = u8::try_from(parallel).unwrap_or(u8::MAX);
         let segment_report = report.clone();
+        let meter = Arc::clone(&context.meter);
+        let connections = Connections {
+            active: workers,
+            cap: workers,
+            cap_learned: false,
+        };
+        meter.connections(connections);
         let tracks = engine::download(
             &context,
             &plan,
@@ -777,6 +793,7 @@ impl DownloadManager {
             parallel,
             ledger,
             &move |p: Progress| {
+                meter.connections(connections);
                 let done = held.saturating_add(p.bytes);
                 let total = estimate.map(|t| t.max(done));
                 segment_report.send(done, total, workers, p.segments_done == p.segments_total);

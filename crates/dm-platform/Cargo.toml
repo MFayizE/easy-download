@@ -14,6 +14,8 @@ workspace = true
 [features]
 default = []
 tokio-ipc = ["dep:tokio"]
+# Phase 7 M7.3: connection cost of the operating system. Enabled only by `dm-daemon`.
+metered = ["dep:tokio", "dep:zbus", "dep:block2"]
 
 [dependencies]
 sha2.workspace = true
@@ -27,5 +29,15 @@ windows-sys.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { workspace = true, optional = true }
+
 [dev-dependencies]
 tempfile.workspace = true
+
+# A fake NetworkManager on a private bus.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { workspace = true, features = ["service"] }

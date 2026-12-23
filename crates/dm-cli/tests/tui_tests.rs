@@ -67,6 +67,7 @@ fn summary(id: &str, name: &str, state: DownloadState) -> DownloadSummary {
         created_at: 1,
         updated_at: 2,
         completed_at: None,
+        pause_reason: None,
     }
 }
 

@@ -1,0 +1,18 @@
+curl --url $'https://downloads.example.com/files/report%20(final)\u0021.zip?token=a%2Fb&part=\[1\]&sig=x^y' \
+  -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7' \
+  -H 'accept-language: en-US,en;q=0.9' \
+  -b $'sid=ABC123%3D; theme="dark"; pct=100%off; it\'s=ok' \
+  -H 'priority: u=0, i' \
+  -H 'referer: https://www.example.com/library?q=a&b=c' \
+  -H 'sec-ch-ua: "Microsoft Edge";v="143", "Chromium";v="143", "Not A(Brand";v="24"' \
+  -H 'sec-ch-ua-mobile: ?0' \
+  -H 'sec-ch-ua-platform: "Windows"' \
+  -H 'sec-fetch-dest: document' \
+  -H 'sec-fetch-mode: navigate' \
+  -H 'sec-fetch-site: same-site' \
+  -H 'sec-fetch-user: ?1' \
+  -H 'upgrade-insecure-requests: 1' \
+  -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0' \
+  -H 'x-empty;' \
+  -H 'x-path: ends-with\' \
+  -H 'authorization: Bearer eyJ.TEST-ONLY.sig'

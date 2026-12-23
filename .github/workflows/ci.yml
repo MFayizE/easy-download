@@ -209,6 +209,8 @@ jobs:
             done
           done
           echo "OK: shiguredo_mp4 is in dm-protocols and absent from dm-core, dm-cli, dm-native-host and dm-plugins on all 6 Tier-1 targets"
+      - name: Assert metered-connection detection stays in ezdl-daemon (6 targets, with deliberate violations)
+        run: bash .github/ci/check-metered-boundary.sh
       - name: Assert the default ezdl-daemon dependency tree is unchanged by the remote stack
         run: |
           set -euo pipefail
@@ -409,6 +411,9 @@ jobs:
         run: cargo build -p dm-cli -p dm-daemon --locked
       - name: Run workspace test suite
         run: cargo test --workspace --locked
+      - name: Show what this system answers about metered connections (S7.6 on macOS, S7.7 on Linux)
+        # Part of the suite above; here its measurements are printed.
+        run: cargo test --workspace --locked --lib metered:: -- --nocapture
 
   # ---------------------------------------------------------------------------
   # Phase 6 — Milestone 6.1: opt-in authenticated remote stack (`--features remote`)
@@ -616,6 +621,9 @@ jobs:
           set -euo pipefail
           cargo test -p dm-protocols --release --locked --test stream_assembly_bench two_hours -- --exact --ignored --nocapture
           cargo test -p dm-daemon --release --locked --test m71_streams throughput -- --ignored --nocapture
+          # Phase 7 M7.3: cost of `GET /v1/downloads/{id}/diagnostics` with 16 active downloads.
+          cargo test -p dm-daemon --release --locked --test m73 speed::polling -- --ignored --nocapture
+          cargo test -p dm-daemon --release --locked --test m73 speed::sixteen -- --nocapture
 
   # ---------------------------------------------------------------------------
   # Phase 6 — Milestone 6.5: OCI image + systemd units (fork-PR safe: read-only token, no secrets,
@@ -893,9 +901,15 @@ jobs:
         with:
           workspaces: fuzz
           key: fuzz-nightly
-      - name: Compile all 19 cargo-fuzz targets (Phases 1, 3, 4, 5, 6 & 7)
+      - name: Compile all 20 cargo-fuzz targets (Phases 1, 3, 4, 5, 6 & 7)
         working-directory: fuzz
-        run: cargo fuzz build --target x86_64-unknown-linux-gnu
+        run: |
+          targets=$(cargo fuzz list | wc -l)
+          nightly=$(grep -c -- '- target: fuzz_' ../.github/workflows/fuzz-nightly.yml)
+          echo "fuzz targets: $targets, in the nightly run: $nightly"
+          test "$targets" -eq 20
+          test "$nightly" -eq 20
+          cargo fuzz build --target x86_64-unknown-linux-gnu
 
   # ---------------------------------------------------------------------------
   # Phase 2 — Milestone 2.1: desktop frontend + isolated desktop Rust graph

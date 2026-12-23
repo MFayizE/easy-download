@@ -8,6 +8,8 @@
 
 pub mod acl_check;
 pub mod error;
+#[cfg(feature = "metered")]
+pub mod metered;
 pub mod motw;
 pub mod net;
 pub mod paths;
@@ -135,6 +137,31 @@ impl SingleInstanceLock {
                 _inner: unix_common::UnixLock::try_acquire(lock_path)?,
             })
         }
+    }
+}
+
+/// Whether this process may create files in the existing folder `dir`. Nothing is written.
+#[must_use]
+pub fn folder_is_writable(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        /// The right to create a file in a directory.
+        const FILE_ADD_FILE: u32 = 0x2;
+        /// Needed to open a directory.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .access_mode(FILE_ADD_FILE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+            .is_ok()
+    }
+    #[cfg(unix)]
+    {
+        unix_common::may_create_files_in(dir)
     }
 }
 

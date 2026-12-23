@@ -195,6 +195,17 @@ pub struct DownloadSummary {
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<i64>,
+    /// Why the daemon paused it; absent after a manual pause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<PauseReason>,
+}
+
+/// A pause the daemon decided on and ends by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseReason {
+    /// `pause_on_metered`: resumed when the connection is no longer metered.
+    Metered,
 }
 
 /// Per-segment progress view returned inside [`DownloadDetail`].
@@ -376,6 +387,108 @@ pub struct DownloadStatsResponse {
     pub effective_max_bps: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub throttle_reason: Option<ThrottleReason>,
+    /// `Unknown` counts as not metered, and is also reported while nobody needs to know.
+    #[serde(default)]
+    pub metered_status: MeteredStatus,
+}
+
+/// What the operating system says about the cost of the current connection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeteredStatus {
+    Metered,
+    Unmetered,
+    #[default]
+    Unknown,
+}
+
+/// The primary cause named by `GET /v1/downloads/{id}/diagnostics`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlowCause {
+    UserSpeedLimit,
+    ScheduleSpeedLimit,
+    /// The adaptive limit lowered the speed because responses became slow.
+    RttBufferbloat,
+    /// Each connection is held to the same speed; more of them were proportionally faster.
+    ServerPerConnCap,
+    /// The server answered `429` or `503`.
+    ServerThrottling,
+    DiskBackpressure,
+    MeteredPaused,
+    Retries,
+    LowPeerCount,
+    NotSlow,
+    /// Not enough evidence, or no cause clearly ahead of the others.
+    Unknown,
+}
+
+/// What the user can do about a [`SlowCause`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlowAction {
+    ChangeSpeedLimit,
+    ChangeSchedule,
+    ResumeAnyway,
+    WaitForServer,
+    UseFasterDisk,
+}
+
+/// `GET /v1/downloads/{id}/diagnostics`: numbers measured by the transfer itself. Never a URL, a
+/// header or a path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadDiagnostics {
+    pub id: String,
+    pub state: DownloadState,
+    pub cause: SlowCause,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<SlowAction>,
+    #[serde(default)]
+    pub evidence: SlowEvidence,
+}
+
+/// The measurements behind a [`DownloadDiagnostics`]; absent ones were not taken.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlowEvidence {
+    /// Average over the last seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_bps: Option<u64>,
+    /// The daemon-wide limit now in force.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_bps: Option<u64>,
+    /// Shares of the time the workers waited, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_wait_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_wait_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_wait_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connections: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_connections: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bps_per_connection: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_latency_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    /// Seconds until the server is asked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_in_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peers: Option<u32>,
+}
+
+/// `GET /v1/folders/recent`: where downloads were saved last, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentFoldersResponse {
+    #[serde(default)]
+    pub folders: Vec<String>,
 }
 
 /// Response payload for `GET /v1/health`.
@@ -423,6 +536,9 @@ pub struct SettingsView {
     pub http3_mode: Http3Mode,
     pub overwrite_existing: bool,
     pub sqlite_synchronous_full: bool,
+    /// Pause downloads while the operating system reports a metered connection.
+    #[serde(default)]
+    pub pause_on_metered: bool,
 }
 
 /// Partial update payload for `PUT /v1/settings`.
@@ -436,7 +552,12 @@ pub struct SettingsPatch {
     pub default_max_conns_per_download: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_buffer_mb: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `null` removes the limit; an absent field keeps it.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub global_max_bps: Option<Option<u64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http3_mode: Option<Http3Mode>,
@@ -444,6 +565,17 @@ pub struct SettingsPatch {
     pub overwrite_existing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sqlite_synchronous_full: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_on_metered: Option<bool>,
+}
+
+/// Tells `null` (`Some(None)`) from an absent field (`None`, through `#[serde(default)]`).
+pub fn present<'de, D, T>(value: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(value).map(Some)
 }
 
 /// Smart routing rule specification (`GET/POST /v1/rules`).
@@ -1474,6 +1606,19 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_can_remove_the_speed_limit() {
+        for (json, expected) in [
+            ("{}", None),
+            (r#"{"global_max_bps":null}"#, Some(None)),
+            (r#"{"global_max_bps":5}"#, Some(Some(5))),
+        ] {
+            let patch: SettingsPatch = serde_json::from_str(json).expect("patch");
+            assert_eq!(patch.global_max_bps, expected, "{json}");
+            assert_eq!(serde_json::to_string(&patch).expect("json"), json);
+        }
+    }
+
+    #[test]
     fn stats_response_and_rule_applied_roundtrip() {
         let mut by_state = BTreeMap::new();
         by_state.insert("Running".to_owned(), 2);
@@ -1488,6 +1633,7 @@ mod tests {
             queued: 4,
             effective_max_bps: Some(10_000_000),
             throttle_reason: Some(ThrottleReason::Schedule),
+            metered_status: MeteredStatus::Metered,
         };
         let raw = serde_json::to_string(&stats).expect("serialize stats");
         let parsed: DownloadStatsResponse = serde_json::from_str(&raw).expect("parse stats");

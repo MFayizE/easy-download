@@ -45,7 +45,9 @@ pub fn classify(method: &str, template: &str) -> Option<RouteClass> {
         ("GET" | "DELETE", "/v1/auth/session") => Read,
         // ---- read ----
         ("GET", "/v1/health" | "/v1/stats" | "/v1/downloads" | "/v1/downloads/{id}") => Read,
-        ("GET", "/v1/downloads/{id}/peers") => Read,
+        ("GET", "/v1/downloads/{id}/peers" | "/v1/downloads/{id}/diagnostics") => Read,
+        // Remote callers see only folders inside `--remote-dest-root`.
+        ("GET", "/v1/folders/recent") => Read,
         ("GET", "/v1/history/search" | "/v1/rules" | "/v1/schedule" | "/v1/settings") => Read,
         ("GET", "/v1/sidecars" | "/v1/events") => Read,
         ("POST", "/v1/rules/test") => Read,
@@ -118,6 +120,8 @@ pub const POLICY_ROWS: &[(&str, &str)] = &[
     ("GET", "/v1/downloads"),
     ("GET", "/v1/downloads/{id}"),
     ("GET", "/v1/downloads/{id}/peers"),
+    ("GET", "/v1/downloads/{id}/diagnostics"),
+    ("GET", "/v1/folders/recent"),
     ("GET", "/v1/history/search"),
     ("GET", "/v1/rules"),
     ("GET", "/v1/schedule"),
@@ -208,7 +212,10 @@ mod tests {
         assert_eq!(classify("POST", "/v1/media/enqueue"), Some(Admin));
         assert_eq!(classify("POST", "/v1/streams/inspect"), Some(Control));
         assert_eq!(classify("POST", "/v1/streams"), Some(Control));
-        assert_eq!(POLICY_ROWS.len(), 62);
+        assert_eq!(POLICY_ROWS.len(), 64);
+        for path in ["/v1/folders/recent", "/v1/downloads/{id}/diagnostics"] {
+            assert_eq!(classify("GET", path), Some(Read), "{path}");
+        }
         assert_eq!(classify("POST", "/v1/downloads/{id}/relink"), Some(Admin));
         assert_eq!(classify("GET", "/v1/postproc/settings"), Some(Admin));
         assert_eq!(classify("GET", "/v1/network/interfaces"), Some(Admin));

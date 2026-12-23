@@ -38,7 +38,7 @@ dm-db.workspace = true
 dm-ipc = { workspace = true, default-features = false, features = ["server"] }
 dm-net.workspace = true
 dm-plugins = { workspace = true, optional = true, features = ["supervisor"] }
-dm-platform.workspace = true
+dm-platform = { workspace = true, features = ["metered"] }
 dm-postproc.workspace = true
 dm-protocol.workspace = true
 dm-protocols.workspace = true

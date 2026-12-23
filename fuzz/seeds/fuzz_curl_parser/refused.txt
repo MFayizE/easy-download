@@ -1,0 +1,1 @@
+curl https://example.com/a -H @f -b jar.txt -d @b -K c -u n:p -o ../x

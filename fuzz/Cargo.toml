@@ -160,3 +160,10 @@ path = "fuzz_targets/fuzz_mp4_fmp4_demux.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_curl_parser"
+path = "fuzz_targets/fuzz_curl_parser.rs"
+test = false
+doc = false
+bench = false

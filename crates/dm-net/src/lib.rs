@@ -8,6 +8,8 @@ pub mod dns;
 pub mod h1_h2;
 pub mod h3_driver;
 pub mod headers;
+pub mod meter;
+pub mod pacing;
 pub mod proxy;
 pub mod redirect;
 pub mod ssrf;
@@ -33,6 +35,8 @@ pub use headers::{
     enforce_response_header_bounds, parse_alt_svc_h3, parse_content_disposition_filename,
     parse_content_range, parse_retry_after_clamped,
 };
+pub use meter::TransferMeter;
+pub use pacing::BandwidthPacer;
 pub use redirect::{
     MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, is_sensitive_header, origin_only_referrer,
     same_origin, sanitize_for_final_url, validate_request_url,

@@ -24,6 +24,7 @@ use crate::headers::{
     parse_alt_svc_h3, parse_content_disposition_filename, parse_content_range,
     parse_retry_after_clamped,
 };
+use crate::pacing::BandwidthPacer;
 use crate::redirect::{
     MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, origin_only_referrer, same_origin,
     validate_request_url,
@@ -93,6 +94,7 @@ pub struct SecureHttpTransport {
     h3: QuinnH3Driver,
     dns: Arc<SwitchableDnsResolver>,
     binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
+    pacer: Arc<BandwidthPacer>,
     config: TransportConfig,
 }
 
@@ -134,6 +136,7 @@ impl SecureHttpTransport {
             h3,
             dns,
             binding_policy,
+            pacer: Arc::default(),
             config,
         })
     }
@@ -165,6 +168,13 @@ impl SecureHttpTransport {
     /// Exposes the shared DNS resolver handle for non-HTTP protocol drivers.
     pub fn resolver(&self) -> Arc<dyn DnsResolver> {
         self.dns.clone()
+    }
+
+    /// The speed limit shared by all clones of this transport. Whoever reads a download body
+    /// passes each chunk through it.
+    #[must_use]
+    pub fn pacer(&self) -> &BandwidthPacer {
+        &self.pacer
     }
 
     /// Exposes the isolated H3 driver (e.g. to inspect circuit-breaker or

@@ -3,7 +3,9 @@
 //! Headless download engine daemon (`ezdl-daemon`) composition root for
 //! `EASY DOWNLOAD`.
 
+pub mod diagnostics;
 pub mod governor;
+pub mod metered;
 pub mod orchestrator;
 #[cfg(feature = "plugins")]
 pub mod plugins_api;
@@ -91,10 +93,22 @@ impl DaemonRuntime {
 
     /// Boots the daemon with a caller-provided [`CoalescedPositionedStorage`]
     /// (used for deterministic `ENOSPC` and disk-fault injection tests).
-    #[allow(clippy::too_many_lines)]
     pub async fn start_with_storage(
         config: DaemonConfig,
         storage: Arc<CoalescedPositionedStorage>,
+    ) -> Result<Self, String> {
+        let source = Arc::new(dm_platform::metered::ConnectionCostMonitor::new());
+        Self::start_with(config, storage, source, metered::POLL).await
+    }
+
+    /// Boots the daemon with every replaceable part given by the caller: `metered_source` is
+    /// asked for the connection cost every `metered_poll`.
+    #[allow(clippy::too_many_lines)]
+    pub async fn start_with(
+        config: DaemonConfig,
+        storage: Arc<CoalescedPositionedStorage>,
+        metered_source: Arc<dyn metered::MeteredSource>,
+        metered_poll: Duration,
     ) -> Result<Self, String> {
         let lock = SingleInstanceLock::try_acquire(&config.dirs.lock_path())
             .map_err(|e| format!("failed to acquire daemon lock: {e}"))?;
@@ -160,6 +174,14 @@ impl DaemonRuntime {
             Arc::new(move |reason| {
                 mgr_kill.pause_active_for_kill_switch(&reason);
             }),
+        );
+
+        orchestrator::spawn_speed_governor(Arc::clone(&manager), shutdown.clone());
+        metered::spawn_metered_watcher(
+            Arc::clone(&manager),
+            metered_source,
+            metered_poll,
+            shutdown.clone(),
         );
 
         let endpoint = IpcEndpoint::from_app_dirs(&config.dirs)

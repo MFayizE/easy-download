@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod curl_input;
 #[cfg(feature = "remote")]
 mod remote_cert;
+mod why;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -21,8 +23,8 @@ use dm_protocol::v1::{
     EnqueueRequest, FilePresence, MetalinkEnqueueRequest, PluginInstallRequest,
     PluginInstallResponse, PriorityMode, ProxyScheme, ProxySpec, RefreshRequest, RelinkRequest,
     RemoteKeyCreateRequest, RemoteScope, ResumeRequest, SftpApproveHostKeyRequest, ShutdownRequest,
-    StreamEnqueueRequest, StreamInspectRequest, StreamInspectResponse, StreamKind,
-    TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest,
+    SidecarInstallRequest, SidecarUpdateDto, StreamEnqueueRequest, StreamInspectRequest,
+    StreamInspectResponse, StreamKind, TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest,
 };
 
 #[derive(Debug, Parser)]
@@ -111,6 +113,15 @@ enum Commands {
     Add {
         /// One or more URLs (or `-` for stdin).
         urls: Vec<String>,
+
+        /// Read a `curl` command, as browsers copy it, from standard input. Only `-` is accepted.
+        #[arg(
+            long,
+            value_name = "-",
+            allow_hyphen_values = true,
+            conflicts_with_all = ["urls", "metalink", "torrent"]
+        )]
+        curl: Option<String>,
 
         /// Metalink `.meta4`/`.metalink` file path or HTTP(S) URL.
         #[arg(long, value_name = "PATH|URL")]
@@ -252,6 +263,12 @@ enum Commands {
         id: String,
     },
 
+    /// Explain why a download is slow, from what it measured itself.
+    Why {
+        /// Download ID.
+        id: String,
+    },
+
     /// Show daemon status or live single-download progress.
     Status {
         /// Optional download ID.
@@ -346,6 +363,33 @@ enum Commands {
     Plugin {
         #[command(subcommand)]
         action: PluginAction,
+    },
+    /// Update an installed helper program, or return to the version before (local daemon only).
+    Sidecar {
+        #[command(subcommand)]
+        action: SidecarAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SidecarAction {
+    /// Ask the official release source for a newer version. Installs nothing.
+    CheckUpdate {
+        /// Helper name: `yt-dlp`, `deno` or another one with a managed install.
+        name: String,
+    },
+    /// Show the available update; downloads, verifies and installs it only with `--yes`.
+    Update {
+        /// Helper name.
+        name: String,
+        /// Approve the shown version and install it.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Return to the version that the last update replaced.
+    Rollback {
+        /// Helper name.
+        name: String,
     },
 }
 
@@ -621,6 +665,14 @@ async fn main() -> ExitCode {
         eprintln!("error: {e}");
         return ExitCode::from(2);
     }
+    if let Commands::Add {
+        curl: Some(value), ..
+    } = &cli.command
+        && value != "-"
+    {
+        eprintln!("error: {}", curl_input::STDIN_ONLY);
+        return ExitCode::from(2);
+    }
     let remote_client = match prepare_remote(&cli) {
         Ok(client) => client,
         Err(msg) => {
@@ -719,6 +771,7 @@ fn local_only_subcommand(cmd: &Commands) -> Option<&'static str> {
         Commands::Vault { .. } => Some("vault"),
         Commands::Remote { .. } => Some("remote"),
         Commands::Plugin { .. } => Some("plugin"),
+        Commands::Sidecar { .. } => Some("sidecar"),
         Commands::Sftp { .. } => Some("sftp"),
         _ => None,
     }
@@ -821,6 +874,17 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
         return remote_cert::handle(action, cli.json);
     }
 
+    let curl = match &cli.command {
+        Commands::Add { curl: Some(_), .. } => {
+            let request = curl_input::read(io::stdin().lock())?;
+            for warning in &request.warnings {
+                eprintln!("warning: {warning}");
+            }
+            Some(request)
+        }
+        _ => None,
+    };
+
     // `--remote` never touches (or auto-starts) a local daemon.
     let client = match remote_client {
         Some(client) => client,
@@ -896,7 +960,8 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
             Ok(())
         }
         Commands::Add {
-            urls,
+            mut urls,
+            curl: _,
             metalink,
             torrent,
             files,
@@ -904,7 +969,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
             s3_endpoint: _,
             s3_region: _,
             dir,
-            filename,
+            mut filename,
             headers,
             referer,
             proxy,
@@ -977,11 +1042,18 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                 }
                 return Ok(());
             }
+            let mut parsed_headers = parse_headers(&headers)?;
+            if let Some(request) = curl {
+                urls.push(request.url);
+                parsed_headers.extend(request.headers);
+                filename = filename.or(request.output_filename);
+            }
             if urls.is_empty() {
-                return Err("provide at least one URL, `--metalink`, or `--torrent`".to_owned());
+                return Err(
+                    "provide at least one URL, `--curl -`, `--metalink`, or `--torrent`".to_owned(),
+                );
             }
             let expanded_urls = expand_urls(urls)?;
-            let parsed_headers = parse_headers(&headers)?;
             let parsed_proxy = proxy.as_deref().map(parse_proxy_spec).transpose()?;
             let parsed_checksum = checksum.as_deref().map(parse_checksum_spec).transpose()?;
             let parsed_bps = max_bps.as_deref().map(parse_rate_bps).transpose()?;
@@ -1203,6 +1275,15 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                 .await
                 .map_err(|e| e.to_string())
         }
+        Commands::Why { id } => {
+            let found = client.diagnose(&id).await.map_err(|e| e.to_string())?;
+            if cli.json {
+                print_json(&found)?;
+            } else {
+                println!("{}", why::report(&found));
+            }
+            Ok(())
+        }
         Commands::Peers { id } => {
             let peers = client
                 .download_peers(&id)
@@ -1367,6 +1448,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
             Ok(())
         }
         Commands::Plugin { action } => run_plugin_command(&client, action, cli.json).await,
+        Commands::Sidecar { action } => run_sidecar_command(&client, action, cli.json).await,
         Commands::Remote { action } => match action {
             RemoteAction::Key { action } => match action {
                 RemoteKeyAction::Create { label, scope } => {
@@ -2164,6 +2246,84 @@ fn encode_base64_std(input: &[u8]) -> String {
         }
     }
     out
+}
+
+/// `ezdl sidecar …`: the daemon checks, downloads and verifies; this only asks and prints.
+async fn run_sidecar_command(
+    client: &IpcClient,
+    action: SidecarAction,
+    json: bool,
+) -> Result<(), String> {
+    let status = match action {
+        SidecarAction::CheckUpdate { name } => {
+            let found = client
+                .check_sidecar_update(&name)
+                .await
+                .map_err(|e| e.to_string())?;
+            if json {
+                return print_json(&found);
+            }
+            println!("{}", sidecar_update_report(&name, &found));
+            return Ok(());
+        }
+        SidecarAction::Update { name, yes } => {
+            let found = client
+                .check_sidecar_update(&name)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !yes || !found.update_available {
+                if json {
+                    return print_json(&found);
+                }
+                println!("{}", sidecar_update_report(&name, &found));
+                if found.update_available {
+                    println!("(No changes made. Re-run with `--yes` to approve and install.)");
+                }
+                return Ok(());
+            }
+            if !json {
+                println!("{}", sidecar_update_report(&name, &found));
+            }
+            // Exactly the version that was just shown, not whatever is newest by now.
+            client
+                .install_sidecar(
+                    &name,
+                    &SidecarInstallRequest {
+                        variant: "lgpl".to_owned(),
+                        license_accepted: true,
+                        binary_url: None,
+                        checksums_url: None,
+                        asset_name: None,
+                        version: Some(found.latest),
+                    },
+                )
+                .await
+        }
+        SidecarAction::Rollback { name } => client.rollback_sidecar(&name).await,
+    }
+    .map_err(|e| e.to_string())?;
+    if json {
+        return print_json(&status);
+    }
+    println!(
+        "{} is now at version {}.",
+        clean(&status.name),
+        clean(status.version.as_deref().unwrap_or("unknown"))
+    );
+    Ok(())
+}
+
+fn sidecar_update_report(name: &str, found: &SidecarUpdateDto) -> String {
+    let installed = found.installed.as_deref().unwrap_or("not installed");
+    let (name, installed, latest) = (clean(name), clean(installed), clean(&found.latest));
+    if found.update_available {
+        format!(
+            "{name}: {installed} -> {latest} ({} bytes to download)",
+            found.download_bytes
+        )
+    } else {
+        format!("{name}: {installed} is up to date")
+    }
 }
 
 /// `ezdl plugin …`. Every daemon-supplied string goes through the terminal sanitizer.

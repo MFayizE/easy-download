@@ -447,6 +447,27 @@ impl IpcClient {
             .await
     }
 
+    /// `GET /v1/downloads/{id}/diagnostics`: the main reason why a download is slow.
+    pub async fn diagnose(
+        &self,
+        id: &str,
+    ) -> Result<dm_protocol::v1::DownloadDiagnostics, IpcError> {
+        let id = validate_path_segment_id(id)?;
+        let path = format!("/v1/downloads/{id}/diagnostics");
+        self.request_json::<(), _>(Method::GET, &path, None).await
+    }
+
+    /// `GET /v1/folders/recent`: where downloads were saved last, newest first.
+    pub async fn recent_folders(&self) -> Result<Vec<String>, IpcError> {
+        self.request_json::<(), dm_protocol::v1::RecentFoldersResponse>(
+            Method::GET,
+            "/v1/folders/recent",
+            None,
+        )
+        .await
+        .map(|response| response.folders)
+    }
+
     /// `GET /v1/downloads/{id}/peers`: swarm view. Remote callers receive `peers: []` and
     /// `peers_redacted: true` (addresses are served over local IPC only).
     pub async fn download_peers(

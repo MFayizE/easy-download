@@ -1,0 +1,1 @@
+curl "https://example.com/a?x=\$1" -H "a: \"b\"" -H $'c: \x41\102\u00e9\cA\e'

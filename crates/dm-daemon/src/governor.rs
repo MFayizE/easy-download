@@ -86,6 +86,12 @@ impl BandwidthGovernor {
         self.schedule = schedule;
     }
 
+    /// Whether the adaptive controller lowers the speed now.
+    #[must_use]
+    pub const fn is_rtt_capped(&self) -> bool {
+        self.rtt_cap_bps.is_some()
+    }
+
     #[must_use]
     pub const fn probes_sent(&self) -> u64 {
         self.probes_sent
@@ -177,8 +183,10 @@ impl BandwidthGovernor {
             };
         }
 
-        let mut best: Option<(u64, ThrottleReason)> =
-            manual_max_bps.map(|bps| (bps, ThrottleReason::Manual));
+        // A manual limit of zero means none: only the schedule can hold every transfer.
+        let mut best: Option<(u64, ThrottleReason)> = manual_max_bps
+            .filter(|bps| *bps > 0)
+            .map(|bps| (bps, ThrottleReason::Manual));
 
         if let ScheduleSlot::CapBps { bps } = slot
             && best.is_none_or(|(cur, _)| bps < cur)

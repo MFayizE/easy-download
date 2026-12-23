@@ -21,7 +21,8 @@ use dm_core::traits::{
 };
 use dm_db::{NewDownloadRecord, ProbeMetadataUpdate, SqliteStore};
 use dm_ipc::{ApiError, BoxFuture, DaemonService, RemoteKeyRecord};
-use dm_net::{SecureHttpTransport, validate_request_url};
+use dm_net::meter::{Connections, Work};
+use dm_net::{SecureHttpTransport, TransferMeter, validate_request_url};
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, DownloadDetail, DownloadEvent, DownloadProgressItem,
     DownloadState, DownloadStatsResponse, EnqueueRequest, EnqueueResponse, FilePresence,
@@ -40,7 +41,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::governor::{BandwidthGovernor, SystemSlotClock};
+use crate::governor::BandwidthGovernor;
+use crate::metered::MeteredPolicy;
 use crate::postproc_api::DaemonPostProc;
 use crate::protocols_api::{
     DaemonProtocols, ProtocolFailure, ProtocolJob, ProtocolOutcome, apply_resolved_cloud_target,
@@ -48,10 +50,14 @@ use crate::protocols_api::{
 };
 use crate::resume::{self, ResumeDescriptor, ResumeKind};
 
+mod policies;
+pub use policies::spawn_speed_governor;
 mod streams;
 
 const SETTINGS_DB_KEY: &str = "global_settings_v1";
 const SCHEDULE_DB_KEY: &str = "schedule_config_v1";
+/// Settings-table key prefix of the request behind a `yt-dlp` download, to run it again.
+const MEDIA_DB_KEY: &str = "dl_media";
 /// Periodic checkpoint byte threshold (`16 MiB`, within locked `<= 8–16 MiB` rollback SLO).
 const CHECKPOINT_BYTES_THRESHOLD: u64 = 16 * 1024 * 1024;
 /// Periodic checkpoint time threshold (`2 s`).
@@ -144,6 +150,13 @@ pub struct DownloadManager {
     active_protocols: Arc<Mutex<HashMap<String, ProtocolKind>>>,
     pub postproc: Arc<DaemonPostProc>,
     pub protocols: Arc<DaemonProtocols>,
+    /// What each running transfer measures about itself.
+    meters: Mutex<HashMap<String, Arc<TransferMeter>>>,
+    /// Tells the speed governor that a transfer started or a limit changed.
+    speed_wake: tokio::sync::Notify,
+    metered: MeteredPolicy,
+    /// Orders the writes of the list in `metered`.
+    metered_save: tokio::sync::Mutex<()>,
     /// `true` only under `--insecure-allow-plaintext-remote` (reported by `/v1/health`).
     remote_insecure: AtomicBool,
     /// WASM plugin registry + sandbox supervisor (feature `plugins`; unset = unavailable).
@@ -172,6 +185,7 @@ impl DownloadManager {
             http3_mode: Http3Mode::Auto,
             overwrite_existing: false,
             sqlite_synchronous_full: false,
+            pause_on_metered: false,
         };
 
         let loaded_settings = match store.get_setting(SETTINGS_DB_KEY).await {
@@ -203,6 +217,7 @@ impl DownloadManager {
             )
             .await,
         );
+        let metered = Self::load_metered_policy(&store).await;
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let manager = Self {
             store,
@@ -224,11 +239,16 @@ impl DownloadManager {
             active_protocols: Arc::new(Mutex::new(HashMap::new())),
             postproc,
             protocols,
+            meters: Mutex::new(HashMap::new()),
+            speed_wake: tokio::sync::Notify::new(),
+            metered,
+            metered_save: tokio::sync::Mutex::new(()),
             remote_insecure: AtomicBool::new(false),
             #[cfg(feature = "plugins")]
             plugins: std::sync::OnceLock::new(),
         };
         manager.sweep_stream_staging().await;
+        manager.refresh_speed_limit();
         manager
     }
 
@@ -246,6 +266,7 @@ impl DownloadManager {
         let cancel = self.shutdown_token.child_token();
         let pause_requested = Arc::new(AtomicBool::new(false));
         let work = run(cancel.clone());
+        self.transfer_starts(&id);
         let mgr = Arc::clone(self);
         let id_task = id.clone();
         let cancel_task = cancel.clone();
@@ -264,9 +285,7 @@ impl DownloadManager {
             if let Ok(mut map) = mgr.running.lock() {
                 map.remove(&id_task);
             }
-            if let Ok(mut bps) = mgr.active_bps.lock() {
-                bps.remove(&id_task);
-            }
+            mgr.transfer_ended(&id_task);
             mgr.scrub_ephemeral(&id_task);
             mgr.drain_queue();
         });
@@ -429,6 +448,7 @@ impl DownloadManager {
                 http3_mode: Http3Mode::Auto,
                 overwrite_existing: false,
                 sqlite_synchronous_full: false,
+                pause_on_metered: false,
             },
             |g| g.clone(),
         )
@@ -660,6 +680,7 @@ impl DownloadManager {
     fn start_runner_now(self: &Arc<Self>, id: String, restart_from_zero: bool) {
         let cancel = self.shutdown_token.child_token();
         let pause_requested = Arc::new(AtomicBool::new(false));
+        self.transfer_starts(&id);
         let mgr = Arc::clone(self);
         let id_clone = id.clone();
         let cancel_clone = cancel.clone();
@@ -677,9 +698,7 @@ impl DownloadManager {
             if let Ok(mut map) = mgr.running.lock() {
                 map.remove(&id_clone);
             }
-            if let Ok(mut bps) = mgr.active_bps.lock() {
-                bps.remove(&id_clone);
-            }
+            mgr.transfer_ended(&id_clone);
             mgr.drain_queue();
         });
         registry.insert(
@@ -825,6 +844,21 @@ impl DownloadManager {
                 detail.summary.state,
                 &detail.summary.original_url,
                 restart_from_zero,
+                &cancel,
+                &pause_requested,
+            )
+            .await;
+            return;
+        }
+        if let Ok(Some(request)) = self
+            .store
+            .get_setting(&format!("{MEDIA_DB_KEY}:{id}"))
+            .await
+        {
+            self.run_media_job(
+                id,
+                detail.summary.state,
+                &request,
                 &cancel,
                 &pause_requested,
             )
@@ -1489,6 +1523,7 @@ impl DownloadManager {
         let checkpoint_in_flight = Arc::new(AtomicBool::new(false));
         let streamed_total = Arc::new(AtomicU64::new(0));
         let mut rate_limit_retries: u8 = 0;
+        let meter = self.meter(id);
         // Cross-origin credential hygiene (CVE-2026-64684 + G-P3-2): if the probe
         // redirected to a different origin, never reuse original cookies/auth/full Referer.
         let (worker_referrer, worker_headers) = dm_net::sanitize_for_final_url(
@@ -1565,6 +1600,7 @@ impl DownloadManager {
                         join_set,
                         SegmentWorkerCtx {
                             transport: Arc::clone(&self.transport),
+                            meter: Arc::clone(&meter),
                             storage: Arc::clone(&self.storage),
                             store: Arc::clone(&self.store),
                             events_tx: self.events_tx.clone(),
@@ -1672,6 +1708,7 @@ impl DownloadManager {
             fill_workers(&mut join_set, ctrl.target_conns(), now_ms);
 
             let mut first_err: Option<WorkerError> = None;
+            let mut held = false;
             let mut telemetry_tick = tokio::time::interval(TELEMETRY_TICK_INTERVAL);
             telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             telemetry_tick.tick().await;
@@ -1742,6 +1779,18 @@ impl DownloadManager {
                         .await;
                     }
                     _ = telemetry_tick.tick(), if first_err.is_none() && !round_cancel.is_cancelled() => {
+                        if self.transport.pacer().is_on_hold() {
+                            // The schedule may hold transfers for hours; a server would drop the
+                            // idle connections, and that would look like a failure.
+                            held = true;
+                            round_cancel.cancel();
+                            continue;
+                        }
+                        meter.connections(Connections {
+                            active: u8::try_from(join_set.len()).unwrap_or(u8::MAX),
+                            cap: ctrl.host_cap(),
+                            cap_learned: ctrl.host_cap() < requested_cap,
+                        });
                         let cur_streamed = streamed_total.load(Ordering::Relaxed);
                         let delta = cur_streamed.saturating_sub(prev_streamed);
                         let elapsed_ms = prev_telemetry_at.elapsed().as_secs_f64() * 1000.0;
@@ -1765,7 +1814,10 @@ impl DownloadManager {
                             }
                             Some(sole)
                         });
-                        if let Some(sole) = hedge_candidate {
+                        // Under a speed limit every worker looks slow, and a second copy of the
+                        // tail would only use up the limit.
+                        let limited = self.transport.pacer().limit().is_some();
+                        if let Some(sole) = hedge_candidate.filter(|_| !limited) {
                             let already_hedged = hedged_segments
                                 .lock()
                                 .is_ok_and(|h| h.contains(&sole.id));
@@ -1866,6 +1918,19 @@ impl DownloadManager {
 
             match first_err {
                 None => return TransferOutcome::Completed { total_bytes },
+                Some(WorkerError::Net(NetError::Cancelled)) if held && !cancel.is_cancelled() => {
+                    self.park_segments(id, handle, &shared_plan, downloaded_bytes, &final_segments)
+                        .await;
+                    tokio::select! {
+                        () = self.transport.pacer().wait_while_on_hold() => {}
+                        () = cancel.cancelled() => {
+                            return TransferOutcome::Paused {
+                                downloaded_bytes,
+                                segments: final_segments,
+                            };
+                        }
+                    }
+                }
                 Some(WorkerError::Net(NetError::RateLimited {
                     status,
                     retry_after_secs,
@@ -1896,15 +1961,9 @@ impl DownloadManager {
                             }
                         }
                     }
-                    if let Ok(mut plan) = shared_plan.lock() {
-                        plan.reset_active_to_pending();
-                    }
-                    if let Ok(cvs) = self.storage.flush_and_sync(handle).await {
-                        let _ = self
-                            .store
-                            .commit_checkpoint(id, downloaded_bytes, &final_segments, &cvs)
-                            .await;
-                    }
+                    meter.throttled(status, Duration::from_millis(wait_ms));
+                    self.park_segments(id, handle, &shared_plan, downloaded_bytes, &final_segments)
+                        .await;
                     tokio::select! {
                         () = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
                         () = cancel.cancelled() => {
@@ -1965,6 +2024,27 @@ impl DownloadManager {
         }
     }
 
+    /// Between two rounds of workers: unfinished segments wait again, and what is on disk is
+    /// recorded.
+    async fn park_segments(
+        &self,
+        id: &str,
+        handle: &dm_core::traits::PreparedFileHandle,
+        shared_plan: &Mutex<SegmentPlan>,
+        downloaded_bytes: u64,
+        segments: &[SegmentCheckpoint],
+    ) {
+        if let Ok(mut plan) = shared_plan.lock() {
+            plan.reset_active_to_pending();
+        }
+        if let Ok(cvs) = self.storage.flush_and_sync(handle).await {
+            let _ = self
+                .store
+                .commit_checkpoint(id, downloaded_bytes, segments, &cvs)
+                .await;
+        }
+    }
+
     async fn flush_checkpoint_and_emit_preview(
         &self,
         id: &str,
@@ -1998,7 +2078,7 @@ impl DownloadManager {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn execute_single_sequential(
         &self,
         id: &str,
@@ -2058,8 +2138,24 @@ impl DownloadManager {
             }
         };
 
+        let meter = self.meter(id);
+        meter.connections(Connections {
+            active: 1,
+            cap: 1,
+            cap_learned: false,
+        });
         let mut offset: u64 = 0;
-        while let Some(chunk_res) = stream.next_chunk().await {
+        loop {
+            let asked = Instant::now();
+            let Some(chunk_res) = stream.next_chunk().await else {
+                break;
+            };
+            let network = asked.elapsed();
+            let bytes = chunk_res.as_ref().map_or(0, bytes::Bytes::len);
+            let limit = cancel
+                .run_until_cancelled(self.transport.pacer().take(bytes))
+                .await
+                .unwrap_or_default();
             if cancel.is_cancelled() {
                 let _ = pause_requested.load(Ordering::SeqCst);
                 return TransferOutcome::Paused {
@@ -2070,7 +2166,15 @@ impl DownloadManager {
             match chunk_res {
                 Ok(chunk) => {
                     let len = chunk.len() as u64;
-                    if let Err(err) = self.storage.write_chunk(handle, 0, offset, chunk).await {
+                    let writing = Instant::now();
+                    let written = self.storage.write_chunk(handle, 0, offset, chunk).await;
+                    meter.record(Work {
+                        bytes: len,
+                        network,
+                        limit,
+                        disk: writing.elapsed(),
+                    });
+                    if let Err(err) = written {
                         return TransferOutcome::Failed {
                             code: err.to_error_code(),
                             message: err.to_string(),
@@ -2098,7 +2202,6 @@ impl DownloadManager {
                 }
             }
         }
-        let _ = id;
         TransferOutcome::Completed {
             total_bytes: offset,
         }
@@ -2271,20 +2374,16 @@ impl DaemonService for DaemonServiceAdapter {
                 map.values()
                     .fold(0u64, |acc, (bps, _)| acc.saturating_add(*bps))
             });
-            let manual_bps = mgr.current_settings().global_max_bps;
-            let eff = mgr
-                .governor
-                .lock()
-                .ok()
-                .map(|g| g.effective_limit(manual_bps, &SystemSlotClock));
+            let eff = mgr.effective_limit();
             Ok(DownloadStatsResponse {
                 counts_by_state,
                 counts_by_category,
                 global_bps,
                 active,
                 queued,
-                effective_max_bps: eff.and_then(|e| e.max_bps),
-                throttle_reason: eff.map(|e| e.reason),
+                effective_max_bps: eff.max_bps,
+                throttle_reason: Some(eff.reason),
+                metered_status: mgr.metered.status(),
             })
         })
     }
@@ -2518,11 +2617,12 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<ListDownloadsResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
-            let items = mgr
+            let mut items = mgr
                 .store
                 .list_downloads(state, category.as_deref(), limit, cursor.as_deref())
                 .await
                 .map_err(db_to_api_error)?;
+            mgr.add_pause_reasons(&mut items);
             let next_cursor = if items.len() == usize::try_from(limit).unwrap_or(0) {
                 items.last().map(|d| d.id.clone())
             } else {
@@ -2530,6 +2630,21 @@ impl DaemonService for DaemonServiceAdapter {
             };
             Ok(ListDownloadsResponse { items, next_cursor })
         })
+    }
+
+    fn diagnose(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::DownloadDiagnostics, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move { mgr.diagnose(id).await })
+    }
+
+    fn recent_folders(
+        &self,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::RecentFoldersResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move { mgr.recent_folders().await })
     }
 
     fn download_peers(
@@ -2581,6 +2696,7 @@ impl DaemonService for DaemonServiceAdapter {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
             let mut detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
+            mgr.add_pause_reasons(std::slice::from_mut(&mut detail.summary));
             if detail.summary.state == DownloadState::Completed {
                 let presence = mgr
                     .store
@@ -2623,7 +2739,6 @@ impl DaemonService for DaemonServiceAdapter {
                 entry.pause_requested.store(true, Ordering::SeqCst);
                 entry.cancel.cancel();
                 let _ = tokio::time::timeout(Duration::from_secs(3), entry.handle).await;
-                Ok(())
             } else {
                 let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
                 if detail.summary.state != DownloadState::Paused {
@@ -2633,8 +2748,10 @@ impl DaemonService for DaemonServiceAdapter {
                         .map_err(db_to_api_error)?;
                     mgr.emit_state_change(&id, detail.summary.state, DownloadState::Paused);
                 }
-                Ok(())
             }
+            // From now on it is the user's pause, whoever paused it before.
+            mgr.release_metered([id.as_str()]).await;
+            Ok(())
         })
     }
 
@@ -2692,6 +2809,10 @@ impl DaemonService for DaemonServiceAdapter {
                 }
             }
 
+            // "Pause all" also turns every automatic pause into the user's.
+            let automatic = mgr.metered.paused();
+            mgr.release_metered(automatic.iter().map(String::as_str))
+                .await;
             Ok(u32::try_from(affected_ids.len()).unwrap_or(u32::MAX))
         })
     }
@@ -2709,6 +2830,7 @@ impl DaemonService for DaemonServiceAdapter {
                     if req.restart_from_zero && mgr.deletable_files(&id).await?.is_none() {
                         return Err(dm_ipc::caller::outside_root_error());
                     }
+                    mgr.override_metered(&id).await;
                     mgr.spawn_download_runner(id, req.restart_from_zero);
                     Ok(())
                 }
@@ -2740,6 +2862,7 @@ impl DaemonService for DaemonServiceAdapter {
                     if restart_from_zero && !matches!(mgr.deletable_files(&id).await, Ok(Some(_))) {
                         continue;
                     }
+                    mgr.override_metered(&id).await;
                     mgr.spawn_download_runner(id, restart_from_zero);
                     started += 1;
                 }
@@ -2786,6 +2909,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .update_state(&id, DownloadState::Cancelled, false, None, None)
                 .await
                 .map_err(db_to_api_error)?;
+            mgr.release_metered([id.as_str()]).await;
             mgr.emit_state_change(&id, detail.summary.state, DownloadState::Cancelled);
             Ok(())
         })
@@ -2835,7 +2959,13 @@ impl DaemonService for DaemonServiceAdapter {
                 .delete_download(&id)
                 .await
                 .map_err(db_to_api_error)?;
-            for key in ["dl_dest", "dl_private", streams::DESCRIPTOR_KEY] {
+            mgr.release_metered([id.as_str()]).await;
+            for key in [
+                "dl_dest",
+                "dl_private",
+                MEDIA_DB_KEY,
+                streams::DESCRIPTOR_KEY,
+            ] {
                 let _ = mgr.store.delete_setting(&format!("{key}:{id}")).await;
             }
             if !deleted {
@@ -3115,10 +3245,13 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<SearchResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
-            mgr.store
+            let mut found = mgr
+                .store
                 .search_history(&query, presence, limit, offset)
                 .await
-                .map_err(db_to_api_error)
+                .map_err(db_to_api_error)?;
+            mgr.add_pause_reasons(&mut found.items);
+            Ok(found)
         })
     }
 
@@ -3166,6 +3299,9 @@ impl DaemonService for DaemonServiceAdapter {
                 if let Some(v) = patch.sqlite_synchronous_full {
                     g.sqlite_synchronous_full = v;
                 }
+                if let Some(v) = patch.pause_on_metered {
+                    g.pause_on_metered = v;
+                }
                 g.clone()
             };
             let json =
@@ -3174,6 +3310,8 @@ impl DaemonService for DaemonServiceAdapter {
                 .set_setting(SETTINGS_DB_KEY, json)
                 .await
                 .map_err(db_to_api_error)?;
+            mgr.refresh_speed_limit();
+            mgr.metered.wake();
             mgr.drain_queue();
             debug!("updated daemon global settings");
             Ok(updated)
@@ -3352,6 +3490,7 @@ impl DaemonService for DaemonServiceAdapter {
                 g.set_schedule(schedule);
                 g.schedule().clone()
             };
+            mgr.refresh_speed_limit();
             let json =
                 serde_json::to_string(&saved).map_err(|e| ApiError::internal(e.to_string()))?;
             mgr.store
@@ -3470,14 +3609,18 @@ impl DaemonService for DaemonServiceAdapter {
                 .unwrap_or_else(|| "media-stream.mp4".to_owned());
             let scheme = url::Url::parse(&req.url)
                 .map_or_else(|_| "https".to_owned(), |u| u.scheme().to_owned());
-            // A media job can be resumed by the ordinary runner, which must find the same folder.
+            // Checked now, so that a bad request is refused; the runner builds them again.
+            drop(options);
+            // The runner finds the request here, now and when a paused job is resumed. It holds
+            // no header and no credential.
             let id = uuid::Uuid::now_v7().to_string();
-            if req.dest_dir.is_some() {
-                mgr.store
-                    .set_setting(&format!("dl_dest:{id}"), dest_dir.clone())
-                    .await
-                    .map_err(db_to_api_error)?;
-            }
+            req.dest_dir = Some(dest_dir.clone());
+            let request =
+                serde_json::to_string(&req).map_err(|e| ApiError::internal(e.to_string()))?;
+            mgr.store
+                .set_setting(&format!("{MEDIA_DB_KEY}:{id}"), request)
+                .await
+                .map_err(db_to_api_error)?;
             mgr.store
                 .insert_download(NewDownloadRecord {
                     id: Some(id.clone()),
@@ -3499,48 +3642,9 @@ impl DaemonService for DaemonServiceAdapter {
                 })
                 .await
                 .map_err(db_to_api_error)?;
-            let cancel = mgr.shutdown_token.child_token();
-            let store = Arc::clone(&mgr.store);
-            let job_id = id.clone();
-            let events_tx = mgr.events_tx.clone();
-            let sidecars = mgr.postproc.processor.sidecars.clone();
-            tokio::spawn(async move {
-                let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(64);
-                let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
-                let res =
-                    dm_postproc::media::runner::run_ytdlp(&sidecars, &options, cancel, tx).await;
-                let _ = drain.await;
-                match res {
-                    Ok(_) => {
-                        let _ = store
-                            .update_state(&job_id, DownloadState::Completed, false, None, None)
-                            .await;
-                        let _ = events_tx.send(DownloadEvent::StateChanged {
-                            id: job_id,
-                            from: DownloadState::Running,
-                            to: DownloadState::Completed,
-                            ts_ms: now_epoch_ms(),
-                        });
-                    }
-                    Err(e) => {
-                        let _ = store
-                            .update_state(
-                                &job_id,
-                                DownloadState::Failed,
-                                false,
-                                Some(ErrorCode::InternalError),
-                                Some(e.to_string()),
-                            )
-                            .await;
-                        let _ = events_tx.send(DownloadEvent::DownloadFailed {
-                            id: job_id,
-                            code: ErrorCode::InternalError,
-                            message: e.to_string(),
-                            retryable: false,
-                        });
-                    }
-                }
-            });
+            // Registered like every other download, so that pause, cancel, delete and shutdown stop
+            // the program and remove its private folder.
+            mgr.start_runner_now(id.clone(), false);
             Ok(EnqueueResponse {
                 id,
                 state: DownloadState::Running,
@@ -3992,6 +4096,7 @@ type SegBoundsMap = Arc<Mutex<HashMap<u32, Arc<Mutex<(u64, u64)>>>>>;
 
 struct SegmentWorkerCtx {
     transport: Arc<SecureHttpTransport>,
+    meter: Arc<TransferMeter>,
     storage: Arc<CoalescedPositionedStorage>,
     store: Arc<SqliteStore>,
     events_tx: broadcast::Sender<DownloadEvent>,
@@ -4039,6 +4144,7 @@ fn spawn_segment_worker(
             return Ok((ctx.seg_id, ctx.is_hedge));
         }
         let range_end_inclusive = initial_end - 1;
+        let asked = Instant::now();
         let mut stream = ctx
             .transport
             .open_range_stream_with_cancel(
@@ -4055,6 +4161,8 @@ fn spawn_segment_worker(
                 ctx.worker_cancel.clone(),
             )
             .await?;
+
+        ctx.meter.latency(asked.elapsed());
 
         // If server ignored Range on a non-zero offset resume and replied 200 OK, abort safely!
         if range_start > 0 && stream.status_code() == 200 {
@@ -4077,6 +4185,7 @@ fn spawn_segment_worker(
             if ctx.worker_cancel.is_cancelled() {
                 return Err(WorkerError::Net(NetError::Cancelled));
             }
+            let asked = Instant::now();
             let chunk_opt = tokio::select! {
                 res = stream.next_chunk() => res,
                 () = ctx.worker_cancel.cancelled() => return Err(WorkerError::Net(NetError::Cancelled)),
@@ -4088,6 +4197,17 @@ fn spawn_segment_worker(
             if chunk.is_empty() {
                 continue;
             }
+            let mut work = Work {
+                bytes: chunk.len() as u64,
+                network: asked.elapsed(),
+                ..Work::default()
+            };
+            // Before the bytes are claimed, so that a cancelled wait loses nothing.
+            work.limit = ctx
+                .worker_cancel
+                .run_until_cancelled(ctx.transport.pacer().take(chunk.len()))
+                .await
+                .ok_or(WorkerError::Net(NetError::Cancelled))?;
 
             // Atomically claim bytes against `(claimed_cursor, end_offset)` so
             // coordinator dynamic splits NEVER drop or corrupt a byte!
@@ -4120,13 +4240,16 @@ fn spawn_segment_worker(
             if take_usize > skip_usize {
                 chunk = chunk.slice(skip_usize..take_usize);
                 let write_len = chunk.len() as u64;
+                let writing = Instant::now();
                 ctx.storage
                     .write_chunk(&ctx.handle, ctx.coalescer_id, write_at, chunk)
                     .await?;
+                work.disk = writing.elapsed();
                 ctx.streamed_total.fetch_add(write_len, Ordering::Relaxed);
                 worker_written = worker_written.saturating_add(write_len);
             }
             cursor = next_cur;
+            ctx.meter.record(work);
 
             let elapsed_ms = worker_start.elapsed().as_millis().max(1);
             let bps = worker_written

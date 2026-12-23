@@ -53,6 +53,15 @@ pub fn path_to_cstring(path: &Path) -> Result<CString, PlatformError> {
         .map_err(|_| PlatformError::InvalidInput("Unix path contains embedded NUL".to_owned()))
 }
 
+/// Whether the current user may add files to `dir`; `false` for a read-only file system.
+pub fn may_create_files_in(dir: &Path) -> bool {
+    let Ok(path) = path_to_cstring(dir) else {
+        return false;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call, which only reads it.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
+
 /// Returns the effective user ID of the current Unix process.
 pub fn current_euid() -> u32 {
     // SAFETY: `geteuid()` takes no arguments and cannot fail.

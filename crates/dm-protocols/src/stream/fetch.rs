@@ -7,13 +7,14 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use dm_core::error::NetError;
 use dm_core::traits::{ByteChunkStream, RangeRequest};
-use dm_net::SecureHttpTransport;
+use dm_net::meter::Work;
 use dm_net::redirect::{origin_only_referrer, same_origin};
+use dm_net::{SecureHttpTransport, TransferMeter};
 use dm_protocol::Redacted;
 use dm_protocol::v1::{Http3Mode, ProxySpec};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -46,6 +47,8 @@ pub struct RequestContext {
     pub http3_mode: Http3Mode,
     pub cancel: CancellationToken,
     pub screen: Option<Screen>,
+    /// Told how segment downloads fare; nobody has to read it.
+    pub meter: Arc<TransferMeter>,
 }
 
 /// A small response held in memory.
@@ -68,7 +71,7 @@ impl RequestContext {
 
     /// Fetches a playlist, manifest or key of at most `max` bytes.
     pub async fn document(&self, url: &Url, max: usize) -> Result<Document, StreamError> {
-        retry(&self.cancel, || async {
+        retry(self, || async {
             let (headers, referrer) = self.credentials_for(url);
             let response = self
                 .transport
@@ -125,7 +128,7 @@ impl RequestContext {
         if resource.range.is_some_and(|r| r.length > max as u64) {
             return Err(too_large);
         }
-        retry(&self.cancel, || async {
+        retry(self, || async {
             let mut stream = self.open(resource).await?;
             let mut body = Vec::new();
             while let Some(chunk) = next(&mut stream, &self.cancel).await? {
@@ -155,7 +158,7 @@ impl RequestContext {
         slot: OwnedSemaphorePermit,
     ) -> Result<u64, StreamError> {
         let mut first = Some(slot);
-        retry(&self.cancel, || {
+        retry(self, || {
             let slot = first.take();
             async move {
                 let slot = match slot {
@@ -185,22 +188,44 @@ impl RequestContext {
         let decryptor = encryption
             .map(|(key, iv)| Decryptor::new(key, iv))
             .transpose()?;
+        let pacer = self.transport.pacer();
+        // A server would drop a connection that is opened and then not read for hours.
+        self.cancel
+            .run_until_cancelled(pacer.wait_while_on_hold())
+            .await
+            .ok_or(StreamError::Cancelled)?;
+        let asked = Instant::now();
         let mut stream = self.open(resource).await?;
+        self.meter.latency(asked.elapsed());
         let (sender, parts) = mpsc::channel(WRITE_QUEUE);
         let target = path.to_path_buf();
         let writer = tokio::task::spawn_blocking(move || write_segment(parts, decryptor, &target));
         let mut received = 0u64;
         let outcome = loop {
+            let asked = Instant::now();
             match next(&mut stream, &self.cancel).await {
                 Ok(Some(chunk)) => {
-                    received += chunk.len() as u64;
+                    let mut work = Work {
+                        bytes: chunk.len() as u64,
+                        network: asked.elapsed(),
+                        ..Work::default()
+                    };
+                    received += work.bytes;
                     if received > limits::MAX_SEGMENT_BYTES {
                         break Err(too_large());
                     }
+                    let turn = pacer.take(chunk.len());
+                    match self.cancel.run_until_cancelled(turn).await {
+                        Some(waited) => work.limit = waited,
+                        None => break Err(StreamError::Cancelled),
+                    }
+                    let queued = Instant::now();
                     if sender.send(Part::Data(chunk)).await.is_err() {
                         // The writer stopped; its own error explains why.
                         break Ok(());
                     }
+                    work.disk = queued.elapsed();
+                    self.meter.record(work);
                 }
                 Ok(None) => {
                     break check_length(resource.range, stream.content_length(), received);
@@ -317,11 +342,12 @@ fn status_error(status: u16, retry_after_secs: Option<u64>) -> Result<(), Stream
 }
 
 /// Repeats `attempt` while the network error is worth retrying.
-async fn retry<T, F, Fut>(cancel: &CancellationToken, mut attempt: F) -> Result<T, StreamError>
+async fn retry<T, F, Fut>(context: &RequestContext, mut attempt: F) -> Result<T, StreamError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, StreamError>>,
 {
+    let cancel = &context.cancel;
     let mut backoff = Duration::from_millis(500);
     let mut tries = 1;
     loop {
@@ -347,9 +373,14 @@ where
                 ..
             } => Duration::from_secs(*seconds),
             _ => backoff,
-        };
+        }
+        .min(MAX_BACKOFF);
+        match network {
+            NetError::RateLimited { status, .. } => context.meter.throttled(*status, wait),
+            _ => context.meter.retried(),
+        }
         if cancel
-            .run_until_cancelled(tokio::time::sleep(wait.min(MAX_BACKOFF)))
+            .run_until_cancelled(tokio::time::sleep(wait))
             .await
             .is_none()
         {

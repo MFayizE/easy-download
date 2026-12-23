@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::path::Path;
@@ -54,10 +54,7 @@ pub const DEFAULT_WS_INTERVAL_MS: u64 = 100;
 pub const MIN_WS_INTERVAL_MS: u64 = 33;
 /// Maximum WebSocket progress batch interval (`1000 ms`).
 pub const MAX_WS_INTERVAL_MS: u64 = 1000;
-/// Hard cap on caller-supplied HTTP headers for `/v1/downloads` and `/refresh` (G-P3-1).
-pub const MAX_REQUEST_HEADERS: usize = 32;
-/// Hard cap on aggregate name+value bytes for caller-supplied HTTP headers (G-P3-1).
-pub const MAX_REQUEST_HEADERS_TOTAL_BYTES: usize = 16 * 1024;
+pub use dm_protocol::request_headers::{MAX_REQUEST_HEADERS, MAX_REQUEST_HEADERS_TOTAL_BYTES};
 
 /// Validates caller-supplied HTTP request headers on `POST /v1/downloads` and
 /// `POST /v1/downloads/{id}/refresh` (Phase 3 G-P3-1 backstop).
@@ -70,72 +67,8 @@ pub const MAX_REQUEST_HEADERS_TOTAL_BYTES: usize = 16 * 1024;
 pub fn validate_request_headers(
     headers: &BTreeMap<String, Redacted<String>>,
 ) -> Result<(), ApiError> {
-    if headers.len() > MAX_REQUEST_HEADERS {
-        return Err(ApiError::bad_request(
-            ErrorCode::InvalidUrl,
-            format!("too many request headers (max {MAX_REQUEST_HEADERS})"),
-        ));
-    }
-    let mut seen_names: HashSet<String> = HashSet::with_capacity(headers.len());
-    let mut total_bytes = 0usize;
-    for (name, redacted_val) in headers {
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-        {
-            return Err(ApiError::bad_request(
-                ErrorCode::InvalidUrl,
-                "invalid HTTP header name",
-            ));
-        }
-        let lower = name.to_ascii_lowercase();
-        if !seen_names.insert(lower.clone()) {
-            return Err(ApiError::bad_request(
-                ErrorCode::InvalidUrl,
-                format!("duplicate request header `{name}` (case-insensitive)"),
-            ));
-        }
-        let forbidden = matches!(
-            lower.as_str(),
-            "host"
-                | "range"
-                | "if-range"
-                | "content-length"
-                | "transfer-encoding"
-                | "accept-encoding"
-                | "connection"
-                | "upgrade"
-                | "te"
-                | "expect"
-        ) || lower.starts_with("proxy-");
-        if forbidden {
-            return Err(ApiError::bad_request(
-                ErrorCode::InvalidUrl,
-                format!("disallowed request header `{name}`"),
-            ));
-        }
-        let value = redacted_val.expose_secret();
-        if !value
-            .bytes()
-            .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
-        {
-            return Err(ApiError::bad_request(
-                ErrorCode::InvalidUrl,
-                "invalid control or non-ASCII bytes in request header value",
-            ));
-        }
-        total_bytes = total_bytes
-            .saturating_add(name.len())
-            .saturating_add(value.len());
-        if total_bytes > MAX_REQUEST_HEADERS_TOTAL_BYTES {
-            return Err(ApiError::bad_request(
-                ErrorCode::InvalidUrl,
-                format!("request headers exceed {MAX_REQUEST_HEADERS_TOTAL_BYTES} byte limit"),
-            ));
-        }
-    }
-    Ok(())
+    dm_protocol::request_headers::check_request_headers(headers)
+        .map_err(|problem| ApiError::bad_request(ErrorCode::InvalidUrl, problem.to_string()))
 }
 
 /// Boxed `Send` future alias used by [`DaemonService`].
@@ -277,6 +210,20 @@ pub trait DaemonService: Send + Sync + 'static {
         id: String,
     ) -> BoxFuture<'_, Result<dm_protocol::v1::DownloadPeersResponse, ApiError>> {
         Box::pin(async move { Ok(dm_protocol::v1::DownloadPeersResponse::not_torrent(id)) })
+    }
+    /// The main reason why a download is slow, from what the daemon measured already.
+    fn diagnose(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::DownloadDiagnostics, ApiError>> {
+        Box::pin(async move { Err(ApiError::not_found(format!("download `{id}` not found"))) })
+    }
+    /// Folders of the newest downloads that can still be used, newest first. Implementations must
+    /// offer a remote caller only folders inside its destination root.
+    fn recent_folders(
+        &self,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::RecentFoldersResponse, ApiError>> {
+        Box::pin(async { Ok(dm_protocol::v1::RecentFoldersResponse::default()) })
     }
     fn pause(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>>;
     fn pause_all(&self) -> BoxFuture<'_, Result<u32, ApiError>>;
@@ -680,6 +627,12 @@ fn core_routes() -> Routes {
             get(handle_get_download).delete(handle_delete_download),
         )
         .add("/v1/downloads/{id}/peers", &["GET"], get(handle_peers))
+        .add(
+            "/v1/downloads/{id}/diagnostics",
+            &["GET"],
+            get(handle_diagnostics),
+        )
+        .add("/v1/folders/recent", &["GET"], get(handle_recent_folders))
         .add("/v1/downloads/{id}/pause", &["POST"], post(handle_pause))
         .add("/v1/downloads/pause-all", &["POST"], post(handle_pause_all))
         .add("/v1/downloads/{id}/resume", &["POST"], post(handle_resume))
@@ -1038,6 +991,19 @@ async fn handle_peers(
     } else {
         full
     }))
+}
+
+async fn handle_diagnostics(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<dm_protocol::v1::DownloadDiagnostics>, ApiError> {
+    Ok(Json(state.service.diagnose(id).await?))
+}
+
+async fn handle_recent_folders(
+    State(state): State<AppState>,
+) -> Result<Json<dm_protocol::v1::RecentFoldersResponse>, ApiError> {
+    Ok(Json(state.service.recent_folders().await?))
 }
 
 async fn handle_pause(

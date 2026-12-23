@@ -166,6 +166,7 @@ fn context(origin: &Url) -> RequestContext {
         http3_mode: Http3Mode::Disabled,
         cancel: CancellationToken::new(),
         screen: None,
+        meter: Arc::default(),
     }
 }
 

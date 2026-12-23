@@ -922,18 +922,21 @@ impl SessionState {
         if !allowed {
             return self.send_err(Some(rid), ErrorCode::RateLimited).await;
         }
-        let valid = match item.validate() {
+        let mut valid = match item.validate() {
             Ok(v) => v,
             Err(code) => return self.send_err(Some(rid), code).await,
         };
-        // An extension may choose a folder only inside the user's own download folder.
+        // An extension may choose a folder only inside the user's own download folder. The daemon
+        // is given the folder that was checked, with every link on the way already followed.
         if let Some(folder) = &valid.dest_dir {
             let settings = match self.api.get_settings().await {
                 Ok(s) => s,
                 Err(err) => return self.send_daemon_err(rid, &err).await,
             };
-            if !sanitize::is_inside_folder(folder, Path::new(&settings.default_dest_dir)) {
-                return self.send_err(Some(rid), ErrorCode::InvalidRequest).await;
+            let root = Path::new(&settings.default_dest_dir);
+            match sanitize::resolve_inside_folder(folder, root) {
+                Ok(resolved) => valid.dest_dir = Some(resolved),
+                Err(_) => return self.send_err(Some(rid), ErrorCode::InvalidRequest).await,
             }
         }
         let req = StreamEnqueueRequest {
@@ -1498,6 +1501,8 @@ mod tests {
         inspected: Mutex<Vec<StreamInspectRequest>>,
         inspection: Mutex<StreamInspectResponse>,
         streams: Mutex<Vec<StreamEnqueueRequest>>,
+        /// The user's download folder; it exists, as confinement requires.
+        root: tempfile::TempDir,
     }
 
     impl MockDaemon {
@@ -1519,6 +1524,7 @@ mod tests {
                 inspected: Mutex::new(Vec::new()),
                 inspection: Mutex::new(StreamInspectResponse::default()),
                 streams: Mutex::new(Vec::new()),
+                root: tempfile::TempDir::new().unwrap(),
             }
         }
 
@@ -1552,6 +1558,7 @@ mod tests {
                 created_at: 1_000,
                 updated_at: 1_000,
                 completed_at: None,
+                pause_reason: None,
             },
             final_url: None,
             referrer_url: referrer.map(str::to_owned),
@@ -1609,6 +1616,7 @@ mod tests {
                     queued: 0,
                     effective_max_bps: None,
                     throttle_reason: None,
+                    metered_status: dm_protocol::v1::MeteredStatus::Unknown,
                 })
             })
         }
@@ -1617,7 +1625,7 @@ mod tests {
             let max_c = u8::try_from(self.max_concurrent.load(Ordering::SeqCst)).unwrap_or(4);
             Box::pin(async move {
                 Ok(SettingsView {
-                    default_dest_dir: if cfg!(windows) { "C:/dl" } else { "/dl" }.to_owned(),
+                    default_dest_dir: self.root.path().to_string_lossy().into_owned(),
                     max_concurrent_downloads: max_c,
                     default_max_conns_per_download: 8,
                     write_buffer_mb: 16,
@@ -1625,6 +1633,7 @@ mod tests {
                     http3_mode: dm_protocol::v1::Http3Mode::default(),
                     overwrite_existing: false,
                     sqlite_synchronous_full: false,
+                    pause_on_metered: false,
                 })
             })
         }
@@ -1875,8 +1884,10 @@ mod tests {
 
     #[tokio::test]
     async fn enqueue_stream_forwards_the_choice_and_keeps_to_the_download_folder() {
-        let root = if cfg!(windows) { "C:/dl" } else { "/dl" };
         let api = Arc::new(MockDaemon::new());
+        // Forward slashes need no escaping in JSON and are valid on Windows too.
+        let root = api.root.path().to_string_lossy().replace('\\', "/");
+        let root = root.as_str();
         let frame = |rid: u32, folder: &str| {
             format!(
                 r#"{{"v":1,"rid":{rid},"op":"enqueue_stream","url":"https://cdn.example.com/a.m3u8","consent":{{"cookies":false,"authorization":false}},"headers":{{"Cookie":"a=1"}},"variant_id":3,"audio_id":1,"filename":"clip.mp4","source_title":"A page"{folder}}}"#
@@ -1903,7 +1914,9 @@ mod tests {
             assert!(req.headers.is_empty() && req.proxy.is_none());
             assert!(!req.allow_private_network && !req.start_paused);
         }
-        assert_eq!(sent.iter().filter(|r| r.dest_dir.is_none()).count(), 1);
+        let chosen: Vec<_> = sent.iter().filter_map(|r| r.dest_dir.as_deref()).collect();
+        let clips = api.root.path().join("clips");
+        assert_eq!(chosen.iter().map(Path::new).collect::<Vec<_>>(), [&clips]);
         assert_eq!(
             api.enqueue_calls.load(Ordering::SeqCst),
             0,
@@ -1913,6 +1926,7 @@ mod tests {
         let elsewhere = [
             format!("{root}-other"),
             format!("{root}/../etc"),
+            format!("{root}/clips:stream"),
             format!("{root}/./clips"),
             "clips".to_owned(),
             String::new(),
