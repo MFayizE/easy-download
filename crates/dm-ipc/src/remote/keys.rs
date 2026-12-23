@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn generated_keys_parse_and_have_exact_shape() {
         let k = generate_key().unwrap();
-        assert_eq!(k.full.len(), 5 + 8 + 1 + 43);
+        assert_eq!(k.full.len(), "ddk_".len() + 8 + 1 + 43);
         let p = parse_key(&k.full).unwrap();
         assert_eq!(p.id8, k.id8);
         assert_ne!(generate_key().unwrap().full, k.full);
