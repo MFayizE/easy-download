@@ -13,6 +13,10 @@ The parser SHALL accept `curl` commands as copied from Chromium and Firefox in t
 - **WHEN** the same request is copied from a browser as "cURL (bash)" and as "cURL (cmd)"
 - **THEN** both produce the same URL and headers
 
+#### Scenario: Headers of the browser's own connection
+- **WHEN** a copied command contains `Accept-Encoding`, `Connection: keep-alive` or `TE: trailers`, which browsers add for themselves
+- **THEN** the header is left out with a visible warning, and the rest of the command is used
+
 #### Scenario: Unbalanced quoting
 - **WHEN** the input ends inside a quoted string, or exceeds `64 KiB`
 - **THEN** parsing fails with a typed error and no request is created

@@ -347,6 +347,7 @@
 - **Status:** `ACCEPTED` (`OD-7.3`, option C)
 - **Decision:** off by default, one suggestion, unknown means not metered. Windows uses a small hand-written `INetworkCostManager` interface over `windows-sys`; Linux uses the locked `zbus 6.8.0`; macOS uses `nw_path_monitor` with `block2 0.6.2`. The code sits behind the `dm-platform` feature `metered`, which only `dm-daemon` enables.
 - **Dependency effect:** 0 crates on Linux and Windows; `block2`, `objc2` and `objc2-encode` (all `MIT`) on macOS.
+- **As built (`M7.3`):** the daemon asks every `15 s`, and only while the setting is on, while it holds a download it paused itself, or while a download runs. Polling replaced change signals after spike `S7.7`: one property read costs about `1 ms`, needs no second state machine, and finds NetworkManager again after a restart. Each question has a limit of `2 s`. CI checks the boundary on all six targets (`.github/ci/check-metered-boundary.sh`), with deliberate violations. The desktop app contains `zbus` and `objc2` through Tauri itself, so for it the check covers the feature, not the crates.
 - **Rejected:** WinRT through `windows`, on by default, a hand-built Objective-C block.
 
 ### ADR-037: `ezdl mcp` — Thin Stdio Server

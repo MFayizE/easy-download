@@ -56,14 +56,14 @@
 
 ## 3. Milestone 7.3 — Power-User Features
 
-- [ ] 3.1 `dm_protocol::curl::parse_curl_command` for POSIX, `$'…'` and Windows `cmd` quoting, with a closed option list (`RF-1`). Verify: paired fixtures copied from Chromium and Firefox; refusal tests for `-K`, `@file`, cookie files, bodies, `--output-dir`, `-u` and every unsafe `-o` form; a scan showing no secret in error text.
-- [ ] 3.2 `fuzz_curl_parser` (20 targets). Verify: compiles in CI; 10-minute run without a finding; the output name always passes the path rules.
-- [ ] 3.3 `ezdl add --curl -`. Verify: works from standard input; an argument value exits with code `2`.
-- [ ] 3.4 Add dialog: curl import with review, header editor with masking, and five recent folders from `GET /v1/folders/recent`. Verify: component and accessibility tests; remote callers see only folders inside the root.
-- [ ] 3.5 `GET /v1/downloads/{id}/diagnostics`, `ezdl why` and the details panel. Verify: a simulated server for each cause; an unclear case returns unknown; p95 below 50 ms with 16 downloads; no additional requests reach the server.
-- [ ] 3.6 `dm-platform` feature `metered`: Windows COM interface, Linux `zbus`, macOS `block2 0.6.2`. **Spikes `S7.6` and `S7.7`.** Verify: live call on each CI system; error, timeout and unknown cases; `objc2-exception-helper` absent; `unsafe` only in `dm-platform`, each block with a safety comment.
-- [ ] 3.7 Boundary checks: `zbus`, `block2` and the feature are absent from `ezdl`, the native host and the plugin host. Verify: a deliberate violation fails the check.
-- [ ] 3.8 Automatic pause and resume, stored reason, one-time suggestion. Verify: tests for manual pause, manual resume, restart while metered, and an active kill switch.
+- [x] 3.1 `dm_protocol::curl::parse_curl_command` for POSIX, `$'…'` and Windows `cmd` quoting, with a closed option list (`RF-1`). Verify: paired fixtures copied from Chromium and Firefox; refusal tests for `-K`, `@file`, cookie files, bodies, `--output-dir`, `-u` and every unsafe `-o` form; a scan showing no secret in error text.
+- [x] 3.2 `fuzz_curl_parser` (20 targets). Verify: compiles in CI; 10-minute run without a finding; the output name always passes the path rules.
+- [x] 3.3 `ezdl add --curl -`. Verify: works from standard input; an argument value exits with code `2`.
+- [x] 3.4 Add dialog: curl import with review, header editor with masking, and five recent folders from `GET /v1/folders/recent`. Verify: component and accessibility tests; remote callers see only folders inside the root.
+- [x] 3.5 `GET /v1/downloads/{id}/diagnostics`, `ezdl why` and the details panel. Verify: a simulated server for each cause; an unclear case returns unknown; p95 below 50 ms with 16 downloads; no additional requests reach the server.
+- [x] 3.6 `dm-platform` feature `metered`: Windows COM interface, Linux `zbus`, macOS `block2 0.6.2`. **Spikes `S7.6` and `S7.7`.** Verify: live call on each CI system; error, timeout and unknown cases; `objc2-exception-helper` absent; `unsafe` only in `dm-platform`, each block with a safety comment.
+- [x] 3.7 Boundary checks: `zbus`, `block2` and the feature are absent from `ezdl`, the native host and the plugin host. Verify: a deliberate violation fails the check.
+- [x] 3.8 Automatic pause and resume, stored reason, one-time suggestion. Verify: tests for manual pause, manual resume, restart while metered, and an active kill switch.
 - **Exit 7.3:** `T48` tests green; `arm64` growth ≤ 170 KB; Linux baseline still 371; standing checks green.
 
   ```bash

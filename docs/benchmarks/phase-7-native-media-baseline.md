@@ -1,6 +1,6 @@
-# Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.2)
+# Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.3)
 
-> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
+> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Milestone 7.3: `S7.6`, `S7.7`, speed limit, diagnostics and fuzzing (§8). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
 
 ---
 
@@ -184,3 +184,50 @@ No temporary `yt-dlp` folder was left after any run. The result says nothing abo
 | no runtime installed: `--no-js-runtimes --no-remote-components` | `none (disabled)`, with a warning that no runtime was found |
 
 The first row shows that the threat is real, and the third that the order of the arguments matters. The automated tests check the order.
+
+---
+
+## 8. Milestone 7.3 — metered connections, speed limit and diagnostics
+
+### 8.1 `S7.6` — macOS path monitor
+
+The live probe runs in the `Test Matrix (macos-15)` job. Its figures are added here after the first run of this milestone.
+
+### 8.2 `S7.7` — NetworkManager: change signal or polling
+
+Measured with NetworkManager `1.46.0` in a temporary Ubuntu 24.04 container, with the test binary of `dm-platform` and a dummy interface as the default connection:
+
+| Situation | Answer | Time (first / later question) |
+| :--- | :--- | ---: |
+| no system bus | `Unavailable` | `0.4` / `0.1 ms` |
+| bus without NetworkManager | `Unavailable` | `3.3` / `3.6 ms` |
+| NetworkManager, nothing connected | `Undefined` | `1.9` / `0.7 ms` |
+| `connection.metered yes` | `Metered` | `1.4` / `0.6 ms` |
+| `connection.metered no` | `Unmetered` | `1.5` / `0.7 ms` |
+| `connection.metered` automatic | `Unmetered` | `1.4` / `0.8 ms` |
+| NetworkManager stopped again | `Unavailable` | `1.2` / `0.9 ms` |
+
+NetworkManager also sent a `PropertiesChanged` signal `0.15 s` after a change. **Decision: polling.** A read costs less than `4 ms`, so one read every `15 s` is free in practice and stays inside the promised `35 s`. A signal would need the same read at the start and after every restart of the service, and a second way for the state to go wrong.
+
+On Windows 11, `INetworkCostManager::GetCost` answered `Unmetered` in `5`–`11 ms` (local).
+
+### 8.3 Shared speed limit
+
+Local, debug build, against a server without a limit of its own:
+
+| Case | Result |
+| :--- | :--- |
+| `8 MiB` over several connections at `524,288 B/s` | `15.98 s`; the ideal is `16.00 s` |
+| native stream at `524,288 B/s` | `529,195 B/s` |
+| limit removed during a transfer | takes effect at once |
+| `4 MiB` without a limit | `0.15 s` |
+
+### 8.4 Cost of the diagnostics
+
+Local, debug build, `16` active downloads: `p50 669 µs`, `p95 894.7 µs`, maximum `1.67 ms`, with `0` extra requests to the servers. The limit is `50 ms`.
+
+Asking about all `16` downloads once a second did not slow the transfers: in two runs the measured difference was below `0.4 %` and in favour of the polled windows, which is noise. The limit is `1 %`.
+
+### 8.5 CI figures and fuzzing
+
+The figures of the CI run are added here after it has finished.
