@@ -82,7 +82,7 @@ Delivered in two parts: `M7.4a` is `4.1`, `4.2`, `4.3` and `4.5`; `M7.4b` is `4.
 - [x] 4.5 Optional `allowed_hosts` on enqueue. Verify: a redirect to another host is refused before contact.
 - [x] 4.6 `ezdl mcp` for `2025-11-25` and `2026-07-28`, as a `dm-cli` feature. Verify: recorded sessions for both versions; tool-list snapshot; write tools refused without `--allow-write`; query strings removed; rate limit; host list; exit when input closes.
 - [x] 4.7 Keep `mcp` out of the image. Verify: the container job shows that the command does not exist.
-- **Exit 7.4:** `T49` and `T50` tests green; all 68 policy rows covered (the last 4 of the 72 come with the receipt and signing-key routes in `M7.5`); `arm64` growth ≤ 150 KB; `ezdl` ≤ 8,000,000 B; standing checks green.
+- **Exit 7.4:** `T49` and `T50` tests green; all 68 policy rows covered (the last 4 of the 72 come with the receipt and signing-key routes in `M7.5`); `arm64` growth ≤ 150 KB (missed: `+327,680 B`; the image is still `232,240 B` below the limit of the phase, see §10.3 of the baseline); `ezdl` ≤ 8,000,000 B; standing checks green.
 
   ```bash
   cargo test -p dm-ipc --features remote,web-ui --locked && cargo test -p dm-cli --locked

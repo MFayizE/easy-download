@@ -350,5 +350,16 @@ Refused, because the remote could not do the same job: downloads with vault cred
 | | Size | Limit |
 | :--- | ---: | ---: |
 | `ezdl` (`dist`, Windows x64) | `5,399,552 B` | `8,000,000 B` |
+| `ezdl` (`dist`, Linux x64) | `7,176,624 B` | `8,000,000 B` |
+| Default `ezdl-daemon` (`dist`, Linux x64) | `22,002,560 B` | `23,000,000 B` |
 
-The container images are measured by `container-ci`, which now also checks that `ezdl mcp` does not exist in them.
+Measured by the CI run `51301895514`. The container images, from `container-ci` in the same run:
+
+| | `M7.4a` | `M7.4b` | Change |
+| :--- | ---: | ---: | ---: |
+| `arm64` | `47,594,951 B` | `47,922,631 B` | `+327,680 B` |
+| `amd64` | `40,795,345 B` | `41,195,729 B` | `+400,384 B` |
+
+**One target is missed.** The exit line of `M7.4` allowed the `arm64` image to grow by `150 KB`; it grew by `327,680 B`, five steps of `64 KiB`. The image contains `ezdl-daemon` with the new hand-off code, and the thin `ezdl` with `remotes` and `handoff`. The limits that decide are met: `60,000,000 B` for each image, and `48,154,871 B` for `arm64` at the end of the phase, which leaves `232,240 B` for `M7.5`.
+
+In both images `ezdl mcp --help` ends with exit `2` and `unrecognized subcommand 'mcp'`.
