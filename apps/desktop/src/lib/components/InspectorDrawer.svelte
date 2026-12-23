@@ -1,15 +1,24 @@
 <script lang="ts">
-  import { formatBytes, formatProtocol, formatSpeed, formatStateLabel } from "../format";
+  import {
+    formatBytes,
+    formatPercent,
+    formatProtocol,
+    formatSpeed,
+    formatStateLabel,
+  } from "../format";
   import type {
     ChecksumAlgo,
     DownloadDetailView,
+    DownloadDiagnostics,
     DownloadPeersView,
     DownloadRow,
     InspectedSegmentsPayload,
+    SlowAction,
     VerifyView,
   } from "../types";
   import Icon from "./Icon.svelte";
   import SegmentMap from "./SegmentMap.svelte";
+  import WhySlow from "./WhySlow.svelte";
 
   export type InspectorTab = "overview" | "segments" | "peers" | "log" | "rules";
 
@@ -38,6 +47,8 @@
     onExtract,
     onPreviewMedia,
     loadPeers,
+    loadDiagnostics,
+    onOpenSettings,
   }: {
     open: boolean;
     dock: "bottom" | "right";
@@ -68,6 +79,9 @@
     onPreviewMedia?: (id: string) => void;
     /** Fetches the swarm view; the Peers tab polls it while it is open. */
     loadPeers?: (id: string) => Promise<DownloadPeersView>;
+    /** Explains the speed; polled while the Overview tab of a transfer is open. */
+    loadDiagnostics?: (id: string) => Promise<DownloadDiagnostics>;
+    onOpenSettings?: (tab: "general" | "schedule") => void;
   } = $props();
 
   let activeTab = $state<InspectorTab>("overview");
@@ -125,6 +139,24 @@
       ? liveSegments.speedBps
       : (effectiveRow?.speedBps ?? 0),
   );
+
+  // `row` follows the live progress; `detail` is a snapshot.
+  let progressRow = $derived(row && row.id === effectiveRow?.id ? row : effectiveRow);
+  let progressPercent = $derived(
+    progressRow?.totalBytes
+      ? Math.round(formatPercent(progressRow.downloadedBytes, progressRow.totalBytes))
+      : null,
+  );
+  let pausedByMetered = $derived(
+    effectiveRow?.state === "Paused" && effectiveRow.pauseReason === "metered",
+  );
+  let explainsSpeed = $derived(effectiveRow?.state === "Running" || pausedByMetered);
+
+  function handleSlowAction(action: SlowAction) {
+    if (action === "resume_anyway" && effectiveRow) onResume(effectiveRow);
+    else if (action === "change_schedule") onOpenSettings?.("schedule");
+    else if (action === "change_speed_limit") onOpenSettings?.("general");
+  }
 
   // Conditional action-visibility matrix based on state + filePresence.
   let canOpen = $derived(
@@ -241,7 +273,10 @@
     <div class="drawer-header">
       <div class="title-wrap">
         <span class="drawer-title" title={effectiveRow.filename}>{effectiveRow.filename}</span>
-        <span class="badge">{formatStateLabel(effectiveRow.state)}</span>
+        <span class="badge">
+          {formatStateLabel(effectiveRow.state, effectiveRow.pauseReason)}
+          {#if effectiveRow.state === "Finalizing" && progressPercent !== null}{progressPercent}%{/if}
+        </span>
         {#if activeProtocol}
           <span class="badge mono">{formatProtocol(activeProtocol)}</span>
         {/if}
@@ -310,7 +345,7 @@
         {#if canResume}
           <button type="button" class="btn primary small" onclick={() => onResume(effectiveRow)}>
             <Icon name="play" size={12} />
-            <span>Resume</span>
+            <span>{pausedByMetered ? "Resume anyway" : "Resume"}</span>
           </button>
         {/if}
         {#if canRestartFromZero}
@@ -430,6 +465,9 @@
       {/if}
 
       {#if activeTab === "overview"}
+        {#if explainsSpeed && loadDiagnostics}
+          <WhySlow id={effectiveRow.id} load={loadDiagnostics} onAction={handleSlowAction} />
+        {/if}
         <dl class="kv-grid">
           <dt>URL</dt>
           <dd class="copyable">
@@ -444,7 +482,8 @@
 
           <dt>Progress</dt>
           <dd class="num">
-            {formatBytes(effectiveRow.downloadedBytes)} / {formatBytes(effectiveRow.totalBytes)}
+            {formatBytes(progressRow?.downloadedBytes)} / {formatBytes(progressRow?.totalBytes)}
+            {#if progressPercent !== null} · {progressPercent}%{/if}
             {#if activeSpeed > 0} · {formatSpeed(activeSpeed)}{/if}
           </dd>
 

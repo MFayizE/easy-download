@@ -265,6 +265,8 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
             url: "https://example.com/file.iso".into(),
             dest_dir: Some("D:/Downloads".into()),
             start_paused: None,
+            filename: None,
+            headers: Vec::new(),
         },
     )
     .await
@@ -339,6 +341,8 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
                 url: bad,
                 dest_dir: None,
                 start_paused: None,
+                filename: None,
+                headers: Vec::new(),
             },
         )
         .await

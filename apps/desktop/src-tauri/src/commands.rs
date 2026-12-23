@@ -11,6 +11,9 @@
 use std::collections::BTreeMap;
 
 use dm_ipc::IpcError;
+use dm_protocol::Redacted;
+use dm_protocol::curl::parse_curl_command as read_curl_command;
+use dm_protocol::request_headers::{HeaderProblem, check_request_headers};
 use dm_protocol::v1::{
     AdaptiveThrottleConfig, CancelRequest, ChecksumAlgo, DownloadDetail, DownloadState,
     DownloadStatsResponse, DownloadSummary, EnqueueRequest, FilePresence, HealthResponse,
@@ -19,6 +22,7 @@ use dm_protocol::v1::{
     ScheduleSlot, SearchResponse, SegmentState, SettingsPatch, SettingsView, ThrottleReason,
     VerifyRequest,
 };
+use dm_protocol::v1::{DownloadDiagnostics, MeteredStatus, PauseReason};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, State};
 use tauri_plugin_dialog::DialogExt;
@@ -28,8 +32,8 @@ use crate::daemon::{ConnectionState, Supervisor, public_reason};
 use crate::state::{AppState, BasketItemView, PortableInfo};
 use crate::ui_state::{UiPreferencesPatch, UiPreferencesView};
 use crate::validate::{
-    ValidationError, validate_display_path, validate_download_id, validate_limit,
-    validate_small_string, validate_url,
+    ValidationError, validate_display_path, validate_download_id, validate_filename,
+    validate_limit, validate_small_string, validate_url,
 };
 
 /// Error returned to the WebView. Messages are sanitized: never a path, pipe, or token.
@@ -159,6 +163,7 @@ pub struct StatsView {
     pub queued: u64,
     pub effective_max_bps: Option<u64>,
     pub throttle_reason: Option<ThrottleReason>,
+    pub metered_status: MeteredStatus,
 }
 
 impl From<DownloadStatsResponse> for StatsView {
@@ -171,6 +176,7 @@ impl From<DownloadStatsResponse> for StatsView {
             queued: s.queued,
             effective_max_bps: s.effective_max_bps,
             throttle_reason: s.throttle_reason,
+            metered_status: s.metered_status,
         }
     }
 }
@@ -414,6 +420,7 @@ pub struct SettingsViewDto {
     pub http3_mode: Http3Mode,
     pub overwrite_existing: bool,
     pub sqlite_synchronous_full: bool,
+    pub pause_on_metered: bool,
 }
 
 impl From<SettingsView> for SettingsViewDto {
@@ -427,6 +434,7 @@ impl From<SettingsView> for SettingsViewDto {
             http3_mode: s.http3_mode,
             overwrite_existing: s.overwrite_existing,
             sqlite_synchronous_full: s.sqlite_synchronous_full,
+            pause_on_metered: s.pause_on_metered,
         }
     }
 }
@@ -438,10 +446,13 @@ pub struct SettingsPatchDto {
     pub max_concurrent_downloads: Option<u8>,
     pub default_max_conns_per_download: Option<u8>,
     pub write_buffer_mb: Option<u8>,
+    /// `null` removes the limit.
+    #[serde(default, deserialize_with = "dm_protocol::v1::present")]
     pub global_max_bps: Option<Option<u64>>,
     pub http3_mode: Option<Http3Mode>,
     pub overwrite_existing: Option<bool>,
     pub sqlite_synchronous_full: Option<bool>,
+    pub pause_on_metered: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -630,6 +641,8 @@ pub struct DownloadRow {
     pub created_at: i64,
     pub updated_at: i64,
     pub completed_at: Option<i64>,
+    /// Set while the daemon itself paused the download and will resume it.
+    pub pause_reason: Option<PauseReason>,
 }
 
 impl From<DownloadSummary> for DownloadRow {
@@ -649,6 +662,7 @@ impl From<DownloadSummary> for DownloadRow {
             created_at: s.created_at,
             updated_at: s.updated_at,
             completed_at: s.completed_at,
+            pause_reason: s.pause_reason,
         }
     }
 }
@@ -675,6 +689,36 @@ pub struct AddUrlArgs {
     pub url: String,
     pub dest_dir: Option<String>,
     pub start_paused: Option<bool>,
+    pub filename: Option<String>,
+    /// A list, so that a name given twice is noticed.
+    #[serde(default)]
+    pub headers: Vec<HeaderDto>,
+}
+
+/// One request header on its way between the add dialog and this process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HeaderDto {
+    pub name: String,
+    #[serde(with = "dm_protocol::redacted::wire_secret")]
+    pub value: Redacted<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ParseCurlArgs {
+    #[serde(with = "dm_protocol::redacted::wire_secret")]
+    pub command: Redacted<String>,
+}
+
+/// What a pasted `curl` command contains, for the user to look at before anything is added.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurlImportView {
+    pub url: String,
+    pub headers: Vec<HeaderDto>,
+    pub filename: Option<String>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -929,6 +973,7 @@ pub async fn update_settings_impl(
         http3_mode: patch.http3_mode,
         overwrite_existing: patch.overwrite_existing,
         sqlite_synchronous_full: patch.sqlite_synchronous_full,
+        pause_on_metered: patch.pause_on_metered,
     };
     with_client(sup, |c| async move { c.update_settings(&req).await })
         .await
@@ -1075,13 +1120,19 @@ pub async fn add_url_impl(
         .as_deref()
         .map(validate_display_path)
         .transpose()?;
+    let filename = args
+        .filename
+        .as_deref()
+        .map(validate_filename)
+        .transpose()?;
+    let headers = request_headers(args.headers)?;
     let request = EnqueueRequest {
         url,
         referrer_url: None,
         source_title: None,
-        headers: std::collections::BTreeMap::new(),
+        headers,
         dest_dir,
-        filename: None,
+        filename,
         priority_mode: dm_protocol::v1::PriorityMode::default(),
         expected_checksum: None,
         proxy: None,
@@ -1098,6 +1149,66 @@ pub async fn add_url_impl(
         state: response.state,
         duplicate_of: response.dedup_warning.map(|w| w.existing_id),
     })
+}
+
+fn request_headers(
+    list: Vec<HeaderDto>,
+) -> Result<BTreeMap<String, Redacted<String>>, CommandError> {
+    let refused = |problem: &HeaderProblem| CommandError::Validation {
+        message: match problem {
+            HeaderProblem::Disallowed(name) => {
+                format!("The header `{name}` cannot be set: EASY DOWNLOAD controls it itself.")
+            }
+            HeaderProblem::InvalidName => {
+                "A header name is empty or contains a character that is not allowed.".to_owned()
+            }
+            HeaderProblem::InvalidValue => {
+                "A header value contains a line break or another character that is not allowed."
+                    .to_owned()
+            }
+            other => format!("The request headers are refused: {other}."),
+        },
+    };
+    let mut headers = BTreeMap::new();
+    for HeaderDto { name, value } in list {
+        if headers.contains_key(&name) {
+            return Err(refused(&HeaderProblem::Duplicate(name)));
+        }
+        headers.insert(name, value);
+    }
+    check_request_headers(&headers).map_err(|problem| refused(&problem))?;
+    Ok(headers)
+}
+
+/// Reads a pasted `curl` command. Nothing is sent, started or added.
+pub fn parse_curl_impl(args: &ParseCurlArgs) -> Result<CurlImportView, CommandError> {
+    let request = read_curl_command(args.command.expose_secret()).map_err(|error| {
+        CommandError::Validation {
+            message: error.to_string(),
+        }
+    })?;
+    Ok(CurlImportView {
+        url: validate_url(&request.url)?,
+        headers: request
+            .headers
+            .into_iter()
+            .map(|(name, value)| HeaderDto { name, value })
+            .collect(),
+        filename: request.output_filename,
+        warnings: request.warnings.iter().map(ToString::to_string).collect(),
+    })
+}
+
+pub async fn recent_folders_impl(sup: &Supervisor) -> Result<Vec<String>, CommandError> {
+    with_client(sup, |c| async move { c.recent_folders().await }).await
+}
+
+pub async fn diagnostics_impl(
+    sup: &Supervisor,
+    args: IdArgs,
+) -> Result<DownloadDiagnostics, CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    with_client(sup, |c| async move { c.diagnose(&id).await }).await
 }
 
 pub async fn pause_impl(sup: &Supervisor, args: IdArgs) -> Result<(), CommandError> {
@@ -1201,6 +1312,24 @@ pub async fn get_download_peers(
     args: IdArgs,
 ) -> Result<DownloadPeersView, CommandError> {
     get_peers_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn get_download_diagnostics(
+    state: State<'_, AppState>,
+    args: IdArgs,
+) -> Result<DownloadDiagnostics, CommandError> {
+    diagnostics_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn get_recent_folders(state: State<'_, AppState>) -> Result<Vec<String>, CommandError> {
+    recent_folders_impl(&state.supervisor).await
+}
+
+#[tauri::command]
+pub fn parse_curl_command(args: ParseCurlArgs) -> Result<CurlImportView, CommandError> {
+    parse_curl_impl(&args)
 }
 
 #[tauri::command]

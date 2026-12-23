@@ -460,7 +460,7 @@
                 {:else if col.id === "status"}
                   <div class={`td status-cell tone-${tone}`} role="gridcell">
                     <Icon name={stateIcon(row.state)} size={13} />
-                    <span class="ellipsis">{formatStateLabel(row.state)}</span>
+                    <span class="ellipsis">{formatStateLabel(row.state, row.pauseReason)}</span>
                   </div>
                 {:else if col.id === "added"}
                   <div class="td num" role="gridcell">{formatTime(row.createdAt)}</div>
@@ -537,7 +537,13 @@
       }}
     >
       <Icon name={r.state === "Paused" || r.state === "Failed" ? "play" : "pause"} size={14} />
-      <span>{r.state === "Paused" || r.state === "Failed" ? "Resume" : "Pause"}</span>
+      <span>
+        {r.state === "Paused" && r.pauseReason === "metered"
+          ? "Resume anyway"
+          : r.state === "Paused" || r.state === "Failed"
+            ? "Resume"
+            : "Pause"}
+      </span>
     </button>
     <button
       type="button"

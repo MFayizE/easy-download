@@ -104,6 +104,7 @@
   let maxConns = $state(8);
   let writeBufferMb = $state(16);
   let globalMaxMb = $state("");
+  let pauseOnMetered = $state(false);
   let http3Mode = $state<Http3Mode>("auto");
   let overwriteExisting = $state(false);
   let sqliteFull = $state(false);
@@ -158,6 +159,7 @@
       http3Mode = settings.http3Mode;
       overwriteExisting = settings.overwriteExisting;
       sqliteFull = settings.sqliteSynchronousFull;
+      pauseOnMetered = settings.pauseOnMetered;
       savedMsg = null;
     }
   });
@@ -181,6 +183,7 @@
         http3Mode,
         overwriteExisting,
         sqliteSynchronousFull: sqliteFull,
+        pauseOnMetered,
       });
       savedMsg = "Settings saved.";
     } finally {
@@ -283,6 +286,10 @@
               </label>
             </div>
 
+            <label class="check">
+              <input type="checkbox" bind:checked={pauseOnMetered} />
+              <span>Pause downloads on metered connections, such as a mobile hotspot, and resume them afterwards</span>
+            </label>
             <label class="check">
               <input type="checkbox" bind:checked={overwriteExisting} />
               <span>Overwrite existing files instead of auto-renaming</span>

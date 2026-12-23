@@ -23,7 +23,8 @@
     "active": 2,
     "queued": 0,
     "effective_max_bps": 50000000,
-    "throttle_reason": "schedule"
+    "throttle_reason": "schedule",
+    "metered_status": "metered"
   },
   "list": {
     "items": [
@@ -76,7 +77,10 @@
     "content_type": "application/octet-stream",
     "expected_checksum": null,
     "computed_sha256": null,
-    "tags": ["linux", "iso"],
+    "tags": [
+      "linux",
+      "iso"
+    ],
     "notes": "",
     "error_message": null,
     "protocol": "h2",
@@ -96,7 +100,7 @@
     "items": [
       {
         "id": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6c",
-        "state": "Completed",
+        "state": "Paused",
         "original_url": "https://releases.ubuntu.com/ubuntu-24.04.iso",
         "filename": "ubuntu-24.04.iso",
         "dest_dir": "D:/Downloads",
@@ -110,7 +114,8 @@
         "error_code": null,
         "created_at": 1797619100000,
         "updated_at": 1797619150000,
-        "completed_at": 1797619150000
+        "completed_at": 1797619150000,
+        "pause_reason": "metered"
       }
     ],
     "total_estimate": 1,
@@ -168,9 +173,16 @@
   "schedule": {
     "enabled": true,
     "slots": [
-      { "mode": "unlimited" },
-      { "mode": "cap_bps", "bps": 5000000 },
-      { "mode": "paused" }
+      {
+        "mode": "unlimited"
+      },
+      {
+        "mode": "cap_bps",
+        "bps": 5000000
+      },
+      {
+        "mode": "paused"
+      }
     ],
     "adaptive": {
       "enabled": true,
@@ -197,7 +209,9 @@
     "kind": "hls",
     "is_live": false,
     "drm_status": "drm_unsupported",
-    "drm_systems": ["FairPlay"],
+    "drm_systems": [
+      "FairPlay"
+    ],
     "variants": []
   },
   "postprocSettings": {
@@ -205,9 +219,17 @@
       "sibling_checksum_autofetch": false,
       "auto_extract": false,
       "delete_archive_after_extract": false,
-      "av": { "enabled": false, "engine": "defender" },
+      "av": {
+        "enabled": false,
+        "engine": "defender"
+      },
       "virustotal_enabled": false,
-      "hook": { "enabled": false, "executable": "", "args_template": [], "timeout_secs": 60 },
+      "hook": {
+        "enabled": false,
+        "executable": "",
+        "args_template": [],
+        "timeout_secs": 60
+      },
       "webhooks": []
     },
     "vault_configured": {
@@ -228,12 +250,54 @@
     "is_torrent": true,
     "peer_count": 2,
     "peers": [
-      { "addr": "203.0.113.7:6881", "bytes_downloaded": 1048576, "evicted": false },
-      { "addr": "198.51.100.9:51413", "bytes_downloaded": 0, "evicted": true }
+      {
+        "addr": "203.0.113.7:6881",
+        "bytes_downloaded": 1048576,
+        "evicted": false
+      },
+      {
+        "addr": "198.51.100.9:51413",
+        "bytes_downloaded": 0,
+        "evicted": true
+      }
     ],
     "peers_redacted": false,
     "bytes_from_peers": 1048576,
     "bytes_from_webseeds": 524288,
-    "webseeds": [{ "host": "mirror.example.org", "bytes_downloaded": 524288, "evicted": false }]
+    "webseeds": [
+      {
+        "host": "mirror.example.org",
+        "bytes_downloaded": 524288,
+        "evicted": false
+      }
+    ]
+  },
+  "diagnostics": {
+    "id": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b",
+    "state": "Running",
+    "cause": "user_speed_limit",
+    "action": "change_speed_limit",
+    "evidence": {
+      "speed_bps": 524288,
+      "limit_bps": 524288,
+      "network_wait_pct": 1,
+      "limit_wait_pct": 98,
+      "disk_wait_pct": 1,
+      "connections": 4,
+      "max_connections": 8,
+      "bps_per_connection": 131072,
+      "latency_ms": 40,
+      "best_latency_ms": 31,
+      "http_status": 429,
+      "retry_in_secs": 7,
+      "retries": 2,
+      "peers": 3
+    }
+  },
+  "recentFolders": {
+    "folders": [
+      "D:/Downloads",
+      "E:/ISOs"
+    ]
   }
 }

@@ -59,6 +59,7 @@ export interface UiPreferencesView {
   silentMode: boolean;
   clipboardMonitor?: boolean;
   mediaPlayerPath?: string | null;
+  meteredOfferSeen?: boolean;
 }
 
 export interface UiPreferencesPatch {
@@ -76,6 +77,7 @@ export interface UiPreferencesPatch {
   silentMode?: boolean;
   clipboardMonitor?: boolean;
   mediaPlayerPath?: string | null;
+  meteredOfferSeen?: boolean;
 }
 
 export interface HealthView {
@@ -84,6 +86,73 @@ export interface HealthView {
   portable: boolean;
   uptimeMs: number;
   activeDownloads: number;
+}
+
+/** `unknown` counts as not metered. */
+export type MeteredStatus = "metered" | "unmetered" | "unknown";
+
+export type SlowCause =
+  | "user_speed_limit"
+  | "schedule_speed_limit"
+  | "rtt_bufferbloat"
+  | "server_per_conn_cap"
+  | "server_throttling"
+  | "disk_backpressure"
+  | "metered_paused"
+  | "retries"
+  | "low_peer_count"
+  | "not_slow"
+  | "unknown";
+
+export type SlowAction =
+  | "change_speed_limit"
+  | "change_schedule"
+  | "resume_anyway"
+  | "wait_for_server"
+  | "use_faster_disk";
+
+/** `GET /v1/downloads/{id}/diagnostics`; a number that was not measured is absent. */
+export interface DownloadDiagnostics {
+  id: string;
+  state: DownloadState;
+  cause: SlowCause;
+  action?: SlowAction;
+  evidence: {
+    speed_bps?: number;
+    limit_bps?: number;
+    network_wait_pct?: number;
+    limit_wait_pct?: number;
+    disk_wait_pct?: number;
+    connections?: number;
+    max_connections?: number;
+    bps_per_connection?: number;
+    latency_ms?: number;
+    best_latency_ms?: number;
+    http_status?: number;
+    retry_in_secs?: number;
+    retries?: number;
+    peers?: number;
+  };
+}
+
+export interface HeaderDto {
+  name: string;
+  value: string;
+}
+
+export interface AddUrlArgs {
+  url: string;
+  destDir?: string;
+  startPaused?: boolean;
+  filename?: string;
+  headers?: HeaderDto[];
+}
+
+export interface CurlImportView {
+  url: string;
+  headers: HeaderDto[];
+  filename: string | null;
+  warnings: string[];
 }
 
 export type ThrottleReason = "none" | "manual" | "schedule" | "rtt_bufferbloat";
@@ -96,6 +165,7 @@ export interface StatsView {
   queued: number;
   effectiveMaxBps?: number | null;
   throttleReason?: ThrottleReason | null;
+  meteredStatus?: MeteredStatus;
 }
 
 export interface RoutingRuleDto {
@@ -159,6 +229,8 @@ export interface DownloadRow {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
+  /** Set while the daemon itself paused the download and will resume it. */
+  pauseReason?: "metered" | null;
   // Live telemetry overlays patched from ProgressBatch (never written to DB)
   speedBps?: number;
   etaSecs?: number | null;
@@ -263,6 +335,7 @@ export interface SettingsViewDto {
   http3Mode: Http3Mode;
   overwriteExisting: boolean;
   sqliteSynchronousFull: boolean;
+  pauseOnMetered: boolean;
 }
 
 export interface SettingsPatchDto {
@@ -274,6 +347,7 @@ export interface SettingsPatchDto {
   http3Mode?: Http3Mode;
   overwriteExisting?: boolean;
   sqliteSynchronousFull?: boolean;
+  pauseOnMetered?: boolean;
 }
 
 export interface BasketItemView {

@@ -1,12 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AddUrlArgs,
   AddUrlResult,
   BasketRecentView,
   ChecksumAlgo,
   ConnectionState,
+  CurlImportView,
   DiscreteEventView,
   DownloadDetailView,
+  DownloadDiagnostics,
   DownloadPeersView,
   DownloadListView,
   DownloadState,
@@ -60,8 +63,12 @@ export const api = {
     limit?: number;
     offset?: number;
   }) => invoke<SearchHistoryView>("search_history", { args }),
-  addUrl: (args: { url: string; destDir?: string; startPaused?: boolean }) =>
-    invoke<AddUrlResult>("add_url", { args }),
+  addUrl: (args: AddUrlArgs) => invoke<AddUrlResult>("add_url", { args }),
+  parseCurlCommand: (command: string) =>
+    invoke<CurlImportView>("parse_curl_command", { args: { command } }),
+  getRecentFolders: () => invoke<string[]>("get_recent_folders"),
+  getDownloadDiagnostics: (id: string) =>
+    invoke<DownloadDiagnostics>("get_download_diagnostics", { args: { id } }),
   pauseDownload: (id: string) => invoke<void>("pause_download", { args: { id } }),
   resumeDownload: (id: string, restartFromZero = false) =>
     invoke<void>("resume_download", { args: { id, restartFromZero } }),

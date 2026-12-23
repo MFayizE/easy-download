@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 
@@ -206,6 +206,103 @@ describe("App shell (M2.3)", () => {
     expect(await screen.findByText("37%")).toBeTruthy();
     const row = screen.getByText("ubuntu-24.04.iso").closest('[role="row"]');
     expect(row?.textContent).toContain("Finalizing");
+  });
+
+  describe("metered connections (M7.3)", () => {
+    /** `overrides` answers a command instead of the shared mock. */
+    function answer(overrides: Record<string, unknown>) {
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation(async (cmd: string, ...rest: unknown[]) =>
+        cmd in overrides ? overrides[cmd] : base?.(cmd, ...rest),
+      );
+    }
+    const stats = {
+      countsByState: { Running: 1 },
+      countsByCategory: { Programs: 1 },
+      globalBps: 0,
+      active: 1,
+      queued: 0,
+      meteredStatus: "metered",
+    };
+    const prefs = {
+      theme: "system",
+      density: "default",
+      sidebarCollapsed: false,
+      sidebarWidth: 224,
+      columns: [],
+      sort: { field: "createdAt", dir: "desc" },
+      silentMode: false,
+    };
+    const offer = /This connection is metered/;
+
+    it("offers the setting once, remembers that, and turns it on when accepted", async () => {
+      answer({ get_stats: stats, get_settings: { pauseOnMetered: false } });
+      render(App);
+      await screen.findByText(offer);
+      expect(within(screen.getByRole("contentinfo")).getByText("Metered")).toBeTruthy();
+      expect(invokeMock).toHaveBeenCalledWith("update_ui_preferences", {
+        patch: { meteredOfferSeen: true },
+      });
+      await fireEvent.click(screen.getByRole("button", { name: "Pause on metered" }));
+      expect(invokeMock).toHaveBeenCalledWith("update_settings", { patch: { pauseOnMetered: true } });
+      expect(screen.queryByText(offer)).toBeNull();
+    });
+
+    it("changes nothing when declined", async () => {
+      answer({ get_stats: stats, get_settings: { pauseOnMetered: false } });
+      render(App);
+      await screen.findByText(offer);
+      await fireEvent.click(screen.getByRole("button", { name: "No, thanks" }));
+      expect(screen.queryByText(offer)).toBeNull();
+      expect(invokeMock).not.toHaveBeenCalledWith("update_settings", expect.anything());
+    });
+
+    it.each([
+      ["it was offered before", { get_ui_preferences: { ...prefs, meteredOfferSeen: true } }],
+      ["the setting is on", { get_settings: { pauseOnMetered: true } }],
+      ["nothing downloads", { get_stats: { ...stats, active: 0 } }],
+      ["the status is unknown", { get_stats: { ...stats, meteredStatus: "unknown" } }],
+    ])("makes no offer when %s", async (_, overrides) => {
+      answer({ get_stats: stats, get_settings: { pauseOnMetered: false }, ...overrides });
+      render(App);
+      await screen.findByText("ubuntu-24.04.iso");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.queryByText(offer)).toBeNull();
+    });
+
+    it("tells an automatic pause from a manual one in the list", async () => {
+      const handlers = new Map<string, (event: { payload: unknown }) => void>();
+      listenMock.mockImplementation(async (name: string, handler: (e: { payload: unknown }) => void) => {
+        handlers.set(name, handler);
+        return () => {};
+      });
+      let pauseReason: string | null = "metered";
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation(async (cmd: string) =>
+        cmd === "get_download_detail"
+          ? { summary: { ...sampleRow, state: "Paused", pauseReason } }
+          : base?.(cmd),
+      );
+      render(App);
+      const row = (await screen.findByText("ubuntu-24.04.iso")).closest('[role="row"]')!;
+      await waitFor(() => expect(handlers.has("download-event")).toBe(true));
+      const change = (from: string, to: string) =>
+        handlers.get("download-event")?.({
+          payload: { type: "state_changed", id: sampleRow.id, from, to, tsMs: 1 },
+        });
+
+      change("Running", "Paused");
+      await waitFor(() => expect(row.textContent).toContain("Metered pause"));
+      await fireEvent.contextMenu(row);
+      expect(await screen.findByRole("menuitem", { name: "Resume anyway" })).toBeTruthy();
+
+      change("Paused", "Running");
+      await waitFor(() => expect(row.textContent).toContain("Running"));
+      pauseReason = null;
+      change("Running", "Paused");
+      await waitFor(() => expect(row.textContent).toContain("Paused"));
+      expect(row.textContent).not.toContain("Metered");
+    });
   });
 
   it("shows Disconnected banner with Retry when daemon is unavailable", async () => {

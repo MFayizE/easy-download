@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fixture from "./__fixtures__/dm-protocol-samples.json";
+import { describeEvidence, explainCause } from "./slowness";
+import type { DownloadDiagnostics } from "./types";
 
 describe("dm-protocol <-> desktop contract fixture", () => {
   it("matches Rust-verified dm-protocol v1 shapes for health, stats, list, search, and events", () => {
@@ -38,5 +40,11 @@ describe("dm-protocol <-> desktop contract fixture", () => {
     expect(fixture.mediaInspect.drm_status).toBe("drm_unsupported");
     expect(fixture.postprocSettings.vault_configured.memory_only).toBe(true);
     expect(fixture.preview.mime_type).toBe("video/mp4");
+    expect(fixture.stats.metered_status).toBe("metered");
+    expect(fixture.recentFolders.folders).toHaveLength(2);
+    // Every number that Rust can write has words in the "Why is this slow?" section.
+    const diagnostics = fixture.diagnostics as DownloadDiagnostics;
+    expect(explainCause(diagnostics)).toContain("speed limit");
+    expect(describeEvidence(diagnostics)).toHaveLength(11);
   });
 });

@@ -173,6 +173,8 @@ pub struct UiPreferencesView {
     pub silent_mode: bool,
     pub clipboard_monitor: bool,
     pub media_player_path: Option<String>,
+    /// The offer to pause on metered connections was made; it is made only once.
+    pub metered_offer_seen: bool,
 }
 
 /// Partial update patch for `update_ui_preferences`.
@@ -193,6 +195,7 @@ pub struct UiPreferencesPatch {
     pub silent_mode: Option<bool>,
     pub clipboard_monitor: Option<bool>,
     pub media_player_path: Option<Option<String>>,
+    pub metered_offer_seen: Option<bool>,
 }
 
 fn default_sidebar_width() -> f64 {
@@ -234,6 +237,8 @@ pub struct UiState {
     pub clipboard_monitor: bool,
     #[serde(default)]
     pub media_player_path: Option<String>,
+    #[serde(default)]
+    pub metered_offer_seen: bool,
 }
 
 impl Default for UiState {
@@ -256,6 +261,7 @@ impl Default for UiState {
             sort: SortPref::default(),
             clipboard_monitor: false,
             media_player_path: None,
+            metered_offer_seen: false,
         }
     }
 }
@@ -588,6 +594,7 @@ impl UiStore {
             silent_mode: state.silent_mode,
             clipboard_monitor: state.clipboard_monitor,
             media_player_path: state.media_player_path,
+            metered_offer_seen: state.metered_offer_seen,
         }
     }
 
@@ -667,6 +674,9 @@ impl UiStore {
             if let Some(mp) = patch.media_player_path {
                 g.state.media_player_path = mp.filter(|s| !s.trim().is_empty());
             }
+            if let Some(seen) = patch.metered_offer_seen {
+                g.state.metered_offer_seen = seen;
+            }
             UiPreferencesView {
                 theme: g.state.theme,
                 density: g.state.density,
@@ -686,6 +696,7 @@ impl UiStore {
                 silent_mode: g.state.silent_mode,
                 clipboard_monitor: g.state.clipboard_monitor,
                 media_player_path: g.state.media_player_path.clone(),
+                metered_offer_seen: g.state.metered_offer_seen,
             }
         };
         self.persist()?;
@@ -745,6 +756,24 @@ mod tests {
             maximized: false,
             scale_factor: scale,
         }
+    }
+
+    #[test]
+    fn the_metered_offer_is_remembered_and_absent_in_older_files() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join(FILE_NAME);
+        let mut old = serde_json::to_value(UiState::default()).expect("json");
+        old.as_object_mut()
+            .expect("object")
+            .remove("metered_offer_seen")
+            .expect("saved under this name");
+        std::fs::write(&path, old.to_string()).expect("write");
+
+        let store = UiStore::load(path.clone());
+        assert!(!store.preferences().metered_offer_seen);
+        let seen = serde_json::from_str(r#"{"meteredOfferSeen":true}"#).expect("patch");
+        store.apply_preferences_patch(seen).expect("apply");
+        assert!(UiStore::load(path).preferences().metered_offer_seen);
     }
 
     #[test]

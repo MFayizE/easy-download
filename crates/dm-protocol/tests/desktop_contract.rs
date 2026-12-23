@@ -1,7 +1,8 @@
 use dm_protocol::v1::{
-    DownloadDetail, DownloadEvent, DownloadPeersResponse, DownloadStatsResponse, HealthResponse,
-    ListDownloadsResponse, MediaInspectResponse, PostProcSettingsView, PreviewDownloadResponse,
-    RuleTestResponse, ScheduleConfig, SearchResponse, SidecarStatusDto,
+    DownloadDetail, DownloadDiagnostics, DownloadEvent, DownloadPeersResponse,
+    DownloadStatsResponse, HealthResponse, ListDownloadsResponse, MediaInspectResponse,
+    MeteredStatus, PauseReason, PostProcSettingsView, PreviewDownloadResponse,
+    RecentFoldersResponse, RuleTestResponse, ScheduleConfig, SearchResponse, SidecarStatusDto,
 };
 use serde::Deserialize;
 
@@ -26,6 +27,9 @@ struct ContractBundle {
     postproc_settings: PostProcSettingsView,
     preview: PreviewDownloadResponse,
     peers: DownloadPeersResponse,
+    diagnostics: DownloadDiagnostics,
+    #[serde(rename = "recentFolders")]
+    recent_folders: RecentFoldersResponse,
 }
 
 #[test]
@@ -78,4 +82,13 @@ fn desktop_contract_fixtures_match_rust_dm_protocol() {
     let _ = serde_json::to_string(&bundle.preview).expect("re-serialize preview");
     assert!(bundle.peers.is_torrent && bundle.peers.peer_count > 0);
     let _ = serde_json::to_string(&bundle.peers).expect("re-serialize peers");
+
+    // M7.3: the names the TypeScript types use are the ones Rust writes.
+    let fixture: serde_json::Value = serde_json::from_str(raw).expect("json");
+    let written = serde_json::to_value(&bundle.diagnostics).expect("diagnostics");
+    assert_eq!(written, fixture["diagnostics"]);
+    assert_eq!(bundle.recent_folders.folders.len(), 2);
+    assert_eq!(bundle.stats.metered_status, MeteredStatus::Metered);
+    let paused = bundle.search.items.first().expect("item");
+    assert_eq!(paused.pause_reason, Some(PauseReason::Metered));
 }

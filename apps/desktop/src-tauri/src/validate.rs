@@ -32,6 +32,7 @@ pub enum ValidationError {
     InvalidUrl,
     UnsupportedScheme,
     InvalidDownloadId,
+    InvalidFilename,
     OutOfRange {
         field: &'static str,
         min: u32,
@@ -52,6 +53,9 @@ impl fmt::Display for ValidationError {
             Self::InvalidUrl => f.write_str("not a valid absolute URL"),
             Self::UnsupportedScheme => f.write_str("only http and https URLs are supported"),
             Self::InvalidDownloadId => f.write_str("not a valid download id"),
+            Self::InvalidFilename => {
+                f.write_str("the file name must not contain a folder or a reserved character")
+            }
             Self::OutOfRange { field, min, max } => {
                 write!(f, "{field} must be between {min} and {max}")
             }
@@ -137,6 +141,17 @@ pub fn validate_small_string(field: &'static str, raw: &str) -> Result<String, V
         return Err(ValidationError::ControlCharacters { field });
     }
     Ok(raw.to_owned())
+}
+
+/// Validates a file name for a new download: one path component. The daemon sanitizes the rest.
+pub fn validate_filename(raw: &str) -> Result<String, ValidationError> {
+    let name = validate_small_string("file name", raw)?;
+    if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.chars().all(|c| c == '.' || c.is_whitespace())
+    {
+        return Err(ValidationError::InvalidFilename);
+    }
+    Ok(name)
 }
 
 /// Validates a page-size limit (`1..=500`).

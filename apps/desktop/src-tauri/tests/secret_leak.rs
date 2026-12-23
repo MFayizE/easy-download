@@ -11,11 +11,12 @@ use std::time::Duration;
 use dm_ipc::IpcEndpoint;
 use ezdl_desktop_lib::commands::{
     AdaptiveThrottleDto, AddUrlArgs, CancelArgs, CommandError, DeleteArgs, IdArgs,
-    ListDownloadsArgs, RefreshArgs, RelinkArgs, RoutingRuleDto, RuleTestArgs, ScheduleConfigDto,
-    SearchHistoryArgs, SettingsPatchDto, UpdateRuleArgs, VerifyArgs, add_url_impl, cancel_impl,
-    create_rule_impl, delete_impl, get_detail_impl, get_peers_impl, get_schedule_impl,
-    get_settings_impl, health_impl, list_downloads_impl, list_rules_impl, pause_all_impl,
-    pause_impl, portable_status, refresh_impl, relink_impl, resume_all_impl, search_history_impl,
+    ListDownloadsArgs, ParseCurlArgs, RefreshArgs, RelinkArgs, RoutingRuleDto, RuleTestArgs,
+    ScheduleConfigDto, SearchHistoryArgs, SettingsPatchDto, UpdateRuleArgs, VerifyArgs,
+    add_url_impl, cancel_impl, create_rule_impl, delete_impl, diagnostics_impl, get_detail_impl,
+    get_peers_impl, get_schedule_impl, get_settings_impl, health_impl, list_downloads_impl,
+    list_rules_impl, parse_curl_impl, pause_all_impl, pause_impl, portable_status,
+    recent_folders_impl, refresh_impl, relink_impl, resume_all_impl, search_history_impl,
     stats_impl, test_routing_rule_impl, update_rule_impl, update_schedule_impl,
     update_settings_impl, verify_impl,
 };
@@ -140,6 +141,36 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
                     },
                 )
                 .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "get_download_diagnostics",
+            serde_json::to_string(
+                &diagnostics_impl(
+                    &sup,
+                    IdArgs {
+                        id: SAMPLE_ID.into(),
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .unwrap(),
+        ),
+        (
+            "get_recent_folders",
+            serde_json::to_string(&recent_folders_impl(&sup).await.unwrap()).unwrap(),
+        ),
+        (
+            "parse_curl_command",
+            serde_json::to_string(
+                &parse_curl_impl(&ParseCurlArgs {
+                    command: "curl https://example.com/a -H 'Referer: https://example.com/'"
+                        .to_owned()
+                        .into(),
+                })
                 .unwrap(),
             )
             .unwrap(),
@@ -355,6 +386,8 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
                         url: "https://example.com/a".into(),
                         dest_dir: None,
                         start_paused: None,
+                        filename: None,
+                        headers: Vec::new(),
                     },
                 )
                 .await
@@ -694,4 +727,117 @@ fn m54_all_11_vault_kinds_and_phase5_dtos_never_leak_secrets() {
         assert!(!s.contains("daemon.token"));
         assert!(!s.contains(r"\\.\pipe"));
     }
+}
+
+/// `parse_curl_command`, `get_recent_folders` and `get_download_diagnostics`: closed arguments,
+/// granted to the main window only, and no header value outside the field made for it.
+#[test]
+fn request_headers_reach_only_the_field_of_the_add_dialog() {
+    let args = serde_json::from_value::<ParseCurlArgs>(serde_json::json!({
+        "command": "curl 'https://example.com/a' -H 'Cookie: SENTINEL-1' --insecure -o a.iso",
+    }))
+    .unwrap();
+    assert!(!format!("{args:?}").contains("SENTINEL"));
+    let view = parse_curl_impl(&args).unwrap();
+    assert!(!format!("{view:?}").contains("SENTINEL"));
+    assert_eq!(
+        serde_json::to_value(&view).unwrap(),
+        serde_json::json!({
+            "url": "https://example.com/a",
+            "headers": [{ "name": "Cookie", "value": "SENTINEL-1" }],
+            "filename": "a.iso",
+            "warnings": ["`--insecure` is ignored: certificates are always checked."],
+        })
+    );
+
+    for refused in [
+        "curl https://example.com/a -H 'Host: SENTINEL-2'",
+        "curl https://example.com/a -H 'Cookie: SENTINEL-3' --data SENTINEL-4",
+        "curl https://user:SENTINEL-5@example.com/a",
+        "wget https://example.com/SENTINEL-6",
+    ] {
+        let error = parse_curl_impl(&ParseCurlArgs {
+            command: refused.to_owned().into(),
+        })
+        .unwrap_err();
+        assert!(matches!(error, CommandError::Validation { .. }));
+        let text = serde_json::to_string(&error).unwrap() + &format!("{error:?}");
+        assert!(!text.contains("SENTINEL"), "{text}");
+    }
+    let extra = serde_json::json!({ "command": "curl https://a.test", "run": true });
+    assert!(serde_json::from_value::<ParseCurlArgs>(extra).is_err());
+
+    let main = include_str!("../capabilities/default.json");
+    let basket = include_str!("../capabilities/drop-basket.json");
+    for permission in [
+        "allow-parse-curl-command",
+        "allow-get-recent-folders",
+        "allow-get-download-diagnostics",
+    ] {
+        assert!(main.contains(permission), "{permission}");
+        assert!(!basket.contains(permission), "{permission}");
+    }
+}
+
+#[tokio::test]
+async fn headers_are_sent_to_the_daemon_and_never_returned() {
+    let mock = start_mock(true, 1).await;
+    let sup = Supervisor::new(
+        mock.dirs.clone(),
+        Arc::new(NeverSpawn),
+        Duration::from_secs(2),
+        Box::new(|_| {}),
+    );
+    sup.connect().await;
+    let with = |headers: serde_json::Value| {
+        serde_json::from_value::<AddUrlArgs>(serde_json::json!({
+            "url": "https://example.com/a",
+            "filename": "a.iso",
+            "headers": headers,
+        }))
+        .unwrap()
+    };
+
+    let args = with(serde_json::json!([
+        { "name": "Cookie", "value": "SENTINEL-1" },
+        { "name": "Referer", "value": "https://example.com/" },
+    ]));
+    assert!(!format!("{args:?}").contains("SENTINEL"));
+    let added = add_url_impl(&sup, args).await.unwrap();
+    assert!(!serde_json::to_string(&added).unwrap().contains("SENTINEL"));
+    let sent = mock.daemon.last_enqueued.lock().unwrap().take().unwrap();
+    assert_eq!(sent.filename.as_deref(), Some("a.iso"));
+    assert_eq!(sent.headers.len(), 2);
+    assert_eq!(sent.headers["Cookie"].expose_secret(), "SENTINEL-1");
+
+    for (name, value) in [
+        ("Host", "SENTINEL"),
+        ("content-length", "1"),
+        ("Transfer-Encoding", "chunked"),
+        ("Connection", "close"),
+        ("Range", "bytes=0-1"),
+        ("", "SENTINEL"),
+        ("X Y", "SENTINEL"),
+        ("X-A\r\nX-B", "SENTINEL"),
+        ("X-A", "SENTINEL\r\nHost: b.test"),
+        ("X-A", "SENTINEL\0"),
+    ] {
+        let args = with(serde_json::json!([{ "name": name, "value": value }]));
+        let error = add_url_impl(&sup, args).await.unwrap_err();
+        assert!(matches!(error, CommandError::Validation { .. }), "{name}");
+        assert!(!format!("{error:?}").contains("SENTINEL"), "{error:?}");
+    }
+    for second in ["Accept", "accept"] {
+        let twice = serde_json::json!([
+            { "name": "Accept", "value": "a" },
+            { "name": second, "value": "b" },
+        ]);
+        assert!(add_url_impl(&sup, with(twice)).await.is_err(), "{second}");
+    }
+    for filename in ["../a", "a/b", "C:\\a", "a:b", "..", " "] {
+        let mut args = with(serde_json::json!([]));
+        args.filename = Some(filename.to_owned());
+        assert!(add_url_impl(&sup, args).await.is_err(), "{filename}");
+    }
+    assert!(mock.daemon.last_enqueued.lock().unwrap().is_none());
 }

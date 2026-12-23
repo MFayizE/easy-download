@@ -28,6 +28,7 @@ pub struct MockDaemon {
     pub enqueue_calls: AtomicU32,
     pub delete_calls: std::sync::Mutex<Vec<(String, bool)>>,
     pub last_enqueued_url: std::sync::Mutex<Option<String>>,
+    pub last_enqueued: std::sync::Mutex<Option<EnqueueRequest>>,
 }
 
 impl MockDaemon {
@@ -41,6 +42,7 @@ impl MockDaemon {
             enqueue_calls: AtomicU32::new(0),
             delete_calls: std::sync::Mutex::new(Vec::new()),
             last_enqueued_url: std::sync::Mutex::new(None),
+            last_enqueued: std::sync::Mutex::new(None),
         })
     }
 }
@@ -63,6 +65,7 @@ pub fn sample_summary() -> DownloadSummary {
         created_at: 1,
         updated_at: 2,
         completed_at: None,
+        pause_reason: None,
     }
 }
 
@@ -96,6 +99,7 @@ impl DaemonService for MockDaemon {
                 queued: 0,
                 effective_max_bps: None,
                 throttle_reason: Some(dm_protocol::v1::ThrottleReason::None),
+                metered_status: dm_protocol::v1::MeteredStatus::Metered,
             })
         })
     }
@@ -105,7 +109,8 @@ impl DaemonService for MockDaemon {
     }
     fn enqueue(&self, req: EnqueueRequest) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
         self.enqueue_calls.fetch_add(1, Ordering::SeqCst);
-        *self.last_enqueued_url.lock().unwrap() = Some(req.url);
+        *self.last_enqueued_url.lock().unwrap() = Some(req.url.clone());
+        *self.last_enqueued.lock().unwrap() = Some(req);
         Box::pin(async {
             Ok(EnqueueResponse {
                 id: SAMPLE_ID.to_owned(),
@@ -223,6 +228,34 @@ impl DaemonService for MockDaemon {
             })
         })
     }
+    fn recent_folders(
+        &self,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::RecentFoldersResponse, ApiError>> {
+        Box::pin(async {
+            Ok(dm_protocol::v1::RecentFoldersResponse {
+                folders: vec!["D:/Downloads".to_owned(), "E:/ISOs".to_owned()],
+            })
+        })
+    }
+    fn diagnose(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::DownloadDiagnostics, ApiError>> {
+        use dm_protocol::v1::{DownloadDiagnostics, SlowAction, SlowCause, SlowEvidence};
+        Box::pin(async move {
+            Ok(DownloadDiagnostics {
+                id,
+                state: DownloadState::Running,
+                cause: SlowCause::UserSpeedLimit,
+                action: Some(SlowAction::ChangeSpeedLimit),
+                evidence: SlowEvidence {
+                    speed_bps: Some(524_288),
+                    limit_bps: Some(524_288),
+                    ..SlowEvidence::default()
+                },
+            })
+        })
+    }
     fn search_history(
         &self,
         _query: String,
@@ -249,6 +282,7 @@ impl DaemonService for MockDaemon {
                 http3_mode: dm_protocol::v1::Http3Mode::Auto,
                 overwrite_existing: false,
                 sqlite_synchronous_full: false,
+                pause_on_metered: false,
             })
         })
     }
@@ -268,6 +302,7 @@ impl DaemonService for MockDaemon {
                 http3_mode: patch.http3_mode.unwrap_or(dm_protocol::v1::Http3Mode::Auto),
                 overwrite_existing: patch.overwrite_existing.unwrap_or(false),
                 sqlite_synchronous_full: patch.sqlite_synchronous_full.unwrap_or(false),
+                pause_on_metered: patch.pause_on_metered.unwrap_or(false),
             })
         })
     }

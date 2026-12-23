@@ -14,6 +14,7 @@
   } from "./lib/windowCache";
   import {
     DEFAULT_COLUMN_PREFS,
+    type AddUrlArgs,
     type ColumnPref,
     type ConnectionState,
     type DensityPref,
@@ -118,6 +119,7 @@
     http3Mode: "auto",
     overwriteExisting: false,
     sqliteSynchronousFull: false,
+    pauseOnMetered: false,
   });
   let routingRules = $state<RoutingRuleDto[]>([]);
   let scheduleConfig = $state<ScheduleConfigDto>({
@@ -136,6 +138,9 @@
   let undoToast = $state<{ message: string; ids: string[]; timer: ReturnType<typeof setTimeout> } | null>(null);
   let toasts = $state<{ id: number; message: string; tone: "info" | "ok" | "err"; timer: ReturnType<typeof setTimeout> }[]>([]);
   let toastSeq = 0;
+  let meteredOffer = $state(false);
+  let meteredOfferSeen = true;
+  let meteredTimer: ReturnType<typeof setInterval> | null = null;
   let statusNotice = $state<string | null>(null);
   let liveAnnouncement = $state("");
   let lastLiveAt = 0;
@@ -339,6 +344,37 @@
       stats = await api.getStats();
     } catch {
       // Disconnected banner handles unreachable daemon.
+      return;
+    }
+    await maybeOfferMeteredPause();
+  }
+
+  /** The first metered connection during a download: suggests the setting, once and never again. */
+  async function maybeOfferMeteredPause() {
+    if (meteredOfferSeen || stats.meteredStatus !== "metered" || stats.active === 0) return;
+    if (document.visibilityState !== "visible") return;
+    meteredOfferSeen = true;
+    try {
+      if ((await api.getSettings()).pauseOnMetered) {
+        meteredOfferSeen = false;
+        return;
+      }
+    } catch {
+      meteredOfferSeen = false;
+      return;
+    }
+    // Remembered when it is shown, so that a restart does not repeat it either.
+    persistPrefs({ meteredOfferSeen: true });
+    meteredOffer = true;
+  }
+
+  async function acceptMeteredPause() {
+    meteredOffer = false;
+    try {
+      daemonSettings = await api.updateSettings({ pauseOnMetered: true });
+      showNotice("Downloads pause on metered connections.");
+    } catch {
+      showNotice("The setting could not be saved.");
     }
   }
 
@@ -476,7 +512,7 @@
     }
   }
 
-  async function handleAddUrl(args: { url: string; destDir?: string; startPaused?: boolean }) {
+  async function handleAddUrl(args: AddUrlArgs) {
     const res = await api.addUrl(args);
     if (res.duplicateOf) {
       showNotice("Already in history — added with duplicate warning.");
@@ -802,12 +838,28 @@
     },
   ]);
 
+  /** The event does not say whether the user or the metered connection paused the download. */
+  async function loadPauseReason(id: string) {
+    try {
+      const { summary } = await api.getDownloadDetail(id);
+      const existing = cache.rows.get(id);
+      if (!existing || existing.state !== "Paused" || summary.pauseReason !== "metered") return;
+      existing.pauseReason = "metered";
+      rowMap.set(id, { ...existing });
+      announce(`${existing.filename} paused: metered connection`);
+    } catch {
+      // The row says "Paused", which is true as well.
+    }
+  }
+
   function handleDiscreteEvent(evt: DiscreteEventView) {
     if (evt.type === "state_changed") {
       const existing = cache.rows.get(evt.id);
       if (existing) {
         existing.state = evt.to;
+        existing.pauseReason = null;
         rowMap.set(evt.id, { ...existing });
+        if (evt.to === "Paused") void loadPauseReason(evt.id);
       }
       pushLog(evt.id, `${evt.from} → ${evt.to}`);
       if (inspectedId === evt.id) void loadInspectedDetail(evt.id);
@@ -923,6 +975,7 @@
       silentMode = prefs.silentMode;
       clipboardMonitor = Boolean(prefs.clipboardMonitor);
       mediaPlayerPath = prefs.mediaPlayerPath ?? null;
+      meteredOfferSeen = prefs.meteredOfferSeen ?? false;
       if (pending[0]) {
         addInitialUrl = pending[0];
         addOpen = true;
@@ -981,11 +1034,18 @@
     ]).catch(() => [] as (() => void)[]);
 
     unlisteners = subs;
+    // No event reports a change of the connection cost; the daemon looks every 15 s as well.
+    meteredTimer = setInterval(() => {
+      if (connection.state === "connected" && document.visibilityState === "visible") {
+        void loadStats();
+      }
+    }, 15_000);
   });
 
   onDestroy(() => {
     if (rafId !== null) cancelAnimationFrame(rafId);
     if (searchTimer) clearTimeout(searchTimer);
+    if (meteredTimer) clearInterval(meteredTimer);
     if (undoToast) clearTimeout(undoToast.timer);
     dismissAllToasts();
     for (const unlisten of unlisteners) unlisten();
@@ -1232,6 +1292,8 @@
         liveSegments={inspectedSegments}
         logs={inspectedLogs}
         loadPeers={(id) => api.getDownloadPeers(id)}
+        loadDiagnostics={api.getDownloadDiagnostics}
+        onOpenSettings={(tab) => void openSettings(tab)}
         onClose={() => {
           drawerOpen = false;
           persistPrefs({ drawerOpen: false });
@@ -1299,6 +1361,18 @@
         </div>
       {/if}
 
+      {#if meteredOffer && !undoToast && !clipboardPromptUrl}
+        <div class="toast" role="status">
+          <span>This connection is metered. Pause downloads on metered connections?</span>
+          <button type="button" class="btn primary small" onclick={() => void acceptMeteredPause()}>
+            Pause on metered
+          </button>
+          <button type="button" class="btn secondary small" onclick={() => (meteredOffer = false)}>
+            No, thanks
+          </button>
+        </div>
+      {/if}
+
       {#if clipboardPromptUrl}
         <div class="toast" role="status">
           <span>Download copied URL? {clipboardPromptUrl.slice(0, 64)}</span>
@@ -1335,6 +1409,11 @@
       <span class="num">{stats.active} active</span>
       <span aria-hidden="true">·</span>
       <span class="num">{stats.queued} queued</span>
+      <span role="status">
+        {#if stats.meteredStatus === "metered"}
+          <span class="throttle-pill" title="The current connection is metered">Metered</span>
+        {/if}
+      </span>
       {#if isPortable}
         <span aria-hidden="true">·</span>
         <span>Portable</span>
@@ -1384,6 +1463,8 @@
   onClose={() => (addOpen = false)}
   onSubmit={handleAddUrl}
   onPickDirectory={async () => (await api.pickDirectory()).path}
+  loadRecentFolders={api.getRecentFolders}
+  onParseCurl={api.parseCurlCommand}
 />
 
 <RefreshDialog
