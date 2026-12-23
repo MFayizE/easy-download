@@ -1165,7 +1165,7 @@ jobs:
       - name: Design-token parity with apps/desktop
         run: npm run tokens:parity
       - name: web-ext lint (Firefox build)
-        run: npx web-ext lint --source-dir .output/firefox-mv3
+        run: npm run lint:firefox
       - name: Artifact sizes
         run: ls -l .output/dist-chrome.zip .output/dist-firefox.zip
       - name: npm audit (high+)

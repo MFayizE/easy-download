@@ -12,6 +12,7 @@
   "scripts": {
     "check": "wxt prepare && svelte-check --tsconfig ./tsconfig.json",
     "lint": "eslint .",
+    "lint:firefox": "node --import ./scripts/web-ext-domutils.mjs node_modules/web-ext/bin/web-ext.js lint --source-dir .output/firefox-mv3",
     "test": "vitest run",
     "build:chrome": "wxt build -b chrome --mv3",
     "build:firefox": "wxt build -b firefox --mv3",
@@ -44,6 +45,7 @@
     "wxt": "0.21.5"
   },
   "overrides": {
+    "domutils": "4.1.2",
     "parse5": "8.1.1"
   }
 }

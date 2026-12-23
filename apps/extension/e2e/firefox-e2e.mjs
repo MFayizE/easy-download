@@ -419,12 +419,21 @@ try {
         id: name, tabId: video.id, url: "http://127.0.0.1:9/" + name, host: "127.0.0.1",
         label: name, kind: "hls", contentType: "", seenAt: Date.now(),
       });
-      await api.storage.session.set({ ezdl_streams_v1: { entries: [entry("a.m3u8"), entry("b.m3u8")] } });
-
       const page = await api.tabs.create({ url: api.runtime.getURL("popup.html") + "#picker=" + video.id, active: false });
-      const view = await until("picker page", () =>
-        api.extension.getViews({ type: "tab" }).find((w) => w.location.hash === "#picker=" + video.id));
-      const panel = await until("picker", () => view.document.querySelector('section[aria-label="Save stream"]'));
+      const picker = () => api.extension.getViews({ type: "tab" }).find((w) => w.location.hash === "#picker=" + video.id);
+      const panelIn = (w) => w?.document.querySelector('section[aria-label="Save stream"]');
+      await until("picker page", () => panelIn(picker()));
+      // A new address drops the streams of that tab, and the background page stores its own list
+      // within 200 ms. The entries are written after that, and a read makes it take them over.
+      await pause(600);
+      await api.storage.session.set({ ezdl_streams_v1: { entries: [entry("a.m3u8"), entry("b.m3u8")] } });
+      const taken = await picker().browser.runtime.sendMessage({ type: "get_tab_streams", tabId: video.id });
+      if (taken?.length !== 2) throw new Error("streams not taken over: " + JSON.stringify(taken));
+      await api.tabs.reload(page.id);
+      const panel = await until("picker with streams", () => {
+        const p = panelIn(picker());
+        return p?.querySelector("option") ? p : null;
+      });
       const choices = [...panel.querySelectorAll("option")].map((o) => o.textContent);
       const failure = await until("answer", () => panel.querySelector('[role="alert"]')?.textContent);
       const buttons = [...panel.querySelectorAll("button")].map((b) => b.textContent.trim());
