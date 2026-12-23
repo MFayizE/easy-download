@@ -1,7 +1,7 @@
 //! Remote HTTPS / WSS transport of [`crate::IpcClient`] (Phase 6, `ezdl --remote`).
 //!
 //! Everything here is validated **before** a socket is opened: the base URL must be a plain
-//! `https://host[:port]` origin and the bearer token a short run of visible ASCII. The TLS session
+//! `https://host[:port]` origin, with a base path if the daemon has one, and the bearer token a short run of visible ASCII. The TLS session
 //! is established with the single `Arc<rustls::ClientConfig>` of [`crate::remote_tls`], so HTTPS
 //! requests and the WSS event stream always agree on the trust policy.
 
@@ -17,6 +17,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use url::{Host, Url};
 
+use crate::base_path::validate_base_path;
 use crate::error::IpcError;
 use crate::remote_tls::{TlsPolicy, build_client_config};
 
@@ -43,6 +44,8 @@ pub(crate) struct RemoteTarget {
     port: u16,
     /// `host[:port]` exactly as sent in the `Host` header and the WSS authority.
     authority: String,
+    /// Precedes every request path: empty, or a valid base path such as `/ezdl`.
+    base_path: String,
     server_name: ServerName<'static>,
     tls: Arc<ClientConfig>,
 }
@@ -61,6 +64,7 @@ pub(crate) struct ParsedBase {
     dial: Dial,
     port: u16,
     authority: String,
+    base_path: String,
     server_name: String,
 }
 
@@ -68,7 +72,7 @@ fn bad_url(why: &str) -> IpcError {
     IpcError::Protocol(format!("invalid remote URL: {why}"))
 }
 
-/// Strict `https://host[:port]` validation (no I/O).
+/// Strict `https://host[:port][/<base path>[/]]` validation (no I/O).
 pub(crate) fn parse_base_url(raw: &str) -> Result<ParsedBase, IpcError> {
     if raw.is_empty() {
         return Err(bad_url("it is empty"));
@@ -100,11 +104,7 @@ pub(crate) fn parse_base_url(raw: &str) -> Result<ParsedBase, IpcError> {
     if url.query().is_some() || url.fragment().is_some() {
         return Err(bad_url("a query string or fragment is not allowed"));
     }
-    if url.path() != "/" {
-        return Err(bad_url(
-            "a path is not allowed; use the bare origin (https://host[:port])",
-        ));
-    }
+    let base_path = base_path_of(raw)?;
     let port = url.port_or_known_default().filter(|p| *p != 0);
     let Some(port) = port else {
         return Err(bad_url("the port is invalid"));
@@ -126,8 +126,28 @@ pub(crate) fn parse_base_url(raw: &str) -> Result<ParsedBase, IpcError> {
         dial,
         port,
         authority,
+        base_path,
         server_name,
     })
+}
+
+/// The base path of an `https://` URL, without its final slash. It is read from the text as given,
+/// because parsing a URL resolves `..` and turns `\` into `/`.
+fn base_path_of(raw: &str) -> Result<String, IpcError> {
+    let rest = raw.get("https://".len()..).unwrap_or_default();
+    if rest.contains('\\') {
+        return Err(bad_url("it contains a backslash"));
+    }
+    // The URL parser would skip extra slashes and take the first path segment as the host.
+    if rest.starts_with('/') {
+        return Err(bad_url("it has no valid host"));
+    }
+    let path = rest.find('/').map_or("", |start| &rest[start..]);
+    let base = path.strip_suffix('/').unwrap_or(path);
+    if !base.is_empty() {
+        validate_base_path(base).map_err(|why| bad_url(&format!("the path {why}")))?;
+    }
+    Ok(base.to_owned())
 }
 
 /// Bearer token shape: 1..=256 bytes of visible ASCII (no whitespace, no control characters).
@@ -160,6 +180,7 @@ impl RemoteTarget {
             dial: parsed.dial,
             port: parsed.port,
             authority: parsed.authority,
+            base_path: parsed.base_path,
             server_name,
             tls: build_client_config(policy)?,
         })
@@ -170,9 +191,14 @@ impl RemoteTarget {
         &self.authority
     }
 
-    /// `wss://host[:port]<path_and_query>` for the event stream.
+    /// Puts the base path in front of an API path.
+    pub(crate) fn request_path(&self, path_and_query: &str) -> String {
+        format!("{}{path_and_query}", self.base_path)
+    }
+
+    /// The event stream's `wss://` URL.
     pub(crate) fn wss_uri(&self, path_and_query: &str) -> String {
-        format!("wss://{}{path_and_query}", self.authority)
+        format!("wss://{}{}{path_and_query}", self.authority, self.base_path)
     }
 
     /// Dials TCP and completes the TLS handshake under the configured verifier.
@@ -275,8 +301,25 @@ mod tests {
             "https://user:pass@nas.example.com",
             "https://user@nas.example.com",
             "https://:pass@nas.example.com",
-            "https://nas.example.com/path",
             "https://nas.example.com/v1",
+            "https://nas.example.com/v1/health",
+            "https://nas.example.com//",
+            "https://nas.example.com/ezdl//",
+            "https://nas.example.com//ezdl",
+            "https://nas.example.com/a//b",
+            "https://nas.example.com/a/../ezdl",
+            "https://nas.example.com/ezdl/..",
+            "https://nas.example.com/./ezdl",
+            "https://nas.example.com/%65zdl",
+            "https://nas.example.com/ez%2fdl",
+            "https://nas.example.com/ezdl?x=1",
+            "https://nas.example.com/ezdl?",
+            "https://nas.example.com/ezdl#f",
+            "https://nas.example.com\\ezdl",
+            "https://nas.example.com/a\\..\\b",
+            "https://user@nas.example.com/ezdl",
+            "https:///nas.example.com/ezdl",
+            "http://nas.example.com/ezdl",
             "https://nas.example.com?x=1",
             "https://nas.example.com/?",
             "https://nas.example.com/#",
@@ -297,6 +340,19 @@ mod tests {
         }
         let long = format!("https://{}.example.com", "a".repeat(MAX_URL_BYTES));
         assert!(parse_base_url(&long).is_err());
+    }
+
+    #[test]
+    fn accepts_a_base_path_and_ignores_one_final_slash() {
+        for (raw, base) in [
+            ("https://nas.example.com", ""),
+            ("https://nas.example.com/", ""),
+            ("https://nas.example.com/ezdl", "/ezdl"),
+            ("https://nas.example.com:8443/ezdl/", "/ezdl"),
+            ("https://[::1]:8443/apps/ezdl", "/apps/ezdl"),
+        ] {
+            assert_eq!(ok(raw).base_path, base, "{raw}");
+        }
     }
 
     #[test]

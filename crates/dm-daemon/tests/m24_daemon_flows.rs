@@ -184,6 +184,7 @@ async fn m24_refresh_verify_relink_delete_file_and_g5_fields() {
             start_paused: false,
             tags: Vec::new(),
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue artifact");
@@ -260,6 +261,7 @@ async fn m24_refresh_verify_relink_delete_file_and_g5_fields() {
             start_paused: false,
             tags: Vec::new(),
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue remove-me");
@@ -294,6 +296,7 @@ async fn m24_refresh_verify_relink_delete_file_and_g5_fields() {
             start_paused: false,
             tags: Vec::new(),
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue expired");

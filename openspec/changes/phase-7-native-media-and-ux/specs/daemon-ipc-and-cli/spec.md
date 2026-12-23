@@ -41,7 +41,7 @@ The daemon SHALL add `POST /v1/sidecars/{name}/check-update`, `POST /v1/sidecars
 - **THEN** the response is `404` with the standard error envelope
 
 ### Requirement: Host-Limited Enqueue
-An enqueue request MAY contain a list of allowed hosts. When it does, the daemon MUST refuse the initial URL and every redirect whose host is not an exact match.
+An enqueue request for `http` or `https` MAY contain a list of `1` to `16` allowed hosts. When it does, the daemon MUST refuse the initial URL and every redirect whose host is not an exact match.
 
 #### Scenario: Redirect leaves the list
 - **WHEN** an allowed host redirects to a host that is not in the list

@@ -150,6 +150,10 @@ pub struct EnqueueRequest {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// The only hosts this download may contact, redirects included. `None` allows every host.
+    /// Daemons before `M7.4a` ignore this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_hosts: Option<Vec<String>>,
 }
 
 /// Warning emitted on `POST /v1/downloads` when an existing history entry has
@@ -1529,6 +1533,7 @@ mod tests {
             start_paused: false,
             tags: vec!["iso".to_owned()],
             notes: None,
+            allowed_hosts: None,
         };
 
         let dbg = format!("{req:?}");

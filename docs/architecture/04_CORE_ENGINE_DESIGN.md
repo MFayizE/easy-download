@@ -33,6 +33,7 @@ Automatic HTTP client redirection is **permanently disabled**. Every probe and r
   - `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Api-Key`, and any caller-flagged `SensitiveHeader`.
   - Downgrade from `https://` to `http://` is blocked by default unless explicitly permitted by user policy.
 - **Method & Range Preservation:** `301`/`302`/`303` convert non-HEAD/GET to GET; `307`/`308` preserve method; `Range` and `If-Range` headers are preserved across valid redirects.
+- **Host-Limited Requests (`M7.4a`):** `SecureHttpTransport::confined_to(AllowedHosts)` returns a handle that shares every pool, limit and policy of the original but refuses any URL whose host is not an exact match of the list. The check runs on the initial URL and on every redirect target, **before** name resolution, so a refused host is never looked up or contacted. The daemon runs each job that has `allowed_hosts` through such a handle, and stores the list with the job, so a restart or a URL refresh cannot widen it.
 
 ### 1.3 HTTP/3 (`Alt-Svc`) & Happy Eyeballs Fallback Circuit Breaker
 - **Default Transport:** `HyperH1H2Driver` (`HTTP/2` via ALPN, falling back seamlessly to `HTTP/1.1` when server does not advertise `h2` or when per-stream HTTP/2 window caps underperform parallel TCP streams).
@@ -45,6 +46,7 @@ Automatic HTTP client redirection is **permanently disabled**. Every probe and r
 ### 1.4 Timeouts, Connection Reuse & Cancellation
 - **Timeouts:** Connect `10 s`, TLS/QUIC handshake `10 s`, Time-to-First-Byte (TTFB) `20 s`, Per-Read Idle Stall `15 s`.
 - **Connection Reuse:** Workers retain warm HTTP/1.1 keep-alive connections (or multiplexed HTTP/2/H3 streams) when picking up newly split segments on the same origin—eliminating repeat TCP/TLS handshakes just like IDM.
+- **Global Speed Limit (`BandwidthPacer`, `M7.3`):** One pacer per daemon bounds the sum of all HTTP(S) downloads and native HLS/DASH streams. Metalink, BitTorrent, SFTP/FTP and `yt-dlp` transfers are **outside the current global pacer**: they neither wait for it nor count towards it.
 - **Structured Cancellation:** Every download owns a root `tokio_util::sync::CancellationToken`; each segment worker holds a `child_token()`. Pausing, cancelling, or cancelling a losing hedged worker terminates in-flight socket reads instantaneously without leaked tasks.
 
 ---

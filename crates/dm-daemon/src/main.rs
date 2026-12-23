@@ -73,6 +73,18 @@ struct DaemonCli {
     #[arg(long, value_name = "DIR")]
     remote_dest_root: Option<PathBuf>,
 
+    /// Serve the Web UI and the API below this path, for example `/ezdl`. Use it behind a reverse
+    /// proxy that forwards the path unchanged. `--public-origin` stays without a path.
+    #[cfg(feature = "remote")]
+    #[arg(long, value_name = "PATH")]
+    base_path: Option<String>,
+
+    /// Ending of the session cookie's name (1-16 of `A-Z a-z 0-9 _ -`). Give each daemon on one
+    /// host its own, or signing in to one signs out of the other.
+    #[cfg(feature = "remote")]
+    #[arg(long, value_name = "ID")]
+    cookie_suffix: Option<String>,
+
     #[cfg(feature = "remote")]
     #[command(subcommand)]
     command: Option<DaemonCommand>,
@@ -168,6 +180,8 @@ async fn async_main() {
             insecure_allow_plaintext_remote: args.insecure_allow_plaintext_remote,
             remote_admin: args.remote_admin,
             remote_dest_root: args.remote_dest_root.clone(),
+            base_path: args.base_path.clone(),
+            cookie_suffix: args.cookie_suffix.clone(),
         });
     } else if args.tls_cert.is_some()
         || args.tls_key.is_some()
@@ -176,6 +190,8 @@ async fn async_main() {
         || args.remote_admin
         || args.public_origin.is_some()
         || args.remote_dest_root.is_some()
+        || args.base_path.is_some()
+        || args.cookie_suffix.is_some()
         || args.trusted_proxy_cidrs.is_some()
     {
         error!("remote flags were given without --listen-remote; refusing to start");

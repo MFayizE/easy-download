@@ -125,11 +125,11 @@
     e.preventDefault();
     const trimmed = url.trim();
     if (!trimmed) {
-      error = "Enter a download URL (http/https/sftp/ftps/ftp/s3/hf/gh).";
+      error = "Enter a download URL (http or https).";
       return;
     }
-    if (!/^(https?|sftp|ftps?|s3|hf|gh):\/\//i.test(trimmed)) {
-      error = "Supported schemes: http://, https://, sftp://, ftps://, ftp://, s3://, hf://, gh://.";
+    if (!/^https?:\/\//i.test(trimmed)) {
+      error = "Only http:// and https:// URLs can be added here.";
       return;
     }
     error = null;
@@ -179,7 +179,7 @@
             bind:value={url}
             onpaste={handleUrlPaste}
             type="text"
-            placeholder="https://, sftp://, ftps://, s3://, hf://, or gh://"
+            placeholder="https://example.com/file.zip"
             autocomplete="off"
             spellcheck="false"
             required

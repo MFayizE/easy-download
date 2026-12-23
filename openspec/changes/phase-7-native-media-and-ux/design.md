@@ -83,7 +83,7 @@
 
 ### M7.4 — Remote and AI
 
-- **`--base-path /ezdl`** is validated at start. The prefix is removed before routing, so the policy table and its completeness test do not change. A request without the prefix receives `404`. The Web UI switches to relative URLs, which also work behind proxies that remove the prefix.
+- **`--base-path /ezdl`** is validated at start. The prefix is removed before routing, so the policy table and its completeness test do not change. A request without the prefix receives `404`; the bare prefix is redirected to its final slash. The Web UI switches to relative URLs, which also work behind proxies that remove the prefix.
 - **Installable Web UI:** a static manifest, two icons, `manifest-src 'self'`, and login field attributes that password managers recognise. No service worker.
 - **Hand-off:** the desktop asks the local daemon, which contacts the saved remote daemon.
   - The remote API key is stored in the OS keychain. TLS and header consent follow `RF-3`.

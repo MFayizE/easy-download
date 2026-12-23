@@ -1357,3 +1357,190 @@ async fn doh_resolver_shares_live_binding_policy_with_transport() {
         "fail-closed must be immediate (no DoH dial attempt)"
     );
 }
+
+/// Answers by path: `/to/<host>` redirects to `http://<host>:<port>/file`, the rest is a file.
+/// Returns the address and the `Host` of every request.
+async fn spawn_redirecting_server() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let hosts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = Arc::clone(&hosts);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let path = text.split(' ').nth(1).unwrap_or_default();
+            let host = text
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("host: ")
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            log.lock().expect("log").push(host);
+            let answer = match path.strip_prefix("/to/") {
+                Some(target) => format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{target}:{}/file\r\n\
+                     Content-Length: 0\r\nConnection: close\r\n\r\n",
+                    addr.port()
+                ),
+                None => {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n".to_owned()
+                }
+            };
+            let _ = socket.write_all(answer.as_bytes()).await;
+        }
+    });
+    (addr, hosts)
+}
+
+/// Resolves every name to loopback and records which names were asked for.
+#[derive(Default)]
+struct RecordingResolver(std::sync::Mutex<Vec<String>>);
+
+impl DnsResolver for RecordingResolver {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        port: u16,
+    ) -> BoxFuture<'a, Result<Vec<SocketAddr>, NetError>> {
+        self.0.lock().expect("names").push(host.to_owned());
+        Box::pin(async move { Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]) })
+    }
+}
+
+/// Task 4.5: a host outside the list is neither looked up nor contacted, whether the first URL or
+/// a redirect names it, and for every kind of request.
+#[tokio::test]
+async fn allowed_hosts_bound_the_first_url_and_every_redirect() {
+    let (addr, hosts) = spawn_redirecting_server().await;
+    let port = addr.port();
+    let resolver = Arc::new(RecordingResolver::default());
+    let open = SecureHttpTransport::with_resolver(
+        Arc::clone(&resolver) as Arc<dyn DnsResolver>,
+        TransportConfig::default(),
+    )
+    .expect("transport");
+    let list = ["Example.com", "cdn.example.net"].map(str::to_owned);
+    let confined = open.confined_to(dm_net::AllowedHosts::new(&list).expect("list"));
+
+    let probe = |transport: SecureHttpTransport, url: String| async move {
+        transport
+            .probe(ProbeRequest {
+                url,
+                referrer_url: None,
+                headers: BTreeMap::new(),
+                proxy: None,
+                allow_private_network: true,
+                http3_mode: Http3Mode::Disabled,
+            })
+            .await
+    };
+    let contacted = || std::mem::take(&mut *hosts.lock().expect("log"));
+    let looked_up = || std::mem::take(&mut *resolver.0.lock().expect("names"));
+
+    // Listed hosts work in any case, directly and through a redirect.
+    for (url, seen) in [
+        (
+            format!("http://EXAMPLE.com:{port}/file"),
+            vec!["example.com"],
+        ),
+        (
+            format!("http://example.com:{port}/to/CDN.example.net"),
+            vec!["example.com", "cdn.example.net"],
+        ),
+    ] {
+        probe(confined.clone(), url.clone()).await.expect(&url);
+        assert_eq!(
+            contacted(),
+            seen.iter()
+                .map(|h| format!("{h}:{port}"))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(looked_up(), seen);
+    }
+
+    // Other hosts as the first URL: nothing happens on the network.
+    for host in [
+        "other.example",
+        "sub.example.com",
+        "example.com.evil.test",
+        "evilexample.com",
+        "example.com.",
+        "example.net",
+        "127.0.0.1",
+        "[::1]",
+        "example.com@other.example",
+    ] {
+        let err = probe(confined.clone(), format!("http://{host}:{port}/file"))
+            .await
+            .expect_err(host);
+        assert!(matches!(err, NetError::SsrfBlocked(_)), "{host}: {err:?}");
+    }
+    assert_eq!((contacted(), looked_up()), (vec![], vec![]));
+
+    // As a redirect target: one request to the listed host, none to the other.
+    for host in [
+        "other.example",
+        "sub.example.com",
+        "example.com.evil.test",
+        "127.0.0.1",
+    ] {
+        let url = format!("http://example.com:{port}/to/{host}");
+        let err = probe(confined.clone(), url.clone()).await.expect_err(host);
+        assert!(err.to_string().contains("allowed hosts"), "{host}: {err}");
+        let stream = confined
+            .open_range_stream(RangeRequest {
+                url,
+                referrer_url: None,
+                headers: BTreeMap::new(),
+                proxy: None,
+                allow_private_network: true,
+                http3_mode: Http3Mode::Disabled,
+                range: Some((0, 1)),
+                if_range: None,
+            })
+            .await;
+        assert!(matches!(stream, Err(NetError::SsrfBlocked(_))), "{host}");
+        assert_eq!(
+            contacted(),
+            vec![format!("example.com:{port}"); 2],
+            "{host}"
+        );
+        assert_eq!(looked_up(), vec!["example.com"; 2], "{host}");
+    }
+    // The original transport is not limited.
+    probe(open, format!("http://example.com:{port}/to/other.example"))
+        .await
+        .expect("no list");
+    assert_eq!(looked_up(), ["example.com", "other.example"]);
+
+    // An empty list allows nothing.
+    let closed = confined.confined_to(dm_net::AllowedHosts::none());
+    let err = probe(closed, format!("http://example.com:{port}/file")).await;
+    assert!(matches!(err, Err(NetError::SsrfBlocked(_))));
+}
+
+/// Addresses are compared as addresses, however they are written.
+#[test]
+fn allowed_hosts_compare_addresses_by_value() {
+    let list = ["127.0.0.1", "2001:DB8:0:0::1"].map(str::to_owned);
+    let hosts = dm_net::AllowedHosts::new(&list).expect("list");
+    let check = |url: &str| hosts.check(&url::Url::parse(url).expect("url")).is_ok();
+    for good in [
+        "http://127.0.0.1/",
+        "http://0x7f.1/",
+        "http://[2001:db8::1]:81/",
+    ] {
+        assert!(check(good), "{good}");
+    }
+    for bad in [
+        "http://127.0.0.2/",
+        "http://[::1]/",
+        "http://[::ffff:127.0.0.1]/",
+    ] {
+        assert!(!check(bad), "{bad}");
+    }
+}

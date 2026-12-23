@@ -142,7 +142,7 @@ flowchart LR
   - `M7.1` container base spike `S7.5`, then the native HLS/DASH engine
   - `M7.2` Deno and `yt-dlp` updates, extension badge and picker
   - `M7.3` `curl` import, recent folders, slow-download explanation, metered networks
-  - `M7.4` `--base-path`, installable Web UI, hand-off, `ezdl mcp`
+  - `M7.4a` `--base-path`, installable Web UI, `allowed_hosts`; `M7.4b` hand-off, `ezdl mcp`
   - `M7.5` minisign, receipts, space check, `overflow_dir`, package-manager files
   - `M7.6` exit
 - **Exit Criteria:** supported streams saved without sidecars; `T44`–`T51` tests green; 20 fuzz targets; images `<= 60,000,000 B`; installers `< 20,000,000 B` with at most `1,000,000 B` growth; all standing checks green.

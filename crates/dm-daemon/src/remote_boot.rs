@@ -104,6 +104,7 @@ pub async fn prepare(
         cookie_login = cfg.cookie_login,
         admin_routes = cfg.remote_admin,
         dest_root = %cfg.dest_root.display(),
+        base_path = cfg.base_path.as_deref().unwrap_or("/"),
         active_keys = active,
         "remote listener ready"
     );

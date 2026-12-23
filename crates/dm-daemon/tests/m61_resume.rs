@@ -692,6 +692,7 @@ fn direct_req(url: &str, dl_dir: &Path) -> EnqueueRequest {
         start_paused: false,
         tags: Vec::new(),
         notes: None,
+        allowed_hosts: None,
     }
 }
 

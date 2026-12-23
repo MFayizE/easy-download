@@ -22,7 +22,7 @@ use dm_core::traits::{
 use dm_db::{NewDownloadRecord, ProbeMetadataUpdate, SqliteStore};
 use dm_ipc::{ApiError, BoxFuture, DaemonService, RemoteKeyRecord};
 use dm_net::meter::{Connections, Work};
-use dm_net::{SecureHttpTransport, TransferMeter, validate_request_url};
+use dm_net::{AllowedHosts, SecureHttpTransport, TransferMeter, validate_request_url};
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, DownloadDetail, DownloadEvent, DownloadProgressItem,
     DownloadState, DownloadStatsResponse, EnqueueRequest, EnqueueResponse, FilePresence,
@@ -110,7 +110,12 @@ struct EphemeralJobConfig {
     max_bps: Option<u64>,
     explicit_dest_dir: Option<PathBuf>,
     explicit_filename: Option<String>,
+    /// Also stored under [`HOSTS_KEY`], so that a restart keeps it.
+    allowed_hosts: Option<AllowedHosts>,
 }
+
+/// Settings key prefix of a job's host list (JSON).
+const HOSTS_KEY: &str = "dl_hosts";
 
 /// Paths of one download, checked by [`DownloadManager::deletable_files`].
 struct DeletableFiles {
@@ -525,7 +530,18 @@ impl DownloadManager {
                 max_bps: None,
                 explicit_dest_dir: None,
                 explicit_filename: None,
+                allowed_hosts: None,
             });
+        if eph.allowed_hosts.is_none()
+            && let Some(stored) = self.store.get_setting(&format!("{HOSTS_KEY}:{id}")).await?
+        {
+            // A damaged entry must not lift the limit.
+            let hosts = serde_json::from_str::<Vec<String>>(&stored)
+                .ok()
+                .and_then(|hosts| AllowedHosts::new(&hosts).ok())
+                .unwrap_or_else(AllowedHosts::none);
+            eph.allowed_hosts = Some(hosts);
+        }
         if !eph.allow_private_network {
             eph.allow_private_network = self
                 .store
@@ -537,6 +553,14 @@ impl DownloadManager {
                 == Some("true");
         }
         Ok((detail, eph))
+    }
+
+    /// The transport for this job's requests. It refuses hosts outside the job's list.
+    fn job_transport(&self, config: &EphemeralJobConfig) -> Arc<SecureHttpTransport> {
+        config.allowed_hosts.clone().map_or_else(
+            || Arc::clone(&self.transport),
+            |hosts| Arc::new(self.transport.confined_to(hosts)),
+        )
     }
 
     /// Points a job at a new URL and replaces its request config. `settings` are the persisted
@@ -879,7 +903,7 @@ impl DownloadManager {
 
         // 1. Probe URL.
         let probe_res = self
-            .transport
+            .job_transport(&eph)
             .probe_with_cancel(
                 ProbeRequest {
                     url: detail.summary.original_url.clone(),
@@ -1524,6 +1548,7 @@ impl DownloadManager {
         let streamed_total = Arc::new(AtomicU64::new(0));
         let mut rate_limit_retries: u8 = 0;
         let meter = self.meter(id);
+        let transport = self.job_transport(eph);
         // Cross-origin credential hygiene (CVE-2026-64684 + G-P3-2): if the probe
         // redirected to a different origin, never reuse original cookies/auth/full Referer.
         let (worker_referrer, worker_headers) = dm_net::sanitize_for_final_url(
@@ -1599,7 +1624,7 @@ impl DownloadManager {
                     spawn_segment_worker(
                         join_set,
                         SegmentWorkerCtx {
-                            transport: Arc::clone(&self.transport),
+                            transport: Arc::clone(&transport),
                             meter: Arc::clone(&meter),
                             storage: Arc::clone(&self.storage),
                             store: Arc::clone(&self.store),
@@ -2097,7 +2122,7 @@ impl DownloadManager {
             &eph.headers,
         );
         let mut stream = match self
-            .transport
+            .job_transport(eph)
             .open_range_stream_with_cancel(
                 RangeRequest {
                     url: probe.final_url.clone(),
@@ -2287,9 +2312,28 @@ fn remote_refresh_config(
         allow_private_network: false,
         explicit_dest_dir: Some(dest_dir),
         explicit_filename: Some(filename),
+        allowed_hosts: stored.allowed_hosts.clone(),
         max_conns: stored.max_conns,
         max_bps: stored.max_bps,
     }
+}
+
+/// Checks the host list of a new download. Other schemes choose hosts of their own, so a list
+/// with one of them is refused rather than ignored.
+fn job_host_list(url: &str, hosts: Option<&[String]>) -> Result<Option<AllowedHosts>, ApiError> {
+    let Some(hosts) = hosts else {
+        return Ok(None);
+    };
+    let scheme = url.split_once(':').map_or("", |(scheme, _)| scheme);
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            "allowed_hosts needs an http or https URL",
+        ));
+    }
+    AllowedHosts::new(hosts)
+        .map(Some)
+        .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))
 }
 
 /// The metadata handed to `post_hook` plugins: never a path, URL or header.
@@ -2423,6 +2467,7 @@ impl DaemonService for DaemonServiceAdapter {
                 }
             }
             let trimmed_url = req.url.trim().to_owned();
+            let allowed_hosts = job_host_list(&trimmed_url, req.allowed_hosts.as_deref())?;
             // Direct scheme dispatch for sftp://, ftps://, ftp:// using SecretVault credentials.
             if trimmed_url.starts_with("sftp://")
                 || trimmed_url.starts_with("ftps://")
@@ -2503,6 +2548,9 @@ impl DaemonService for DaemonServiceAdapter {
             }
             let parsed_url = validate_request_url(&req.url, req.allow_private_network)
                 .map_err(net_to_api_error)?;
+            if let Some(hosts) = &allowed_hosts {
+                hosts.check(&parsed_url).map_err(net_to_api_error)?;
+            }
             let settings = mgr.current_settings();
 
             let dedup_warning = mgr
@@ -2545,6 +2593,15 @@ impl DaemonService for DaemonServiceAdapter {
                     .map_err(db_to_api_error)?;
             }
 
+            if let Some(hosts) = &allowed_hosts {
+                let list = serde_json::to_string(hosts.as_slice())
+                    .map_err(|e| ApiError::internal(e.to_string()))?;
+                mgr.store
+                    .set_setting(&format!("{HOSTS_KEY}:{id}"), list)
+                    .await
+                    .map_err(db_to_api_error)?;
+            }
+
             // Store ephemeral headers & runtime options strictly in memory (zero SQLite persistence!).
             if req.allow_private_network {
                 let _ = mgr
@@ -2563,6 +2620,7 @@ impl DaemonService for DaemonServiceAdapter {
                         max_bps: req.max_bps,
                         explicit_dest_dir: req.dest_dir.map(PathBuf::from),
                         explicit_filename: req.filename,
+                        allowed_hosts,
                     },
                 );
             }
@@ -2963,6 +3021,7 @@ impl DaemonService for DaemonServiceAdapter {
             for key in [
                 "dl_dest",
                 "dl_private",
+                HOSTS_KEY,
                 MEDIA_DB_KEY,
                 streams::DESCRIPTOR_KEY,
             ] {
@@ -3024,7 +3083,7 @@ impl DaemonService for DaemonServiceAdapter {
             };
 
             let (probe, block0_sample) = mgr
-                .transport
+                .job_transport(&eph)
                 .fetch_refresh_block0(
                     ProbeRequest {
                         url: req.new_url.clone(),
@@ -4421,6 +4480,7 @@ mod remote_refresh_tests {
             max_bps: None,
             explicit_dest_dir: None,
             explicit_filename: None,
+            allowed_hosts: None,
         };
         let out = super::remote_refresh_config(
             &stored,
@@ -4448,6 +4508,7 @@ mod remote_refresh_tests {
             max_bps: None,
             explicit_dest_dir: None,
             explicit_filename: None,
+            allowed_hosts: None,
         }
     }
 

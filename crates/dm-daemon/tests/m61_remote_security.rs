@@ -394,7 +394,27 @@ fn startup_refusals_exit_nonzero_and_name_the_offending_flag() {
             ],
             "--public-origin",
         ),
+        (vec![s("--base-path"), s("/ezdl")], "--listen-remote"),
+        (vec![s("--cookie-suffix"), s("a")], "--listen-remote"),
     ];
+    let serving = |flag: &str, value: &str| {
+        vec![
+            s("--listen-remote"),
+            format!("127.0.0.1:{port}"),
+            s("--tls-cert"),
+            cert.clone(),
+            s("--tls-key"),
+            keyp.clone(),
+            format!("{flag}={value}"),
+        ]
+    };
+    let mut cases = cases;
+    for bad in ["ezdl", "/ezdl/", "/a/../b", "/%65zdl", "/ezdl?x", "/v1"] {
+        cases.push((serving("--base-path", bad), "--base-path"));
+    }
+    for bad in ["a b", "a;Domain=x", "12345678901234567"] {
+        cases.push((serving("--cookie-suffix", bad), "--cookie-suffix"));
+    }
     for (args, flag) in cases {
         let (status, text) = run_to_exit(&portable, &args);
         assert!(!status.success(), "must refuse: {args:?}");
@@ -1458,7 +1478,7 @@ async fn web_ui_is_served_only_by_a_web_ui_build_with_the_locked_csp() {
     {
         assert_eq!(resp.status, 200, "{resp:?}");
         assert!(
-            resp.headers.contains("default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+            resp.headers.contains("default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
             "{}",
             resp.headers
         );

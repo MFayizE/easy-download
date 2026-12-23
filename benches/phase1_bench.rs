@@ -252,6 +252,7 @@ async fn run_transfer_bench(
             start_paused: false,
             tags: Vec::new(),
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue");

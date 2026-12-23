@@ -86,6 +86,7 @@ fn enqueue_req(url: String, dest_dir: String) -> EnqueueRequest {
         start_paused: false,
         tags: Vec::new(),
         notes: None,
+        allowed_hosts: None,
     }
 }
 

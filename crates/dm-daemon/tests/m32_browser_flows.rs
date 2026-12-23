@@ -285,6 +285,7 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
             start_paused: false,
             tags: vec!["browser:chrome".to_owned()],
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue redir");
@@ -333,6 +334,7 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
             start_paused: false,
             tags: vec![],
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue expiring");
@@ -416,6 +418,7 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
             start_paused: true,
             tags: vec![],
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue abort target");
@@ -461,6 +464,7 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
             start_paused: true,
             tags: vec![],
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect_err("forbidden header rejected");

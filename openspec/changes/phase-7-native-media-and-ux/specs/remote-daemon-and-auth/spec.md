@@ -47,7 +47,7 @@ For every remote caller, path-bearing routes (`POST /v1/downloads`, `/v1/protoco
 ## ADDED Requirements
 
 ### Requirement: Session Cookie Instance Suffix
-An operator MAY set an instance suffix of `1` to `16` lowercase letters or digits for the session cookie name, so that several daemons can share one host. The `__Host-` prefix, `Path=/` and all other cookie attributes MUST stay the same with a suffix and with `--base-path`.
+An operator MAY set an instance suffix of `1` to `16` ASCII letters, digits, `_` or `-` for the session cookie name, so that several daemons can share one host. The `__Host-` prefix, `Path=/` and all other cookie attributes MUST stay the same with a suffix and with `--base-path`.
 
 #### Scenario: Two daemons on one host
 - **WHEN** two daemons on the same host use different suffixes
@@ -89,7 +89,7 @@ For remote callers, `POST /v1/streams/inspect` and `POST /v1/streams` MUST requi
 - **THEN** the response is `403`
 
 ### Requirement: Base Path Removed Before Policy
-With `--base-path`, the daemon SHALL serve the Web UI, API and event socket below that path. It MUST remove the prefix exactly once, before routing, authentication and policy. The value MUST start with `/`, MUST NOT end with `/`, MUST be at most `128` characters, and MUST contain only unreserved characters and single separators without dot segments. `ezdl --remote` and saved remotes SHALL accept an `https` URL whose path is a valid base path, and MUST refuse any other path.
+With `--base-path`, the daemon SHALL serve the Web UI, API and event socket below that path. It MUST remove the prefix exactly once, before routing, authentication and policy. The value MUST start with `/`, MUST NOT end with `/`, MUST be at most `128` characters, and MUST contain only letters, digits, `.`, `_` and `-` between single separators, without dot segments. `ezdl --remote` and saved remotes SHALL accept an `https` URL whose path is a valid base path, and MUST refuse any other path.
 
 #### Scenario: Policy unchanged under a prefix
 - **WHEN** the complete route and scope matrix runs with and without `--base-path`

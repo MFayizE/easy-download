@@ -51,7 +51,8 @@ struct Cli {
     no_autostart: bool,
 
     /// Talk to a remote `ezdl-daemon --listen-remote` over HTTPS + WSS instead of the local
-    /// daemon: a bare `https://host[:port]` origin (plaintext `http://` is refused). The API key
+    /// daemon: `https://host[:port]`, followed by the daemon's `--base-path` if it has one
+    /// (plaintext `http://` is refused). The API key
     /// is read from an environment variable (see `--token-env`), never from the command line.
     #[arg(long, global = true, value_name = "HTTPS_URL")]
     remote: Option<String>,
@@ -1076,6 +1077,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                     start_paused: paused,
                     tags: Vec::new(),
                     notes: None,
+                    allowed_hosts: None,
                 };
                 let resp = client.enqueue(&req).await.map_err(|e| e.to_string())?;
                 enqueued.push(resp);
@@ -2289,7 +2291,7 @@ async fn run_sidecar_command(
                 .install_sidecar(
                     &name,
                     &SidecarInstallRequest {
-                        variant: "lgpl".to_owned(),
+                        variant: "upstream".to_owned(),
                         license_accepted: true,
                         binary_url: None,
                         checksums_url: None,

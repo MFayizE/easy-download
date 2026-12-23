@@ -5,9 +5,16 @@ on:
   push:
     branches:
       - main
+  # Also runs `perf-benchmarks`, which no push starts.
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push replaces the run of the older one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -555,13 +562,13 @@ jobs:
         run: npm run check
       - name: Lint
         run: npm run lint
-      - name: Unit tests (incl. W-1..W-9 negative fixtures and token parity)
+      - name: Unit tests (incl. W-1..W-10 negative fixtures and token parity)
         run: npm test
       - name: Build
         run: npm run build
       - name: Budgets (JS gzip <= 120 KB, CSS gzip <= 20 KB, raw assets <= 400 KB)
         run: npm run size
-      - name: Security gate W-1..W-9 (incl. CSP parity with crates/dm-ipc/src/remote/web_ui.rs)
+      - name: Security gate W-1..W-10 (incl. CSP parity with crates/dm-ipc/src/remote/web_ui.rs)
         run: npm run security
       - name: Design-token parity with apps/desktop
         run: npm run tokens:parity
@@ -578,7 +585,7 @@ jobs:
           echo "OK: apps/web/dist is byte-reproducible (sha256 ${a})"
 
   web-e2e:
-    name: Web UI E2E (Playwright Chromium + Firefox, S6.6)
+    name: Web UI E2E (Playwright Chromium + Firefox, S6.6, S7.8)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -611,7 +618,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npx playwright install --with-deps chromium firefox
-      - name: Playwright Chromium + Firefox against the real HTTPS daemon (S6.6)
+      - name: Playwright Chromium + Firefox at /, behind a prefix-keeping and a prefix-stripping proxy (S6.6, S7.8)
         working-directory: apps/web/e2e
         run: node run.mjs --daemon "$GITHUB_WORKSPACE/target/debug/ezdl-daemon" --ezdl "$GITHUB_WORKSPACE/target/debug/ezdl"
       # ffmpeg only makes the test fixtures: the script starts the daemon with an empty PATH, so no
@@ -621,16 +628,35 @@ jobs:
       - name: Save HLS streams with no sidecar and decode them in Chromium (Phase 7, M7.1)
         working-directory: apps/web/e2e
         run: node streams.mjs --daemon "$GITHUB_WORKSPACE/target/debug/ezdl-daemon" --ezdl "$GITHUB_WORKSPACE/target/debug/ezdl"
-      # Targets of the native stream engine, measured in release on this runner. One test per
-      # process, so that each memory peak belongs to one case.
-      - name: Stream assembly speed, memory and fetch throughput (Phase 7, M7.1)
-        run: |
-          set -euo pipefail
-          cargo test -p dm-protocols --release --locked --test stream_assembly_bench two_hours -- --exact --ignored --nocapture
-          cargo test -p dm-daemon --release --locked --test m71_streams throughput -- --ignored --nocapture
-          # Phase 7 M7.3: cost of `GET /v1/downloads/{id}/diagnostics` with 16 active downloads.
-          cargo test -p dm-daemon --release --locked --test m73 speed::polling -- --ignored --nocapture
-          cargo test -p dm-daemon --release --locked --test m73 speed::sixteen -- --nocapture
+      # Phase 7 M7.3: `GET /v1/downloads/{id}/diagnostics` with 16 active downloads.
+      - name: Diagnostics with sixteen downloads (Phase 7, M7.3)
+        run: cargo test -p dm-daemon --locked --test m73 speed::sixteen -- --nocapture
+
+  # Slow release measurements, started by hand (`gh workflow run ci.yml`). Phase 7 needs a green run
+  # at its exit (M7.6).
+  perf-benchmarks:
+    name: Performance Benchmarks (release, on demand)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: perf-benchmarks
+      # One test per process, so that each memory peak belongs to one case.
+      - name: Stream assembly speed and memory (Phase 7, M7.1)
+        run: cargo test -p dm-protocols --release --locked --test stream_assembly_bench two_hours -- --exact --ignored --nocapture
+      - name: Stream fetch throughput (Phase 7, M7.1)
+        run: cargo test -p dm-daemon --release --locked --test m71_streams throughput -- --ignored --nocapture
+      - name: Cost of polling the diagnostics (Phase 7, M7.3)
+        run: cargo test -p dm-daemon --release --locked --test m73 speed::polling -- --ignored --nocapture
 
   # ---------------------------------------------------------------------------
   # Phase 6 — Milestone 6.5: OCI image + systemd units (fork-PR safe: read-only token, no secrets,
@@ -771,7 +797,7 @@ jobs:
           echo "S6.8 docker exec ezdl daemon status: exit 0"
           hdr="$(curl -s -D - -o /dev/null "${ca[@]}" https://localhost:18443/)"
           csp="$(grep -i '^content-security-policy:' <<<"$hdr" | tr -d '\r' | cut -d' ' -f2-)"
-          want="default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+          want="default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
           echo "S6.8 CSP: ${csp}"
           [ "$csp" = "$want" ] || { echo "::error::CSP differs from the locked policy"; exit 1; }
           grep -qi '^x-content-type-options: nosniff' <<<"$hdr" || { echo "::error::nosniff missing"; exit 1; }

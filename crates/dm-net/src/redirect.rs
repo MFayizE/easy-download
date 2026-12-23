@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
+use std::net::IpAddr;
+use std::sync::Arc;
 
 use dm_core::error::NetError;
 use dm_protocol::Redacted;
+use dm_protocol::allowed_hosts::{HostListProblem, normalize_allowed_hosts};
 use http::Method;
-use url::Url;
+use url::{Host, Url};
 
 use crate::headers::MAX_URL_BYTES;
 use crate::ssrf::validate_target_host;
@@ -11,12 +14,66 @@ use crate::ssrf::validate_target_host;
 /// Hard maximum redirect hops permitted per request.
 pub const MAX_REDIRECT_HOPS: u8 = 10;
 
+/// The only hosts a request may contact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowedHosts(Arc<[String]>);
+
+impl AllowedHosts {
+    /// Checks the list by the rules of [`normalize_allowed_hosts`].
+    pub fn new(hosts: &[String]) -> Result<Self, HostListProblem> {
+        normalize_allowed_hosts(hosts).map(|hosts| Self(hosts.into()))
+    }
+
+    /// Allows no host at all.
+    #[must_use]
+    pub fn none() -> Self {
+        Self(Arc::default())
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[String] {
+        &self.0
+    }
+
+    /// Fails unless the host of `url` is in the list. Subdomains are other hosts.
+    pub fn check(&self, url: &Url) -> Result<(), NetError> {
+        let is_ip = |entry: &String, ip: IpAddr| entry.parse::<IpAddr>() == Ok(ip);
+        let allowed = match url.host() {
+            Some(Host::Domain(name)) => self.0.iter().any(|h| h.eq_ignore_ascii_case(name)),
+            Some(Host::Ipv4(ip)) => self.0.iter().any(|h| is_ip(h, ip.into())),
+            Some(Host::Ipv6(ip)) => self.0.iter().any(|h| is_ip(h, ip.into())),
+            None => false,
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(NetError::SsrfBlocked(format!(
+                "host `{}` is not in the download's allowed hosts",
+                url.host_str().unwrap_or_default()
+            )))
+        }
+    }
+}
+
 /// Policy governing manual per-hop redirect resolution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedirectPolicy {
     pub max_hops: u8,
     pub allow_https_downgrade: bool,
     pub allow_private_network: bool,
+    /// `None` allows every host.
+    pub allowed_hosts: Option<AllowedHosts>,
+}
+
+impl RedirectPolicy {
+    /// Checks a URL before it is looked up or contacted: the first one and every redirect target.
+    pub fn admit(&self, raw: &str) -> Result<Url, NetError> {
+        let url = validate_request_url(raw, self.allow_private_network)?;
+        if let Some(hosts) = &self.allowed_hosts {
+            hosts.check(&url)?;
+        }
+        Ok(url)
+    }
 }
 
 impl Default for RedirectPolicy {
@@ -25,6 +82,7 @@ impl Default for RedirectPolicy {
             max_hops: MAX_REDIRECT_HOPS,
             allow_https_downgrade: false,
             allow_private_network: false,
+            allowed_hosts: None,
         }
     }
 }
@@ -190,7 +248,7 @@ impl RedirectState {
     /// - Hard hop cap (`<= max_hops`)
     /// - URL length `<= 8 KiB` and `http`/`https` scheme allowlist
     /// - Default block on `https -> http` downgrade
-    /// - Target-host SSRF validation
+    /// - Target-host SSRF validation, and the host list if the policy has one
     /// - Cycle detection on `(method, normalized_url)`
     /// - `301`/`302`/`303` -> `GET` (or preserve `HEAD` on `301`/`302`? RFC 9110:
     ///   `HEAD` stays `HEAD` on `301`/`302`/`307`/`308`; `303` switches to `GET`
@@ -211,7 +269,7 @@ impl RedirectState {
         let next_url = self.current_url.join(location.trim()).map_err(|err| {
             NetError::InvalidUrl(format!("invalid redirect Location `{location}`: {err}"))
         })?;
-        let next_url = validate_request_url(next_url.as_str(), self.policy.allow_private_network)?;
+        let next_url = self.policy.admit(next_url.as_str())?;
 
         if self.current_url.scheme() == "https"
             && next_url.scheme() == "http"

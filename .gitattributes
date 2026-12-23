@@ -3,3 +3,7 @@
 
 # Fuzz seed inputs are exact bytes.
 fuzz/seeds/** -text
+
+# Copied into the Web UI as they are, so the build has the same bytes on every system.
+apps/web/public/** text=auto eol=lf
+apps/web/public/*.png binary

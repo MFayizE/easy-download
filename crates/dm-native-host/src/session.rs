@@ -1199,6 +1199,7 @@ fn build_enqueue_request(
         start_paused,
         tags: vec![client_tag.to_owned()],
         notes: None,
+        allowed_hosts: None,
     }
 }
 

@@ -38,8 +38,8 @@ pub use headers::{
 pub use meter::TransferMeter;
 pub use pacing::BandwidthPacer;
 pub use redirect::{
-    MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, is_sensitive_header, origin_only_referrer,
-    same_origin, sanitize_for_final_url, validate_request_url,
+    AllowedHosts, MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, is_sensitive_header,
+    origin_only_referrer, same_origin, sanitize_for_final_url, validate_request_url,
 };
 pub use ssrf::{validate_ip, validate_target_host};
 pub use transport::{

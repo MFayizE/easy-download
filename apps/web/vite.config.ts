@@ -6,6 +6,8 @@ import { svelteTesting } from "@testing-library/svelte/vite";
 // The dev server is loopback-only (a network-exposed Vite dev server is an RCE vector).
 // `/v1` is proxied to a locally running `ezdl-daemon --listen-remote` for development.
 export default defineConfig({
+  // Relative URLs: the same files work at `/` and below any path that a proxy or `--base-path` adds.
+  base: "./",
   plugins: [svelte(), svelteTesting()],
   clearScreen: false,
   server: {

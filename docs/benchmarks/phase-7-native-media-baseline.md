@@ -1,6 +1,6 @@
-# Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.3)
+# Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.4a)
 
-> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Milestone 7.3: `S7.6`, `S7.7`, speed limit, diagnostics and fuzzing (§8). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
+> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Milestone 7.3: `S7.6`, `S7.7`, speed limit, diagnostics and fuzzing (§8). Milestone 7.4a: `S7.8`, the Web UI below a path (§9). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
 
 ---
 
@@ -265,3 +265,46 @@ The first run was also the first one of ten minutes for every target, and it fou
 `fuzz_checksum_file` and `fuzz_cookie_header` did not start, because their dictionaries used `\n`, `\r` and `\t`, which libFuzzer does not know. The `fuzz-compile` job now checks the syntax of every dictionary.
 
 After these fixes the other `19` targets ran for ten minutes each without a finding (run `51247220546`).
+
+---
+
+## 9. Milestone 7.4a — base path and installable Web UI
+
+### 9.1 `S7.8` — the Web UI at `/` and behind two kinds of proxy
+
+`apps/web/e2e/run.mjs` starts three real daemons over HTTPS with their own certificates and runs the whole browser suite against each. The proxy (`e2e/proxy.mjs`) forwards HTTP and WebSocket and rewrites no header, cookie, redirect or body. It also records every request outside `/ezdl/`; one such request fails the run.
+
+| | `/` | `/ezdl/`, proxy keeps the prefix | `/ezdl/`, proxy removes it |
+| :--- | :--- | :--- | :--- |
+| Daemon option | none | `--base-path /ezdl` | none |
+| Chromium | passed | passed | passed |
+| Firefox | passed | passed | passed |
+| CSP violations | `0` | `0` | `0` |
+| Requests outside the prefix | — | `0` | `0` |
+| Live events | `wss://…/v1/events` | `wss://…/ezdl/v1/events` | `wss://…/ezdl/v1/events` |
+| State-changing requests with `X-EZDL-CSRF` | `6` of `6` | `6` of `6` | `6` of `6` |
+| Cookie | `__Host-ezdl_session` | `__Host-ezdl_session_keep` | `__Host-ezdl_session_strip` |
+| Cookie attributes | `HttpOnly; Secure; SameSite=Strict; Path=/` | same | same |
+| Service workers | `0` | `0` | `0` |
+| Manifest and icons load with the right type and size | yes | yes | yes |
+| Chromium: reasons against installation | none | none | none |
+| `/ezdl` leads to `/ezdl/` | — | `307` from the daemon | `301` from the proxy |
+
+What we learned:
+
+* A manifest `id` is resolved against the origin, not against the page. With `"id": "./"`, two daemons below one host would be the same app. The manifest therefore has no `id`; the start URL is the identity, and `W-10` keeps it that way.
+* A proxy that removes the prefix must redirect `/ezdl` to `/ezdl/` itself. The daemon sees only `/` and cannot know the difference.
+
+### 9.2 Installation on Android: not tested
+
+Chromium for desktop reports no reason against installation when certificate errors are ignored for the test. That says nothing about a phone. No test was made with Chrome on Android, neither with a self-signed certificate nor with a trusted one, so we do not claim that installation works there. People who want it should use a certificate that the phone trusts. Firefox for desktop has no installation from a manifest; there only loading and the CSP were checked.
+
+### 9.3 Size of the Web UI
+
+| | `M7.4a` | Limit |
+| :--- | ---: | ---: |
+| JS, gzip | `41,653 B` | `120,000 B` |
+| CSS, gzip | `3,077 B` | `20,000 B` |
+| All files | `142,960 B` | `400,000 B` |
+
+The manifest and the icons take `4,815 B`. SHA-256 of `apps/web/dist` from `scripts/hash-dist.mjs`: `21dfa1502b23130099698150b01624a3dd7f25d9953be9ed5c39c825315320ea` on Windows 11.

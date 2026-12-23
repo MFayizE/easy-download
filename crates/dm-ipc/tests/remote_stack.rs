@@ -20,7 +20,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use dm_ipc::remote::cidr::Cidr;
-use dm_ipc::remote::config::RemoteConfig;
+use dm_ipc::remote::config::{RemoteConfig, session_cookie_name};
 use dm_ipc::remote::keys::{generate_key, hash_secret, parse_key};
 use dm_ipc::remote::policy::{POLICY_ROWS, RouteClass, classify};
 use dm_ipc::remote::{RemoteListener, RemoteState, serve_remote};
@@ -44,12 +44,16 @@ struct Opts {
     admin: bool,
     cookie_login: bool,
     trust_proxy: bool,
+    base_path: Option<&'static str>,
+    cookie_suffix: Option<&'static str>,
 }
 
 const DEFAULT_OPTS: Opts = Opts {
     admin: true,
     cookie_login: true,
     trust_proxy: true,
+    base_path: None,
+    cookie_suffix: None,
 };
 
 struct Stack {
@@ -78,6 +82,8 @@ async fn start(opts: Opts) -> Stack {
         public_origin: opts.cookie_login.then(|| ORIGIN.to_owned()),
         cookie_login: opts.cookie_login,
         dest_root: dir.path().to_path_buf(),
+        base_path: opts.base_path.map(str::to_owned),
+        cookie_name: session_cookie_name(opts.cookie_suffix).unwrap(),
     };
     let state = RemoteState::new(cfg.clone()).expect("remote state");
     let listener = RemoteListener::bind(cfg.listen, None, cfg.trusted_proxy_cidrs.clone())
@@ -369,12 +375,23 @@ fn every_declared_route_has_a_policy_row_and_every_row_is_declared() {
 
 #[tokio::test]
 async fn scope_route_matrix_matches_the_static_policy_table() {
+    check_scope_route_matrix(None).await;
+}
+
+#[tokio::test]
+async fn scope_route_matrix_is_the_same_below_a_base_path() {
+    check_scope_route_matrix(Some("/ezdl")).await;
+}
+
+async fn check_scope_route_matrix(base_path: Option<&'static str>) {
     for admin in [false, true] {
         let stack = start(Opts {
             admin,
+            base_path,
             ..DEFAULT_OPTS
         })
         .await;
+        let base = base_path.unwrap_or_default();
         let (_, read) = make_key(&stack, RemoteScope::Read).await;
         let (_, control) = make_key(&stack, RemoteScope::Control).await;
         let (_, admin_key) = make_key(&stack, RemoteScope::Admin).await;
@@ -385,7 +402,7 @@ async fn scope_route_matrix_matches_the_static_policy_table() {
             if template == "/v1/events" || template == "/v1/auth/session" {
                 continue; // WebSocket + login/session routes have dedicated tests below.
             }
-            let path = concrete(template);
+            let path = format!("{base}{}", concrete(template));
             let class = classify(method, template).expect("row");
             let body: Option<&[u8]> = matches!(method, "POST" | "PUT").then_some(b"{}".as_slice());
             let ct = [("Content-Type", "application/json")];
@@ -451,13 +468,219 @@ async fn scope_route_matrix_matches_the_static_policy_table() {
         let r = c
             .request(
                 "GET",
-                "/v1/vault/hf_token",
+                &format!("{base}/v1/vault/hf_token"),
                 &[("Authorization", auth.as_str())],
                 None,
             )
             .await;
         assert_eq!(r.status, 405, "vault readback must be 405 remotely");
     }
+}
+
+/// Task 4.1: every policy row, the event socket and the session routes included, gives the same
+/// answer below a base path as without one, and nothing at all without the prefix.
+#[tokio::test]
+async fn all_policy_rows_answer_alike_with_and_without_a_base_path() {
+    assert_eq!(POLICY_ROWS.len(), 64);
+    for admin in [false, true] {
+        let mut answers: Vec<Vec<(String, u16, String)>> = Vec::new();
+        for base_path in [None, Some("/apps/ezdl")] {
+            let stack = start(Opts {
+                admin,
+                base_path,
+                ..DEFAULT_OPTS
+            })
+            .await;
+            let mut callers = vec![("anonymous", String::new())];
+            for (name, scope) in [
+                ("read", RemoteScope::Read),
+                ("control", RemoteScope::Control),
+                ("admin", RemoteScope::Admin),
+            ] {
+                callers.push((name, bearer(&make_key(&stack, scope).await.1)));
+            }
+            let mut c = Client::new(stack.addr);
+            let mut seen = Vec::new();
+            for (method, template) in POLICY_ROWS {
+                let path = concrete(template);
+                for (name, auth) in &callers {
+                    let mut headers = vec![("Content-Type", "application/json")];
+                    if !auth.is_empty() {
+                        headers.push(("Authorization", auth.as_str()));
+                    }
+                    let body = matches!(*method, "POST" | "PUT").then_some(b"{}".as_slice());
+                    let full = format!("{}{path}", base_path.unwrap_or_default());
+                    let r = c.request(method, &full, &headers, body).await;
+                    seen.push((
+                        format!("{method} {template} as {name}"),
+                        r.status,
+                        r.json()["error"]["message"].to_string(),
+                    ));
+                    if base_path.is_some() {
+                        let r = c.request(method, &path, &headers, body).await;
+                        assert_eq!(r.status, 404, "{method} {path} without the prefix");
+                        assert_eq!(r.json()["error"]["message"], "not found");
+                    }
+                }
+            }
+            answers.push(seen);
+        }
+        assert_eq!(answers[0].len(), 64 * 4);
+        assert_eq!(answers[0], answers[1], "admin={admin}");
+    }
+}
+
+/// Task 4.1: no other spelling of a path reaches a handler, even with an admin key.
+#[tokio::test]
+async fn path_confusion_never_gets_past_the_base_path() {
+    let stack = start(Opts {
+        base_path: Some("/ezdl"),
+        ..DEFAULT_OPTS
+    })
+    .await;
+    let (_, key) = make_key(&stack, RemoteScope::Admin).await;
+    let auth = bearer(&key);
+    let auth = [("Authorization", auth.as_str())];
+    let mut c = Client::new(stack.addr);
+    let ok = c.request("GET", "/ezdl/v1/downloads", &auth, None).await;
+    assert_eq!(ok.status, 200);
+    for path in [
+        "/ezdl/ezdl/v1/downloads",
+        "/%65zdl/v1/downloads",
+        "/ezdl%2fv1/downloads",
+        "/ezdl/%761/downloads",
+        "/ezdl//v1/downloads",
+        "//ezdl/v1/downloads",
+        "/ezdl/../v1/downloads",
+        "/ezdl/../ezdl/v1/downloads",
+        "/ezdl/./v1/downloads",
+        "/./ezdl/v1/downloads",
+        "/x/../ezdl/v1/downloads",
+        "/ezdl/%2e%2e/v1/downloads",
+        "/ezdl;/v1/downloads",
+        "/ezdl-evil/v1/downloads",
+        "/ezdlx/v1/downloads",
+        "/ezdlv1/downloads",
+        "/EZDL/v1/downloads",
+        "/v1/downloads",
+        "/",
+        "/index.html",
+        "/ezdl/unknown",
+    ] {
+        let r = c.request("GET", path, &auth, None).await;
+        assert!(matches!(r.status, 400 | 404), "{path}: {}", r.status);
+    }
+
+    // The base path itself leads to its slash form, on this origin and without the query.
+    for path in ["/ezdl", "/ezdl?next=https://evil.example"] {
+        let r = c.request("GET", path, &[], None).await;
+        assert_eq!(r.status, 307, "{path}");
+        assert_eq!(r.header("location"), Some("/ezdl/"));
+    }
+    assert_eq!(c.request("POST", "/ezdl", &auth, None).await.status, 404);
+}
+
+/// Tasks 4.1 and 4.2: sign-in, CSRF and the event socket below a base path.
+#[tokio::test]
+async fn cookie_login_and_events_work_below_a_base_path() {
+    let stack = start(Opts {
+        base_path: Some("/ezdl"),
+        ..DEFAULT_OPTS
+    })
+    .await;
+    let (_, key) = make_key(&stack, RemoteScope::Control).await;
+    let mut c = Client::new(stack.addr);
+    let headers = login_headers(ORIGIN);
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let body = serde_json::json!({ "key": key }).to_string();
+    let r = c
+        .request(
+            "POST",
+            "/ezdl/v1/auth/session",
+            &headers,
+            Some(body.as_bytes()),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    // `__Host-` cookies must have `Path=/`: browsers reject any other path.
+    let cookie = cookie_of(&r);
+    assert_eq!(
+        r.all("set-cookie"),
+        [format!(
+            "{cookie}; HttpOnly; Secure; SameSite=Strict; Path=/"
+        )]
+    );
+    assert!(cookie.starts_with("__Host-ezdl_session="));
+    let csrf = r.json()["csrf"].as_str().expect("csrf").to_owned();
+
+    let pause = "/ezdl/v1/downloads/pause-all";
+    let session = [("Cookie", cookie.as_str()), ("Origin", ORIGIN)];
+    let r = c.request("POST", pause, &session, None).await;
+    assert_eq!(r.status, 403, "no CSRF value");
+    let with_csrf = [session[0], session[1], ("X-EZDL-CSRF", csrf.as_str())];
+    let r = c.request("POST", pause, &with_csrf, None).await;
+    assert_eq!(r.status, 200);
+
+    let (st, _open) = ws_upgrade_at(stack.addr, "/ezdl/v1/events", &session).await;
+    assert_eq!(st, 101);
+    let foreign = [session[0], ("Origin", "https://evil.example")];
+    let (st, _) = ws_upgrade_at(stack.addr, "/ezdl/v1/events", &foreign).await;
+    assert_eq!(st, 403);
+    let (st, _) = ws_upgrade(stack.addr, &session).await;
+    assert_eq!(st, 404, "without the prefix");
+}
+
+/// Task 4.2: cookies are shared by every port of a host, so two daemons need different names.
+#[tokio::test]
+async fn two_daemons_on_one_host_keep_their_sessions_apart() {
+    let daemon = |cookie_suffix| {
+        start(Opts {
+            cookie_suffix,
+            ..DEFAULT_OPTS
+        })
+    };
+    let (a, b) = (daemon(Some("nas-1")).await, daemon(Some("nas-2")).await);
+    let (_, key_a) = make_key(&a, RemoteScope::Control).await;
+    let (_, key_b) = make_key(&b, RemoteScope::Read).await;
+    let (mut to_a, mut to_b) = (Client::new(a.addr), Client::new(b.addr));
+    let in_a = login(&mut to_a, &key_a, &[]).await;
+    let cookie_a = cookie_of(&in_a);
+    // The browser already sends the first daemon's cookie to the second one.
+    let in_b = login(&mut to_b, &key_b, &[("Cookie", cookie_a.as_str())]).await;
+    let cookie_b = cookie_of(&in_b);
+    assert!(cookie_a.starts_with("__Host-ezdl_session_nas-1="));
+    assert!(cookie_b.starts_with("__Host-ezdl_session_nas-2="));
+    for (r, cookie) in [(&in_a, &cookie_a), (&in_b, &cookie_b)] {
+        assert_eq!(
+            r.all("set-cookie"),
+            [format!(
+                "{cookie}; HttpOnly; Secure; SameSite=Strict; Path=/"
+            )]
+        );
+    }
+
+    let info = "/v1/auth/session";
+    let jar = format!("{cookie_a}; {cookie_b}");
+    let both = [("Cookie", jar.as_str())];
+    let r = to_a.request("GET", info, &both, None).await;
+    assert_eq!(r.json()["scope"], "control");
+    let r = to_b.request("GET", info, &both, None).await;
+    assert_eq!(r.json()["scope"], "read");
+    // The other daemon's cookie alone is no credential.
+    let only_b = [("Cookie", cookie_b.as_str())];
+    assert_eq!(to_a.request("GET", info, &only_b, None).await.status, 401);
+
+    // Signing out of one leaves the other signed in.
+    let csrf = in_a.json()["csrf"].as_str().expect("csrf").to_owned();
+    let out = [both[0], ("Origin", ORIGIN), ("X-EZDL-CSRF", csrf.as_str())];
+    let r = to_a.request("DELETE", info, &out, None).await;
+    assert_eq!(r.status, 204);
+    assert_eq!(
+        r.all("set-cookie"),
+        ["__Host-ezdl_session_nas-1=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"]
+    );
+    assert_eq!(to_a.request("GET", info, &both, None).await.status, 401);
+    assert_eq!(to_b.request("GET", info, &both, None).await.status, 200);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1140,9 +1363,17 @@ async fn forwarded_headers_are_ignored_unless_trust_proxy_and_walked_right_to_le
 // ---------------------------------------------------------------------------------------------
 
 async fn ws_upgrade(addr: SocketAddr, headers: &[(&str, &str)]) -> (u16, Option<TcpStream>) {
+    ws_upgrade_at(addr, "/v1/events", headers).await
+}
+
+async fn ws_upgrade_at(
+    addr: SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (u16, Option<TcpStream>) {
     let mut s = TcpStream::connect(addr).await.expect("connect");
-    let mut req = String::from(
-        "GET /v1/events HTTP/1.1\r\nHost: ezdl.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+    let mut req = format!(
+        "GET {path} HTTP/1.1\r\nHost: ezdl.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
     );
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));

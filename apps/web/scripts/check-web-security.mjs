@@ -12,6 +12,7 @@
 //   W-7  size budgets: JS gzip <= 120 KB, CSS gzip <= 20 KB, raw assets <= 400 KB
 //   W-8  CSP parity: the Rust `WEB_UI_CSP` equals the locked string; the shell needs no inline code
 //   W-9  one same-origin `fetch` site (`src/lib/api.ts`) that sends credentials + X-EZDL-CSRF
+//   W-10 no service worker, a static web app manifest without foreign URLs, and only relative URLs
 import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { extname, join, relative } from "node:path";
@@ -19,7 +20,7 @@ import { fileURLToPath } from "node:url";
 
 /** The one locked Content-Security-Policy (design P5 / `remote-web-ui` spec). */
 export const EXPECTED_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /** Locked dependency pins (design §7 / Gate 1). */
 export const EXPECTED_DEPS = { "@tanstack/svelte-virtual": "3.14.4" };
@@ -73,6 +74,11 @@ const FORBIDDEN_VISUAL = [
   /radial-gradient/i,
   /conic-gradient/i,
 ];
+
+/** A service worker would outlive the session and could answer for the daemon. */
+const FORBIDDEN_WORKER = [/\bserviceWorker\b/, /\bregister\s*\(/, /\bServiceWorkerGlobalScope\b/, /\bnavigator\s*\[/];
+const WORKER_FILE = /(^|\/)(sw|service-?worker|workbox[^/]*)\.m?js$/i;
+const MANIFEST = "manifest.webmanifest";
 
 const fail = (out, rule, message) => out.push({ rule, message });
 const isCode = (p) => /\.(ts|svelte|css|html)$/.test(p) && !/\.test\.[tj]s$/.test(p);
@@ -264,7 +270,71 @@ export function checkAll({ pkg, lock, sources, dist, rustCsp }) {
       fail(out, "W-9", `${s.path} puts a credential in a WebSocket URL`);
     }
   }
+
+  // ---- W-10: installable, but without a service worker, and independent of its location -----
+  const files = [
+    ...code.map((s) => ({ path: s.path, text: s.text })),
+    ...(dist ?? [])
+      .filter((f) => /\.(m?js|html)$/.test(f.path))
+      .map((f) => ({ path: `dist/${f.path}`, text: f.raw.toString("utf8") })),
+  ];
+  for (const f of files) {
+    for (const rx of FORBIDDEN_WORKER) {
+      if (rx.test(f.text)) fail(out, "W-10", `${f.path} may register a service worker (${rx})`);
+    }
+  }
+  for (const path of [...sources.map((s) => s.path), ...(dist ?? []).map((f) => `dist/${f.path}`)]) {
+    if (WORKER_FILE.test(path)) fail(out, "W-10", `${path} looks like a service worker`);
+  }
+  for (const s of code) {
+    if (/["'`]\/v1\//.test(s.text)) fail(out, "W-10", `${s.path} names an API path that starts with /`);
+  }
+  if (dist) {
+    checkManifest(out, dist);
+    for (const f of dist.filter((d) => extname(d.path) === ".html")) {
+      const text = f.raw.toString("utf8");
+      if (/\b(src|href)\s*=\s*["']?\//i.test(text)) fail(out, "W-10", `built ${f.path} has a URL that starts with /`);
+      if (/<base\b/i.test(text)) fail(out, "W-10", `built ${f.path} has a <base>`);
+    }
+    for (const f of dist.filter((d) => extname(d.path) === ".css")) {
+      if (/url\(\s*["']?\//i.test(f.raw.toString("utf8"))) fail(out, "W-10", `built ${f.path} has a URL that starts with /`);
+    }
+  }
   return out;
+}
+
+/** The members a browser needs to offer an installation, every URL relative and in `dist/`. */
+function checkManifest(out, dist) {
+  const bad = (message) => fail(out, "W-10", `${MANIFEST}: ${message}`);
+  const file = dist.find((f) => f.path === MANIFEST);
+  if (!file) return bad("missing from dist/");
+  let m;
+  try {
+    m = JSON.parse(file.raw.toString("utf8"));
+  } catch {
+    return bad("not valid JSON");
+  }
+  if (m === null || typeof m !== "object") return bad("not an object");
+  if (typeof m.name !== "string" || m.name === "") bad("has no name");
+  if (m.display !== "standalone") bad("display must be standalone");
+  for (const key of ["start_url", "scope"]) {
+    if (m[key] !== "./") bad(`${key} must be "./"`);
+  }
+  // `id` is resolved against the origin, not the page: two daemons below one host would be one app.
+  // Without it, the identity is the start URL.
+  if ("id" in m) bad("must not have an id");
+  const text = file.raw.toString("utf8");
+  if (/[a-z][a-z0-9+.-]*:\/\/|\bdata:|"\s*\//i.test(text)) bad("contains an absolute or data: URL");
+  const icons = Array.isArray(m.icons) ? m.icons : [];
+  for (const size of [192, 512]) {
+    if (!icons.some((i) => i.sizes === `${size}x${size}`)) bad(`has no ${size} px icon`);
+  }
+  for (const icon of icons) {
+    const png = dist.find((f) => f.path === icon.src)?.raw;
+    // A PNG file: signature, then the IHDR chunk with width and height.
+    if (!png || png.length < 24 || png.readUInt32BE(0) !== 0x89504e47) bad(`${icon.src} is not a PNG in dist/`);
+    else if (`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}` !== icon.sizes) bad(`${icon.src} is not ${icon.sizes}`);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -315,5 +385,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     for (const f of failures) console.error(`${f.rule}: ${f.message}`);
     process.exit(1);
   }
-  console.log("Web UI security assertions PASSED (W-1..W-9).");
+  console.log("Web UI security assertions PASSED (W-1..W-10).");
 }

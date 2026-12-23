@@ -15,7 +15,7 @@ pub const MAX_SESSIONS: usize = 64;
 pub const IDLE_TIMEOUT: Duration = Duration::from_mins(30);
 /// Absolute lifetime.
 pub const ABSOLUTE_TIMEOUT: Duration = Duration::from_hours(12);
-/// Cookie name (`__Host-` prefix: Secure, Path=/, no Domain).
+/// Cookie name (`__Host-` prefix: Secure, Path=/, no Domain) without an instance suffix.
 pub const COOKIE_NAME: &str = "__Host-ezdl_session";
 
 #[derive(Debug, Clone)]

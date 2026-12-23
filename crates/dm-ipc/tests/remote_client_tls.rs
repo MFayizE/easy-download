@@ -82,6 +82,7 @@ struct Server {
     addr: SocketAddr,
     svc: Arc<MockDaemon>,
     key: String,
+    base_path: &'static str,
     shutdown: CancellationToken,
     _dir: tempfile::TempDir,
 }
@@ -94,11 +95,15 @@ impl Drop for Server {
 
 impl Server {
     fn url(&self) -> String {
-        format!("https://127.0.0.1:{}", self.addr.port())
+        format!("https://127.0.0.1:{}{}", self.addr.port(), self.base_path)
     }
 }
 
 async fn start_server(tls: Arc<ServerConfig>) -> Server {
+    start_server_at(tls, "").await
+}
+
+async fn start_server_at(tls: Arc<ServerConfig>, base_path: &'static str) -> Server {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg = RemoteConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
@@ -110,6 +115,8 @@ async fn start_server(tls: Arc<ServerConfig>) -> Server {
         public_origin: None,
         cookie_login: false,
         dest_root: dir.path().to_path_buf(),
+        base_path: (!base_path.is_empty()).then(|| base_path.to_owned()),
+        cookie_name: dm_ipc::remote::sessions::COOKIE_NAME.to_owned(),
     };
     let state = RemoteState::new(cfg.clone()).expect("state");
     let listener = RemoteListener::bind(cfg.listen, Some(tls), Vec::<Cidr>::new())
@@ -144,6 +151,7 @@ async fn start_server(tls: Arc<ServerConfig>) -> Server {
         addr,
         svc,
         key: generated.full,
+        base_path,
         shutdown,
         _dir: dir,
     }
@@ -198,7 +206,28 @@ fn text(e: &IpcError) -> String {
 #[tokio::test]
 async fn matching_pin_serves_typed_https_methods_and_a_live_wss_event_stream() {
     let pki = valid_pki();
-    let server = honest_server(&pki).await;
+    check_https_and_wss(&pki, honest_server(&pki).await).await;
+}
+
+/// Task 4.1: requests and the event stream carry the base path of the `--remote` URL.
+#[tokio::test]
+async fn a_base_path_in_the_url_reaches_every_request_and_the_event_stream() {
+    let pki = valid_pki();
+    let tls = load_server_config(pki.cert_pem.as_bytes(), pki.key_pem.as_bytes()).expect("config");
+    let server = start_server_at(tls, "/apps/ezdl").await;
+    let bare = format!("https://127.0.0.1:{}", server.addr.port());
+    let policy = TlsPolicy::PinnedLeaf(pki.pin);
+    let outside = IpcClient::connect_remote(&bare, Redacted::new(server.key.clone()), policy)
+        .expect("connect_remote");
+    let refused = outside.health().await.expect_err("no prefix");
+    assert!(
+        matches!(refused, IpcError::Api { status: 404, .. }),
+        "{refused:?}"
+    );
+    check_https_and_wss(&pki, server).await;
+}
+
+async fn check_https_and_wss(pki: &Pki, server: Server) {
     let c = client(&server, TlsPolicy::PinnedLeaf(pki.pin));
 
     let health = c.health().await.expect("health over HTTPS");
@@ -221,6 +250,7 @@ async fn matching_pin_serves_typed_https_methods_and_a_live_wss_event_stream() {
             start_paused: false,
             tags: Vec::new(),
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue over HTTPS");

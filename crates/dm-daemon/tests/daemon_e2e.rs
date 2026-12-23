@@ -233,6 +233,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             start_paused: false,
             tags: vec!["iso".to_owned()],
             notes: Some("e2e test".to_owned()),
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue 1");
@@ -284,6 +285,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             start_paused: true,
             tags: Vec::new(),
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("dup enqueue");
@@ -343,6 +345,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             start_paused: false,
             tags: Vec::new(),
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue expiring");
@@ -428,6 +431,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             start_paused: false,
             tags: Vec::new(),
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue changing");
@@ -546,6 +550,7 @@ async fn graceful_shutdown_mid_transfer_commits_dirty_zero_and_resumes_cleanly_a
             start_paused: false,
             tags: Vec::new(),
             notes: None,
+            allowed_hosts: None,
         })
         .await
         .expect("enqueue slow");

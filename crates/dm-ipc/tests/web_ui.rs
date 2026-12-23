@@ -27,7 +27,7 @@ use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 
 /// Independent copy of the locked policy (design P5): the test fails if the constant drifts.
-const LOCKED_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const LOCKED_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 struct Resp {
     status: u16,
@@ -83,6 +83,10 @@ impl Drop for Stack {
 }
 
 async fn start() -> Stack {
+    start_at(None).await
+}
+
+async fn start_at(base_path: Option<&str>) -> Stack {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg = RemoteConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
@@ -94,6 +98,8 @@ async fn start() -> Stack {
         public_origin: Some("https://ezdl.example".to_owned()),
         cookie_login: true,
         dest_root: dir.path().to_path_buf(),
+        base_path: base_path.map(str::to_owned),
+        cookie_name: dm_ipc::remote::sessions::COOKIE_NAME.to_owned(),
     };
     let state = RemoteState::new(cfg.clone()).expect("state");
     let listener = RemoteListener::bind(cfg.listen, None, cfg.trusted_proxy_cidrs.clone())
@@ -204,6 +210,43 @@ async fn shell_and_assets_are_served_with_the_locked_headers() {
     assert_eq!(head.status, 200);
     assert!(head.body.is_empty());
     assert_ui_headers(&head, "no-store");
+}
+
+/// Task 4.3: what an installable page needs, with types that browsers accept.
+#[tokio::test]
+async fn manifest_and_icons_are_served_as_such() {
+    let stack = start().await;
+    for (path, content_type) in [
+        ("/manifest.webmanifest", "application/manifest+json"),
+        ("/icon-192.png", "image/png"),
+        ("/icon-512.png", "image/png"),
+    ] {
+        let r = request(stack.addr, "GET", path).await;
+        assert_eq!(r.status, 200, "{path}");
+        assert_ui_headers(&r, "no-store");
+        assert_eq!(r.header("content-type").as_deref(), Some(content_type));
+    }
+}
+
+#[tokio::test]
+async fn below_a_base_path_the_page_is_served_unchanged() {
+    let stack = start_at(Some("/ezdl")).await;
+    for asset in ASSETS {
+        let r = request(stack.addr, "GET", &format!("/ezdl{}", asset.path)).await;
+        assert_eq!(r.status, 200, "{}", asset.path);
+        assert_eq!(r.body, asset.bytes, "{}", asset.path);
+        let r = request(stack.addr, "GET", asset.path).await;
+        assert_eq!(r.status, 404, "{} without the prefix", asset.path);
+    }
+    let shell = request(stack.addr, "GET", "/ezdl/").await;
+    assert_eq!(shell.status, 200);
+    assert_ui_headers(&shell, "no-store");
+    // Root-relative URLs in the page would leave the base path.
+    let html = String::from_utf8_lossy(&shell.body);
+    assert!(!html.contains("=\"/"), "{html}");
+    let bare = request(stack.addr, "GET", "/ezdl").await;
+    assert_eq!(bare.status, 307);
+    assert_eq!(bare.header("location").as_deref(), Some("/ezdl/"));
 }
 
 #[tokio::test]

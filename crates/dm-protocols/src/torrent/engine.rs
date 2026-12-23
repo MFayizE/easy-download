@@ -934,7 +934,9 @@ async fn fetch_piece_from_peer(
             .map_err(|e| PeerFetchErr::Other(e.to_string()))?;
 
         // BEP 10: `<length><20><extended id>` and a bencoded dictionary.
-        if frame_buf[4] == 20 && !super::numbers::numbers_fit(frame_buf.get(6..).unwrap_or(&[])) {
+        if frame_buf.get(4) == Some(&20)
+            && !super::numbers::numbers_fit(frame_buf.get(6..).unwrap_or(&[]))
+        {
             return Err(PeerFetchErr::Other("a number is too large".to_owned()));
         }
         let (msg, _) = Message::deserialize(&frame_buf, &[])

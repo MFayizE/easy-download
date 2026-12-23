@@ -1377,6 +1377,7 @@ mod tests {
             start_paused: false,
             tags: Vec::new(),
             notes: None,
+            allowed_hosts: None,
         }
     }
 

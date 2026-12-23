@@ -26,8 +26,8 @@ use crate::headers::{
 };
 use crate::pacing::BandwidthPacer;
 use crate::redirect::{
-    MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, origin_only_referrer, same_origin,
-    validate_request_url,
+    AllowedHosts, MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, origin_only_referrer,
+    same_origin, validate_request_url,
 };
 
 /// Request parameters for [`SecureHttpTransport::post_json`].
@@ -95,6 +95,7 @@ pub struct SecureHttpTransport {
     dns: Arc<SwitchableDnsResolver>,
     binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
     pacer: Arc<BandwidthPacer>,
+    allowed_hosts: Option<AllowedHosts>,
     config: TransportConfig,
 }
 
@@ -137,8 +138,28 @@ impl SecureHttpTransport {
             dns,
             binding_policy,
             pacer: Arc::default(),
+            allowed_hosts: None,
             config,
         })
+    }
+
+    /// The same transport for requests that may contact only `hosts`, redirects included. Any
+    /// other host is refused before it is looked up.
+    #[must_use]
+    pub fn confined_to(&self, hosts: AllowedHosts) -> Self {
+        Self {
+            allowed_hosts: Some(hosts),
+            ..self.clone()
+        }
+    }
+
+    fn redirect_policy(&self, allow_private_network: bool) -> RedirectPolicy {
+        RedirectPolicy {
+            max_hops: self.config.max_redirect_hops,
+            allow_https_downgrade: self.config.allow_https_downgrade,
+            allow_private_network,
+            allowed_hosts: self.allowed_hosts.clone(),
+        }
     }
 
     /// Hot-swaps the active DNS mode (`System` <-> `DoH`) without rebuilding the transport.
@@ -200,7 +221,8 @@ impl SecureHttpTransport {
         max_bytes: usize,
         cancel: CancellationToken,
     ) -> Result<SimpleHttpResponse, NetError> {
-        let initial_url = validate_request_url(raw_url, allow_private_network)?;
+        let policy = self.redirect_policy(allow_private_network);
+        let initial_url = policy.admit(raw_url)?;
         let anchor_url = match require_same_origin_as {
             Some(anchor) => Some(validate_request_url(anchor, allow_private_network)?),
             None => None,
@@ -212,11 +234,6 @@ impl SecureHttpTransport {
                 "request URL does not match required same-origin anchor".to_owned(),
             ));
         }
-        let policy = RedirectPolicy {
-            max_hops: self.config.max_redirect_hops,
-            allow_https_downgrade: self.config.allow_https_downgrade,
-            allow_private_network,
-        };
         let mut state = RedirectState::new(Method::GET, initial_url, headers, policy);
         let mut current_referrer = referrer_url.map(str::to_owned);
 
@@ -287,7 +304,7 @@ impl SecureHttpTransport {
         max_bytes: usize,
         cancel: CancellationToken,
     ) -> Result<SingleHopHttpResponse, NetError> {
-        let url = validate_request_url(raw_url, allow_private_network)?;
+        let url = self.redirect_policy(allow_private_network).admit(raw_url)?;
         let resp = self
             .h1_h2
             .send_once(
@@ -330,12 +347,8 @@ impl SecureHttpTransport {
         req: JsonPostRequest,
         cancel: CancellationToken,
     ) -> Result<SimpleHttpResponse, NetError> {
-        let initial_url = validate_request_url(&req.url, req.allow_private_network)?;
-        let policy = RedirectPolicy {
-            max_hops: self.config.max_redirect_hops,
-            allow_https_downgrade: self.config.allow_https_downgrade,
-            allow_private_network: req.allow_private_network,
-        };
+        let policy = self.redirect_policy(req.allow_private_network);
+        let initial_url = policy.admit(&req.url)?;
         let mut state = RedirectState::new(Method::POST, initial_url, req.headers, policy);
         let payload = Bytes::from(req.body_json);
         let max_bytes = req.max_response_bytes.min(1024 * 1024);
@@ -519,12 +532,8 @@ impl SecureHttpTransport {
         http3_mode: Http3Mode,
         cancel: CancellationToken,
     ) -> Result<(Url, RawHttpResponse), NetError> {
-        let initial_url = validate_request_url(raw_url, allow_private_network)?;
-        let policy = RedirectPolicy {
-            max_hops: self.config.max_redirect_hops,
-            allow_https_downgrade: self.config.allow_https_downgrade,
-            allow_private_network,
-        };
+        let policy = self.redirect_policy(allow_private_network);
+        let initial_url = policy.admit(raw_url)?;
         let mut state = RedirectState::new(initial_method, initial_url, headers, policy);
         let mut current_referrer: Option<String> = referrer_url.map(str::to_owned);
 

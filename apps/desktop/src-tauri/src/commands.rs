@@ -1142,6 +1142,7 @@ pub async fn add_url_impl(
         start_paused: args.start_paused.unwrap_or(false),
         tags: Vec::new(),
         notes: None,
+        allowed_hosts: None,
     };
     let response = with_client(sup, |c| async move { c.enqueue(&request).await }).await?;
     Ok(AddUrlResult {
@@ -1714,6 +1715,7 @@ async fn fetch_update_bytes_via_daemon(
         start_paused: false,
         tags: vec!["updater".to_owned()],
         notes: None,
+        allowed_hosts: None,
     };
     let enq = with_client(sup, |c| async move { c.enqueue(&req).await })
         .await
@@ -1942,6 +1944,7 @@ pub async fn download_update(state: State<'_, AppState>) -> Result<AddUrlResult,
         start_paused: false,
         tags: vec!["updater".to_owned()],
         notes: None,
+        allowed_hosts: None,
     };
     let resp = with_client(&state.supervisor, |c| async move { c.enqueue(&req).await }).await?;
     if let Ok(mut guard) = state.verified_update.lock()

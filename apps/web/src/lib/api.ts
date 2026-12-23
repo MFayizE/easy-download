@@ -1,4 +1,4 @@
-// The ONLY network entry point of the Web UI (rule W-9): same-origin `/v1/*`, cookie session,
+// The ONLY network entry point of the Web UI (rule W-9): same-origin `v1/*`, cookie session,
 // CSRF value held in this module's memory (never in a browser storage API, never in a URL).
 import type {
   AuthSession,
@@ -36,6 +36,7 @@ interface CallOptions {
   withCsrf?: boolean;
 }
 
+/** `path` has no leading slash: it is relative to the page, which may be below a base path. */
 async function call<T>(method: string, path: string, opts: CallOptions = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
@@ -78,7 +79,7 @@ const enc = encodeURIComponent;
 export const api = {
   /** Exchanges the API key for a cookie session. The key is never stored by the UI. */
   async login(key: string): Promise<{ scope: Scope }> {
-    const s = await call<AuthSession>("POST", "/v1/auth/session", {
+    const s = await call<AuthSession>("POST", "v1/auth/session", {
       body: { key },
       withCsrf: false,
     });
@@ -87,7 +88,7 @@ export const api = {
   },
   async logout(): Promise<void> {
     try {
-      await call<void>("DELETE", "/v1/auth/session");
+      await call<void>("DELETE", "v1/auth/session");
     } finally {
       csrfToken = null;
     }
@@ -97,34 +98,35 @@ export const api = {
   },
   hasCsrf: (): boolean => csrfToken !== null,
 
-  health: () => call<Health>("GET", "/v1/health"),
-  stats: () => call<StatsResponse>("GET", "/v1/stats"),
+  health: () => call<Health>("GET", "v1/health"),
+  stats: () => call<StatsResponse>("GET", "v1/stats"),
   list: (limit: number, cursor?: string) =>
     call<ListDownloadsResponse>(
       "GET",
-      `/v1/downloads?limit=${limit}${cursor ? `&cursor=${enc(cursor)}` : ""}`,
+      `v1/downloads?limit=${limit}${cursor ? `&cursor=${enc(cursor)}` : ""}`,
     ),
   search: (q: string, limit = 200) =>
-    call<SearchResponse>("GET", `/v1/history/search?q=${enc(q)}&limit=${limit}`),
-  peers: (id: string) => call<DownloadPeers>("GET", `/v1/downloads/${enc(id)}/peers`),
-  settings: () => call<SettingsView>("GET", "/v1/settings"),
+    call<SearchResponse>("GET", `v1/history/search?q=${enc(q)}&limit=${limit}`),
+  peers: (id: string) => call<DownloadPeers>("GET", `v1/downloads/${enc(id)}/peers`),
+  settings: () => call<SettingsView>("GET", "v1/settings"),
 
   add: (url: string, paused: boolean) =>
-    call<EnqueueResponse>("POST", "/v1/downloads", { body: { url, start_paused: paused } }),
-  pause: (id: string) => call<void>("POST", `/v1/downloads/${enc(id)}/pause`),
-  resume: (id: string) => call<void>("POST", `/v1/downloads/${enc(id)}/resume`, { body: { restart_from_zero: false } }),
-  cancel: (id: string) => call<void>("POST", `/v1/downloads/${enc(id)}/cancel`, { body: { delete_partial: true } }),
+    call<EnqueueResponse>("POST", "v1/downloads", { body: { url, start_paused: paused } }),
+  pause: (id: string) => call<void>("POST", `v1/downloads/${enc(id)}/pause`),
+  resume: (id: string) => call<void>("POST", `v1/downloads/${enc(id)}/resume`, { body: { restart_from_zero: false } }),
+  cancel: (id: string) => call<void>("POST", `v1/downloads/${enc(id)}/cancel`, { body: { delete_partial: true } }),
   remove: (id: string, deleteFile: boolean) =>
-    call<void>("DELETE", `/v1/downloads/${enc(id)}${deleteFile ? "?delete_file=true" : ""}`),
-  pauseAll: () => call<{ affected: number }>("POST", "/v1/downloads/pause-all"),
+    call<void>("DELETE", `v1/downloads/${enc(id)}${deleteFile ? "?delete_file=true" : ""}`),
+  pauseAll: () => call<{ affected: number }>("POST", "v1/downloads/pause-all"),
   resumeAll: () =>
-    call<{ affected: number }>("POST", "/v1/downloads/resume-all", { body: { restart_from_zero: false } }),
+    call<{ affected: number }>("POST", "v1/downloads/resume-all", { body: { restart_from_zero: false } }),
   updateSettings: (patch: Partial<SettingsView>) =>
-    call<SettingsView>("PUT", "/v1/settings", { body: patch }),
+    call<SettingsView>("PUT", "v1/settings", { body: patch }),
 };
 
-/** `wss://<this origin>/v1/events` (same origin: the session cookie authenticates the upgrade). */
+/** `v1/events` beside this page (same origin: the session cookie authenticates the upgrade). */
 export function eventsUrl(intervalMs = 250): string {
-  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${scheme}//${location.host}/v1/events?interval_ms=${intervalMs}`;
+  const url = new URL(`v1/events?interval_ms=${intervalMs}`, document.baseURI);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.href;
 }

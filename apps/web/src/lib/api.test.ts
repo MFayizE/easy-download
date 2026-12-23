@@ -25,7 +25,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("api: cookie session + CSRF discipline (rule W-9)", () => {
   it("login posts the key once WITHOUT a CSRF header, then keeps the CSRF value in memory only", async () => {
-    mockFetch((url) => (url === "/v1/auth/session" ? json({ scope: "control", csrf: "csrf-abc", expires_in: 1200 }) : json({})));
+    mockFetch((url) => (url === "v1/auth/session" ? json({ scope: "control", csrf: "csrf-abc", expires_in: 1200 }) : json({})));
     expect(api.hasCsrf()).toBe(false);
     const res = await api.login("ezdl_aaaaaaaa_secret");
     expect(res.scope).toBe("control");
@@ -41,7 +41,7 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
   });
 
   it("every state-changing call attaches X-EZDL-CSRF; GET never does; all are same-origin", async () => {
-    mockFetch((url) => (url === "/v1/auth/session" ? json({ scope: "admin", csrf: "tok", expires_in: 1 }) : new Response(null, { status: 204 })));
+    mockFetch((url) => (url === "v1/auth/session" ? json({ scope: "admin", csrf: "tok", expires_in: 1 }) : new Response(null, { status: 204 })));
     await api.login("k");
     calls = [];
     await api.pause("id1");
@@ -55,7 +55,7 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
     for (const c of calls) {
       expect(headersOf(c)["X-EZDL-CSRF"], `${c.init.method} ${c.url}`).toBe("tok");
       expect(c.init.credentials).toBe("same-origin");
-      expect(c.url.startsWith("/v1/")).toBe(true);
+      expect(c.url.startsWith("v1/")).toBe(true);
     }
     expect(calls.length).toBe(8);
     calls = [];
@@ -66,7 +66,7 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
   });
 
   it("logout clears the in-memory CSRF even when the request fails", async () => {
-    mockFetch((url) => (url === "/v1/auth/session" && calls.length === 1 ? json({ scope: "read", csrf: "t", expires_in: 1 }) : json({ error: { code: "X", message: "boom" } }, 500)));
+    mockFetch((url) => (url === "v1/auth/session" && calls.length === 1 ? json({ scope: "read", csrf: "t", expires_in: 1 }) : json({ error: { code: "X", message: "boom" } }, 500)));
     await api.login("k");
     await expect(api.logout()).rejects.toBeInstanceOf(ApiError);
     expect(api.hasCsrf()).toBe(false);
@@ -84,13 +84,23 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
   it("encodes path segments and never puts credentials in a URL", async () => {
     mockFetch(() => json({}));
     await api.peers("a/b?c");
-    expect((calls[0] as Call).url).toBe("/v1/downloads/a%2Fb%3Fc/peers");
+    expect((calls[0] as Call).url).toBe("v1/downloads/a%2Fb%3Fc/peers");
     await api.search("x y&z");
-    expect((calls[1] as Call).url).toBe("/v1/history/search?q=x%20y%26z&limit=200");
+    expect((calls[1] as Call).url).toBe("v1/history/search?q=x%20y%26z&limit=200");
     for (const c of calls) expect(c.url).not.toMatch(/[?&](token|key|csrf)=/i);
   });
 
-  it("derives the WebSocket URL from the page origin (wss on https)", () => {
-    expect(eventsUrl(250)).toMatch(/^wss?:\/\/[^/]+\/v1\/events\?interval_ms=250$/);
+  it("resolves the API and the event stream beside the page, at / and below a base path", async () => {
+    mockFetch(() => json({}));
+    await api.health();
+    const { url } = calls[0] as Call;
+    const origin = location.origin;
+    const ws = origin.replace(/^http/, "ws");
+    for (const [page, base] of [["/", "/"], ["/index.html", "/"], ["/ezdl/", "/ezdl/"], ["/apps/ezdl/", "/apps/ezdl/"]]) {
+      history.replaceState(null, "", page);
+      expect(new URL(url, document.baseURI).href).toBe(`${origin}${base}v1/health`);
+      expect(eventsUrl(250)).toBe(`${ws}${base}v1/events?interval_ms=250`);
+    }
+    history.replaceState(null, "", "/");
   });
 });

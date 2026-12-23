@@ -901,6 +901,7 @@ fn request_config(
         max_bps: None,
         explicit_dest_dir: None,
         explicit_filename: None,
+        allowed_hosts: None,
     }
 }
 

@@ -875,16 +875,21 @@ pub(crate) fn build_remote_router(
     token: BearerToken,
     remote: Arc<crate::remote::RemoteState>,
 ) -> Router {
+    let base_path = remote.cfg.base_path.clone();
     let state = new_state(service, token, Some(remote));
     let mut router = core_routes().router;
     router = router.merge(remote_only_routes().router);
-    router
+    let router = router
         .layer(DefaultBodyLimit::max(MAX_IPC_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::remote::remote_middleware,
         ))
-        .with_state(state)
+        .with_state(state);
+    match base_path {
+        Some(base) => crate::remote::base_path::mount(router, &base),
+        None => router,
+    }
 }
 
 async fn auth_and_origin_middleware(

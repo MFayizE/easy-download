@@ -12,6 +12,23 @@ import {
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
+/** The first bytes of a square PNG file, up to its height. */
+function png(size) {
+  const raw = Buffer.alloc(24);
+  raw.write("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "latin1");
+  raw.writeUInt32BE(size, 16);
+  raw.writeUInt32BE(size, 20);
+  return raw;
+}
+
+const MANIFEST = {
+  name: "x",
+  start_url: "./",
+  scope: "./",
+  display: "standalone",
+  icons: [192, 512].map((n) => ({ src: `icon-${n}.png`, sizes: `${n}x${n}`, type: "image/png" })),
+};
+
 /** A minimal tree that satisfies every rule. */
 function good() {
   return {
@@ -33,7 +50,10 @@ function good() {
       { path: "src/app.css", text: "body { color: var(--text-primary); }" },
     ],
     dist: [
-      { path: "index.html", raw: Buffer.from('<!doctype html><script type="module" src="/assets/a.js"></script>') },
+      { path: "index.html", raw: Buffer.from('<!doctype html><script type="module" src="./assets/a.js"></script>') },
+      { path: "manifest.webmanifest", raw: Buffer.from(JSON.stringify(MANIFEST)) },
+      { path: "icon-192.png", raw: png(192) },
+      { path: "icon-512.png", raw: png(512) },
       { path: "assets/a.js", raw: Buffer.from("console.log(1)") },
       { path: "assets/a.css", raw: Buffer.from("body{color:red}") },
     ],
@@ -223,6 +243,70 @@ describe("negative fixtures: every rule fails on its own violation", () => {
       const a = good();
       a.sources.push({ path: "src/x.ts", text: bad });
       expect(rules(a), bad).toContain("W-9");
+    }
+  });
+
+  it("W-10 service workers in sources, in built files and by file name", () => {
+    for (const bad of [
+      'navigator.serviceWorker.register("sw.js")',
+      'navigator["serviceWorker"]',
+      'const n = navigator; n[key].register("x.js")',
+      'navigator["service" + "Worker"]',
+    ]) {
+      const a = good();
+      a.sources.push({ path: "src/x.ts", text: bad });
+      expect(rules(a), bad).toContain("W-10");
+      const b = good();
+      b.dist.push({ path: "assets/b.js", raw: Buffer.from(bad) });
+      expect(rules(b), `built ${bad}`).toContain("W-10");
+    }
+    for (const path of ["sw.js", "assets/service-worker.js", "serviceWorker.mjs", "workbox-1a2b.js"]) {
+      const a = good();
+      a.dist.push({ path, raw: Buffer.from("") });
+      expect(rules(a), path).toContain("W-10");
+    }
+  });
+
+  it("W-10 a missing, broken or foreign web app manifest", () => {
+    const withManifest = (text) => {
+      const a = good();
+      a.dist.find((f) => f.path === "manifest.webmanifest").raw = Buffer.from(text);
+      return a;
+    };
+    const missing = good();
+    missing.dist = missing.dist.filter((f) => f.path !== "manifest.webmanifest");
+    expect(rules(missing)).toEqual(["W-10"]);
+    for (const text of ["", "null", "{}", "[]"]) expect(rules(withManifest(text)), text).toEqual(["W-10"]);
+    for (const change of [
+      { name: "" },
+      { display: "browser" },
+      { start_url: "/" },
+      { scope: "https://nas.example/" },
+      { id: "./" },
+      { icons: MANIFEST.icons.slice(1) },
+      { icons: [...MANIFEST.icons, { src: "data:image/png;base64,AA", sizes: "1x1" }] },
+      { icons: [...MANIFEST.icons, { src: "none.png", sizes: "1x1" }] },
+      { icons: [...MANIFEST.icons, { src: "icon-192.png", sizes: "256x256" }] },
+      { screenshots: [{ src: "//cdn.example/a.png" }] },
+    ]) {
+      const text = JSON.stringify({ ...MANIFEST, ...change });
+      expect(rules(withManifest(text)), text).toEqual(["W-10"]);
+    }
+  });
+
+  it("W-10 URLs that would leave a base path", () => {
+    const api = good();
+    api.sources.find((s) => s.path === "src/lib/api.ts").text += ' call("/v1/health");';
+    expect(rules(api)).toEqual(["W-10"]);
+    for (const [path, text] of [
+      ["index.html", '<script type="module" src="/assets/a.js"></script>'],
+      ["index.html", '<link rel="manifest" href="/manifest.webmanifest">'],
+      ["index.html", '<base href="./">'],
+      ["assets/a.css", "a{background:url(/assets/x.png)}"],
+    ]) {
+      const a = good();
+      a.dist.find((f) => f.path === path).raw = Buffer.from(text);
+      expect(rules(a), text).toEqual(["W-10"]);
     }
   });
 });

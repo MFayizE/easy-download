@@ -15,7 +15,7 @@ use axum::response::Response;
 /// The one locked Content-Security-Policy (design P5): `img-src 'self'` (no `data:`; icons are
 /// inline SVG), inline styles only through `style-src-attr`. Mirrored by `check-web-security.mjs`
 /// rule `W-8`, which fails the build when the two drift.
-pub const WEB_UI_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+pub const WEB_UI_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /// Total embedded size budget (`apps/web` assets).
 pub const MAX_EMBEDDED_BYTES: usize = 400_000;

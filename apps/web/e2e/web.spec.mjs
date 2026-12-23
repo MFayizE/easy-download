@@ -2,29 +2,33 @@
 import { createHash, randomBytes } from "node:crypto";
 import { expect, request as pwRequest, test } from "@playwright/test";
 
-const URL_BASE = process.env.E2E_URL;
+// Where the page is, with its final slash: `https://localhost:<port>/` or `.../ezdl/`. `ORIGIN` is
+// what a browser sends as `Origin` from there.
+const PAGE = process.env.E2E_URL;
+const MODE = process.env.E2E_MODE;
+const ORIGIN = PAGE && new URL(PAGE).origin;
 const KEY = process.env.E2E_KEY;
 const READ_KEY = process.env.E2E_READ_KEY;
-const SESSION_COOKIE = "__Host-ezdl_session";
+const SESSION_COOKIE = process.env.E2E_COOKIE;
 const LOCKED_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 test.beforeAll(() => {
-  expect(URL_BASE, "E2E_URL").toBeTruthy();
+  expect(PAGE, "E2E_URL").toBeTruthy();
   expect(KEY, "E2E_KEY").toBeTruthy();
 });
 
 async function signIn(page, key = KEY) {
-  await page.goto("/");
+  await page.goto("./");
   await page.getByLabel("API key").fill(key);
   await page.getByRole("button", { name: "Sign in" }).click();
 }
 
 /** A browser-less API client that logs in like the UI does and keeps its cookie + CSRF value. */
 async function apiSession(key = KEY) {
-  const ctx = await pwRequest.newContext({ baseURL: URL_BASE, ignoreHTTPSErrors: true });
-  const res = await ctx.post("/v1/auth/session", {
-    headers: { Origin: URL_BASE, "Content-Type": "application/json" },
+  const ctx = await pwRequest.newContext({ baseURL: PAGE, ignoreHTTPSErrors: true });
+  const res = await ctx.post("v1/auth/session", {
+    headers: { Origin: ORIGIN, "Content-Type": "application/json" },
     data: { key },
   });
   expect(res.status(), await res.text()).toBe(200);
@@ -42,7 +46,7 @@ test("the shell carries the locked CSP and headers, and runs without a single CS
     if (/content security policy|violates the following/i.test(m.text())) violations.push(m.text());
   });
   page.on("pageerror", (e) => violations.push(String(e)));
-  const res = await page.goto("/");
+  const res = await page.goto("./");
   expect(res.status()).toBe(200);
   const h = res.headers();
   expect(h["content-security-policy"]).toBe(LOCKED_CSP);
@@ -54,7 +58,7 @@ test("the shell carries the locked CSP and headers, and runs without a single CS
   await signIn(page);
   await expect(page.getByRole("toolbar", { name: "Main toolbar" })).toBeVisible();
   expect(violations, violations.join("\n")).toEqual([]);
-  console.log(`S6.6 ${browserName}: CSP enforced, 0 violations`);
+  console.log(`S7.8 ${MODE} ${browserName}: CSP enforced, 0 violations`);
 });
 
 test("login sets a hardened host-only cookie and leaves no secret in any browser storage", async ({ page, context, browserName }) => {
@@ -76,7 +80,7 @@ test("login sets a hardened host-only cookie and leaves no secret in any browser
   expect(storage).toEqual({ local: 0, session: 0, cookie: "" });
   // The API key never lingers in the DOM.
   expect(await page.content()).not.toContain(KEY);
-  console.log(`S6.6 ${browserName}: cookie ${SESSION_COOKIE} httpOnly=${c.httpOnly} secure=${c.secure} sameSite=${c.sameSite} path=${c.path} domain=${c.domain}; localStorage=0 sessionStorage=0 document.cookie=""`);
+  console.log(`S7.8 ${MODE} ${browserName}: cookie ${SESSION_COOKIE} httpOnly=${c.httpOnly} secure=${c.secure} sameSite=${c.sameSite} path=${c.path} domain=${c.domain}; localStorage=0 sessionStorage=0 document.cookie=""`);
 });
 
 test("a wrong key shows guidance and sets no session cookie", async ({ page, context }) => {
@@ -101,7 +105,7 @@ test("add, resume and cancel work through CSRF-protected POSTs and the list upda
 
   // Live WSS on the same origin, authenticated by the cookie.
   await expect.poll(() => sockets.length, { timeout: 15_000 }).toBeGreaterThan(0);
-  expect(sockets[0].url()).toBe(`${URL_BASE.replace("https:", "wss:")}/v1/events?interval_ms=250`);
+  expect(sockets[0].url()).toBe(`${PAGE.replace("https:", "wss:")}v1/events?interval_ms=250`);
   await expect(page.getByRole("status", { name: /Live updates: live/ })).toBeVisible();
 
   // Add (paused, so the test needs no network).
@@ -148,7 +152,7 @@ test("add, resume and cancel work through CSRF-protected POSTs and the list upda
   const state = mutations.filter((m) => !m.url.endsWith("/v1/auth/session"));
   expect(state.length).toBeGreaterThanOrEqual(6);
   for (const m of state) expect(m.csrf, `${m.method} ${m.url}`).toBeTruthy();
-  console.log(`S6.6 ${browserName}: ${state.length} state-changing requests all carried X-EZDL-CSRF; WSS ${sockets[0].url()}`);
+  console.log(`S7.8 ${MODE} ${browserName}: ${state.length} state-changing requests all carried X-EZDL-CSRF; WSS ${sockets[0].url()}`);
 });
 
 test("a read-only key sees the list but gets no control surface", async ({ page }) => {
@@ -168,8 +172,8 @@ test("logout clears the session cookie and the API refuses the old session", asy
   await expect(page.getByLabel("API key")).toBeVisible();
   expect((await context.cookies()).filter((c) => c.name === SESSION_COOKIE)).toEqual([]);
   // Replaying the old session cookie is refused: the server destroyed it.
-  const replay = await pwRequest.newContext({ baseURL: URL_BASE, ignoreHTTPSErrors: true, extraHTTPHeaders: { Cookie: `${SESSION_COOKIE}=${before[0].value}` } });
-  expect((await replay.get("/v1/health")).status()).toBe(401);
+  const replay = await pwRequest.newContext({ baseURL: PAGE, ignoreHTTPSErrors: true, extraHTTPHeaders: { Cookie: `${SESSION_COOKIE}=${before[0].value}` } });
+  expect((await replay.get("v1/health")).status()).toBe(401);
   await replay.dispose();
 });
 
@@ -179,20 +183,20 @@ test("logout clears the session cookie and the API refuses the old session", asy
 
 test("a state-changing request without (or with a wrong) X-EZDL-CSRF is a 403", async () => {
   const { ctx } = await apiSession();
-  const noCsrf = await ctx.post("/v1/downloads/pause-all", { headers: { Origin: URL_BASE } });
+  const noCsrf = await ctx.post("v1/downloads/pause-all", { headers: { Origin: ORIGIN } });
   expect(noCsrf.status()).toBe(403);
-  const wrong = await ctx.post("/v1/downloads/pause-all", { headers: { Origin: URL_BASE, "X-EZDL-CSRF": "0".repeat(64) } });
+  const wrong = await ctx.post("v1/downloads/pause-all", { headers: { Origin: ORIGIN, "X-EZDL-CSRF": "0".repeat(64) } });
   expect(wrong.status()).toBe(403);
   await ctx.dispose();
 });
 
 test("a foreign (or missing) Origin on POST /v1/auth/session is a 403 (login CSRF)", async () => {
-  const ctx = await pwRequest.newContext({ baseURL: URL_BASE, ignoreHTTPSErrors: true });
-  for (const origin of ["https://evil.example", "http://localhost", `${URL_BASE}.evil.example`]) {
-    const res = await ctx.post("/v1/auth/session", { headers: { Origin: origin, "Content-Type": "application/json" }, data: { key: KEY } });
+  const ctx = await pwRequest.newContext({ baseURL: PAGE, ignoreHTTPSErrors: true });
+  for (const origin of ["https://evil.example", "http://localhost", `${ORIGIN}.evil.example`]) {
+    const res = await ctx.post("v1/auth/session", { headers: { Origin: origin, "Content-Type": "application/json" }, data: { key: KEY } });
     expect(res.status(), origin).toBe(403);
   }
-  const noOrigin = await ctx.post("/v1/auth/session", { headers: { "Content-Type": "application/json" }, data: { key: KEY } });
+  const noOrigin = await ctx.post("v1/auth/session", { headers: { "Content-Type": "application/json" }, data: { key: KEY } });
   expect(noOrigin.status()).toBe(403);
   await ctx.dispose();
 });
@@ -200,7 +204,7 @@ test("a foreign (or missing) Origin on POST /v1/auth/session is a 403 (login CSR
 test("a WebSocket upgrade from a foreign Origin is refused even with a valid session cookie", async () => {
   const { ctx } = await apiSession();
   const upgrade = (origin) =>
-    ctx.get("/v1/events", {
+    ctx.get("v1/events", {
       headers: {
         ...(origin ? { Origin: origin } : {}),
         Connection: "Upgrade",
@@ -212,7 +216,7 @@ test("a WebSocket upgrade from a foreign Origin is refused even with a valid ses
       maxRedirects: 0,
     });
   expect((await upgrade("https://evil.example")).status()).toBe(403);
-  expect((await upgrade(`${URL_BASE}.evil.example`)).status()).toBe(403);
+  expect((await upgrade(`${ORIGIN}.evil.example`)).status()).toBe(403);
   await ctx.dispose();
 });
 
@@ -238,24 +242,24 @@ function tinyTorrent(name) {
 test("GET /v1/downloads/{id}/peers over HTTPS returns counts and webseed hosts, never peer addresses", async () => {
   const { ctx, csrf } = await apiSession();
   // An HTTP download: not a torrent.
-  const http = await ctx.post("/v1/downloads", {
-    headers: { Origin: URL_BASE, "X-EZDL-CSRF": csrf },
+  const http = await ctx.post("v1/downloads", {
+    headers: { Origin: ORIGIN, "X-EZDL-CSRF": csrf },
     data: { url: "https://example.com/peers-http.bin", start_paused: true },
   });
   expect(http.status(), await http.text()).toBe(201);
   const httpId = (await http.json()).id;
-  const plain = await (await ctx.get(`/v1/downloads/${httpId}/peers`)).json();
+  const plain = await (await ctx.get(`v1/downloads/${httpId}/peers`)).json();
   expect(plain).toMatchObject({ is_torrent: false, peer_count: 0, peers: [], webseeds: [] });
 
   // A torrent (tiny, with a public web seed): remote callers get the redacted view.
   const name = `peers-${Date.now()}.bin`;
-  const tor = await ctx.post("/v1/protocols/torrent", {
-    headers: { Origin: URL_BASE, "X-EZDL-CSRF": csrf },
+  const tor = await ctx.post("v1/protocols/torrent", {
+    headers: { Origin: ORIGIN, "X-EZDL-CSRF": csrf },
     data: { magnet_or_torrent_b64: tinyTorrent(name).toString("base64") },
   });
   expect(tor.status(), await tor.text()).toBeLessThan(300);
   const torId = (await tor.json()).id;
-  const res = await ctx.get(`/v1/downloads/${torId}/peers`);
+  const res = await ctx.get(`v1/downloads/${torId}/peers`);
   expect(res.status()).toBe(200);
   const body = await res.json();
   expect(body.is_torrent).toBe(true);
@@ -265,15 +269,15 @@ test("GET /v1/downloads/{id}/peers over HTTPS returns counts and webseed hosts, 
   expect(JSON.stringify(body)).not.toMatch(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d+/);
   for (const w of body.webseeds) expect(w.host).toBe("example.com");
   // Unknown id: 404.
-  expect((await ctx.get("/v1/downloads/00000000-0000-0000-0000-000000000000/peers")).status()).toBe(404);
+  expect((await ctx.get("v1/downloads/00000000-0000-0000-0000-000000000000/peers")).status()).toBe(404);
   await ctx.dispose();
 });
 
 test("the Peers tab in the UI shows the redaction notice for a torrent", async ({ page }) => {
   const { ctx, csrf } = await apiSession();
   const name = `ui-peers-${Date.now()}.bin`;
-  const tor = await ctx.post("/v1/protocols/torrent", {
-    headers: { Origin: URL_BASE, "X-EZDL-CSRF": csrf },
+  const tor = await ctx.post("v1/protocols/torrent", {
+    headers: { Origin: ORIGIN, "X-EZDL-CSRF": csrf },
     data: { magnet_or_torrent_b64: tinyTorrent(name).toString("base64") },
   });
   expect(tor.status()).toBeLessThan(300);
@@ -284,4 +288,80 @@ test("the Peers tab in the UI shows the redaction notice for a torrent", async (
   await row.click();
   await page.getByRole("tab", { name: "Peers" }).click();
   await expect(page.getByText(/Peer addresses are only visible to local clients/)).toBeVisible();
+});
+
+// -------------------------------------------------------------------------------------------
+// S7.8: installable, and the same files work wherever the page is
+// -------------------------------------------------------------------------------------------
+
+/** Width and height from a PNG header, or null for anything else. */
+const pngSize = (raw) => (raw.readUInt32BE(0) === 0x89504e47 ? `${raw.readUInt32BE(16)}x${raw.readUInt32BE(20)}` : null);
+
+test("the manifest and its icons load beside the page and there is no service worker", async ({ page, browserName }) => {
+  const violations = [];
+  page.on("console", (m) => {
+    if (/content security policy|violates the following/i.test(m.text())) violations.push(m.text());
+  });
+  await page.goto("./");
+  const href = await page.evaluate(() => document.querySelector('link[rel="manifest"]').href);
+  expect(href).toBe(`${PAGE}manifest.webmanifest`);
+  const res = await page.request.get(href);
+  expect(res.status()).toBe(200);
+  expect(res.headers()["content-type"]).toBe("application/manifest+json");
+  const manifest = await res.json();
+  expect(new URL(manifest.start_url, href).href).toBe(PAGE);
+  expect(new URL(manifest.scope, href).href).toBe(PAGE);
+  for (const icon of manifest.icons) {
+    const file = await page.request.get(new URL(icon.src, href).href);
+    expect(file.headers()["content-type"]).toBe("image/png");
+    expect(pngSize(await file.body())).toBe(icon.sizes);
+  }
+  // `getRegistrations` may itself be unavailable, which is just as good.
+  const workers = await page.evaluate(async () => (await navigator.serviceWorker?.getRegistrations())?.length ?? 0);
+  expect(workers).toBe(0);
+  expect(violations).toEqual([]);
+  console.log(`S7.8 ${MODE} ${browserName}: manifest ${href}, ${manifest.icons.length} icons, 0 service workers`);
+});
+
+test("Chromium itself reads the manifest under the CSP and finds nothing that prevents installation", async ({ browserName, playwright }) => {
+  test.skip(browserName !== "chromium", "Firefox for desktop does not install web apps");
+  // Every Playwright context is like a private window, where Chromium offers no installation. A
+  // browser with a profile does.
+  const context = await playwright.chromium.launchPersistentContext("", { ignoreHTTPSErrors: true, channel: "chromium" });
+  try {
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(PAGE);
+    const cdp = await context.newCDPSession(page);
+    const { url, errors, data } = await cdp.send("Page.getAppManifest");
+    expect(url).toBe(`${PAGE}manifest.webmanifest`);
+    expect(errors).toEqual([]);
+    expect(JSON.parse(data).name).toBe("EASY DOWNLOAD");
+    // One identity for each place, so that two daemons below one host are two apps.
+    const { appId } = await cdp.send("Page.getAppId");
+    expect(appId).toBe(PAGE);
+    const { installabilityErrors } = await cdp.send("Page.getInstallabilityErrors");
+    expect(installabilityErrors).toEqual([]);
+    console.log(`S7.8 ${MODE} chromium: app id ${appId}, installability errors: none`);
+  } finally {
+    await context.close();
+  }
+});
+
+test("the sign-in form has what password managers look for", async ({ page }) => {
+  await page.goto("./");
+  const key = page.getByLabel("API key");
+  await expect(key).toHaveAttribute("type", "password");
+  await expect(key).toHaveAttribute("autocomplete", "current-password");
+  await expect(page.locator('form input[autocomplete="username"]')).toBeHidden();
+  await expect(page.locator('[autocomplete="off"]')).toHaveCount(0);
+  await signIn(page);
+  await expect(page.getByRole("toolbar", { name: "Main toolbar" })).toBeVisible();
+  await expect(key).toHaveCount(0);
+});
+
+test("the address without its final slash leads to the page", async ({ page }) => {
+  test.skip(MODE === "root", "there is no prefix at /");
+  await page.goto(PAGE.slice(0, -1));
+  expect(page.url()).toBe(PAGE);
+  await expect(page.getByLabel("API key")).toBeVisible();
 });

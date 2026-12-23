@@ -4,6 +4,8 @@
 //! Windows `NamedPipeListener`) serving versioned `/v1/...` HTTP + WebSocket
 //! JSON APIs and a zero-`reqwest`, zero-`axum` client SDK for `EASY DOWNLOAD`.
 
+#[cfg(any(feature = "remote", feature = "remote-client"))]
+pub mod base_path;
 pub mod endpoint;
 pub mod error;
 

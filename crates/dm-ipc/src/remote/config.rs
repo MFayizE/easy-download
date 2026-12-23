@@ -7,6 +7,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use super::cidr::Cidr;
+use super::sessions::COOKIE_NAME;
+use crate::base_path::validate_base_path;
 
 /// Raw flag values as given on the daemon command line.
 #[derive(Debug, Clone, Default)]
@@ -20,6 +22,8 @@ pub struct RemoteArgs {
     pub insecure_allow_plaintext_remote: bool,
     pub remote_admin: bool,
     pub remote_dest_root: Option<PathBuf>,
+    pub base_path: Option<String>,
+    pub cookie_suffix: Option<String>,
 }
 
 /// A refused configuration; `flag` names the offending command-line flag.
@@ -54,6 +58,10 @@ pub struct RemoteConfig {
     pub cookie_login: bool,
     /// Canonical destination root for remote callers (created by the daemon).
     pub dest_root: PathBuf,
+    /// Everything is served below this path (validated, no final slash).
+    pub base_path: Option<String>,
+    /// Name of the session cookie, always with the `__Host-` prefix.
+    pub cookie_name: String,
 }
 
 impl RemoteConfig {
@@ -137,6 +145,12 @@ impl RemoteConfig {
             _ => (None, false),
         };
 
+        if let Some(base) = &args.base_path {
+            validate_base_path(base).map_err(|m| refuse("--base-path", m))?;
+        }
+        let cookie_name = session_cookie_name(args.cookie_suffix.as_deref())
+            .map_err(|m| refuse("--cookie-suffix", m))?;
+
         Ok(Self {
             listen,
             tls,
@@ -147,8 +161,24 @@ impl RemoteConfig {
             public_origin,
             cookie_login,
             dest_root: args.remote_dest_root.clone().unwrap_or(default_dest_root),
+            base_path: args.base_path.clone(),
+            cookie_name,
         })
     }
+}
+
+/// `__Host-ezdl_session`, or `__Host-ezdl_session_<suffix>` so that several daemons can share a
+/// host: cookies are not separated by port. An empty suffix means none.
+pub fn session_cookie_name(suffix: Option<&str>) -> Result<String, &'static str> {
+    let suffix = suffix.unwrap_or_default();
+    if suffix.is_empty() {
+        return Ok(COOKIE_NAME.to_owned());
+    }
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+    if suffix.len() > 16 || !suffix.bytes().all(allowed) {
+        return Err("must be 1 to 16 letters, digits, '_' or '-'");
+    }
+    Ok(format!("{COOKIE_NAME}_{suffix}"))
 }
 
 /// Normalizes a strict `https://host[:port]` origin (lowercase host, default port `443`
@@ -358,6 +388,46 @@ mod tests {
             "https://example.com\\evil",
         ] {
             assert!(normalize_public_origin(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn base_path_and_cookie_suffix_are_validated_at_startup() {
+        let mut a = tls(args("127.0.0.1:8443"));
+        let cfg = RemoteConfig::resolve(&a, root()).unwrap();
+        assert_eq!(cfg.base_path, None);
+        assert_eq!(cfg.cookie_name, "__Host-ezdl_session");
+        a.base_path = Some("/ezdl".into());
+        a.cookie_suffix = Some("nas-2_B".into());
+        let cfg = RemoteConfig::resolve(&a, root()).unwrap();
+        assert_eq!(cfg.base_path.as_deref(), Some("/ezdl"));
+        assert_eq!(cfg.cookie_name, "__Host-ezdl_session_nas-2_B");
+        a.cookie_suffix = Some(String::new());
+        let cfg = RemoteConfig::resolve(&a, root()).unwrap();
+        assert_eq!(cfg.cookie_name, "__Host-ezdl_session");
+
+        for bad in [
+            "a b",
+            "a;b",
+            "a=b",
+            "a,b",
+            "a.b",
+            "a/b",
+            "a\"b",
+            "a\r\nb",
+            "\u{e9}",
+            "12345678901234567",
+        ] {
+            a.cookie_suffix = Some(bad.into());
+            assert_eq!(flag(&a), "--cookie-suffix", "{bad:?}");
+        }
+        a.cookie_suffix = Some("1234567890123456".into());
+        assert!(RemoteConfig::resolve(&a, root()).is_ok());
+        for bad in [
+            "", "/", "ezdl", "/ezdl/", "/a/../b", "/%65zdl", "/v1", "/v1/x",
+        ] {
+            a.base_path = Some(bad.into());
+            assert_eq!(flag(&a), "--base-path", "{bad:?}");
         }
     }
 

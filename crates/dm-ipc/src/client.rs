@@ -169,8 +169,8 @@ impl IpcClient {
         }
     }
 
-    /// Checks that `base_url` is an acceptable remote origin (`https://host[:port]`, no
-    /// userinfo/path/query/fragment) without building a client or opening a socket.
+    /// Checks that `base_url` is an acceptable remote URL (`https://host[:port]`, optionally with
+    /// the daemon's base path; no userinfo, query or fragment) without building a client or opening a socket.
     #[cfg(feature = "remote-client")]
     pub fn validate_remote_url(base_url: &str) -> Result<(), IpcError> {
         crate::remote_client::parse_base_url(base_url).map(|_| ())
@@ -178,9 +178,9 @@ impl IpcClient {
 
     /// Creates a client for a remote `ezdl-daemon --listen-remote` over HTTPS + WSS.
     ///
-    /// Everything is validated here, **before any socket is opened**: `base_url` must be a bare
-    /// `https://host[:port]` origin (plaintext `http://`, userinfo, path, query and fragment are
-    /// refused) and `bearer_token` must be 1..=256 bytes of visible ASCII. Each request then dials
+    /// Everything is validated here, **before any socket is opened**: `base_url` must be
+    /// `https://host[:port]`, optionally with the daemon's base path (plaintext `http://`,
+    /// userinfo, any other path, query and fragment are refused), and `bearer_token` must be 1..=256 bytes of visible ASCII. Each request then dials
     /// its own TLS session (like the local transport), trusting the server according to
     /// `tls_policy`: the platform trust store, or one pinned leaf certificate. There is no policy
     /// that disables verification.
@@ -240,6 +240,15 @@ impl IpcClient {
             Transport::Local(_) => "localhost",
             #[cfg(feature = "remote-client")]
             Transport::Remote(t) => t.authority(),
+        }
+    }
+
+    /// The path to send for an API path: the remote daemon may have a base path.
+    fn request_path<'a>(&self, path_and_query: &'a str) -> std::borrow::Cow<'a, str> {
+        match &self.transport {
+            Transport::Local(_) => path_and_query.into(),
+            #[cfg(feature = "remote-client")]
+            Transport::Remote(t) => t.request_path(path_and_query).into(),
         }
     }
 
@@ -304,11 +313,12 @@ impl IpcClient {
         include_auth: bool,
     ) -> Result<(StatusCode, Bytes), IpcError> {
         let stream = self.connect_io().await?;
+        let path = self.request_path(path_and_query);
         let exchange = send_http1_over_stream(
             stream,
             self.host_header(),
             method,
-            path_and_query,
+            &path,
             body,
             if include_auth {
                 Some(self.token.as_str())
