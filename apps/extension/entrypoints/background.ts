@@ -1,5 +1,6 @@
 import { defineBackground } from "wxt/utils/define-background";
 import { browser } from "wxt/browser";
+import { computeBadge, type BadgeMark } from "../src/lib/badge";
 import { classify, parseHttpUrl } from "../src/lib/classify";
 import { collectLinksFromDocument, makeSessionCaptureKey } from "../src/lib/collector";
 import { readConsentedHeaders } from "../src/lib/credentials";
@@ -36,12 +37,22 @@ import {
   emptyStreamStore,
   evictTabStreams,
   getTabStreams,
+  isSegmented,
   recordStreamEntry,
   STREAM_CACHE_KEY,
-  type DetectedStream,
-  type StreamInspectionInfo,
   type StreamStoreState,
 } from "../src/lib/streamSniffer";
+import {
+  choiceId,
+  cleanTitle,
+  enqueueStreamPayload,
+  fileNameHint,
+  OPEN_PICKER_COMMAND,
+  OPEN_PICKER_KEY,
+  readInspection,
+  STREAM_REQUEST_TIMEOUT_MS,
+  streamFailure,
+} from "../src/lib/streamPicker";
 import type {
   AttentionSummary,
   ConnectionState,
@@ -69,6 +80,8 @@ const MENU_REFRESH = "ezdl_menu_refresh";
 let inFlightHandoffs = 0;
 const openPopupPorts = new Set<{ postMessage(msg: unknown): void; disconnect(): void }>();
 let badgeResetTimer: ReturnType<typeof setTimeout> | null = null;
+let badgeMark: BadgeMark = null;
+let badgeRun = 0;
 let cachedConnection: ConnectionState = "unknown";
 let cachedDaemonVersion: string | undefined;
 let cachedHostVersion: string | undefined;
@@ -84,6 +97,7 @@ let cacheWriteChain: Promise<void> = Promise.resolve();
 let memoryMethodCache: MethodCacheState = emptyMethodCache();
 let memoryStreamStore: StreamStoreState = emptyStreamStore();
 let streamStoreSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let streamStoreReady: Promise<unknown> = Promise.resolve();
 
 const nativeClient = new NativePortClient({
   connect: (hostName) => browser.runtime.connectNative(hostName),
@@ -194,42 +208,55 @@ async function hasOptionalPermissions(): Promise<{ webRequest: boolean; allUrls:
   }
 }
 
-async function updateBadge(override?: "ok" | "error"): Promise<void> {
+/** Shows a capture result, or clears the last one. */
+async function updateBadge(mark: BadgeMark = null): Promise<void> {
   if (badgeResetTimer !== null) {
     clearTimeout(badgeResetTimer);
     badgeResetTimer = null;
   }
-  const settings = await loadSettings();
-  if (override === "ok") {
-    await browser.action.setBadgeText({ text: "✓" }).catch(() => {});
-    await browser.action.setBadgeBackgroundColor({ color: "#176b30" }).catch(() => {});
+  badgeMark = mark;
+  if (mark === "ok") {
+    // The application has just accepted something.
+    cachedConnection = "connected";
     badgeResetTimer = setTimeout(() => {
       badgeResetTimer = null;
       void updateBadge();
     }, 3_000);
-    return;
   }
-  if (
-    override === "error" ||
-    cachedConnection === "host_missing" ||
-    cachedConnection === "daemon_offline" ||
-    cachedConnection === "update_required"
-  ) {
-    await browser.action.setBadgeText({ text: "!" }).catch(() => {});
-    await browser.action.setBadgeBackgroundColor({ color: "#b42318" }).catch(() => {});
-    return;
+  await renderBadge();
+}
+
+/** Draws the badge again, for example for another tab, and keeps a mark that is being shown. */
+async function renderBadge(): Promise<void> {
+  const mine = ++badgeRun;
+  const [settings, store, tabId] = await Promise.all([
+    loadSettings(),
+    loadStreamStore(),
+    activeTabId(),
+  ]);
+  // A newer run has read newer values.
+  if (mine !== badgeRun) return;
+  const view = computeBadge({
+    mark: badgeMark,
+    connection: cachedConnection,
+    captureEnabled: settings.captureEnabled,
+    streamCount: tabId >= 0 ? getTabStreams(store, tabId).length : 0,
+    awaitingRefresh: cachedStatus.awaitingRefresh,
+  });
+  await browser.action.setBadgeText({ text: view.text }).catch(() => {});
+  if (view.color) {
+    await browser.action.setBadgeBackgroundColor({ color: view.color }).catch(() => {});
   }
-  if (!settings.captureEnabled) {
-    await browser.action.setBadgeText({ text: "OFF" }).catch(() => {});
-    await browser.action.setBadgeBackgroundColor({ color: "#4a5260" }).catch(() => {});
-    return;
+}
+
+/** Needs no permission: only the id is read. */
+async function activeTabId(): Promise<number> {
+  try {
+    const [tab] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+    return tab?.id ?? -1;
+  } catch {
+    return -1;
   }
-  if (cachedStatus.awaitingRefresh > 0) {
-    await browser.action.setBadgeText({ text: String(cachedStatus.awaitingRefresh) }).catch(() => {});
-    await browser.action.setBadgeBackgroundColor({ color: "#7a5000" }).catch(() => {});
-    return;
-  }
-  await browser.action.setBadgeText({ text: "" }).catch(() => {});
 }
 
 function broadcastToPopups(msg: Record<string, unknown>): void {
@@ -392,8 +419,12 @@ function registerWebRequestListeners(): void {
         initiator: (details as { initiator?: string }).initiator,
       });
       if (!detected) return;
-      memoryStreamStore = recordStreamEntry(memoryStreamStore, detected);
-      persistStreamStore();
+      // A worker that has just started reads the stored entries before it adds to them.
+      void streamStoreReady.then(() => {
+        memoryStreamStore = recordStreamEntry(memoryStreamStore, detected);
+        persistStreamStore();
+        void renderBadge();
+      });
     },
     {
       urls: ["<all_urls>"],
@@ -412,16 +443,154 @@ function persistStreamStore(): void {
 }
 
 async function loadStreamStore(): Promise<StreamStoreState> {
+  // Memory is newer than storage while a write is waiting.
+  if (streamStoreSaveTimer) return memoryStreamStore;
   try {
     const res = await browser.storage.session.get(STREAM_CACHE_KEY);
     const raw = res[STREAM_CACHE_KEY] as StreamStoreState | undefined;
-    if (raw && Array.isArray(raw.entries)) {
+    if (raw && Array.isArray(raw.entries) && !streamStoreSaveTimer) {
       memoryStreamStore = raw;
     }
   } catch {
     // Keep in-memory state on session read errors.
   }
   return memoryStreamStore;
+}
+
+async function forgetTabStreams(tabId: number): Promise<void> {
+  await streamStoreReady;
+  memoryStreamStore = evictTabStreams(memoryStreamStore, tabId);
+  persistStreamStore();
+  await renderBadge();
+}
+
+/** Opens the popup in its stream picker, or the same page in a small window. */
+function openStreamPicker(tab?: { id?: number }): void {
+  // `openPopup` comes first and without waiting: Firefox accepts it only while the key press is
+  // being handled.
+  void browser.storage.session.set({ [OPEN_PICKER_KEY]: Date.now() }).catch(() => {});
+  let opened: Promise<void>;
+  try {
+    opened = Promise.resolve(browser.action.openPopup());
+  } catch {
+    opened = Promise.reject(new Error("openPopup is not available"));
+  }
+  void opened.catch(async () => {
+    await browser.storage.session.remove(OPEN_PICKER_KEY).catch(() => {});
+    const tabId = tab?.id ?? (await activeTabId());
+    const url = `${browser.runtime.getURL("/popup.html")}#picker=${tabId}`;
+    await browser.windows
+      .create({ url, type: "popup", width: 380, height: 560 })
+      .catch(() => browser.tabs.create({ url }).catch(() => {}));
+  });
+}
+
+/** Headers for a stream: only what the user's trusted-site rules already allow. */
+async function streamCredentials(url: URL, tabId: number) {
+  return await readHeadersHelper(
+    url.href,
+    url.hostname.toLowerCase(),
+    { id: -1, url: url.href },
+    tabId,
+    await loadSettings(),
+  );
+}
+
+/** Asks the daemon, through the native host, what a stream offers. */
+async function inspectStream(tabId: number, rawUrl: string): Promise<Record<string, unknown>> {
+  const parsed = parseHttpUrl(rawUrl);
+  const entry = getTabStreams(await loadStreamStore(), tabId).find((s) => s.url === rawUrl);
+  if (!parsed || !entry) return { ok: false, error: "failed" };
+  try {
+    const creds = await streamCredentials(parsed, tabId);
+    const reply = await nativeClient.request(
+      "inspect_stream",
+      {
+        url: parsed.href,
+        referrer: entry.referrer ?? null,
+        headers: creds.headers ?? null,
+        consent: creds.consent,
+      },
+      STREAM_REQUEST_TIMEOUT_MS,
+    );
+    const inspection = readInspection(reply);
+    if (!inspection) return { ok: false, error: "update_app" };
+    memoryStreamStore = attachStreamInspection(
+      await loadStreamStore(),
+      tabId,
+      entry.url,
+      inspection,
+    );
+    persistStreamStore();
+    return { ok: true, inspection };
+  } catch (err) {
+    return { ok: false, error: streamFailure(err) };
+  }
+}
+
+/** Sends one stream to the application: HLS and DASH to the stream engine, files as downloads. */
+async function sendStream(
+  tabId: number,
+  rawUrl: string,
+  choice: { variantId?: number; audioId?: number },
+): Promise<Record<string, unknown>> {
+  const parsed = parseHttpUrl(rawUrl);
+  const entry = getTabStreams(await loadStreamStore(), tabId).find((s) => s.url === rawUrl);
+  if (!parsed || !entry) return { ok: false, error: "failed" };
+  if (!canSendStream(entry)) return { ok: false, error: "refused" };
+  try {
+    const creds = await streamCredentials(parsed, tabId);
+    let id: unknown;
+    let filename = entry.label;
+    if (isSegmented(entry)) {
+      const title = cleanTitle((await browser.tabs.get(tabId).catch(() => undefined))?.title);
+      filename = title ?? entry.label;
+      const reply = await nativeClient.request(
+        "enqueue_stream",
+        enqueueStreamPayload({
+          url: parsed.href,
+          referrer: entry.referrer,
+          headers: creds.headers,
+          consent: creds.consent,
+          ...choice,
+          title,
+        }),
+        STREAM_REQUEST_TIMEOUT_MS,
+      );
+      id = reply.id;
+    } else {
+      const hint = fileNameHint(entry.label);
+      const reply = await nativeClient.request(
+        "enqueue",
+        {
+          source: "stream_sniffer",
+          start_paused: false,
+          items: [
+            {
+              url: parsed.href,
+              consent: creds.consent,
+              ...(creds.headers ? { headers: creds.headers } : {}),
+              ...(entry.referrer ? { referrer: entry.referrer } : {}),
+              ...(hint ? { filename_hint: hint } : {}),
+            },
+          ],
+        },
+        10_000,
+      );
+      const accepted = Array.isArray(reply.accepted) ? reply.accepted : [];
+      id = (accepted[0] as { id?: string } | undefined)?.id;
+    }
+    if (typeof id !== "string") {
+      void updateBadge("error");
+      return { ok: false, error: "failed" };
+    }
+    await appendRecent({ id, filename, state: "Queued", ts: Date.now() });
+    void updateBadge("ok");
+    return { ok: true, id };
+  } catch (err) {
+    void updateBadge("error");
+    return { ok: false, error: streamFailure(err) };
+  }
 }
 
 async function ensureOptionalListeners(): Promise<void> {
@@ -711,20 +880,18 @@ function isTrustedSender(sender: { id?: string; url?: string }): boolean {
 }
 
 export default defineBackground(() => {
+  streamStoreReady = loadStreamStore();
   void ensureOptionalListeners();
   void loadMethodCache();
-  void loadStreamStore();
   void loadSettings().then((s) => syncAlarm(s.alarmPeriodSecs));
 
   browser.tabs?.onRemoved?.addListener((tabId) => {
-    memoryStreamStore = evictTabStreams(memoryStreamStore, tabId);
-    persistStreamStore();
+    void forgetTabStreams(tabId);
   });
+  browser.tabs?.onActivated?.addListener(() => void renderBadge());
+  browser.windows?.onFocusChanged?.addListener(() => void renderBadge());
   browser.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
-    if (changeInfo.url) {
-      memoryStreamStore = evictTabStreams(memoryStreamStore, tabId);
-      persistStreamStore();
-    }
+    if (changeInfo.url) void forgetTabStreams(tabId);
   });
 
   browser.runtime.onInstalled.addListener(() => {
@@ -782,8 +949,10 @@ export default defineBackground(() => {
     });
   });
 
-  browser.commands.onCommand.addListener((command) => {
-    if (command === "toggle-capture") {
+  browser.commands.onCommand.addListener((command, tab) => {
+    if (command === OPEN_PICKER_COMMAND) {
+      openStreamPicker(tab);
+    } else if (command === "toggle-capture") {
       void loadSettings().then((s) =>
         saveSettings({ ...s, captureEnabled: !s.captureEnabled }).then(() => updateBadge()),
       );
@@ -986,100 +1155,14 @@ export default defineBackground(() => {
         }
         case "inspect_stream": {
           const tabId = typeof req.tabId === "number" ? req.tabId : -1;
-          const url = typeof req.url === "string" ? req.url : "";
-          const referrer = typeof req.referrer === "string" ? req.referrer : undefined;
-          const withCreds = Boolean(req.withCreds);
-          const parsed = parseHttpUrl(url);
-          if (!parsed || tabId < 0) return { ok: false, error: "invalid_url" };
-          const settings = await loadSettings();
-          let headers: Record<string, string> | undefined;
-          let consent = { cookies: false, authorization: false };
-          if (withCreds) {
-            const creds = await readHeadersHelper(
-              parsed.href,
-              parsed.hostname.toLowerCase(),
-              { id: -1, url: parsed.href },
-              tabId,
-              settings,
-              true,
-            );
-            if (creds.headers?.Cookie) {
-              headers = { Cookie: creds.headers.Cookie };
-              consent = { cookies: true, authorization: false };
-            }
-          }
-          const safeRef = referrer && parseHttpUrl(referrer) ? referrer : undefined;
-          const reply = await nativeClient.request(
-            "inspect_stream",
-            {
-              url: parsed.href,
-              referrer: safeRef ?? null,
-              headers: headers ?? null,
-              consent,
-            },
-            10_000,
-          );
-          const drmRaw = typeof reply.drm_status === "string" ? reply.drm_status : "clear";
-          const drmStatus: StreamInspectionInfo["drmStatus"] =
-            drmRaw === "drm_unsupported"
-              ? "drm_unsupported"
-              : drmRaw === "clear_key_aes128"
-                ? "clear_key_aes128"
-                : "clear";
-          const inspection: StreamInspectionInfo = {
-            kind: typeof reply.kind === "string" ? reply.kind : "unknown",
-            isLive: Boolean(reply.is_live),
-            drmStatus,
-            drmSystems: Array.isArray(reply.drm_systems)
-              ? reply.drm_systems.filter((x): x is string => typeof x === "string")
-              : [],
-            variants: Array.isArray(reply.variants)
-              ? (reply.variants as StreamInspectionInfo["variants"])
-              : [],
-          };
-          memoryStreamStore = attachStreamInspection(
-            await loadStreamStore(),
-            tabId,
-            parsed.href,
-            inspection,
-          );
-          persistStreamStore();
-          return { ok: true, inspection };
+          return await inspectStream(tabId, typeof req.url === "string" ? req.url : "");
         }
         case "send_stream": {
           const tabId = typeof req.tabId === "number" ? req.tabId : -1;
-          const url = typeof req.url === "string" ? req.url : "";
-          const variantUrl = typeof req.variantUrl === "string" ? req.variantUrl : undefined;
-          const label = typeof req.label === "string" ? req.label : undefined;
-          const store = await loadStreamStore();
-          const entry: DetectedStream | undefined = getTabStreams(store, tabId).find(
-            (s) => s.url === url,
-          );
-          if (entry && !canSendStream(entry)) {
-            return { ok: false, error: "drm_unsupported" };
-          }
-          const chosen = variantUrl && parseHttpUrl(variantUrl) ? variantUrl : url;
-          const parsed = parseHttpUrl(chosen);
-          if (!parsed) return { ok: false, error: "invalid_url" };
-          const ref =
-            entry?.referrer && parseHttpUrl(entry.referrer) ? entry.referrer : undefined;
-          const itemPayload: Record<string, unknown> = {
-            url: parsed.href,
-            consent: { cookies: false, authorization: false },
-          };
-          if (ref) itemPayload.referrer = ref;
-          if (label) itemPayload.filename_hint = label.slice(0, 255);
-          const reply = await nativeClient.request(
-            "enqueue",
-            {
-              source: "stream_sniffer",
-              start_paused: false,
-              items: [itemPayload],
-            },
-            10_000,
-          );
-          const accepted = Array.isArray(reply.accepted) ? reply.accepted.length : 0;
-          return { ok: accepted > 0, accepted };
+          return await sendStream(tabId, typeof req.url === "string" ? req.url : "", {
+            variantId: choiceId(req.variantId),
+            audioId: choiceId(req.audioId),
+          });
         }
         default:
           return { error: "unknown_message" };

@@ -1238,7 +1238,7 @@ jobs:
           npm ci --ignore-scripts
           npm run build:chrome:dev
           npx playwright install --with-deps chromium
-      - name: Run m33, m34, and m35 Chromium E2E tests
+      - name: Run m33, m34, m35, m45, and m72 Chromium E2E tests
         working-directory: apps/extension
         run: |
           set -euo pipefail
@@ -1248,6 +1248,7 @@ jobs:
           node e2e/m34-e2e.mjs chromium
           node e2e/m35-e2e.mjs chromium
           node e2e/m45-e2e.mjs chromium
+          node e2e/m72-e2e.mjs
 
   extension-e2e-firefox:
     name: Browser Extension E2E (Firefox S1/S8)

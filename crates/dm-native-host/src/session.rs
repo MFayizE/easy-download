@@ -15,8 +15,9 @@ use dm_platform::AppDirs;
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
-    EnqueueRequest, EnqueueResponse, HealthResponse, ListDownloadsResponse, MediaInspectRequest,
-    MediaInspectResponse, RefreshRequest, RefreshResponse, RefreshVerificationMethod, SettingsView,
+    EnqueueRequest, EnqueueResponse, HealthResponse, ListDownloadsResponse, RefreshRequest,
+    RefreshResponse, RefreshVerificationMethod, SettingsView, StreamEnqueueRequest,
+    StreamInspectRequest, StreamInspectResponse, StreamKind,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -27,11 +28,11 @@ use url::Url;
 use crate::frame::{self, FrameError, MAX_IN, MAX_OUT};
 use crate::protocol::{
     AbortOk, Accepted, AffectedOk, AttentionEvent, AttentionItem, ClientKind, ConfirmOk,
-    DaemonInfo, DaemonState, DaemonStateEvent, DedupInfo, EmptyOk, EnqueueOk, ErrorCode,
-    ErrorFrame, HelloOk, InspectStreamOk, ListAttentionOk, MediaVariantOut,
+    DaemonInfo, DaemonState, DaemonStateEvent, DedupInfo, DrmStatus, EmptyOk, EnqueueOk,
+    EnqueueStreamOk, ErrorCode, ErrorFrame, HelloOk, InspectStreamOk, ListAttentionOk,
     NATIVE_PROTOCOL_VERSION, RefreshOk, Rejected, Request, Source, StartDaemonOk, StatusOk,
-    SummaryEvent, VerifiedBy, parse_request, to_frame_bytes, validate_inspect_stream,
-    validate_refresh,
+    StreamAudioOut, StreamItem, StreamVariantOut, SummaryEvent, VerifiedBy, parse_request,
+    to_frame_bytes, validate_inspect_stream, validate_refresh,
 };
 use crate::sanitize;
 
@@ -51,6 +52,10 @@ pub const MAX_ATTENTION_EVENT_ITEMS: usize = 5;
 pub const MAX_EVENT_FRAME_BYTES: usize = 64 * 1024;
 /// Maximum allowed `ezdl-native-host.json` side-config file size.
 pub const MAX_SIDE_CONFIG_BYTES: u64 = 4096;
+/// Maximum qualities and audio tracks listed by `inspect_stream`.
+pub const MAX_STREAM_CHOICES: usize = 64;
+/// Maximum characters of one site-supplied text in an `inspect_stream` reply.
+pub const MAX_STREAM_TEXT_CHARS: usize = 200;
 /// Connect / probe timeout for `hello`'s daemon check.
 pub const HELLO_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Maximum poll duration after `start_daemon` spawns `ezdl-daemon`.
@@ -98,16 +103,15 @@ pub trait DaemonApi: Send + Sync {
         id: &str,
         req: &RefreshRequest,
     ) -> BoxFut<'_, Result<RefreshResponse, IpcError>>;
-    fn inspect_media(
+    /// Native inspection; the daemon starts no other program for it.
+    fn inspect_stream(
         &self,
-        _req: &MediaInspectRequest,
-    ) -> BoxFut<'_, Result<MediaInspectResponse, IpcError>> {
-        Box::pin(async {
-            Err(IpcError::DaemonUnavailable(
-                "inspect_media not implemented".to_owned(),
-            ))
-        })
-    }
+        req: &StreamInspectRequest,
+    ) -> BoxFut<'_, Result<StreamInspectResponse, IpcError>>;
+    fn enqueue_stream(
+        &self,
+        req: &StreamEnqueueRequest,
+    ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>>;
     fn pause_all(&self) -> BoxFut<'_, Result<u32, IpcError>>;
     fn resume_all(&self, restart_from_zero: bool) -> BoxFut<'_, Result<u32, IpcError>>;
     fn subscribe_events(
@@ -319,12 +323,20 @@ impl DaemonApi for LocalDaemonApi {
         Box::pin(self.call(move |c| async move { c.refresh(&id, &req).await }))
     }
 
-    fn inspect_media(
+    fn inspect_stream(
         &self,
-        req: &MediaInspectRequest,
-    ) -> BoxFut<'_, Result<MediaInspectResponse, IpcError>> {
+        req: &StreamInspectRequest,
+    ) -> BoxFut<'_, Result<StreamInspectResponse, IpcError>> {
         let req = req.clone();
-        Box::pin(self.call(move |c| async move { c.inspect_media(&req).await }))
+        Box::pin(self.call(move |c| async move { c.inspect_stream(&req).await }))
+    }
+
+    fn enqueue_stream(
+        &self,
+        req: &StreamEnqueueRequest,
+    ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>> {
+        let req = req.clone();
+        Box::pin(self.call(move |c| async move { c.enqueue_stream(&req).await }))
     }
 
     fn pause_all(&self) -> BoxFut<'_, Result<u32, IpcError>> {
@@ -493,6 +505,32 @@ impl SessionState {
             Request::Subscribe { rid, .. } => self.handle_subscribe(rid).await,
             Request::Unsubscribe { rid, .. } => self.handle_unsubscribe(rid).await,
             Request::StartDaemon { rid, .. } => self.handle_start_daemon(rid).await,
+            Request::EnqueueStream {
+                rid,
+                url,
+                referrer,
+                headers,
+                consent,
+                variant_id,
+                audio_id,
+                filename,
+                dest_dir,
+                source_title,
+                ..
+            } => {
+                let item = StreamItem {
+                    url,
+                    referrer,
+                    headers,
+                    consent,
+                    variant_id,
+                    audio_id,
+                    filename,
+                    dest_dir,
+                    source_title,
+                };
+                self.handle_enqueue_stream(rid, &item).await
+            }
             Request::InspectStream {
                 rid,
                 url,
@@ -866,39 +904,64 @@ impl SessionState {
             Ok(v) => v,
             Err(code) => return self.send_err(Some(rid), code).await,
         };
-        let req = MediaInspectRequest {
+        let req = StreamInspectRequest {
             url: valid.url,
             referrer_url: valid.referrer,
-            headers: valid
-                .headers
-                .into_iter()
-                .map(|(k, v)| (k, Redacted::new(v)))
-                .collect(),
+            headers: redacted_headers(valid.headers),
+            proxy: None,
             allow_private_network: false,
         };
-        match self.api.inspect_media(&req).await {
+        match self.api.inspect_stream(&req).await {
+            Ok(resp) => self.send_json(&inspection_reply(rid, resp)).await,
+            Err(err) => self.send_daemon_err(rid, &err).await,
+        }
+    }
+
+    async fn handle_enqueue_stream(&self, rid: u32, item: &StreamItem) -> Result<(), FrameError> {
+        let allowed = self.enqueue_limiter.lock().is_ok_and(|mut b| b.try_take());
+        if !allowed {
+            return self.send_err(Some(rid), ErrorCode::RateLimited).await;
+        }
+        let valid = match item.validate() {
+            Ok(v) => v,
+            Err(code) => return self.send_err(Some(rid), code).await,
+        };
+        // An extension may choose a folder only inside the user's own download folder.
+        if let Some(folder) = &valid.dest_dir {
+            let settings = match self.api.get_settings().await {
+                Ok(s) => s,
+                Err(err) => return self.send_daemon_err(rid, &err).await,
+            };
+            if !sanitize::is_inside_folder(folder, Path::new(&settings.default_dest_dir)) {
+                return self.send_err(Some(rid), ErrorCode::InvalidRequest).await;
+            }
+        }
+        let req = StreamEnqueueRequest {
+            url: valid.source.url,
+            referrer_url: valid.source.referrer,
+            headers: redacted_headers(valid.source.headers),
+            proxy: None,
+            allow_private_network: false,
+            variant_id: valid.variant_id,
+            audio_id: valid.audio_id,
+            dest_dir: valid.dest_dir.map(|d| d.to_string_lossy().into_owned()),
+            filename: valid.filename,
+            source_title: valid.source_title,
+            start_paused: false,
+        };
+        match self.api.enqueue_stream(&req).await {
             Ok(resp) => {
-                let variants = resp
-                    .variants
-                    .into_iter()
-                    .take(64)
-                    .map(|v| MediaVariantOut {
-                        url: v.url,
-                        bandwidth: v.bandwidth,
-                        resolution: v.resolution,
-                        codecs: v.codecs,
-                        mime_type: v.mime_type,
-                    })
-                    .collect();
-                self.send_json(&InspectStreamOk {
+                self.send_json(&EnqueueStreamOk {
                     v: NATIVE_PROTOCOL_VERSION,
                     rid,
                     ok: true,
-                    kind: resp.kind,
-                    is_live: resp.is_live,
-                    drm_status: resp.drm_status,
-                    drm_systems: resp.drm_systems,
-                    variants,
+                    id: resp.id,
+                    state: format!("{:?}", resp.state),
+                    dedup: resp.dedup_warning.map(|d| DedupInfo {
+                        existing_id: d.existing_id,
+                        kind: d.match_kind,
+                    }),
+                    dropped_headers: valid.source.dropped_headers,
                 })
                 .await
             }
@@ -1050,16 +1113,72 @@ fn is_transient_ipc_err(err: &IpcError) -> bool {
     )
 }
 
+fn redacted_headers(headers: BTreeMap<String, String>) -> BTreeMap<String, Redacted<String>> {
+    headers
+        .into_iter()
+        .map(|(name, value)| (name, Redacted::new(value)))
+        .collect()
+}
+
+/// Playlist text is chosen by the site, so every list and text in the reply is bounded.
+fn inspection_reply(rid: u32, resp: StreamInspectResponse) -> InspectStreamOk {
+    let short = |text: String| -> String {
+        text.chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_STREAM_TEXT_CHARS)
+            .collect()
+    };
+    InspectStreamOk {
+        v: NATIVE_PROTOCOL_VERSION,
+        rid,
+        ok: true,
+        supported: resp.supported,
+        reason: resp.reason.map(short),
+        kind: match resp.kind {
+            Some(StreamKind::Hls) => "hls",
+            Some(StreamKind::Dash) => "dash",
+            None => "unknown",
+        },
+        drm_status: if resp.drm_protected {
+            DrmStatus::DrmUnsupported
+        } else {
+            DrmStatus::Clear
+        },
+        variants: resp
+            .variants
+            .into_iter()
+            .take(MAX_STREAM_CHOICES)
+            .map(|v| StreamVariantOut {
+                id: v.id,
+                width: v.width,
+                height: v.height,
+                bandwidth: v.bandwidth,
+                codecs: v.codecs.map(short),
+                supported: v.supported,
+            })
+            .collect(),
+        audio: resp
+            .audio
+            .into_iter()
+            .take(MAX_STREAM_CHOICES)
+            .map(|a| StreamAudioOut {
+                id: a.id,
+                name: short(a.name),
+                language: a.language.map(short),
+                default: a.default,
+            })
+            .collect(),
+        duration_ms: resp.duration_ms,
+        estimated_bytes: resp.estimated_bytes,
+    }
+}
+
 fn build_enqueue_request(
     valid: crate::protocol::ValidatedItem,
     client_tag: &str,
     start_paused: bool,
 ) -> EnqueueRequest {
-    let headers: BTreeMap<String, Redacted<String>> = valid
-        .headers
-        .into_iter()
-        .map(|(k, v)| (k, Redacted::new(v)))
-        .collect();
+    let headers = redacted_headers(valid.headers);
     // Build EnqueueRequest strictly from safe browser-supplied fields only.
     EnqueueRequest {
         url: valid.url,
@@ -1376,6 +1495,9 @@ mod tests {
         refresh_result: Mutex<Option<Result<RefreshResponse, IpcError>>>,
         feed_events: FeedQueue,
         next_seq: AtomicU32,
+        inspected: Mutex<Vec<StreamInspectRequest>>,
+        inspection: Mutex<StreamInspectResponse>,
+        streams: Mutex<Vec<StreamEnqueueRequest>>,
     }
 
     impl MockDaemon {
@@ -1394,6 +1516,9 @@ mod tests {
                 refresh_result: Mutex::new(None),
                 feed_events: Arc::new(Mutex::new(VecDeque::new())),
                 next_seq: AtomicU32::new(1),
+                inspected: Mutex::new(Vec::new()),
+                inspection: Mutex::new(StreamInspectResponse::default()),
+                streams: Mutex::new(Vec::new()),
             }
         }
 
@@ -1492,7 +1617,7 @@ mod tests {
             let max_c = u8::try_from(self.max_concurrent.load(Ordering::SeqCst)).unwrap_or(4);
             Box::pin(async move {
                 Ok(SettingsView {
-                    default_dest_dir: "C:/dl".to_owned(),
+                    default_dest_dir: if cfg!(windows) { "C:/dl" } else { "/dl" }.to_owned(),
                     max_concurrent_downloads: max_c,
                     default_max_conns_per_download: 8,
                     write_buffer_mb: 16,
@@ -1598,6 +1723,30 @@ mod tests {
             Box::pin(async move { res })
         }
 
+        fn inspect_stream(
+            &self,
+            req: &StreamInspectRequest,
+        ) -> BoxFut<'_, Result<StreamInspectResponse, IpcError>> {
+            self.inspected.lock().unwrap().push(req.clone());
+            let reply = self.inspection.lock().unwrap().clone();
+            Box::pin(async move { Ok(reply) })
+        }
+
+        fn enqueue_stream(
+            &self,
+            req: &StreamEnqueueRequest,
+        ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>> {
+            self.streams.lock().unwrap().push(req.clone());
+            let id = self.make_id();
+            Box::pin(async move {
+                Ok(EnqueueResponse {
+                    id,
+                    state: DownloadState::Queued,
+                    dedup_warning: None,
+                })
+            })
+        }
+
         fn pause_all(&self) -> BoxFut<'_, Result<u32, IpcError>> {
             Box::pin(async { Ok(2) })
         }
@@ -1666,6 +1815,115 @@ mod tests {
         // Because EOF arrived before commit, uncommitted intercept job is auto-aborted.
         assert_eq!(api2.cancelled.lock().unwrap().len(), 1);
         assert_eq!(api2.deleted.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn inspect_stream_uses_the_native_engine_and_bounds_the_reply() {
+        let api = Arc::new(MockDaemon::new());
+        *api.inspection.lock().unwrap() = StreamInspectResponse {
+            supported: true,
+            kind: Some(StreamKind::Hls),
+            variants: (0..100)
+                .map(|id| dm_protocol::v1::StreamVariantDto {
+                    id,
+                    width: Some(1280),
+                    height: Some(720),
+                    bandwidth: Some(2_500_000),
+                    codecs: Some("avc1".to_owned()),
+                    supported: true,
+                })
+                .collect(),
+            audio: vec![dm_protocol::v1::StreamAudioDto {
+                id: 7,
+                name: format!("a\u{7}{}", "x".repeat(1000)),
+                language: Some("en".to_owned()),
+                default: true,
+            }],
+            duration_ms: Some(60_000),
+            ..StreamInspectResponse::default()
+        };
+        let frame = r#"{"v":1,"rid":1,"op":"inspect_stream","url":"https://cdn.example.com/a.m3u8","referrer":"https://example.com/","headers":{"Cookie":"a=1","Authorization":"Bearer t"},"consent":{"cookies":true,"authorization":false}}"#;
+        let (_, out) = run_frames(Arc::clone(&api), &[frame]).await;
+        assert_eq!(out[0]["ok"], true, "{}", out[0]);
+        assert_eq!(out[0]["supported"], true);
+        assert_eq!(out[0]["kind"], "hls");
+        assert_eq!(out[0]["drm_status"], "clear");
+        assert_eq!(
+            out[0]["variants"].as_array().unwrap().len(),
+            MAX_STREAM_CHOICES
+        );
+        let name = out[0]["audio"][0]["name"].as_str().unwrap();
+        assert_eq!(name.chars().count(), MAX_STREAM_TEXT_CHARS);
+        assert!(!name.chars().any(char::is_control));
+
+        let seen = api.inspected.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert!(!seen[0].allow_private_network);
+        assert!(seen[0].proxy.is_none());
+        assert_eq!(seen[0].headers.keys().collect::<Vec<_>>(), ["Cookie"]);
+
+        // Protected: extensions of before this change stop on `drm_unsupported`.
+        *api.inspection.lock().unwrap() = StreamInspectResponse {
+            reason: Some("protected".to_owned()),
+            drm_protected: true,
+            ..StreamInspectResponse::default()
+        };
+        let (_, out) = run_frames(Arc::clone(&api), &[frame]).await;
+        assert_eq!(out[0]["supported"], false);
+        assert_eq!(out[0]["drm_status"], "drm_unsupported");
+    }
+
+    #[tokio::test]
+    async fn enqueue_stream_forwards_the_choice_and_keeps_to_the_download_folder() {
+        let root = if cfg!(windows) { "C:/dl" } else { "/dl" };
+        let api = Arc::new(MockDaemon::new());
+        let frame = |rid: u32, folder: &str| {
+            format!(
+                r#"{{"v":1,"rid":{rid},"op":"enqueue_stream","url":"https://cdn.example.com/a.m3u8","consent":{{"cookies":false,"authorization":false}},"headers":{{"Cookie":"a=1"}},"variant_id":3,"audio_id":1,"filename":"clip.mp4","source_title":"A page"{folder}}}"#
+            )
+        };
+        let good = [
+            frame(1, ""),
+            frame(2, &format!(r#","dest_dir":"{root}/clips""#)),
+        ];
+        let good: Vec<&str> = good.iter().map(String::as_str).collect();
+        let (_, out) = run_frames(Arc::clone(&api), &good).await;
+        assert_eq!(out.len(), 2);
+        for reply in &out {
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["state"], "Queued");
+            assert_eq!(reply["dropped_headers"], 1);
+        }
+        let sent = api.streams.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        for req in &sent {
+            assert_eq!((req.variant_id, req.audio_id), (Some(3), Some(1)));
+            assert_eq!(req.filename.as_deref(), Some("clip.mp4"));
+            assert_eq!(req.source_title.as_deref(), Some("A page"));
+            assert!(req.headers.is_empty() && req.proxy.is_none());
+            assert!(!req.allow_private_network && !req.start_paused);
+        }
+        assert_eq!(sent.iter().filter(|r| r.dest_dir.is_none()).count(), 1);
+        assert_eq!(
+            api.enqueue_calls.load(Ordering::SeqCst),
+            0,
+            "a stream never becomes a plain download"
+        );
+
+        let elsewhere = [
+            format!("{root}-other"),
+            format!("{root}/../etc"),
+            format!("{root}/./clips"),
+            "clips".to_owned(),
+            String::new(),
+            if cfg!(windows) { "C:/" } else { "/" }.to_owned(),
+        ];
+        for folder in elsewhere {
+            let bad = frame(3, &format!(r#","dest_dir":"{folder}""#));
+            let (_, out) = run_frames(Arc::clone(&api), &[&bad]).await;
+            assert_eq!(out[0]["error"]["code"], "invalid_request", "{folder}");
+        }
+        assert_eq!(api.streams.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -1943,6 +2201,18 @@ mod tests {
             }
             fn pause_all(&self) -> BoxFut<'_, Result<u32, IpcError>> {
                 self.inner.pause_all()
+            }
+            fn inspect_stream(
+                &self,
+                req: &StreamInspectRequest,
+            ) -> BoxFut<'_, Result<StreamInspectResponse, IpcError>> {
+                self.inner.inspect_stream(req)
+            }
+            fn enqueue_stream(
+                &self,
+                req: &StreamEnqueueRequest,
+            ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>> {
+                self.inner.enqueue_stream(req)
             }
             fn resume_all(&self, r: bool) -> BoxFut<'_, Result<u32, IpcError>> {
                 self.inner.resume_all(r)

@@ -4,8 +4,20 @@
   import { parseHttpUrl } from "../../src/lib/classify";
   import { formatAge, formatSpeed } from "../../src/lib/format";
   import { isOneShotBypassActive } from "../../src/lib/settings";
-  import { canSendStream, type DetectedStream, type StreamInspectionInfo } from "../../src/lib/streamSniffer";
+  import {
+    OPEN_PICKER_KEY,
+    OPEN_PICKER_MS,
+    STREAM_FAILURE_TEXT,
+    type StreamFailure,
+  } from "../../src/lib/streamPicker";
+  import {
+    canSendStream,
+    isSegmented,
+    type DetectedStream,
+    type StreamInspectionInfo,
+  } from "../../src/lib/streamSniffer";
   import type { AttentionSummary, HostStatusSnapshot } from "../../src/lib/types";
+  import StreamPicker from "./StreamPicker.svelte";
 
   let snap = $state<HostStatusSnapshot | null>(null);
   let activeHost = $state<string>("");
@@ -17,7 +29,9 @@
   let tabStreams = $state<DetectedStream[]>([]);
   let streamBusyUrl = $state<string>("");
   let streamStatus = $state<string>("");
-  let selectedVariantByUrl = $state<Record<string, string>>({});
+  /** The stream the picker starts with; `null` while the picker is closed. */
+  let pickerUrl = $state<string | null>(null);
+  const segmented = $derived(tabStreams.filter(isSegmented));
   let refreshWithCreds = $state<boolean>(false);
   let refreshStatus = $state<string>("");
   let recentBrowserDls = $state<Array<{ id: number; url: string; filename: string }>>([]);
@@ -250,58 +264,72 @@
     }
   }
 
-  async function onInspectStream(st: DetectedStream): Promise<void> {
-    if (streamBusyUrl || activeTabId < 0) return;
-    streamBusyUrl = st.url;
-    streamStatus = "";
+  function failureText(error: unknown): string {
+    return STREAM_FAILURE_TEXT[error as StreamFailure] ?? STREAM_FAILURE_TEXT.failed;
+  }
+
+  async function inspectForPicker(
+    st: DetectedStream,
+  ): Promise<{ inspection?: StreamInspectionInfo; error?: StreamFailure }> {
     try {
       const res = (await browser.runtime.sendMessage({
         type: "inspect_stream",
         tabId: activeTabId,
         url: st.url,
-        ...(st.referrer ? { referrer: st.referrer } : {}),
-        withCreds: false,
-      })) as { ok?: boolean; inspection?: StreamInspectionInfo };
-      if (res?.ok && res.inspection) {
-        await loadTabStreams(activeTabId);
-        streamStatus =
-          res.inspection.drmStatus === "drm_unsupported"
-            ? `DRM (${res.inspection.drmSystems.join("/") || "Protected"}) — Unsupported.`
-            : `Inspected ${st.label}: ${res.inspection.variants.length} variant(s).`;
-      } else {
-        streamStatus = "Stream inspection failed.";
-      }
-      announce(streamStatus);
+      })) as { ok?: boolean; inspection?: StreamInspectionInfo; error?: StreamFailure };
+      if (!res?.ok || !res.inspection) return { error: res?.error ?? "failed" };
+      // The list below shows the same verdict.
+      const { inspection } = res;
+      tabStreams = tabStreams.map((s) => (s.url === st.url ? { ...s, inspection } : s));
+      return { inspection };
     } catch {
-      streamStatus = "Stream inspection failed.";
-    } finally {
-      streamBusyUrl = "";
+      return { error: "failed" };
     }
   }
 
-  async function onSendStream(st: DetectedStream): Promise<void> {
-    if (streamBusyUrl || activeTabId < 0 || !canSendStream(st)) return;
-    streamBusyUrl = st.url;
-    streamStatus = "";
+  async function sendStream(
+    st: DetectedStream,
+    choice: { variantId?: number; audioId?: number } = {},
+  ): Promise<StreamFailure | null> {
+    if (activeTabId < 0 || !canSendStream(st)) return "refused";
     try {
-      const variantUrl = selectedVariantByUrl[st.url];
       const res = (await browser.runtime.sendMessage({
         type: "send_stream",
         tabId: activeTabId,
         url: st.url,
-        ...(variantUrl ? { variantUrl } : {}),
-        label: st.label,
-      })) as { ok?: boolean; error?: string };
-      streamStatus = res?.ok
-        ? `Sent ${st.label} to EASY DOWNLOAD.`
-        : res?.error === "drm_unsupported"
-          ? "DRM-protected streams cannot be downloaded."
-          : "Could not send stream.";
-      announce(streamStatus);
+        ...choice,
+      })) as { ok?: boolean; error?: StreamFailure };
+      if (res?.ok) {
+        announce(`Sent ${st.label} to EASY DOWNLOAD.`);
+        return null;
+      }
+      return res?.error ?? "failed";
     } catch {
-      streamStatus = "Could not send stream.";
-    } finally {
-      streamBusyUrl = "";
+      return "failed";
+    }
+  }
+
+  async function onSendStream(st: DetectedStream): Promise<void> {
+    if (streamBusyUrl) return;
+    streamBusyUrl = st.url;
+    streamStatus = "";
+    const failure = await sendStream(st);
+    streamStatus = failure ? failureText(failure) : `Sent ${st.label} to EASY DOWNLOAD.`;
+    streamBusyUrl = "";
+  }
+
+  /** Whether this page was opened for the picker, and for which tab if not the active one. */
+  async function pickerRequest(): Promise<{ open: boolean; tabId?: number }> {
+    const fromHash = /^#picker=(\d+)$/.exec(location.hash);
+    if (fromHash) return { open: true, tabId: Number(fromHash[1]) };
+    try {
+      const res = await browser.storage.session.get(OPEN_PICKER_KEY);
+      const at = res[OPEN_PICKER_KEY];
+      if (typeof at !== "number") return { open: false };
+      await browser.storage.session.remove(OPEN_PICKER_KEY);
+      return { open: Date.now() - at < OPEN_PICKER_MS };
+    } catch {
+      return { open: false };
     }
   }
 
@@ -309,11 +337,16 @@
     void refreshSnapshot();
     void (async () => {
       try {
-        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+        const picker = await pickerRequest();
+        const tabs =
+          picker.tabId === undefined
+            ? await browser.tabs.query({ active: true, currentWindow: true })
+            : [await browser.tabs.get(picker.tabId)];
         if (typeof tabs[0]?.id === "number") {
           activeTabId = tabs[0].id;
-          void loadTabStreams(activeTabId);
+          await loadTabStreams(activeTabId);
         }
+        if (picker.open) pickerUrl = segmented[0]?.url ?? "";
         const parsed = tabs[0]?.url ? parseHttpUrl(tabs[0].url) : null;
         if (parsed) activeHost = parsed.hostname.toLowerCase();
       } catch {
@@ -525,6 +558,18 @@
     </section>
   {/if}
 
+  {#if pickerUrl !== null}
+    {#key pickerUrl}
+      <StreamPicker
+        streams={segmented}
+        initialUrl={pickerUrl}
+        onInspect={inspectForPicker}
+        onSend={sendStream}
+        onClose={() => (pickerUrl = null)}
+      />
+    {/key}
+  {/if}
+
   {#if tabStreams.length > 0}
     <section class="card" aria-label="Streams on this tab">
       <button
@@ -543,42 +588,23 @@
               <div class="attn-meta">
                 <span class="name">{st.label}</span>
                 <span class="muted">{st.kind.toUpperCase()} · {st.host}</span>
-                {#if st.inspection?.drmStatus === "drm_unsupported"}
-                  <span class="drm-badge">
-                    DRM ({st.inspection.drmSystems.join("/") || "Protected"}) — Unsupported
+                {#if st.inspection && !st.inspection.supported}
+                  <span class="drm-badge" title={st.inspection.reason ?? ""}>
+                    {st.inspection.drm ? "DRM — Unsupported" : "Cannot be saved"}
                   </span>
-                {:else if st.inspection && st.inspection.variants.length > 1}
-                  <select
-                    class="variant-select"
-                    aria-label="Stream quality"
-                    value={selectedVariantByUrl[st.url] ?? ""}
-                    onchange={(e) => {
-                      selectedVariantByUrl = {
-                        ...selectedVariantByUrl,
-                        [st.url]: (e.currentTarget as HTMLSelectElement).value,
-                      };
-                    }}
-                  >
-                    <option value="">Best / Master</option>
-                    {#each st.inspection.variants as v (v.url ?? `${v.bandwidth}`)}
-                      {#if v.url}
-                        <option value={v.url}>
-                          {v.resolution ?? `${Math.round((v.bandwidth ?? 0) / 1000)} kbps`}
-                        </option>
-                      {/if}
-                    {/each}
-                  </select>
                 {/if}
               </div>
               <div class="stream-actions">
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  disabled={Boolean(streamBusyUrl) || snap?.connection !== "connected"}
-                  onclick={() => void onInspectStream(st)}
-                >
-                  Inspect
-                </button>
+                {#if isSegmented(st)}
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={Boolean(streamBusyUrl) || snap?.connection !== "connected"}
+                    onclick={() => (pickerUrl = st.url)}
+                  >
+                    Choose…
+                  </button>
+                {/if}
                 {#if canSendStream(st)}
                   <button
                     type="button"
@@ -650,15 +676,6 @@
     font-size: var(--fs-xs);
     color: var(--status-danger);
     font-weight: var(--fw-semibold);
-  }
-  .variant-select {
-    margin-top: 2px;
-    font-size: var(--fs-xs);
-    background: var(--bg-app);
-    color: var(--text-primary);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    padding: 2px var(--sp-1);
   }
   .popup {
     width: 340px;

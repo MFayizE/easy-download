@@ -387,6 +387,69 @@ try {
   const ssrfErr = s8.ssrf.rejected?.[0]?.code ?? s8.ssrf.error?.code;
   assert.ok(ssrfErr, `expected SSRF rejection, got: ${JSON.stringify(s8.ssrf)}`);
 
+  // 3b. Phase 7 M7.2: stream calls, shortcut, badge and picker with the real host and daemon.
+  const m72Raw = await evalAsyncInActor(
+    rdp,
+    consoleActor,
+    `async () => {
+      const api = globalThis.browser;
+      const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (what, read) => {
+        for (let i = 0; i < 100; i++) {
+          const value = await read();
+          if (value) return value;
+          await pause(100);
+        }
+        throw new Error("timed out: " + what);
+      };
+      const call = (rid, op) =>
+        new Promise((res, rej) => {
+          const p = api.runtime.connectNative("dev.easydownload.native_host");
+          const t = setTimeout(() => { try { p.disconnect(); } catch {} rej(new Error(op + " timeout")); }, 7000);
+          p.onMessage.addListener((m) => { clearTimeout(t); p.disconnect(); res(m); });
+          p.postMessage({ v: 1, rid, op, url: "http://127.0.0.1:9/a.m3u8", consent: { cookies: false, authorization: false } });
+        });
+      const refused = [await call(110, "inspect_stream"), await call(111, "enqueue_stream")]
+        .map((m) => m.error?.daemon_code ?? JSON.stringify(m));
+      const command = (await api.commands.getAll()).find((c) => c.name === "open-stream-picker");
+
+      const other = await api.tabs.create({ url: "about:blank", active: true });
+      const video = await api.tabs.create({ url: "about:blank", active: true });
+      const entry = (name) => ({
+        id: name, tabId: video.id, url: "http://127.0.0.1:9/" + name, host: "127.0.0.1",
+        label: name, kind: "hls", contentType: "", seenAt: Date.now(),
+      });
+      await api.storage.session.set({ ezdl_streams_v1: { entries: [entry("a.m3u8"), entry("b.m3u8")] } });
+
+      const page = await api.tabs.create({ url: api.runtime.getURL("popup.html") + "#picker=" + video.id, active: false });
+      const view = await until("picker page", () =>
+        api.extension.getViews({ type: "tab" }).find((w) => w.location.hash === "#picker=" + video.id));
+      const panel = await until("picker", () => view.document.querySelector('section[aria-label="Save stream"]'));
+      const choices = [...panel.querySelectorAll("option")].map((o) => o.textContent);
+      const failure = await until("answer", () => panel.querySelector('[role="alert"]')?.textContent);
+      const buttons = [...panel.querySelectorAll("button")].map((b) => b.textContent.trim());
+      await api.tabs.remove(page.id);
+
+      const badge = async (tab, text) => {
+        await api.tabs.update(tab.id, { active: true });
+        await until("badge " + text, async () => (await api.action.getBadgeText({})) === text);
+        return text;
+      };
+      const badges = [await badge(other, ""), await badge(video, "2"), await badge(other, "")];
+      await api.storage.session.remove("ezdl_streams_v1");
+      await api.tabs.remove([other.id, video.id]);
+      return JSON.stringify({ refused, shortcut: command?.shortcut, choices, failure, buttons, badges });
+    }`,
+    60_000,
+  );
+  const m72 = JSON.parse(m72Raw);
+  assert.deepEqual(m72.refused, ["SsrfBlocked", "SsrfBlocked"]);
+  assert.equal(m72.shortcut, "Alt+Shift+V");
+  assert.deepEqual(m72.choices, ["HLS · b.m3u8 · 127.0.0.1", "HLS · a.m3u8 · 127.0.0.1"]);
+  assert.equal(m72.failure, "The stream could not be read.");
+  assert.deepEqual(m72.buttons, ["Close"], "no download without an inspection");
+  assert.deepEqual(m72.badges, ["", "2", ""]);
+
   // Kill the daemon process started by `start_daemon` and verify `offline`.
   const daemonPids = listPidsMatching(daemonBin);
   assert.ok(daemonPids.length >= 1, "expected running ezdl-daemon PID started by start_daemon");
@@ -484,6 +547,7 @@ try {
         postIdleHostPids: postIdlePids.length,
         result: "PASS",
       },
+      m72: { ...m72, result: "PASS" },
       result: "PASS",
     }),
   );

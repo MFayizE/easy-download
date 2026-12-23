@@ -193,6 +193,19 @@ fn real_host_and_real_daemon_lifecycle_ssrf_and_kill_recovery() {
     assert_eq!(enq["accepted"].as_array().unwrap().len(), 0);
     assert_eq!(enq["rejected"].as_array().unwrap().len(), 1);
 
+    // 5b. The stream calls reach the real daemon, which refuses the private address.
+    for (rid, op) in [(71, "inspect_stream"), (72, "enqueue_stream")] {
+        stdin
+            .write_all(&frame(&format!(
+                r#"{{"v":1,"rid":{rid},"op":"{op}","url":"http://127.0.0.1:9/a.m3u8","consent":{{"cookies":false,"authorization":false}}}}"#
+            )))
+            .unwrap();
+        let refused = read_frame(&mut stdout);
+        assert_eq!(refused["rid"], rid, "{refused}");
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(refused["error"]["daemon_code"], "SsrfBlocked", "{refused}");
+    }
+
     // 6. Subscribe receives `daemon_state: online`.
     stdin
         .write_all(&frame(r#"{"v":1,"rid":8,"op":"subscribe"}"#))

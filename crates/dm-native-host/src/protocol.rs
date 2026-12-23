@@ -8,6 +8,7 @@
 //! * error frames carry a closed code and a **fixed English message** (never echoed input).
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,9 @@ pub enum Source {
     StreamSniffer,
 }
 
+/// Maximum page-title length in bytes.
+pub const MAX_TITLE_BYTES: usize = 512;
+
 /// Maximum `enqueue` batch size for `source: "stream_sniffer"`.
 pub const MAX_STREAM_SNIFFER_ITEMS: usize = 50;
 
@@ -76,6 +80,21 @@ pub struct Item {
     pub mime_hint: Option<String>,
     pub headers: Option<BTreeMap<String, String>>,
     pub consent: Consent,
+}
+
+/// What `enqueue_stream` asks for. `Request` lists the same fields itself because flattened
+/// types are not allowed here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamItem {
+    pub url: String,
+    pub referrer: Option<String>,
+    pub headers: Option<BTreeMap<String, String>>,
+    pub consent: Consent,
+    pub variant_id: Option<u32>,
+    pub audio_id: Option<u32>,
+    pub filename: Option<String>,
+    pub dest_dir: Option<String>,
+    pub source_title: Option<String>,
 }
 
 /// A decoded request. Every variant carries the protocol version `v` and correlation id `rid`.
@@ -151,6 +170,19 @@ pub enum Request {
         headers: Option<BTreeMap<String, String>>,
         consent: Consent,
     },
+    EnqueueStream {
+        v: u32,
+        rid: u32,
+        url: String,
+        referrer: Option<String>,
+        headers: Option<BTreeMap<String, String>>,
+        consent: Consent,
+        variant_id: Option<u32>,
+        audio_id: Option<u32>,
+        filename: Option<String>,
+        dest_dir: Option<String>,
+        source_title: Option<String>,
+    },
 }
 
 impl Request {
@@ -170,7 +202,8 @@ impl Request {
             | Self::Subscribe { rid, .. }
             | Self::Unsubscribe { rid, .. }
             | Self::StartDaemon { rid, .. }
-            | Self::InspectStream { rid, .. } => *rid,
+            | Self::InspectStream { rid, .. }
+            | Self::EnqueueStream { rid, .. } => *rid,
         }
     }
 
@@ -221,7 +254,8 @@ impl Request {
             | Self::Subscribe { .. }
             | Self::Unsubscribe { .. }
             | Self::StartDaemon { .. }
-            | Self::InspectStream { .. } => {}
+            | Self::InspectStream { .. }
+            | Self::EnqueueStream { .. } => {}
         }
         Ok(())
     }
@@ -246,7 +280,7 @@ impl Item {
         if self
             .title
             .as_ref()
-            .is_some_and(|t| t.len() > 512 || t.chars().any(char::is_control))
+            .is_some_and(|t| t.len() > MAX_TITLE_BYTES || t.chars().any(char::is_control))
             || self
                 .mime_hint
                 .as_ref()
@@ -343,6 +377,57 @@ pub fn validate_inspect_stream(
         headers: sanitized.headers,
         dropped_headers: sanitized.dropped,
     })
+}
+
+/// Sanitized `enqueue_stream` request payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedStream {
+    pub source: ValidatedInspectStream,
+    pub variant_id: Option<u32>,
+    pub audio_id: Option<u32>,
+    pub filename: Option<String>,
+    pub dest_dir: Option<PathBuf>,
+    pub source_title: Option<String>,
+}
+
+impl StreamItem {
+    /// Applies the same URL, header, consent, file-name and title rules as [`Item::validate`],
+    /// and accepts only a plain absolute folder.
+    pub fn validate(&self) -> Result<ValidatedStream, ErrorCode> {
+        let source = validate_inspect_stream(
+            &self.url,
+            self.referrer.as_deref(),
+            self.headers.as_ref(),
+            self.consent,
+        )?;
+        let filename = self
+            .filename
+            .as_deref()
+            .map(sanitize::sanitize_filename_hint)
+            .transpose()
+            .map_err(ErrorCode::from_sanitize)?;
+        if self
+            .source_title
+            .as_ref()
+            .is_some_and(|t| t.len() > MAX_TITLE_BYTES || t.chars().any(char::is_control))
+        {
+            return Err(ErrorCode::InvalidRequest);
+        }
+        let dest_dir = self
+            .dest_dir
+            .as_deref()
+            .map(sanitize::validate_folder)
+            .transpose()
+            .map_err(ErrorCode::from_sanitize)?;
+        Ok(ValidatedStream {
+            source,
+            variant_id: self.variant_id,
+            audio_id: self.audio_id,
+            filename,
+            dest_dir,
+            source_title: self.source_title.clone(),
+        })
+    }
 }
 
 /// An [`Item`] after sanitization (what M3.2 will turn into an `EnqueueRequest`).
@@ -454,6 +539,7 @@ impl ErrorCode {
             SanitizeError::HeaderRejected => Self::HeaderRejected,
             SanitizeError::ControlCharacters
             | SanitizeError::InvalidFilename
+            | SanitizeError::InvalidFolder
             | SanitizeError::InvalidId => Self::InvalidRequest,
         }
     }
@@ -664,18 +750,36 @@ pub struct StartDaemonOk {
     pub state: DaemonState,
 }
 
+/// `drm_status` in [`InspectStreamOk`]. Extensions older than the native engine refuse to send a
+/// stream only when they see `drm_unsupported`, so the field stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrmStatus {
+    Clear,
+    DrmUnsupported,
+}
+
 #[derive(Debug, Serialize)]
-pub struct MediaVariantOut {
+pub struct StreamVariantOut {
+    pub id: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bandwidth: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub resolution: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub codecs: Option<String>,
+    pub supported: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StreamAudioOut {
+    pub id: u32,
+    pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
+    pub language: Option<String>,
+    pub default: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -683,11 +787,30 @@ pub struct InspectStreamOk {
     pub v: u32,
     pub rid: u32,
     pub ok: bool,
-    pub kind: String,
-    pub is_live: bool,
-    pub drm_status: String,
-    pub drm_systems: Vec<String>,
-    pub variants: Vec<MediaVariantOut>,
+    pub supported: bool,
+    /// Why the stream cannot be saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub kind: &'static str,
+    pub drm_status: DrmStatus,
+    pub variants: Vec<StreamVariantOut>,
+    pub audio: Vec<StreamAudioOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_bytes: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EnqueueStreamOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub id: String,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dedup: Option<DedupInfo>,
+    pub dropped_headers: u32,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -852,6 +975,82 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn enqueue_stream_is_closed() {
+        let frame = |more: &str| {
+            format!(
+                r#"{{"v":1,"rid":5,"op":"enqueue_stream","url":"https://a.test/x.m3u8","consent":{{"cookies":false,"authorization":false}}{more}}}"#
+            )
+        };
+        let all = r#","referrer":"https://a.test/","headers":{"Cookie":"a=1"},"variant_id":0,"audio_id":1,"filename":"x.mp4","dest_dir":"/dl","source_title":"T""#;
+        for more in ["", all] {
+            assert!(matches!(
+                parse(&frame(more)),
+                Ok(Request::EnqueueStream { rid: 5, .. })
+            ));
+        }
+        for more in [
+            r#","proxy":"http://p.test""#,
+            r#","allow_private_network":true"#,
+            r#","start_paused":true"#,
+            r#","format_selector":"best""#,
+            r#","source":"intercept""#,
+            r#","variant_id":-1"#,
+            r#","variant_id":"0""#,
+            r#","variant_id":0,"variant_id":1"#,
+            r#","url":"https://b.test/""#,
+            r#","\u0075rl":"https://b.test/""#,
+        ] {
+            let err = parse(&frame(more)).unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidRequest, "{more}");
+            assert_eq!(err.rid, Some(5), "{more}");
+        }
+    }
+
+    #[test]
+    fn enqueue_stream_fields_are_validated() {
+        let good = StreamItem {
+            url: "https://a.test/x.m3u8".to_owned(),
+            referrer: None,
+            headers: None,
+            consent: Consent {
+                cookies: false,
+                authorization: false,
+            },
+            variant_id: None,
+            audio_id: None,
+            filename: None,
+            dest_dir: None,
+            source_title: None,
+        };
+        assert!(good.validate().is_ok());
+        for bad in [
+            StreamItem {
+                filename: Some("../x.mp4".to_owned()),
+                ..good.clone()
+            },
+            StreamItem {
+                source_title: Some("t".repeat(MAX_TITLE_BYTES + 1)),
+                ..good.clone()
+            },
+            StreamItem {
+                source_title: Some("a\nb".to_owned()),
+                ..good.clone()
+            },
+            StreamItem {
+                dest_dir: Some("relative".to_owned()),
+                ..good.clone()
+            },
+        ] {
+            assert_eq!(bad.validate().unwrap_err(), ErrorCode::InvalidRequest);
+        }
+        let scheme = StreamItem {
+            url: "file:///etc/passwd".to_owned(),
+            ..good
+        };
+        assert_eq!(scheme.validate().unwrap_err(), ErrorCode::UnsupportedScheme);
     }
 
     #[test]

@@ -10,19 +10,31 @@ export const MIN_PROGRESSIVE_MEDIA_BYTES = 512 * 1024;
 export type StreamKind = "hls" | "dash" | "video" | "audio";
 
 export interface StreamVariantInfo {
-  url?: string;
+  id: number;
+  width?: number;
+  height?: number;
   bandwidth?: number;
-  resolution?: string;
   codecs?: string;
-  mime_type?: string;
+  supported: boolean;
 }
 
+export interface StreamAudioInfo {
+  id: number;
+  name: string;
+  language?: string;
+  default: boolean;
+}
+
+/** What the daemon's own stream engine says about a stream. */
 export interface StreamInspectionInfo {
-  kind: string;
-  isLive: boolean;
-  drmStatus: "clear" | "clear_key_aes128" | "drm_unsupported";
-  drmSystems: string[];
+  supported: boolean;
+  /** Refused because of copy protection. */
+  drm: boolean;
+  reason?: string;
   variants: StreamVariantInfo[];
+  audio: StreamAudioInfo[];
+  durationMs?: number;
+  estimatedBytes?: number;
 }
 
 export interface DetectedStream {
@@ -201,7 +213,12 @@ export function attachStreamInspection(
   };
 }
 
-/** Fail-closed guard: never enqueue a DRM-protected stream. */
+/** Fail-closed guard: never enqueue a stream that was refused, for DRM or another reason. */
 export function canSendStream(entry: Pick<DetectedStream, "inspection">): boolean {
-  return entry.inspection?.drmStatus !== "drm_unsupported";
+  return entry.inspection?.supported !== false;
+}
+
+/** Segmented streams go to the stream engine; progressive files are plain downloads. */
+export function isSegmented(entry: Pick<DetectedStream, "kind">): boolean {
+  return entry.kind === "hls" || entry.kind === "dash";
 }

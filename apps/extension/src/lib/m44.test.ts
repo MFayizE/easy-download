@@ -84,7 +84,7 @@ describe("streamSniffer (M4.4)", () => {
     expect(getTabStreams(store, 19).length).toBe(0);
   });
 
-  it("blocks sending streams marked drm_unsupported", () => {
+  it("blocks sending streams that were refused", () => {
     let store = emptyStreamStore();
     const entry = classifyStreamResponse({
       tabId: 1,
@@ -97,11 +97,10 @@ describe("streamSniffer (M4.4)", () => {
     expect(canSendStream(entry)).toBe(true);
 
     store = attachStreamInspection(store, 1, entry.url, {
-      kind: "hls",
-      isLive: false,
-      drmStatus: "drm_unsupported",
-      drmSystems: ["Widevine"],
+      supported: false,
+      drm: true,
       variants: [],
+      audio: [],
     });
     const updated = getTabStreams(store, 1)[0];
     expect(updated).toBeDefined();

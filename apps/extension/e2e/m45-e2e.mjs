@@ -3,7 +3,7 @@
 //      - Verifies closed native-host `inspect_stream` RPC rejects loopback SSRF (`127.0.0.1`).
 //      - Seeds clean HLS `.m3u8`, FairPlay `#EXT-X-SESSION-KEY` `.m3u8`, and Widevine DASH `.mpd`
 //        into `chrome.storage.session` (`ezdl_streams_v1`), opens the real `popup.html`, asserts
-//        FairPlay & Widevine render `DRM (...) — Unsupported` with ZERO `Send` CTA, asserts clean
+//        FairPlay & Widevine render `DRM — Unsupported` with ZERO `Send` CTA, asserts clean
 //        HLS keeps its `Send` CTA, and confirms `send_stream` refuses DRM streams fail-closed.
 //   2. LinkGrabber v2 Nested Packages & Gallery Pagination Helper:
 //      - Opens the real `linkgrabber.html#<key>` Svelte UI with multi-domain / multi-type /
@@ -190,13 +190,14 @@ async function main() {
     const extId = new URL(sw.url()).host;
 
     // 1. Verify native host `inspect_stream` rejects loopback SSRF (`127.0.0.1`).
-    const ssrfResult = await sw.evaluate(
-      async ({ hostName, p }) => {
+    // The same holds for `enqueue_stream` (Phase 7).
+    const refusedByHost = (op) => sw.evaluate(
+      async ({ hostName, p, op }) => {
         return await new Promise((resolvePromise, rejectPromise) => {
           const portObj = globalThis.chrome.runtime.connectNative(hostName);
           const timer = setTimeout(() => {
             portObj.disconnect();
-            rejectPromise(new Error("inspect_stream timeout"));
+            rejectPromise(new Error(`${op} timeout`));
           }, 8_000);
           portObj.onMessage.addListener((msg) => {
             clearTimeout(timer);
@@ -210,7 +211,7 @@ async function main() {
           portObj.postMessage({
             v: 1,
             rid: 401,
-            op: "inspect_stream",
+            op,
             url: `http://127.0.0.1:${p}/master.m3u8`,
             referrer: null,
             headers: null,
@@ -218,14 +219,21 @@ async function main() {
           });
         });
       },
-      { hostName: HOST_NAME, p: port },
+      { hostName: HOST_NAME, p: port, op },
     );
-    assert.equal(ssrfResult.ok, false, `expected loopback SSRF rejection, got ${JSON.stringify(ssrfResult)}`);
+    for (const op of ["inspect_stream", "enqueue_stream"]) {
+      const ssrfResult = await refusedByHost(op);
+      assert.equal(ssrfResult.ok, false, `expected loopback SSRF rejection, got ${JSON.stringify(ssrfResult)}`);
+      assert.equal(ssrfResult.error.daemon_code, "SsrfBlocked", JSON.stringify(ssrfResult));
+    }
     assert.equal(hits.length, 0, "SSRF guard must prevent hitting 127.0.0.1 mock server");
 
     // 2. Open popupPage first so its tabId IS the active tab when `popup.html` loads.
     const popupPage = await context.newPage();
-    await popupPage.goto("about:blank");
+    await popupPage.goto(`chrome-extension://${extId}/popup.html`);
+    // Going to another page drops the tab's streams, and that is stored within 200 ms. The entries
+    // are therefore written afterwards, and the popup is reloaded at the same address.
+    await popupPage.waitForTimeout(600);
     const activeTabId = await sw.evaluate(async () => {
       const tabs = await globalThis.chrome.tabs.query({ active: true, currentWindow: true });
       return tabs[0]?.id ?? -1;
@@ -247,14 +255,13 @@ async function main() {
               contentType: "application/vnd.apple.mpegurl",
               seenAt: now,
               inspection: {
-                kind: "hls",
-                isLive: false,
-                drmStatus: "clear",
-                drmSystems: [],
+                supported: true,
+                drm: false,
                 variants: [
-                  { url: "https://cdn.example/video/720p.m3u8", resolution: "1280x720", bandwidth: 2500000 },
-                  { url: "https://cdn.example/video/1080p.m3u8", resolution: "1920x1080", bandwidth: 5000000 },
+                  { id: 0, height: 720, bandwidth: 2500000, supported: true },
+                  { id: 1, height: 1080, bandwidth: 5000000, supported: true },
                 ],
+                audio: [],
               },
             },
             {
@@ -267,11 +274,11 @@ async function main() {
               contentType: "application/vnd.apple.mpegurl",
               seenAt: now - 10,
               inspection: {
-                kind: "hls",
-                isLive: false,
-                drmStatus: "drm_unsupported",
-                drmSystems: ["FairPlay"],
+                supported: false,
+                drm: true,
+                reason: "FairPlay key URI",
                 variants: [],
+                audio: [],
               },
             },
             {
@@ -284,11 +291,11 @@ async function main() {
               contentType: "application/dash+xml",
               seenAt: now - 20,
               inspection: {
-                kind: "dash",
-                isLive: false,
-                drmStatus: "drm_unsupported",
-                drmSystems: ["Widevine"],
+                supported: false,
+                drm: true,
+                reason: "DASH ContentProtection",
                 variants: [],
+                audio: [],
               },
             },
           ],
@@ -296,17 +303,18 @@ async function main() {
       });
     }, activeTabId);
 
-    await popupPage.goto(`chrome-extension://${extId}/popup.html`);
+    await popupPage.reload();
     await popupPage.getByText("Streams on this tab").waitFor({ timeout: 5_000 });
-    await popupPage.getByText("DRM (FairPlay) — Unsupported").waitFor({ timeout: 5_000 });
-    await popupPage.getByText("DRM (Widevine) — Unsupported").waitFor({ timeout: 5_000 });
+    await popupPage.getByTitle("FairPlay key URI").waitFor({ timeout: 5_000 });
+    await popupPage.getByTitle("DASH ContentProtection").waitFor({ timeout: 5_000 });
+    assert.equal(await popupPage.getByText("DRM — Unsupported").count(), 2);
 
     const streamRows = await popupPage.locator(".stream-row").all();
     assert.equal(streamRows.length, 3, "expected 3 detected stream rows");
     for (const row of streamRows) {
       const text = await row.innerText();
       const sendButtons = await row.getByRole("button", { name: "Send" }).count();
-      if (text.includes("DRM (FairPlay)") || text.includes("DRM (Widevine)")) {
+      if (text.includes("DRM — Unsupported")) {
         assert.equal(sendButtons, 0, `DRM row MUST have ZERO Send CTA: ${text}`);
       } else {
         assert.equal(sendButtons, 1, `Clean HLS row MUST have a Send CTA: ${text}`);
@@ -322,7 +330,7 @@ async function main() {
       });
     }, activeTabId);
     assert.equal(drmSend.ok, false);
-    assert.equal(drmSend.error, "drm_unsupported");
+    assert.equal(drmSend.error, "refused");
 
     // 3. LinkGrabber v2 Nested Packages + Gallery Pagination Helper (zero background fetches!).
     const captureKey = "ezdl_grab_m45e2e0123456789abcdef01";

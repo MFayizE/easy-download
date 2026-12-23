@@ -43,6 +43,10 @@ export default defineConfig({
       "bypass-next": {
         description: "Bypass automatic capture for the next download (10 seconds)",
       },
+      "open-stream-picker": {
+        suggested_key: { default: "Alt+Shift+V" },
+        description: "Choose the quality of a stream on this tab",
+      },
     },
     incognito: "not_allowed",
     content_security_policy: { extension_pages: CSP },

@@ -2,6 +2,7 @@
 //! request headers. The host rebuilds the header map from scratch; nothing is passed through.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 
 use url::Url;
 
@@ -9,6 +10,8 @@ use url::Url;
 pub const MAX_URL_BYTES: usize = 8 * 1024;
 /// Maximum filename-hint length in bytes.
 pub const MAX_FILENAME_BYTES: usize = 255;
+/// Maximum folder-path length in bytes.
+pub const MAX_FOLDER_BYTES: usize = 1024;
 /// Maximum number of headers accepted per item (before dropping).
 pub const MAX_HEADERS: usize = 5;
 /// Maximum `Cookie` header value size.
@@ -31,6 +34,8 @@ pub enum SanitizeError {
     UnsupportedScheme,
     #[error("invalid filename hint")]
     InvalidFilename,
+    #[error("invalid folder")]
+    InvalidFolder,
     #[error("invalid download id")]
     InvalidId,
     #[error("header rejected")]
@@ -94,6 +99,34 @@ pub fn sanitize_filename_hint(raw: &str) -> Result<String, SanitizeError> {
         return Err(SanitizeError::InvalidFilename);
     }
     Ok(trimmed.to_owned())
+}
+
+/// Validates a folder: absolute, at most 1 KiB, no control characters and no `.` or `..` part.
+/// Whether it lies inside the download folder is checked by [`is_inside_folder`].
+pub fn validate_folder(raw: &str) -> Result<PathBuf, SanitizeError> {
+    if raw.is_empty() || raw.len() > MAX_FOLDER_BYTES || raw.chars().any(char::is_control) {
+        return Err(SanitizeError::InvalidFolder);
+    }
+    // `Path::components` silently drops `.` parts, so the text is checked as well.
+    if raw
+        .split(['/', '\\'])
+        .any(|part| part == "." || part == "..")
+    {
+        return Err(SanitizeError::InvalidFolder);
+    }
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return Err(SanitizeError::InvalidFolder);
+    }
+    Ok(path)
+}
+
+/// Whether `folder` is `root` or below it, compared part by part.
+#[must_use]
+pub fn is_inside_folder(folder: &Path, root: &Path) -> bool {
+    root.is_absolute()
+        && !root.components().any(|c| c == Component::ParentDir)
+        && folder.starts_with(root)
 }
 
 /// Validates a daemon download id (UUID `8-4-4-4-12` hex shape).
