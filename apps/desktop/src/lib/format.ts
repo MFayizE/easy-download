@@ -86,7 +86,7 @@ export function formatPostproc(status: string, message?: string | null): string 
 }
 
 export function formatStateLabel(state: string, pauseReason?: string | null): string {
-  if (state === "AwaitingRefresh") return "Awaiting Refresh";
+  if (state === "AwaitingRefresh") return "Link expired";
   if (state === "Paused" && pauseReason === "metered") return "Metered pause";
   return state;
 }

@@ -4,7 +4,7 @@ import HandoffDialog from "./components/HandoffDialog.svelte";
 import InspectorDrawer from "./components/InspectorDrawer.svelte";
 import RemotesTab from "./components/RemotesTab.svelte";
 import { api } from "./ipc";
-import type { DownloadRow, HandoffResult, SavedRemote } from "./types";
+import type { DownloadDetailView, DownloadRow, HandoffResult, SavedRemote } from "./types";
 
 const remote = (id: string, label: string): SavedRemote => ({
   id,
@@ -86,9 +86,11 @@ describe("saved remotes", () => {
 
 describe("hand-off", () => {
   const open = (headerNames: string[]) => {
+    vi.spyOn(api, "getDownloadDetail").mockResolvedValue({
+      requestHeaderNames: headerNames,
+    } as DownloadDetailView);
     const props = {
-      row,
-      headerNames,
+      rows: [row],
       onClose: vi.fn(),
       onDone: vi.fn(),
       onManageRemotes: vi.fn(),
@@ -98,7 +100,7 @@ describe("hand-off", () => {
 
   it("names the headers and the destination, and sends them only after consent", async () => {
     const send = vi.spyOn(api, "handoffDownload").mockResolvedValue(result);
-    const { props, rerender } = open(["Cookie", "Referer"]);
+    const { props, unmount } = open(["Cookie", "Referer"]);
     const consent = await screen.findByRole<HTMLInputElement>("checkbox");
     expect(consent.checked).toBe(false);
     expect(screen.getByText("Cookie, Referer")).toBeTruthy();
@@ -106,7 +108,7 @@ describe("hand-off", () => {
 
     await fireEvent.click(button("Hand off"));
     expect(send).toHaveBeenLastCalledWith({ id: row.id, remoteId: "a", sendHeaders: false });
-    await waitFor(() => expect(props.onDone).toHaveBeenCalledWith(result));
+    await waitFor(() => expect(props.onDone).toHaveBeenCalledWith([result]));
 
     await fireEvent.click(consent);
     await fireEvent.click(button("Hand off"));
@@ -117,8 +119,8 @@ describe("hand-off", () => {
     await fireEvent.change(choice, { target: { value: "b" } });
     expect(consent.checked).toBe(false);
     await fireEvent.click(consent);
-    await rerender({ ...props, row: null });
-    await rerender({ ...props, row });
+    unmount();
+    open(["Cookie"]);
     expect((await screen.findByRole<HTMLInputElement>("checkbox")).checked).toBe(false);
   });
 

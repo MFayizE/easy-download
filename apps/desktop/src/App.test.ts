@@ -102,6 +102,21 @@ describe("App shell (M2.3)", () => {
           return { items: [sampleRow], nextCursor: null };
         case "update_ui_preferences":
           return null;
+        case "get_settings":
+          return {
+            defaultDestDir: "D:/Downloads",
+            overflowDir: null,
+            maxConcurrentDownloads: 4,
+            defaultMaxConnsPerDownload: 8,
+            writeBufferMb: 16,
+            globalMaxBps: null,
+            http3Mode: "auto",
+            overwriteExisting: false,
+            sqliteSynchronousFull: false,
+            pauseOnMetered: true,
+          };
+        case "list_rules":
+          return [];
         case "delete_download":
           return null;
         default:
@@ -156,7 +171,9 @@ describe("App shell (M2.3)", () => {
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
     expect(screen.getByText("Delete 1 file from disk?")).toBeTruthy();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete" }),
+    );
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("delete_download", {
         args: { id: sampleRow.id, deleteFile: true },
@@ -400,6 +417,125 @@ describe("App shell (M2.3)", () => {
 
       await fireEvent.click(within(column as HTMLElement).getByRole("button", { name: "Add" }));
       expect(await screen.findByDisplayValue("https://example.com/a.zip")).toBeTruthy();
+    });
+  });
+
+  describe("list actions (M8.2)", () => {
+    const rows = [
+      { ...sampleRow, id: "a", filename: "film.mkv", state: "Paused" },
+      { ...sampleRow, id: "b", filename: "song.flac", state: "Running" },
+      {
+        ...sampleRow,
+        id: "c",
+        filename: "book.pdf",
+        state: "Completed",
+        filePresence: "Present",
+        url: "https://example.com/book.pdf",
+      },
+      { ...sampleRow, id: "d", filename: "distro", state: "Running", category: "torrent" },
+    ];
+    const sent = (cmd: string) =>
+      invokeMock.mock.calls.filter(([name]) => name === cmd).map(([, payload]) => payload.args.id);
+    const rowOf = (name: string) => screen.getByText(name).closest<HTMLElement>('[role="row"]')!;
+
+    beforeEach(async () => {
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+        if (cmd === "list_downloads") return { items: rows, nextCursor: null };
+        if (cmd === "get_stats") {
+          return {
+            countsByState: { Running: 2, Paused: 1, Completed: 1 },
+            countsByCategory: { Programs: 3, torrent: 1 },
+            globalBps: 0,
+            active: 2,
+            queued: 0,
+          };
+        }
+        return base?.(cmd, ...rest);
+      });
+      render(App);
+      await screen.findByText("film.mkv");
+    });
+
+    it("acts on every selected row from the menu", async () => {
+      await fireEvent.click(rowOf("film.mkv"));
+      await fireEvent.click(rowOf("song.flac"), { ctrlKey: true });
+      await fireEvent.click(rowOf("book.pdf"), { ctrlKey: true });
+      await fireEvent.contextMenu(rowOf("song.flac"));
+      const menu = screen.getByRole("menu", { name: "Actions for 3 downloads" });
+      expect(menu.contains(document.activeElement)).toBe(true);
+      const names = within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent?.trim());
+      expect(names).toEqual([
+        "Open 1",
+        "Show in folder",
+        "Resume 1",
+        "Pause 1",
+        "Hand off 2…",
+        "Copy 3 URLs",
+        "Cancel 2",
+        "Remove from list",
+        "Delete 3 files…",
+      ]);
+      await fireEvent.click(within(menu).getByRole("menuitem", { name: "Cancel 2" }));
+      await waitFor(() => expect(sent("cancel_download")).toEqual(["a", "b"]));
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    it("opens the menu with the keyboard and moves in it", async () => {
+      const grid = screen.getByRole("grid");
+      grid.focus();
+      await fireEvent.keyDown(grid, { key: "Home" });
+      await fireEvent.keyDown(grid, { key: "F10", shiftKey: true });
+      const menu = await screen.findByRole("menu", { name: "Actions" });
+      expect(document.activeElement?.textContent?.trim()).toBe("Resume");
+      await fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+      expect(document.activeElement?.textContent?.trim()).toBe("Delete file…");
+      await fireEvent.keyDown(menu, { key: "Escape" });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(grid);
+    });
+
+    it("shows the actions of the toolbar only for a selection", async () => {
+      expect(screen.queryByRole("group", { name: "Selected downloads" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Pause all" })).toBeTruthy();
+      await fireEvent.click(rowOf("distro"));
+      const bar = await screen.findByRole("group", { name: "Selected downloads" });
+      const isOff = (name: string) =>
+        within(bar).getByRole<HTMLButtonElement>("button", { name }).disabled;
+      // A torrent that runs: no resume, and no remote takes its address.
+      expect(["Resume", "Pause", "Hand off", "Delete"].map(isOff)).toEqual([
+        true,
+        false,
+        true,
+        false,
+      ]);
+      await fireEvent.click(within(bar).getByRole("button", { name: "Pause" }));
+      expect(sent("pause_download")).toEqual(["d"]);
+    });
+
+    it("offers quick actions in the row", async () => {
+      const book = within(rowOf("book.pdf"));
+      expect(book.queryByLabelText("Pause")).toBeNull();
+      await fireEvent.click(book.getByLabelText("Open"));
+      await fireEvent.click(book.getByLabelText("Show in folder"));
+      await fireEvent.click(within(rowOf("film.mkv")).getByLabelText("Resume"));
+      expect(sent("open_file")).toEqual(["c"]);
+      expect(sent("reveal_in_folder")).toEqual(["c"]);
+      expect(sent("resume_download")).toEqual(["a"]);
+    });
+
+    it("shows rare filters only when they hold something, and Settings always", async () => {
+      const nav = within(screen.getByRole("navigation"));
+      expect(nav.getByRole("button", { name: /^Failed/ })).toBeTruthy();
+      expect(nav.queryByRole("button", { name: /Needs attention|Cancelled/ })).toBeNull();
+      const chip = nav.getByRole("button", { name: /^torrent/ });
+      await fireEvent.click(chip);
+      expect(chip.getAttribute("aria-pressed")).toBe("true");
+      await fireEvent.click(nav.getByRole("button", { name: "Collapse sidebar" }));
+      await fireEvent.click(nav.getByRole("button", { name: "Settings" }));
+      expect(await screen.findByRole("dialog", { name: "Settings" })).toBeTruthy();
     });
   });
 

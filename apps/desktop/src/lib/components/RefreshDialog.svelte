@@ -52,7 +52,7 @@
       ) {
         isConflict = true;
         const detailReason = ce?.message?.trim() ? ` Reason: ${ce.message}` : "";
-        errorMsg = `The remote file changed (ETag or Block-0 hash mismatch).${detailReason} Existing partial data was kept safely in Awaiting Refresh.`;
+        errorMsg = `The remote file changed (ETag or Block-0 hash mismatch).${detailReason} The part that you already have is kept.`;
       } else {
         errorMsg = ce?.message ?? "Smart Refresh failed.";
       }

@@ -7,6 +7,7 @@ import { headersToSend, isSensitiveHeader } from "./requestHeaders";
 import { ACTIONS, describeEvidence, explainCause } from "./slowness";
 import type {
   AddUrlArgs,
+  AddUrlResult,
   CurlImportView,
   DownloadDiagnostics,
   DownloadRow,
@@ -14,8 +15,14 @@ import type {
   SlowCause,
 } from "./types";
 
+const invokeMock = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+}));
+
 afterEach(() => {
   cleanup();
+  invokeMock.mockReset();
   vi.useRealTimers();
 });
 
@@ -45,29 +52,44 @@ const imported: CurlImportView = {
   warnings: ["`--insecure` is ignored: certificates are always checked."],
 };
 
-function openDialog(overrides: Record<string, unknown> = {}) {
-  const onSubmit = vi.fn(async (args: AddUrlArgs) => void args);
-  const onParseCurl = vi.fn(async (command: string) => (void command, imported));
-  const props = {
-    open: true,
-    onClose: vi.fn(),
-    onSubmit,
-    onPickDirectory: async () => null,
-    loadRecentFolders: async () => ["D:/ISOs", "E:/Media"],
-    onParseCurl,
+const added: AddUrlResult = { id: "1", state: "Queued", duplicateOf: null };
+
+/** Answers the commands of the dialog; `overrides` replaces an answer, or fails if it throws. */
+function openDialog(
+  initialText = "",
+  overrides: Record<string, (args: never) => unknown> = {},
+) {
+  const answers: Record<string, (args: never) => unknown> = {
+    get_recent_folders: () => ["D:/ISOs", "E:/Media"],
+    parse_curl_command: () => imported,
+    pick_directory: () => ({ path: "F:/Picked" }),
+    add_url: () => added,
+    enqueue_torrent: () => added,
+    enqueue_stream: () => added,
+    enqueue_torrent_file: () => ({ cancelled: false, added }),
+    enqueue_metalink_file: () => ({ cancelled: true, added: null }),
     ...overrides,
   };
-  const view = render(AddUrlDialog, props);
-  return { onSubmit, onParseCurl, props, ...view };
+  invokeMock.mockImplementation(async (cmd: string, payload?: { args: never }) =>
+    answers[cmd]?.(payload?.args as never),
+  );
+  const props = { initialText, onClose: vi.fn(), onAdded: vi.fn() };
+  return { props, ...render(AddUrlDialog, props) };
 }
 
+const sent = (cmd: string) =>
+  invokeMock.mock.calls.filter(([name]) => name === cmd).map(([, payload]) => payload.args);
+const refuse = (message: string) => () => {
+  throw { kind: "validation", message };
+};
 const field = (name: string | RegExp) => screen.getByLabelText<HTMLInputElement>(name);
+const input = () => field("Links, a magnet link or a curl command");
+const type = (text: string) => fireEvent.input(input(), { target: { value: text } });
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const add = () => fireEvent.click(button("Add download"));
 
 async function importCommand() {
-  await fireEvent.click(button("Import cURL"));
-  await fireEvent.input(field(/Paste a command/), { target: { value: "curl https://x" } });
+  await type("curl https://x");
   await fireEvent.click(button("Read command"));
   await screen.findByText(/nothing has been added yet/);
 }
@@ -105,32 +127,165 @@ describe("header rules", () => {
   });
 });
 
-describe("AddUrlDialog", () => {
-  it("offers recent folders and saves to the chosen one", async () => {
-    const { onSubmit } = openDialog({ initialUrl: "https://example.com/a" });
-    const select = await screen.findByLabelText<HTMLSelectElement>("Recent folders");
-    expect(within(select).getAllByRole("option")).toHaveLength(3);
-    await fireEvent.change(select, { target: { value: "E:/Media" } });
+describe("Smart add dialog (M8.2)", () => {
+  const LINK = "https://example.com/a";
+
+  it("adds one link to a recent folder with one click", async () => {
+    const { props } = openDialog(LINK);
+    await fireEvent.click(await screen.findByRole("button", { name: "E:/Media" }));
+    expect(button("E:/Media").getAttribute("aria-pressed")).toBe("true");
     await add();
-    expect(onSubmit).toHaveBeenCalledWith({
-      url: "https://example.com/a",
-      destDir: "E:/Media",
-      startPaused: false,
-    });
+    expect(sent("add_url")).toEqual([{ url: LINK, destDir: "E:/Media", startPaused: false }]);
+    expect(props.onAdded).toHaveBeenCalledWith([added]);
+    expect(props.onClose).toHaveBeenCalled();
   });
 
   it("offers at most five folders, and none when the daemon knows none", async () => {
-    openDialog({ loadRecentFolders: async () => ["a", "b", "c", "d", "e", "f"] });
-    const select = await screen.findByLabelText<HTMLSelectElement>("Recent folders");
-    expect(within(select).getAllByRole("option")).toHaveLength(6);
+    openDialog("", { get_recent_folders: () => ["a", "b", "c", "d", "e", "f"] });
+    const group = await screen.findByRole("group", { name: "Recent folders" });
+    expect(within(group).getAllByRole("button")).toHaveLength(5);
     cleanup();
-    openDialog({ loadRecentFolders: async () => [] });
+    openDialog("", { get_recent_folders: () => [] });
     await Promise.resolve();
-    expect(screen.queryByLabelText("Recent folders")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Recent folders" })).toBeNull();
+  });
+
+  it("adds the good lines of a batch and says why the others were refused", async () => {
+    const { props } = openDialog("", {
+      add_url: ({ url }: AddUrlArgs) =>
+        url.endsWith("/full") ? refuse("The disk is full.")() : added,
+    });
+    await type("https://a.test/1\nnot a link\nhttps://b.test/full\nhttps://b.test/2");
+    expect(screen.getByText("3 links, 1 not usable")).toBeTruthy();
+    await fireEvent.click(button("Add 3 downloads"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("2 added, 2 not added");
+    expect(alert.textContent).toContain("This is not a link");
+    expect(alert.textContent).toContain("The disk is full.");
+    expect(props.onAdded).toHaveBeenCalledWith([added, added]);
+    expect(props.onClose).not.toHaveBeenCalled();
+    // Trying again must not add the good ones twice.
+    expect(input().value).toBe("not a link\nhttps://b.test/full");
+  });
+
+  it.each(["javascript:alert(1)", "file:///C:/secret.txt"])("refuses %s", async (text) => {
+    openDialog(text);
+    await add();
+    expect((await screen.findByRole("alert")).textContent).toMatch(/cannot|this computer/);
+    expect(sent("add_url")).toEqual([]);
+  });
+
+  it("adds a magnet link and hides what it has no use for", async () => {
+    const { props } = openDialog("magnet:?xt=urn:btih:0123");
+    expect(screen.getByText("Magnet link")).toBeTruthy();
+    await fireEvent.click(screen.getByText("Advanced"));
+    for (const name of [/checksum/i, /Allowed hosts/, /File name/, /Start paused/]) {
+      expect(screen.queryByLabelText(name)).toBeNull();
+    }
+    expect(screen.queryByRole("button", { name: "Add header" })).toBeNull();
+    await add();
+    expect(sent("enqueue_torrent")).toEqual([{ magnetOrTorrentB64: "magnet:?xt=urn:btih:0123" }]);
+    expect(props.onClose).toHaveBeenCalled();
+  });
+
+  it("lets Rust pick a torrent or Metalink file and sends no path", async () => {
+    const { props } = openDialog();
+    await fireEvent.click(button("Metalink file…"));
+    await waitFor(() => expect(sent("enqueue_metalink_file")).toEqual([{}]));
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    await fireEvent.input(field(/Destination folder/), { target: { value: "D:/Typed" } });
+    await fireEvent.click(button("Torrent file…"));
+    expect((await screen.findByRole("alert")).textContent).toContain("Browse…");
+    expect(sent("enqueue_torrent_file")).toEqual([]);
+
+    await fireEvent.click(await screen.findByRole("button", { name: "E:/Media" }));
+    await fireEvent.click(button("Torrent file…"));
+    await waitFor(() => expect(props.onAdded).toHaveBeenCalledWith([added]));
+    await waitFor(() => expect(sent("enqueue_torrent_file")).toEqual([{ folder: { recent: 1 } }]));
+  });
+
+  it("adds a stream with the chosen quality and audio", async () => {
+    const url = "https://example.com/live/index.m3u8?t=1";
+    openDialog(url, {
+      inspect_stream: () => ({
+        supported: true,
+        reason: null,
+        drmProtected: false,
+        kind: "hls",
+        variants: [
+          { id: 0, width: 1920, height: 1080, bandwidth: 5_000_000, codecs: null, supported: true },
+          { id: 1, width: 1280, height: 720, bandwidth: 2_500_000, codecs: null, supported: true },
+        ],
+        audio: [
+          { id: 0, name: "English", language: "en", default: false },
+          { id: 1, name: "Deutsch", language: "de", default: true },
+        ],
+        durationMs: 600_000,
+        estimatedBytes: null,
+      }),
+    });
+    await fireEvent.click(screen.getByText("Advanced"));
+    expect(screen.queryByLabelText(/Expected checksum/)).toBeNull();
+    expect(screen.queryByLabelText(/Allowed hosts/)).toBeNull();
+    await fireEvent.click(button("Inspect stream"));
+    const quality = await screen.findByLabelText<HTMLSelectElement>("Video quality");
+    expect(field("Audio").value).toBe("1");
+    await fireEvent.change(quality, { target: { value: "1" } });
+    await fireEvent.click(button("Browse…"));
+    await waitFor(() => expect(field(/Destination folder/).value).toBe("F:/Picked"));
+    await add();
+    expect(sent("enqueue_stream")).toEqual([
+      { url, startPaused: false, folder: "picked", variantId: 1, audioId: 1 },
+    ]);
+  });
+
+  it("does not download a protected stream", async () => {
+    openDialog("https://example.com/a.mpd", {
+      inspect_stream: () => ({
+        supported: false,
+        reason: "drm",
+        drmProtected: true,
+        kind: "dash",
+        variants: [],
+        audio: [],
+        durationMs: null,
+        estimatedBytes: null,
+      }),
+    });
+    await fireEvent.click(button("Inspect stream"));
+    expect((await screen.findByRole("alert")).textContent).toContain("DRM");
+    expect((button("Add download") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("sends the checksum and the allowed hosts of a link", async () => {
+    openDialog(LINK);
+    await fireEvent.click(screen.getByText("Advanced"));
+    await fireEvent.input(field(/Expected checksum/), { target: { value: " ab12 " } });
+    await fireEvent.input(field(/Allowed hosts/), { target: { value: "example.com, cdn.test" } });
+    await fireEvent.click(field("Start paused"));
+    await add();
+    expect(sent("add_url")).toEqual([
+      {
+        url: LINK,
+        startPaused: true,
+        allowedHosts: ["example.com", "cdn.test"],
+        expectedChecksum: { algo: "sha256", hex: "ab12" },
+      },
+    ]);
+  });
+
+  it("sends headers to one website only", async () => {
+    openDialog();
+    await importCommand();
+    await type("https://a.test/1\nhttps://b.test/2");
+    await fireEvent.click(button("Add 2 downloads"));
+    await waitFor(() => expect(sent("add_url")).toHaveLength(2));
+    expect(JSON.stringify(sent("add_url"))).not.toContain("SENTINEL");
   });
 
   it("masks credentials until they are shown", async () => {
-    openDialog();
+    openDialog(LINK);
     await fireEvent.click(button("Add header"));
     expect(field("Value of header 1").type).toBe("password");
     await fireEvent.input(field("Name of header 1"), { target: { value: "Accept" } });
@@ -150,7 +305,7 @@ describe("AddUrlDialog", () => {
   });
 
   it("refuses a pasted header with a line break", async () => {
-    openDialog();
+    openDialog(LINK);
     await fireEvent.click(button("Add header"));
     const paste = (text: string) =>
       fireEvent.paste(field("Value of header 1"), { clipboardData: { getData: () => text } });
@@ -161,69 +316,59 @@ describe("AddUrlDialog", () => {
   });
 
   it("explains a refused header and keeps the dialog open", async () => {
-    const onSubmit = vi.fn(async () => {
-      throw { kind: "validation", message: "The header `Host` cannot be set." };
-    });
-    const { props } = openDialog({ initialUrl: "https://example.com/a", onSubmit });
+    const { props } = openDialog(LINK, { add_url: refuse("The header `Host` cannot be set.") });
     await add();
     expect((await screen.findByRole("alert")).textContent).toContain("`Host` cannot be set");
     expect(props.onClose).not.toHaveBeenCalled();
   });
 
-  it("fills in a pasted command for review and never submits it", async () => {
-    const { onSubmit, onParseCurl } = openDialog();
+  it("fills in a command for review and never submits it", async () => {
+    openDialog();
     await importCommand();
-    expect(onParseCurl).toHaveBeenCalledTimes(1);
-    expect(field("URL").value).toBe(imported.url);
+    expect(sent("parse_curl_command")).toHaveLength(1);
+    expect(input().value).toBe(imported.url);
     expect(field("File name (optional)").value).toBe("saved.iso");
     expect(field("Value of Cookie").type).toBe("password");
     expect(field("Value of Accept").type).toBe("text");
     const review = screen.getAllByRole("status").find((e) => e.textContent?.includes("Command read"));
     expect(review?.textContent).toContain("--insecure");
-    expect(screen.queryByLabelText(/Paste a command/)).toBeNull();
-    expect(onSubmit).not.toHaveBeenCalled();
+    expect(sent("add_url")).toEqual([]);
 
     await add();
-    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
-      url: imported.url,
-      startPaused: false,
-      filename: "saved.iso",
-      headers: imported.headers,
-    });
+    expect(sent("add_url")).toEqual([
+      {
+        url: imported.url,
+        startPaused: false,
+        filename: "saved.iso",
+        headers: imported.headers,
+      },
+    ]);
   });
 
-  it("reads a command that is pasted into the address field", async () => {
-    const { onSubmit, onParseCurl } = openDialog();
-    const text = "curl 'https://example.com/file.iso' -H 'Cookie: a=b'";
-    const goesOn = await fireEvent.paste(field("URL"), { clipboardData: { getData: () => text } });
+  it("reads a command that is pasted into the field", async () => {
+    openDialog();
+    const command = "curl 'https://example.com/file.iso' \\\n -H 'Cookie: a=b'";
+    const goesOn = await fireEvent.paste(input(), { clipboardData: { getData: () => command } });
     expect(goesOn).toBe(false);
-    expect(onParseCurl).toHaveBeenCalledWith(text);
+    expect(sent("parse_curl_command")).toEqual([{ command }]);
     await screen.findByText(/nothing has been added yet/);
-    expect(onSubmit).not.toHaveBeenCalled();
+    expect(sent("add_url")).toEqual([]);
   });
 
   it("shows why a command is refused and changes nothing", async () => {
-    openDialog({
-      initialUrl: "https://example.com/before",
-      onParseCurl: async () => {
-        throw { kind: "validation", message: "The option `--data` is refused." };
-      },
-    });
-    await fireEvent.click(button("Import cURL"));
-    await fireEvent.input(field(/Paste a command/), { target: { value: "curl -d x" } });
+    openDialog("", { parse_curl_command: refuse("The option `--data` is refused.") });
+    await type("curl -d x https://x");
     await fireEvent.click(button("Read command"));
     expect((await screen.findByRole("alert")).textContent).toContain("--data");
-    expect(field("URL").value).toBe("https://example.com/before");
+    expect(input().value).toBe("curl -d x https://x");
   });
 
-  it("forgets header values after adding and never stores them", async () => {
+  it("forgets header values when it closes and never stores them", async () => {
     const stored = vi.spyOn(Storage.prototype, "setItem");
-    const { rerender, props } = openDialog();
+    const { unmount } = openDialog();
     await importCommand();
-    await add();
-    await waitFor(() => expect(props.onClose).toHaveBeenCalled());
-    await rerender({ ...props, open: false });
-    await rerender({ ...props, open: true });
+    unmount();
+    openDialog(LINK);
     expect(screen.queryByLabelText("Value of Cookie")).toBeNull();
     expect(field("File name (optional)").value).toBe("");
     expect(document.body.innerHTML).not.toContain("SENTINEL");
@@ -232,20 +377,10 @@ describe("AddUrlDialog", () => {
     stored.mockRestore();
   });
 
-  it("drops an import that finishes after the dialog was closed", async () => {
-    let finish: (view: CurlImportView) => void = () => {};
-    const slow = () => new Promise<CurlImportView>((resolve) => (finish = resolve));
-    const { rerender, props } = openDialog({ onParseCurl: slow });
-    await fireEvent.click(button("Import cURL"));
-    await fireEvent.input(field(/Paste a command/), { target: { value: "curl x" } });
-    await fireEvent.click(button("Read command"));
-    await rerender({ ...props, open: false });
-    await rerender({ ...props, open: true });
-    finish(imported);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(field("URL").value).toBe("");
-    expect(screen.queryByLabelText("Value of Cookie")).toBeNull();
+  it("adds a link that arrives later below the first one", async () => {
+    const { rerender, props } = openDialog(LINK);
+    await rerender({ ...props, initialText: "https://example.com/b" });
+    expect(input().value).toBe(`${LINK}\nhttps://example.com/b`);
   });
 });
 

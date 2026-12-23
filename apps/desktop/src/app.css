@@ -112,7 +112,7 @@ textarea {
   font-size: var(--fs-sm);
 }
 textarea.input,
-.field textarea {
+.field.field textarea {
   height: auto;
   padding: var(--sp-1) var(--sp-2);
   resize: vertical;

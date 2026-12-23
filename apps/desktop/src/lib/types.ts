@@ -609,7 +609,8 @@ export type QueueFilter =
   | "Paused"
   | "AwaitingRefresh"
   | "Completed"
-  | "Failed";
+  | "Failed"
+  | "Cancelled";
 
 export interface ColumnDef {
   id: ColumnId;

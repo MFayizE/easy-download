@@ -261,13 +261,21 @@ export class Deck {
 
   // --- Actions ---------------------------------------------------------------------------------
 
-  async add(args: AddUrlArgs): Promise<AddUrlResult> {
-    const added = await api.addUrl(args);
-    if (added.duplicateOf) {
-      this.#notices.show("Already in history — added with duplicate warning.");
+  async add(args: AddUrlArgs): Promise<void> {
+    await this.added([await api.addUrl(args)]);
+  }
+
+  /** Shows new downloads, and says which ones were in the history before. */
+  async added(results: readonly AddUrlResult[]): Promise<void> {
+    const known = results.filter((r) => r.duplicateOf).length;
+    const what = results.length === 1 ? "Download added" : `${results.length} downloads added`;
+    if (known > 0) {
+      const which = results.length === 1 ? "It was" : `${known} of them were`;
+      this.#notices.show(`${what}. ${which} already in the history.`);
+    } else {
+      this.#notices.announce(what);
     }
     await this.refresh();
-    return added;
   }
 
   async togglePause(row: DownloadRow): Promise<void> {

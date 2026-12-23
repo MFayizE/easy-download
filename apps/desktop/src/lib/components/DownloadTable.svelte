@@ -30,6 +30,10 @@
   } from "../types";
   import Icon from "../brand/Icon.svelte";
   import type { IconName } from "../brand/icons";
+  import { fileIcon } from "../fileKind";
+  import type { RowActions } from "../rowActions";
+  import { canOpen, canPause, canResume } from "../rowState";
+  import RowMenu from "./RowMenu.svelte";
 
   let {
     rowOrder,
@@ -48,11 +52,7 @@
     onColumnsChange,
     onNeedMore,
     onVisibleRangeChange,
-    onTogglePause,
-    onDelete,
-    onCancel,
-    onCopyUrls,
-    onInspect,
+    actions,
   }: {
     rowOrder: string[];
     rowMap: ReadonlyMap<string, DownloadRow>;
@@ -70,17 +70,13 @@
     onColumnsChange: (next: ColumnPref[]) => void;
     onNeedMore: (endIndex: number) => void;
     onVisibleRangeChange?: (start: number, end: number, viewportRows: number) => void;
-    onTogglePause: (row: DownloadRow) => void;
-    onDelete: (ids: string[], deleteFile: boolean) => void;
-    onCancel: (row: DownloadRow) => void;
-    onCopyUrls: (rows: DownloadRow[]) => void;
-    onInspect: (row: DownloadRow) => void;
+    actions: RowActions;
   } = $props();
 
   const HEADER_H = 32;
   let scrollEl = $state<HTMLDivElement | null>(null);
   let headerMenu = $state<{ x: number; y: number } | null>(null);
-  let rowMenu = $state<{ x: number; y: number; row: DownloadRow } | null>(null);
+  let rowMenu = $state<{ x: number; y: number } | null>(null);
   let resizing = $state<{ id: ColumnId; startX: number; startW: number } | null>(null);
 
   let visibleCols = $derived(columns.filter((c) => c.visible));
@@ -222,6 +218,8 @@
     return Array.from(selection.ids);
   }
 
+  const selectedRows = () => selectedIds().flatMap((id) => rowMap.get(id) ?? []);
+
   function moveFocus(nextIdx: number, extend: boolean) {
     if (rowOrder.length === 0) return;
     const clamped = Math.max(0, Math.min(rowOrder.length - 1, nextIdx));
@@ -261,39 +259,39 @@
       e.preventDefault();
       onSelectionChange(selectAllMatching());
     } else if (mod && e.key.toLowerCase() === "c") {
-      const rows = selectedIds()
-        .map((id) => rowMap.get(id))
-        .filter((r): r is DownloadRow => Boolean(r));
+      const rows = selectedRows();
       if (rows.length > 0) {
         e.preventDefault();
-        onCopyUrls(rows);
+        actions.copyUrls(rows);
       }
     } else if (e.key === " ") {
       const id = rowOrder[focusedIndex];
       const row = id ? rowMap.get(id) : undefined;
       if (row) {
         e.preventDefault();
-        onTogglePause(row);
+        actions.togglePause(row);
       }
     } else if (e.key === "Enter") {
       const id = rowOrder[focusedIndex];
       const row = id ? rowMap.get(id) : undefined;
       if (row) {
         e.preventDefault();
-        onInspect(row);
+        actions.inspect(row);
       }
     } else if (e.key === "Delete") {
       const ids = selectedIds();
       if (ids.length > 0) {
         e.preventDefault();
-        onDelete(ids, e.shiftKey);
+        actions.remove(ids, e.shiftKey);
       }
     } else if ((e.shiftKey && e.key === "F10") || e.key === "ContextMenu") {
       const id = rowOrder[focusedIndex];
       const row = id ? rowMap.get(id) : undefined;
       if (row) {
         e.preventDefault();
-        rowMenu = { x: 120, y: 120, row };
+        if (!isRowSelected(selection, row.id)) onSelectionChange(selectSingle(row.id, focusedIndex));
+        const box = document.getElementById(`dl-row-${row.id}`)?.getBoundingClientRect();
+        rowMenu = { x: (box?.left ?? 0) + 48, y: box?.bottom ?? 120 };
       }
     } else if (e.key === "Escape") {
       rowMenu = null;
@@ -314,7 +312,7 @@
     if (!isRowSelected(selection, row.id)) {
       onSelectionChange(selectSingle(row.id, index));
     }
-    rowMenu = { x: e.clientX, y: e.clientY, row };
+    rowMenu = { x: e.clientX, y: e.clientY };
   }
 
   function closeMenus() {
@@ -324,6 +322,24 @@
 </script>
 
 <svelte:window onclick={closeMenus} />
+
+{#snippet quick(label: string, icon: IconName, run: () => void)}
+  <!-- For the mouse. The keyboard has Space, Enter and the menu of the row. -->
+  <button
+    type="button"
+    class="btn icon-only small"
+    tabindex="-1"
+    aria-label={label}
+    title={label}
+    onclick={(e) => {
+      e.stopPropagation();
+      run();
+    }}
+    ondblclick={(e) => e.stopPropagation()}
+  >
+    <Icon name={icon} size={16} />
+  </button>
+{/snippet}
 
 <div
   class="table-viewport"
@@ -418,7 +434,7 @@
               aria-selected={selected}
               style={`height:${vItem.size}px;transform:translateY(${vItem.start}px);grid-template-columns:${gridTemplate};`}
               onclick={(e) => handleRowClick(e, row, vItem.index)}
-              ondblclick={() => onInspect(row)}
+              ondblclick={() => actions.inspect(row)}
               onkeydown={() => {}}
               oncontextmenu={(e) => openRowMenu(e, row, vItem.index)}
             >
@@ -435,7 +451,21 @@
                   </div>
                 {:else if col.id === "filename"}
                   <div class="td name-cell" role="gridcell" title={row.filename}>
-                    <span class="ellipsis">{row.filename}</span>
+                    <Icon name={fileIcon(row)} size={16} />
+                    <span class="ellipsis name">{row.filename}</span>
+                    <span class="quick">
+                      {#if canPause(row) || canResume(row)}
+                        {@render quick(
+                          canPause(row) ? "Pause" : "Resume",
+                          canPause(row) ? "pause" : "play",
+                          () => actions.togglePause(row),
+                        )}
+                      {/if}
+                      {#if canOpen(row)}
+                        {@render quick("Open", "external", () => actions.open(row.id))}
+                        {@render quick("Show in folder", "folder", () => actions.reveal(row.id))}
+                      {/if}
+                    </span>
                   </div>
                 {:else if col.id === "size"}
                   <div class="td num" role="gridcell" title={String(row.totalBytes ?? "Unknown")}>
@@ -446,8 +476,6 @@
                     <div class="bar-track" aria-hidden="true">
                       <div
                         class="bar-fill"
-                        class:done={row.state === "Completed"}
-                        class:err={row.state === "Failed"}
                         style={`transform:scaleX(${pct / 100});`}
                       ></div>
                     </div>
@@ -518,85 +546,14 @@
 {/if}
 
 {#if rowMenu}
-  {@const r = rowMenu.row}
-  <div
-    class="menu"
-    role="menu"
-    tabindex="-1"
-    style={`left:${rowMenu.x}px;top:${rowMenu.y}px;`}
-    onclick={(e) => e.stopPropagation()}
-    onkeydown={(e) => {
-      if (e.key === "Escape") closeMenus();
-    }}
-  >
-    <button
-      type="button"
-      class="menu-item"
-      role="menuitem"
-      onclick={() => {
-        onTogglePause(r);
-        closeMenus();
-      }}
-    >
-      <Icon name={r.state === "Paused" || r.state === "Failed" ? "play" : "pause"} size={16} />
-      <span>
-        {r.state === "Paused" && r.pauseReason === "metered"
-          ? "Resume anyway"
-          : r.state === "Paused" || r.state === "Failed"
-            ? "Resume"
-            : "Pause"}
-      </span>
-    </button>
-    <button
-      type="button"
-      class="menu-item"
-      role="menuitem"
-      onclick={() => {
-        onCopyUrls([r]);
-        closeMenus();
-      }}
-    >
-      <Icon name="copy" size={16} />
-      <span>Copy URL</span>
-    </button>
-    <button
-      type="button"
-      class="menu-item"
-      role="menuitem"
-      onclick={() => {
-        onCancel(r);
-        closeMenus();
-      }}
-    >
-      <Icon name="ban" size={16} />
-      <span>Cancel download</span>
-    </button>
-    <hr class="menu-sep" />
-    <button
-      type="button"
-      class="menu-item danger"
-      role="menuitem"
-      onclick={() => {
-        onDelete([r.id], false);
-        closeMenus();
-      }}
-    >
-      <Icon name="trash" size={16} />
-      <span>Remove from list</span>
-    </button>
-    <button
-      type="button"
-      class="menu-item danger"
-      role="menuitem"
-      onclick={() => {
-        onDelete([r.id], true);
-        closeMenus();
-      }}
-    >
-      <Icon name="trash" size={16} />
-      <span>Delete file…</span>
-    </button>
-  </div>
+  <RowMenu
+    x={rowMenu.x}
+    y={rowMenu.y}
+    rows={selectedRows()}
+    ids={selectedIds()}
+    {actions}
+    onClose={closeMenus}
+  />
 {/if}
 
 <style>
@@ -636,6 +593,7 @@
   }
   .th.num {
     justify-content: flex-end;
+    font-family: inherit;
   }
   .sort-btn {
     background: transparent;
@@ -702,9 +660,21 @@
     font-weight: var(--fw-medium);
     color: var(--text-primary);
   }
-  .ellipsis {
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .name-cell {
+    gap: var(--sp-2);
+  }
+  .name-cell > :global(.icon) {
+    color: var(--text-secondary);
+  }
+  .name {
+    flex: 1;
+  }
+  .quick {
+    display: none;
+    gap: var(--sp-1);
+  }
+  .row:hover .quick {
+    display: flex;
   }
   .mono-center {
     font-family: var(--font-mono);
@@ -728,12 +698,6 @@
     width: 100%;
     transform-origin: left center;
     background: var(--accent);
-  }
-  .bar-fill.done {
-    background: var(--status-success);
-  }
-  .bar-fill.err {
-    background: var(--status-danger);
   }
   .pct {
     width: 34px;
@@ -810,29 +774,5 @@
     border-radius: var(--radius-sm);
     background: var(--bg-subtle);
     cursor: pointer;
-  }
-  .menu-item {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: 6px var(--sp-2);
-    border: 0;
-    background: transparent;
-    border-radius: var(--radius-sm);
-    font-size: var(--fs-sm);
-    text-align: left;
-    cursor: pointer;
-    min-height: 24px;
-  }
-  .menu-item:hover {
-    background: var(--bg-hover);
-  }
-  .menu-item.danger {
-    color: var(--status-danger);
-  }
-  .menu-sep {
-    border: 0;
-    border-top: var(--hairline) solid var(--line-hairline);
-    margin: var(--sp-1) 0;
   }
 </style>

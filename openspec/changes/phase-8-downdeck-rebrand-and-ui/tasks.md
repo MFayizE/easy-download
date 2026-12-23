@@ -35,8 +35,8 @@
 - [x] 3.1 (8.2a) Rust commands of `design.md` §5, `expectedChecksum` and `allowedHosts` in the add command, `firstRunDismissed`, and `downdeck-daemon verify-receipt`. Verify: `secret_leak.rs` and `npm run security:tauri`.
 - [x] 3.2 (8.2a) Add `core:window:allow-start-dragging` for the Drop Basket only. Verify: negative test in `check-tauri-security.test.mjs`.
 - [x] 3.3 (8.2a) Split `App.svelte` into shell components with shared controls and one focus trap. Verify: focus is trapped and returned in every dialog.
-- [ ] 3.4 (8.2b) New sidebar, toolbar, table, context menu, empty state and first-run card. Verify: component tests.
-- [ ] 3.5 (8.2b) One smart add dialog for links, batches, magnets, torrent and Metalink files, `curl` commands and streams. Verify: one test for each kind of input.
+- [x] 3.4 (8.2b) New sidebar, toolbar, table, context menu, empty state and first-run card. Verify: component tests.
+- [x] 3.5 (8.2b) One smart add dialog for links, batches, magnets, torrent and Metalink files, `curl` commands and streams. Verify: one test for each kind of input.
 - [ ] 3.6 (8.2c) New inspector and seven searchable settings sections. Verify: component tests.
 - [ ] 3.7 (8.2c) Drop Basket of `280 × 184` that can be moved. Verify: window and position tests.
 - [ ] 3.8 List every former control and its new place in this file. Verify: Architect review.

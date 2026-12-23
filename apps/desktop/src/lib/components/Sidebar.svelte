@@ -11,23 +11,30 @@
     prefs,
     portable,
     onRetry,
+    onOpenSettings,
   }: {
     deck: Deck;
     prefs: Preferences;
     /** Set in portable mode only. */
     portable: PortableStatus | null;
     onRetry: () => void;
+    onOpenSettings: () => void;
   } = $props();
 
-  const FILTERS: { id: QueueFilter; label: string; icon: IconName }[] = [
+  /** `rare`: shown only while there is something in it. */
+  const FILTERS: { id: QueueFilter; label: string; icon: IconName; rare?: boolean }[] = [
     { id: "All", label: "All", icon: "layers" },
     { id: "Active", label: "Active", icon: "download" },
     { id: "Queued", label: "Queued", icon: "clock" },
     { id: "Paused", label: "Paused", icon: "pause" },
-    { id: "AwaitingRefresh", label: "Awaiting Refresh", icon: "refresh" },
     { id: "Completed", label: "Completed", icon: "check" },
     { id: "Failed", label: "Failed", icon: "alert" },
+    { id: "AwaitingRefresh", label: "Needs attention", icon: "refresh", rare: true },
+    { id: "Cancelled", label: "Cancelled", icon: "ban", rare: true },
   ];
+  const shown = $derived(
+    FILTERS.filter((f) => !f.rare || deck.count(f.id) > 0 || deck.filter === f.id),
+  );
 
   const collapsed = $derived(prefs.sidebarCollapsed);
   const connection = $derived(deck.connection);
@@ -38,61 +45,74 @@
 
 <nav class="sidebar" class:collapsed aria-label="Queue filters and categories">
   <div class="top">
-    {#if !collapsed}
-      <span class="brand"><BrandMark wordmark size={22} /></span>
+    <BrandMark wordmark={!collapsed} size={22} />
+  </div>
+
+  <div class="scroll">
+    <div class="group">
+      {#if !collapsed}<div class="label">Queue</div>{/if}
+      {#each shown as f (f.id)}
+        {@const active = deck.filter === f.id && !deck.searching}
+        {@const count = deck.count(f.id)}
+        <button
+          type="button"
+          class="item"
+          class:active
+          class:warn={f.id === "AwaitingRefresh" && count > 0}
+          aria-current={active ? "true" : undefined}
+          title={collapsed ? `${f.label} (${count})` : undefined}
+          onclick={() => deck.setFilter(f.id)}
+        >
+          <Icon name={f.icon} size={16} />
+          <span class={collapsed ? "sr-only" : "item-label"}>{f.label}</span>
+          {#if !collapsed}<span class="num count">{count.toLocaleString()}</span>{/if}
+        </button>
+      {/each}
+    </div>
+
+    {#if !collapsed && categories.length > 0}
+      <div class="group">
+        <div class="label">Categories</div>
+        <div class="chips">
+          {#each categories as [category, count] (category)}
+            <button
+              type="button"
+              class="chip"
+              aria-pressed={deck.categories.has(category)}
+              title="Ctrl+click to choose several"
+              onclick={(e) => deck.toggleCategory(category, e.ctrlKey || e.metaKey)}
+            >
+              <span class="ellipsis category">{category}</span>
+              <span class="num count">{count.toLocaleString()}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
     {/if}
+
+  </div>
+
+  <div class="group foot">
     <button
       type="button"
-      class="btn ghost icon-only"
+      class="item"
+      title={collapsed ? "Settings (Ctrl+,)" : "Ctrl+,"}
+      onclick={onOpenSettings}
+    >
+      <Icon name="settings" size={16} />
+      <span class={collapsed ? "sr-only" : "item-label"}>Settings</span>
+    </button>
+    <button
+      type="button"
+      class="item"
       aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-      title="Toggle sidebar (Ctrl+B)"
+      title="Ctrl+B"
       onclick={() => prefs.update({ sidebarCollapsed: !collapsed })}
     >
       <Icon name="sidebar" size={16} />
+      {#if !collapsed}<span class="item-label">Collapse</span>{/if}
     </button>
   </div>
-
-  <div class="group">
-    {#if !collapsed}<div class="label">Queue</div>{/if}
-    {#each FILTERS as f (f.id)}
-      {@const active = deck.filter === f.id && !deck.searching}
-      {@const count = deck.count(f.id)}
-      <button
-        type="button"
-        class="item"
-        class:active
-        class:warn={f.id === "AwaitingRefresh" && count > 0}
-        aria-current={active ? "true" : undefined}
-        title={collapsed ? `${f.label} (${count})` : undefined}
-        onclick={() => deck.setFilter(f.id)}
-      >
-        <Icon name={f.icon} size={16} />
-        <span class={collapsed ? "sr-only" : "item-label"}>{f.label}</span>
-        {#if !collapsed}<span class="num count">{count.toLocaleString()}</span>{/if}
-      </button>
-    {/each}
-  </div>
-
-  {#if !collapsed && categories.length > 0}
-    <div class="group">
-      <div class="label">Categories</div>
-      <div class="chips">
-        {#each categories as [category, count] (category)}
-          <button
-            type="button"
-            class="chip"
-            aria-pressed={deck.categories.has(category)}
-            title="Ctrl+click to choose several"
-            onclick={(e) => deck.toggleCategory(category, e.ctrlKey || e.metaKey)}
-          >
-            <span class="ellipsis">{category}</span>
-            <span class="num count">{count.toLocaleString()}</span>
-          </button>
-        {/each}
-      </div>
-    </div>
-  {/if}
-
   <div class="footer">
     {#if connection.state === "disconnected"}
       <button type="button" class="pill err" title={connection.reason} onclick={onRetry}>
@@ -117,6 +137,9 @@
 </nav>
 
 <style>
+  .category {
+    text-transform: capitalize;
+  }
   .sidebar {
     display: flex;
     flex-direction: column;
@@ -132,14 +155,21 @@
   .top {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     height: var(--toolbar-h);
-    padding: 0 var(--sp-2) 0 var(--sp-3);
+    padding: 0 var(--sp-3);
     border-bottom: var(--hairline) solid var(--line-hairline);
   }
   .collapsed .top {
     justify-content: center;
     padding: 0;
+  }
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .foot {
+    border-top: var(--hairline) solid var(--line-hairline);
   }
   .group {
     display: flex;
@@ -220,9 +250,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-2);
-    margin-top: auto;
-    padding: var(--sp-2);
-    border-top: var(--hairline) solid var(--line-hairline);
+    padding: 0 var(--sp-2) var(--sp-2);
   }
   .pill {
     display: inline-flex;

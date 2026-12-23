@@ -43,7 +43,7 @@
     {@const sensitive = isSensitiveHeader(header.name)}
     <div class="line">
       <input
-        class="name"
+        class="input name"
         type="text"
         bind:value={header.name}
         placeholder="Name"
@@ -52,7 +52,7 @@
         spellcheck="false"
       />
       <input
-        class="value"
+        class="input value"
         type={sensitive && !revealed.has(header.key) ? "password" : "text"}
         bind:value={header.value}
         placeholder="Value"
@@ -63,7 +63,7 @@
       {#if sensitive}
         <button
           type="button"
-          class="text-btn"
+          class="btn"
           aria-pressed={revealed.has(header.key)}
           aria-label={`Show value of ${label}`}
           onclick={() => toggle(header.key)}
@@ -73,7 +73,7 @@
       {/if}
       <button
         type="button"
-        class="text-btn"
+        class="btn icon-only"
         aria-label={`Remove ${label}`}
         onclick={() => remove(header.key)}
       >
@@ -84,7 +84,10 @@
   {#if problem}
     <p role="alert">{problem}</p>
   {/if}
-  <button type="button" class="text-btn" onclick={add}>Add header</button>
+  <button type="button" class="btn small" onclick={add}>
+    <Icon name="plus" size={16} />
+    <span>Add header</span>
+  </button>
 </fieldset>
 
 <style>
@@ -110,39 +113,15 @@
     font-size: var(--fs-sm);
     color: var(--status-danger);
   }
-  .text-btn[aria-pressed="true"] {
-    border-color: var(--accent);
-  }
   .line {
     display: flex;
     gap: var(--sp-1);
     width: 100%;
-  }
-  input {
-    height: 28px;
-    min-width: 0;
-    padding: 0 var(--sp-2);
-    background: var(--bg-subtle);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    color: var(--text-primary);
-    font-size: var(--fs-sm);
   }
   .name {
     flex: 2;
   }
   .value {
     flex: 3;
-  }
-  .text-btn {
-    min-width: 28px;
-    min-height: 28px;
-    padding: 0 var(--sp-2);
-    background: var(--bg-subtle);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    color: var(--text-primary);
-    font-size: var(--fs-xs);
-    cursor: pointer;
   }
 </style>

@@ -1,66 +1,85 @@
 <script lang="ts">
+  import { messageOf } from "../errors";
   import { api } from "../ipc";
   import type { DownloadRow, HandoffResult, SavedRemote } from "../types";
   import Dialog from "./Dialog.svelte";
 
   let {
-    row,
-    headerNames = [],
+    rows,
     onClose,
     onDone,
     onManageRemotes,
   }: {
-    /** The download to hand off; the dialog is open while this is set. */
-    row: DownloadRow | null;
-    headerNames?: readonly string[];
+    rows: readonly DownloadRow[];
     onClose: () => void;
-    onDone: (result: HandoffResult) => void;
+    /** Called with the downloads that a remote accepted. */
+    onDone: (results: HandoffResult[]) => void;
     onManageRemotes: () => void;
   } = $props();
 
   let remotes = $state<SavedRemote[] | null>(null);
   let remoteId = $state("");
+  let headerNames = $state<string[]>([]);
   let sendHeaders = $state(false);
-  let busy = $state(false);
+  let busy = $state(true);
   let errorMsg = $state<string | null>(null);
+  /** Not accepted yet. A second try must not send the others again. */
+  // svelte-ignore state_referenced_locally
+  let left = $state.raw(rows);
 
   const target = $derived(remotes?.find((r) => r.id === remoteId));
-  const id = $derived(row?.id);
+  const many = $derived(left.length > 1);
 
-  // Every opening starts without consent.
-  $effect(() => {
-    if (!id) return;
-    remotes = null;
-    remoteId = "";
-    sendHeaders = false;
-    busy = false;
-    errorMsg = null;
-    api
-      .listRemotes()
-      .then((found) => {
-        remotes = found;
-        remoteId = found[0]?.id ?? "";
-      })
-      .catch(() => (errorMsg = "Could not load the saved remotes."));
-  });
-
-  async function submit(e: SubmitEvent) {
-    e.preventDefault();
-    if (!row || !target) return;
-    busy = true;
-    errorMsg = null;
+  async function load() {
     try {
-      onDone(await api.handoffDownload({ id: row.id, remoteId: target.id, sendHeaders }));
+      const [found, ...details] = await Promise.all([
+        api.listRemotes(),
+        ...rows.map((row) => api.getDownloadDetail(row.id)),
+      ]);
+      headerNames = [...new Set(details.flatMap((d) => d.requestHeaderNames ?? []))];
+      remotes = found;
+      remoteId = found[0]?.id ?? "";
     } catch (err) {
-      errorMsg = (err as { message?: string } | null)?.message ?? "The hand-off failed.";
+      errorMsg = messageOf(err, "Could not load the saved remotes.");
     } finally {
       busy = false;
     }
   }
+  void load();
+
+  async function submit(e: SubmitEvent) {
+    e.preventDefault();
+    if (!target) return;
+    busy = true;
+    errorMsg = null;
+    const done: HandoffResult[] = [];
+    const failed: DownloadRow[] = [];
+    let reason = "";
+    for (const row of left) {
+      try {
+        done.push(await api.handoffDownload({ id: row.id, remoteId: target.id, sendHeaders }));
+      } catch (err) {
+        failed.push(row);
+        reason = messageOf(err, "The hand-off failed.");
+      }
+    }
+    busy = false;
+    if (done.length > 0) onDone(done);
+    if (failed.length === 0) {
+      onClose();
+      return;
+    }
+    errorMsg = left.length > 1 ? `${failed.length} not handed off. ${reason}` : reason;
+    left = failed;
+  }
 </script>
 
-{#if row}
-  <Dialog title="Hand off download" subtitle={row.filename} width={460} {onClose}>
+<Dialog
+  title={many ? `Hand off ${left.length} downloads` : "Hand off download"}
+  subtitle={left.map((r) => r.filename).join(", ")}
+  width={460}
+  {onClose}
+>
     {#if remotes?.length === 0}
       <p class="hint">There are no saved remotes yet.</p>
     {/if}
@@ -104,5 +123,4 @@
         {/if}
       </div>
     </form>
-  </Dialog>
-{/if}
+</Dialog>

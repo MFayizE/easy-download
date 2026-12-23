@@ -4,7 +4,8 @@
   import { api } from "../ipc";
   import type { Notices } from "../notices.svelte";
   import type { Preferences } from "../preferences.svelte";
-  import type { ChecksumAlgo, DownloadRow } from "../types";
+  import type { RowActions } from "../rowActions";
+  import type { ChecksumAlgo } from "../types";
   import InspectorDrawer from "./InspectorDrawer.svelte";
   import type { SettingsTab } from "./SettingsModal.svelte";
 
@@ -14,24 +15,18 @@
     prefs,
     notices,
     dock,
+    actions,
     onClose,
-    onOpenRefresh,
-    onOpenRelink,
-    onOpenHandoff,
     onOpenSettings,
-    onDelete,
   }: {
     deck: Deck;
     inspector: Inspector;
     prefs: Preferences;
     notices: Notices;
     dock: "bottom" | "right";
+    actions: RowActions;
     onClose: () => void;
-    onOpenRefresh: (row: DownloadRow) => void;
-    onOpenRelink: (row: DownloadRow) => void;
-    onOpenHandoff: (row: DownloadRow) => void;
     onOpenSettings: (tab: SettingsTab) => void;
-    onDelete: (ids: string[], deleteFile: boolean) => void;
   } = $props();
 
   async function verify(
@@ -77,23 +72,22 @@
   onHeightChange={(drawerHeight) => prefs.update({ drawerHeight })}
   onDockToggle={() =>
     prefs.update({ drawerDock: prefs.drawerDock === "bottom" ? "right" : "bottom" })}
-  onPause={(row) => void deck.togglePause(row)}
-  onResume={(row) => void deck.togglePause(row)}
+  onPause={actions.togglePause}
+  onResume={actions.togglePause}
   onRestartFromZero={(row) =>
     void notices.attempt(deck.restartFromZero(row.id), "Could not start the download again.")}
-  onCancel={(row) => void deck.cancel([row.id])}
-  onOpenFile={(id) => void notices.attempt(api.openFile(id), "Could not open the file.")}
-  onRevealInFolder={(id) =>
-    void notices.attempt(api.revealInFolder(id), "Could not show the file in its folder.")}
+  onCancel={(row) => actions.cancel([row.id])}
+  onOpenFile={actions.open}
+  onRevealInFolder={actions.reveal}
   onPreviewMedia={(id) => void notices.attempt(api.previewMedia(id), "Preview failed.")}
   onCopy={(text, label) => void notices.copy(text, `Copied ${label}`)}
   onVerify={verify}
   onExtract={(id) => void extract(id)}
   onExportReceipt={(id) => void exportReceipt(id)}
   {onClose}
-  {onOpenRefresh}
-  {onOpenRelink}
-  {onOpenHandoff}
+  onOpenRefresh={actions.refresh}
+  onOpenRelink={actions.relink}
+  onOpenHandoff={(row) => actions.handOff([row])}
+  onDelete={actions.remove}
   {onOpenSettings}
-  {onDelete}
 />

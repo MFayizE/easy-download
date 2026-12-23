@@ -1,0 +1,68 @@
+/** Works out what the text in the "Add download" field is. Rust checks everything again. */
+
+export type InputKind = "link" | "stream" | "magnet";
+
+export interface InputLine {
+  text: string;
+  kind: InputKind;
+  /** Why it cannot be added. */
+  problem?: string;
+}
+
+/** The daemon downloads these. A web link can also be a stream. */
+const LINK_SCHEMES = ["http", "https", "sftp", "ftp", "ftps", "s3", "hf", "gh"];
+
+export const isCurlCommand = (text: string): boolean => /^\s*curl(\.exe)?\s/i.test(text);
+
+/** `URL.parse` is missing in the web view of older macOS versions. */
+function parse(text: string): URL | null {
+  try {
+    return new URL(text);
+  } catch {
+    return null;
+  }
+}
+
+function readLine(text: string): InputLine {
+  const scheme = /^([a-z][a-z\d+.-]*):/i.exec(text)?.[1]?.toLowerCase();
+  if (scheme === "magnet") return { text, kind: "magnet" };
+  if (scheme === undefined) {
+    return { text, kind: "link", problem: "This is not a link. A link starts with https://" };
+  }
+  if (scheme === "file") {
+    return {
+      text,
+      kind: "link",
+      problem: "This points to a file on this computer. For a torrent or Metalink file, use the button.",
+    };
+  }
+  if (!LINK_SCHEMES.includes(scheme)) {
+    return { text, kind: "link", problem: `Downdeck cannot download “${scheme}:” links.` };
+  }
+  const url = parse(text);
+  if (!url?.host) return { text, kind: "link", problem: "This link has no server name." };
+  const isStream = scheme.startsWith("http") && /\.(m3u8|mpd)$/i.test(url.pathname);
+  return { text, kind: isStream ? "stream" : "link" };
+}
+
+/** One entry for each line. Empty and repeated lines do not count. */
+export function readInput(text: string): InputLine[] {
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  return [...new Set(lines)].filter((line) => line !== "").map(readLine);
+}
+
+/** Whether every line is a web link to the same server, so that headers can go with all of them. */
+export function isOneSite(lines: readonly InputLine[]): boolean {
+  const hosts = lines.map(({ text }) => (/^https?:/i.test(text) ? parse(text)?.host : null));
+  return lines.length > 0 && !!hosts[0] && hosts.every((host) => host === hosts[0]);
+}
+
+/** Whether the "Add download" dialog can do something with this text. */
+export function isAddable(text: string): boolean {
+  if (isCurlCommand(text)) return true;
+  const lines = readInput(text);
+  return lines.length > 0 && lines.every((line) => !line.problem);
+}
+
+/** Host names from a text field; Rust checks them. */
+export const splitHosts = (text: string): string[] => text.split(/[\s,;]+/).filter(Boolean);

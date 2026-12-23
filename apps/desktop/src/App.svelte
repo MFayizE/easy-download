@@ -24,7 +24,9 @@
   import { Notices } from "./lib/notices.svelte";
   import { paletteCommands } from "./lib/paletteCommands";
   import { Preferences } from "./lib/preferences.svelte";
+  import type { RowActions } from "./lib/rowActions";
   import { shortcutOf, type ShortcutId } from "./lib/shortcuts";
+  import { isAddable } from "./lib/smartAdd";
   import type {
     DownloadRow,
     HandoffResult,
@@ -52,11 +54,11 @@
   let viewportWidth = $state(window.innerWidth);
 
   // Open dialogs. A value is what the dialog is about.
-  let addUrl = $state<string | null>(null);
+  let addText = $state<string | null>(null);
   let settingsTab = $state<SettingsTab | null>(null);
   let refreshRow = $state<DownloadRow | null>(null);
   let relinkRow = $state<DownloadRow | null>(null);
-  let handoffRow = $state<DownloadRow | null>(null);
+  let handoffRows = $state.raw<DownloadRow[]>([]);
   let deleteIds = $state<string[] | null>(null);
   let paletteOpen = $state(false);
   let shortcutsOpen = $state(false);
@@ -84,8 +86,8 @@
 
   // --- Actions -------------------------------------------------------------------------------
 
-  const openAdd = (url = "") => {
-    addUrl = url;
+  const openAdd = (text = "") => {
+    addText = text;
   };
 
   async function retryConnection() {
@@ -101,11 +103,6 @@
     await deck.refresh();
     void inspector.reload(id);
     return result;
-  }
-
-  function requestDelete(ids: string[], deleteFile: boolean) {
-    if (deleteFile) deleteIds = ids;
-    else deck.remove(ids);
   }
 
   async function toggleBasket() {
@@ -149,23 +146,44 @@
     void notices.attempt(api.setPowerAction(action), "The action could not be set.");
   }
 
-  function handedOff({ handoff, withheldHeaders }: HandoffResult) {
-    const id = handoffRow?.id;
-    handoffRow = null;
-    const withheld =
-      withheldHeaders.length > 0
-        ? ` Not sent: ${withheldHeaders.join(", ")}. The site may need them.`
-        : "";
-    notices.show(`Handed off to ${handoff.remoteLabel}.${withheld}`, "ok");
+  function handedOff(results: HandoffResult[]) {
+    const withheld = [...new Set(results.flatMap((r) => r.withheldHeaders))];
+    const what = results.length > 1 ? `Handed off ${results.length} downloads` : "Handed off";
+    const notSent =
+      withheld.length > 0 ? ` Not sent: ${withheld.join(", ")}. The site may need them.` : "";
+    notices.show(`${what} to ${results[0]?.handoff.remoteLabel}.${notSent}`, "ok");
     void deck.refresh();
-    if (id) void inspector.reload(id);
+    if (inspector.id) void inspector.reload(inspector.id);
   }
+
+  const actions: RowActions = {
+    inspect,
+    togglePause: (row) => void deck.togglePause(row),
+    pause: (ids) => void deck.pause(ids),
+    resume: (ids) => void deck.resume(ids),
+    open: (id) => void notices.attempt(api.openFile(id), "Could not open the file."),
+    reveal: (id) =>
+      void notices.attempt(api.revealInFolder(id), "Could not show the file in its folder."),
+    refresh: (row) => (refreshRow = row),
+    relink: (row) => (relinkRow = row),
+    handOff: (rows) => (handoffRows = rows),
+    copyUrls: (rows) =>
+      void notices.copy(
+        rows.map((r) => r.url).join("\n"),
+        rows.length === 1 ? "Copied URL" : `Copied ${rows.length} URLs`,
+      ),
+    cancel: (ids) => void deck.cancel(ids),
+    remove: (ids, deleteFile) => {
+      if (deleteFile) deleteIds = ids;
+      else deck.remove(ids);
+    },
+  };
 
   // --- Keyboard ------------------------------------------------------------------------------
 
   async function pasteLink() {
     const text = await navigator.clipboard?.readText().catch(() => "");
-    if (text && /^https?:\/\//i.test(text.trim())) openAdd(text.trim());
+    if (text && isAddable(text)) openAdd(text.trim());
   }
 
   const SHORTCUT_ACTIONS: Record<ShortcutId, () => unknown> = {
@@ -268,16 +286,17 @@
     {prefs}
     portable={isPortable ? portable : null}
     onRetry={() => void retryConnection()}
+    onOpenSettings={() => (settingsTab = "general")}
   />
 
   <div class="content">
     <Toolbar
       {deck}
       {prefs}
+      {actions}
       bind:searchInput
       onAdd={() => openAdd()}
       onOpenPalette={() => (paletteOpen = true)}
-      onOpenSettings={() => (settingsTab = "general")}
       onToggleBasket={() => void toggleBasket()}
     />
 
@@ -317,15 +336,7 @@
           onColumnsChange={(columns) => prefs.update({ columns })}
           onNeedMore={() => void deck.loadMore()}
           onVisibleRangeChange={(start, end, rows) => deck.visibleRange(start, end, rows)}
-          onTogglePause={(row) => void deck.togglePause(row)}
-          onDelete={requestDelete}
-          onCancel={(row) => void deck.cancel([row.id])}
-          onCopyUrls={(rows) =>
-            void notices.copy(
-              rows.map((r) => r.url).join("\n"),
-              rows.length === 1 ? "Copied URL" : `Copied ${rows.length} URLs`,
-            )}
-          onInspect={inspect}
+          {actions}
         />
       {/if}
 
@@ -335,12 +346,9 @@
         {prefs}
         {notices}
         {dock}
+        {actions}
         onClose={() => showInspector(null)}
-        onOpenRefresh={(row) => (refreshRow = row)}
-        onOpenRelink={(row) => (relinkRow = row)}
-        onOpenHandoff={(row) => (handoffRow = row)}
         onOpenSettings={(tab) => (settingsTab = tab)}
-        onDelete={requestDelete}
       />
 
       <ToastStack
@@ -367,17 +375,13 @@
 
 <div class="sr-only" aria-live="polite">{notices.announcement}</div>
 
-<AddUrlDialog
-  open={addUrl !== null}
-  initialUrl={addUrl ?? ""}
-  onClose={() => (addUrl = null)}
-  onSubmit={async (args) => {
-    await deck.add(args);
-  }}
-  onPickDirectory={async () => (await api.pickDirectory()).path}
-  loadRecentFolders={api.getRecentFolders}
-  onParseCurl={api.parseCurlCommand}
-/>
+{#if addText !== null}
+  <AddUrlDialog
+    initialText={addText}
+    onClose={() => (addText = null)}
+    onAdded={(added) => void deck.added(added)}
+  />
+{/if}
 
 <RefreshDialog
   open={refreshRow !== null}
@@ -388,16 +392,17 @@
   onRestartFromZero={(id) => deck.restartFromZero(id)}
 />
 
-<HandoffDialog
-  row={handoffRow}
-  headerNames={(inspector.id === handoffRow?.id && inspector.detail?.requestHeaderNames) || []}
-  onClose={() => (handoffRow = null)}
-  onDone={handedOff}
-  onManageRemotes={() => {
-    handoffRow = null;
-    settingsTab = "remotes";
-  }}
-/>
+{#if handoffRows.length > 0}
+  <HandoffDialog
+    rows={handoffRows}
+    onClose={() => (handoffRows = [])}
+    onDone={handedOff}
+    onManageRemotes={() => {
+      handoffRows = [];
+      settingsTab = "remotes";
+    }}
+  />
+{/if}
 
 <RelinkDialog
   open={relinkRow !== null}
@@ -444,9 +449,7 @@
     prefs.update({
       recentCommands: [id, ...prefs.recentCommands.filter((c) => c !== id)].slice(0, 10),
     })}
-  onQuickAdd={async (url, startPaused) => {
-    await deck.add({ url, startPaused });
-  }}
+  onQuickAdd={(url, startPaused) => deck.add({ url, startPaused })}
   onSearchHistory={(query) => api.searchHistory({ query, limit: 25, offset: 0 })}
   onSelectRow={inspect}
 />

@@ -1,210 +1,325 @@
 <script lang="ts">
+  import { onMount, untrack } from "svelte";
+  import Icon from "../brand/Icon.svelte";
+  import { messageOf } from "../errors";
+  import { api } from "../ipc";
   import { headersToSend, type HeaderDraft } from "../requestHeaders";
-  import type { AddUrlArgs, CurlImportView } from "../types";
+  import { isCurlCommand, isOneSite, readInput, splitHosts, type InputLine } from "../smartAdd";
+  import type { AddUrlArgs, AddUrlResult, ChecksumAlgo, FolderChoice } from "../types";
   import Dialog from "./Dialog.svelte";
   import HeaderEditor from "./HeaderEditor.svelte";
-  import Icon from "../brand/Icon.svelte";
+  import StreamPicker from "./StreamPicker.svelte";
 
   let {
-    open,
-    initialUrl = "",
+    initialText = "",
     onClose,
-    onSubmit,
-    onPickDirectory,
-    loadRecentFolders,
-    onParseCurl,
+    onAdded,
   }: {
-    open: boolean;
-    initialUrl?: string;
+    /** Goes into the field. A later value is added below what is there. */
+    initialText?: string;
     onClose: () => void;
-    onSubmit: (args: AddUrlArgs) => Promise<void>;
-    onPickDirectory: () => Promise<string | null>;
-    loadRecentFolders?: () => Promise<string[]>;
-    /** Reads a pasted `curl` command; nothing is added by it. */
-    onParseCurl?: (command: string) => Promise<CurlImportView>;
+    onAdded: (added: AddUrlResult[]) => void;
   } = $props();
 
-  let url = $state("");
-  let destDir = $state("");
-  let startPaused = $state(false);
-  let error = $state<string | null>(null);
-  let submitting = $state(false);
-  let inputEl = $state<HTMLInputElement | null>(null);
+  const MAX_RECENT = 5;
+  const CHECKSUMS: { id: ChecksumAlgo; label: string }[] = [
+    { id: "sha256", label: "SHA-256" },
+    { id: "sha512", label: "SHA-512" },
+    { id: "blake3", label: "BLAKE3" },
+    { id: "md5", label: "MD5" },
+  ];
 
+  let text = $state("");
   let filename = $state("");
+  let destDir = $state("");
+  /** The same folder as Rust knows it. A typed folder has none. */
+  let folder = $state<FolderChoice | null>(null);
+  let recentFolders = $state<string[]>([]);
   // Header values may be secrets: they live only here, and only while the dialog is open.
   let headers = $state<HeaderDraft[]>([]);
-  let recentFolders = $state<string[]>([]);
-  let curlOpen = $state(false);
-  let curlText = $state("");
-  let reviewing = $state(false);
-  let warnings = $state<string[]>([]);
-  /** Counts openings: an answer that arrives after the dialog was closed is dropped. */
-  let session = 0;
+  let checksumAlgo = $state<ChecksumAlgo>("sha256");
+  let checksumHex = $state("");
+  let allowedHosts = $state("");
+  let startPaused = $state(false);
+  let advancedOpen = $state(false);
+  let variantId = $state<number>();
+  let audioId = $state<number>();
+  let streamBlocked = $state(false);
 
-  function forget() {
-    session += 1;
-    headers = [];
-    curlText = "";
-    curlOpen = false;
-    reviewing = false;
-    warnings = [];
-    filename = "";
-  }
+  let busy = $state(false);
+  let error = $state<string | null>(null);
+  /** The lines of a batch that were not added. */
+  let refused = $state<{ text: string; reason: string }[]>([]);
+  let addedCount = $state(0);
+  /** Warnings of an imported `curl` command, which the user has to review. */
+  let review = $state<string[] | null>(null);
+  /** The address that the command gave: `review` is about this text only. */
+  let readCommandAs = $state("");
+  let inputEl = $state<HTMLTextAreaElement | null>(null);
+  let closed = false;
 
-  $effect(() => {
-    if (!open) return;
-    url = initialUrl;
-    error = null;
-    submitting = false;
-    void offerRecentFolders();
-    return forget;
+  const isCurl = $derived(isCurlCommand(text));
+  const lines = $derived(isCurl ? [] : readInput(text));
+  const single = $derived(lines.length === 1 ? lines[0] : undefined);
+  const stream = $derived(single?.kind === "stream" ? single : undefined);
+  const good = $derived(lines.filter((l) => !l.problem));
+  // These belong to web links only: a torrent and a stream check their own parts.
+  const oneSite = $derived(isOneSite(lines));
+  const plainLinks = $derived(oneSite && lines.every((l) => l.kind === "link"));
+  const canPause = $derived(lines.length === 0 || lines.some((l) => l.kind !== "magnet"));
+  const hasFilename = $derived(!!single && !single.problem && single.kind !== "magnet");
+  const sentHeaders = $derived(oneSite ? headersToSend(headers) : []);
+
+  const detected = $derived.by(() => {
+    if (isCurl) return "curl command";
+    if (single) {
+      if (single.problem) return null;
+      return { link: "Link", stream: "Video stream", magnet: "Magnet link" }[single.kind];
+    }
+    if (lines.length === 0) return null;
+    const bad = lines.length - good.length;
+    return `${good.length} links${bad > 0 ? `, ${bad} not usable` : ""}`;
+  });
+  const action = $derived.by(() => {
+    if (isCurl) return "Read command";
+    return good.length > 1 ? `Add ${good.length} downloads` : "Add download";
   });
 
-  async function offerRecentFolders() {
-    const current = session;
-    recentFolders = [];
-    const found = await loadRecentFolders?.().catch(() => []);
-    if (session === current && found) recentFolders = found.slice(0, 5);
-  }
+  $effect(() => {
+    const more = initialText;
+    if (!more) return;
+    untrack(() => (text = text.trim() ? `${text.trimEnd()}\n${more}` : more));
+  });
 
-  function messageOf(err: unknown, fallback: string): string {
-    return err && typeof err === "object" && "message" in err
-      ? String((err as { message: unknown }).message)
-      : fallback;
-  }
+  onMount(() => {
+    api.getRecentFolders().then(
+      (found) => {
+        if (!closed) recentFolders = found?.slice(0, MAX_RECENT) ?? [];
+      },
+      () => {},
+    );
+    return () => (closed = true);
+  });
 
-  /** Fills in the form from a `curl` command. The user still has to choose "Add download". */
+  /** Fills in the form from a `curl` command. The user still has to add the download. */
   async function importCurl(command: string) {
-    if (!onParseCurl || !command.trim()) return;
-    const current = session;
     error = null;
-    reviewing = false;
+    busy = true;
     try {
-      const found = await onParseCurl(command);
-      if (session !== current) return;
-      url = found.url;
+      const found = await api.parseCurlCommand(command);
+      if (closed) return;
+      text = readCommandAs = found.url;
       filename = found.filename ?? "";
       headers = found.headers.map((h, i) => ({ key: i + 1, name: h.name, value: h.value }));
-      warnings = found.warnings;
-      curlText = "";
-      curlOpen = false;
-      reviewing = true;
+      advancedOpen = headers.length > 0;
+      review = found.warnings;
       inputEl?.focus();
     } catch (err) {
-      if (session === current) error = messageOf(err, "The curl command could not be read.");
+      error = messageOf(err, "The curl command could not be read.");
+    } finally {
+      busy = false;
     }
   }
 
-  function handleUrlPaste(e: ClipboardEvent) {
-    const text = e.clipboardData?.getData("text") ?? "";
-    if (onParseCurl && /^\s*curl(\.exe)?\s/i.test(text)) {
-      e.preventDefault();
-      void importCurl(text);
-    }
-  }
-
-  async function pickFolder() {
-    try {
-      const picked = await onPickDirectory();
-      if (picked) destDir = picked;
-    } catch {
-      error = "Could not open folder picker.";
-    }
-  }
-
-  async function submit(e: SubmitEvent) {
+  function onpaste(e: ClipboardEvent) {
+    const pasted = e.clipboardData?.getData("text") ?? "";
+    if (!isCurlCommand(pasted)) return;
     e.preventDefault();
-    const trimmed = url.trim();
-    if (!trimmed) {
-      error = "Enter a download URL (http or https).";
-      return;
-    }
-    if (!/^https?:\/\//i.test(trimmed)) {
-      error = "Only http:// and https:// URLs can be added here.";
-      return;
-    }
-    error = null;
-    submitting = true;
+    void importCurl(pasted);
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    void submit();
+  }
+
+  async function browse() {
     try {
-      const trimmedDest = destDir.trim();
-      const payload: AddUrlArgs = { url: trimmed, startPaused };
-      if (trimmedDest) payload.destDir = trimmedDest;
-      if (filename.trim()) payload.filename = filename.trim();
-      const list = headersToSend(headers);
-      if (list.length > 0) payload.headers = list;
-      await onSubmit(payload);
+      const { path } = await api.pickDirectory();
+      if (!path) return;
+      destDir = path;
+      folder = "picked";
+    } catch (err) {
+      error = messageOf(err, "The folder picker could not be opened.");
+    }
+  }
+
+  /** The folder for a file or a stream, where Rust takes no path from here. */
+  function offeredFolder(): { folder?: FolderChoice } {
+    if (!destDir.trim()) return {};
+    if (folder === null) {
+      throw { message: "Choose this folder with “Browse…” or from the recent ones." };
+    }
+    return { folder };
+  }
+
+  async function addLine({ text: url, kind }: InputLine): Promise<AddUrlResult> {
+    const dest = destDir.trim() && { destDir: destDir.trim() };
+    if (kind === "magnet") return api.enqueueTorrent({ magnetOrTorrentB64: url, ...dest });
+    const shared = {
+      url,
+      startPaused,
+      ...(hasFilename && filename.trim() && { filename: filename.trim() }),
+      ...(sentHeaders.length > 0 && { headers: sentHeaders }),
+    };
+    if (kind === "stream") {
+      return api.enqueueStream({
+        ...shared,
+        ...offeredFolder(),
+        ...(variantId !== undefined && { variantId }),
+        ...(audioId !== undefined && { audioId }),
+      });
+    }
+    const args: AddUrlArgs = { ...shared, ...dest };
+    if (plainLinks) {
+      const hosts = splitHosts(allowedHosts);
+      if (hosts.length > 0) args.allowedHosts = hosts;
+      if (single && checksumHex.trim()) {
+        args.expectedChecksum = { algo: checksumAlgo, hex: checksumHex.trim() };
+      }
+    }
+    return api.addUrl(args);
+  }
+
+  async function submit() {
+    if (busy) return;
+    if (isCurl) return importCurl(text);
+    error = null;
+    refused = [];
+    addedCount = 0;
+    if (lines.length === 0) {
+      error = "Enter a link first.";
+      return;
+    }
+    busy = true;
+    const added: AddUrlResult[] = [];
+    const failed: typeof refused = [];
+    for (const line of lines) {
+      try {
+        if (line.problem) throw { message: line.problem };
+        added.push(await addLine(line));
+      } catch (err) {
+        failed.push({ text: line.text, reason: messageOf(err, "It could not be added.") });
+      }
+    }
+    busy = false;
+    if (added.length > 0) onAdded(added);
+    if (failed.length === 0) {
+      onClose();
+    } else if (single) {
+      error = failed[0]?.reason ?? null;
+    } else {
+      // The good ones are done; what is left can be corrected.
+      refused = failed;
+      addedCount = added.length;
+      text = failed.map((r) => r.text).join("\n");
+    }
+  }
+
+  async function addFile(enqueue: typeof api.enqueueTorrentFile) {
+    error = null;
+    busy = true;
+    try {
+      const { added } = await enqueue(offeredFolder().folder);
+      if (!added) return;
+      onAdded([added]);
       onClose();
     } catch (err) {
-      error = messageOf(err, "Failed to enqueue download.");
+      error = messageOf(err, "The file could not be added.");
     } finally {
-      submitting = false;
+      busy = false;
     }
   }
 </script>
 
-{#if open}
-  <Dialog title="Add download URL" {onClose}>
-    <form class="stack" onsubmit={submit}>
-      <label class="field">
-        <span>URL</span>
-        <input
-          bind:this={inputEl}
-          data-autofocus
-          bind:value={url}
-          onpaste={handleUrlPaste}
-          type="text"
-          placeholder="https://example.com/file.zip"
-          autocomplete="off"
-          spellcheck="false"
-          required
-        />
-      </label>
+<Dialog title="Add download" width={600} {onClose}>
+  <form
+    class="stack"
+    onsubmit={(e) => {
+      e.preventDefault();
+      void submit();
+    }}
+  >
+    <div class="field">
+      <div class="label">
+        <label for="add-input">Links, a magnet link or a curl command</label>
+        {#if detected}<span class="badge info" role="status">{detected}</span>{/if}
+      </div>
+      <textarea
+        id="add-input"
+        bind:this={inputEl}
+        bind:value={text}
+        data-autofocus
+        rows={Math.min(8, Math.max(2, text.split("\n").length))}
+        placeholder="https://example.com/file.zip"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        aria-describedby="add-hint"
+        {onpaste}
+        {onkeydown}
+      ></textarea>
+      <div class="files">
+        <span id="add-hint" class="hint">One link per line. Shift+Enter starts a new line.</span>
+        <button
+          type="button"
+          class="btn small"
+          disabled={busy}
+          onclick={() => void addFile(api.enqueueTorrentFile)}
+        >
+          <Icon name="torrent" size={16} />
+          <span>Torrent file…</span>
+        </button>
+        <button
+          type="button"
+          class="btn small"
+          disabled={busy}
+          onclick={() => void addFile(api.enqueueMetalinkFile)}
+        >
+          <Icon name="link" size={16} />
+          <span>Metalink file…</span>
+        </button>
+      </div>
+    </div>
 
-      {#if onParseCurl}
-        <div class="field">
-          <button
-            type="button"
-            class="btn"
-            aria-expanded={curlOpen}
-            aria-controls="curl-import"
-            onclick={() => (curlOpen = !curlOpen)}
-          >
-            Import cURL
-          </button>
-          {#if curlOpen}
-            <div id="curl-import" class="field">
-              <label class="field">
-                <span>Paste a command that a browser copied with “Copy as cURL”</span>
-                <textarea bind:value={curlText} rows="4" autocomplete="off" spellcheck="false"
-                ></textarea>
-              </label>
-              <button
-                type="button"
-                class="btn"
-                disabled={!curlText.trim()}
-                onclick={() => void importCurl(curlText)}
-              >
-                Read command
-              </button>
-            </div>
-          {/if}
-        </div>
-      {/if}
-
-      <div role="status" class="review" class:shown={reviewing}>
-        {#if reviewing}
-          <p>Command read; nothing has been added yet. Check the fields, then choose “Add download”.</p>
-          {#if warnings.length > 0}
-            <ul>
-              {#each warnings as warning (warning)}
-                <li>{warning}</li>
-              {/each}
-            </ul>
-          {/if}
+    {#if single?.problem}
+      <p class="hint warn">{single.problem}</p>
+    {/if}
+    {#if refused.length > 0}
+      <div class="message err" role="alert">
+        <strong>
+          {addedCount} added, {refused.length} not added. These are left:
+        </strong>
+        <ul>
+          {#each refused as { text: line, reason } (line)}
+            <li><span class="mono">{line}</span><br />{reason}</li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
+    {#if review && text === readCommandAs}
+      <div class="message" role="status">
+        Command read; nothing has been added yet. Check the fields, then choose “Add download”.
+        {#if review.length > 0}
+          <ul>
+            {#each review as warning (warning)}<li>{warning}</li>{/each}
+          </ul>
         {/if}
       </div>
+    {/if}
 
+    {#if stream}
+      <StreamPicker
+        url={stream.text}
+        headers={() => sentHeaders}
+        bind:variantId
+        bind:audioId
+        bind:blocked={streamBlocked}
+      />
+    {/if}
+
+    {#if hasFilename}
       <label class="field">
         <span>File name (optional)</span>
         <input
@@ -215,73 +330,162 @@
           spellcheck="false"
         />
       </label>
+    {/if}
 
-      <label class="field">
-        <span>Destination folder (optional)</span>
-        <div class="inline">
-          <input
-            bind:value={destDir}
-            type="text"
-            placeholder="Use daemon default"
-            autocomplete="off"
-          />
-          <button type="button" class="btn" onclick={pickFolder}>
-            <Icon name="folder" size={16} />
-            <span>Browse…</span>
-          </button>
-        </div>
-      </label>
-
-      {#if recentFolders.length > 0}
-        <label class="field">
-          <span>Recent folders</span>
-          <select
-            value={recentFolders.includes(destDir) ? destDir : ""}
-            onchange={(e) => (destDir = e.currentTarget.value)}
-          >
-            <option value="">Choose a recent folder…</option>
-            {#each recentFolders as folder (folder)}
-              <option value={folder}>{folder}</option>
-            {/each}
-          </select>
-        </label>
-      {/if}
-
-      <HeaderEditor bind:headers />
-
-      <label class="check">
-        <input type="checkbox" bind:checked={startPaused} />
-        <span>Start paused</span>
-      </label>
-
-      {#if error}
-        <p class="message err" role="alert">{error}</p>
-      {/if}
-
-      <div class="actions">
-        <button type="button" class="btn" onclick={onClose}>Cancel</button>
-        <button type="submit" class="btn primary" disabled={submitting}>
-          {submitting ? "Adding…" : "Add download"}
+    <div class="field">
+      <label for="add-dest">Destination folder (optional)</label>
+      <div class="inline">
+        <input
+          id="add-dest"
+          bind:value={destDir}
+          oninput={() => (folder = null)}
+          type="text"
+          placeholder="Default folder, or what the rules say"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button type="button" class="btn" onclick={() => void browse()}>
+          <Icon name="folder" size={16} />
+          <span>Browse…</span>
         </button>
       </div>
-    </form>
-  </Dialog>
-{/if}
+      {#if recentFolders.length > 0}
+        <div class="recent" role="group" aria-label="Recent folders">
+          {#each recentFolders as path, recent (path)}
+            <button
+              type="button"
+              class="btn small"
+              title={path}
+              aria-label={path}
+              aria-pressed={destDir === path}
+              onclick={() => {
+                destDir = path;
+                folder = { recent };
+              }}
+            >
+              <span class="ellipsis">{path.split(/[\\/]/).filter(Boolean).at(-1) ?? path}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    <details bind:open={advancedOpen}>
+      <summary>
+        Advanced
+        {#if sentHeaders.length > 0}
+          <span class="badge">
+            {sentHeaders.length} {sentHeaders.length === 1 ? "header" : "headers"}
+          </span>
+        {/if}
+      </summary>
+      <div class="stack">
+        {#if canPause}
+          <label class="check">
+            <input type="checkbox" bind:checked={startPaused} />
+            <span>
+              Start paused{lines.some((l) => l.kind === "magnet")
+                ? " (a magnet link always starts at once)"
+                : ""}
+            </span>
+          </label>
+        {/if}
+        {#if plainLinks && single}
+          <div class="field">
+            <label for="add-checksum">Expected checksum (optional)</label>
+            <div class="inline">
+              <select bind:value={checksumAlgo} aria-label="Checksum algorithm">
+                {#each CHECKSUMS as { id, label } (id)}<option value={id}>{label}</option>{/each}
+              </select>
+              <input
+                id="add-checksum"
+                class="mono hex"
+                bind:value={checksumHex}
+                type="text"
+                placeholder="The download fails if it does not match"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </div>
+          </div>
+        {/if}
+        {#if plainLinks}
+          <label class="field">
+            <span>Allowed hosts (optional)</span>
+            <input
+              bind:value={allowedHosts}
+              type="text"
+              placeholder="Any, for example: example.com, cdn.example.com"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </label>
+        {/if}
+        {#if oneSite}
+          <HeaderEditor bind:headers />
+        {:else if lines.length > 0}
+          <p class="hint">Headers can be sent when all links go to one website.</p>
+        {/if}
+      </div>
+    </details>
+
+    {#if error}<p class="message err" role="alert">{error}</p>{/if}
+
+    <div class="actions">
+      <button type="button" class="btn" onclick={onClose}>
+        {addedCount > 0 ? "Close" : "Cancel"}
+      </button>
+      <button type="submit" class="btn primary" disabled={busy || (!!stream && streamBlocked)}>
+        {busy ? "Working…" : action}
+      </button>
+    </div>
+  </form>
+</Dialog>
 
 <style>
-  .review.shown {
-    padding: var(--sp-2);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    font-size: var(--fs-sm);
+  .label,
+  .files {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 22px;
   }
-  .review p,
-  .review ul {
-    margin: 0;
+  .files .hint {
+    flex: 1;
   }
-  .review ul {
-    margin-top: var(--sp-1);
-    padding-left: var(--sp-4);
+  .warn {
     color: var(--status-warning);
+  }
+  .recent {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .recent .btn {
+    max-width: 160px;
+  }
+  .inline select {
+    flex: 0 0 auto;
+  }
+  .hex {
+    flex: 1;
+  }
+  ul {
+    margin: var(--sp-1) 0 0;
+    padding-left: var(--sp-4);
+  }
+  details {
+    border-top: var(--hairline) solid var(--line-hairline);
+    padding-top: var(--sp-2);
+  }
+  details .stack {
+    padding-top: var(--sp-3);
+  }
+  summary {
+    min-height: 24px;
+    color: var(--text-secondary);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
   }
 </style>
