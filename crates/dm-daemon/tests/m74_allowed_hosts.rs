@@ -87,6 +87,17 @@ async fn finished(client: &IpcClient, id: &str) -> (DownloadState, Option<ErrorC
     }
 }
 
+/// Settings rows that belong to single downloads.
+fn stored_job_settings(root: &TempDir) -> Vec<String> {
+    let dirs = resolve_app_dirs(Some(&root.path().join("portable")), None).unwrap();
+    let db = rusqlite::Connection::open(dirs.db_path()).unwrap();
+    let mut query = db
+        .prepare("SELECT key FROM settings WHERE key LIKE 'dl\\_%' ESCAPE '\\' ORDER BY key")
+        .unwrap();
+    let keys = query.query_map([], |row| row.get(0)).unwrap();
+    keys.map(Result::unwrap).collect()
+}
+
 fn refusal(result: Result<impl std::fmt::Debug, IpcError>) -> (u16, ErrorCode) {
     match result.expect_err("must be refused") {
         IpcError::Api { status, code, .. } => (status, code),
@@ -158,6 +169,18 @@ async fn a_download_never_leaves_its_allowed_hosts() {
     };
     let refused = client.refresh(&id, &refresh).await;
     assert_eq!(refusal(refused), (400, ErrorCode::SsrfBlocked));
+    // An allowed new URL that redirects to the other host is refused as well.
+    let refresh = RefreshRequest {
+        new_url: format!("http://{listed}/moved"),
+        ..refresh
+    };
+    let refused = client.refresh(&id, &refresh).await;
+    assert_eq!(refusal(refused), (400, ErrorCode::SsrfBlocked));
+    let detail = client.get_download(&id).await.unwrap();
+    assert_eq!(
+        detail.summary.original_url, leaves,
+        "the refused URL was kept"
+    );
     let resume = ResumeRequest {
         restart_from_zero: false,
     };
@@ -179,6 +202,33 @@ async fn a_download_never_leaves_its_allowed_hosts() {
     let id = client.enqueue(&free).await.unwrap().id;
     assert_eq!(finished(&client, &id).await.0, DownloadState::Completed);
     assert!(contacts.load(Ordering::SeqCst) > 0);
+    runtime.shutdown.cancel();
+    runtime.wait_and_shutdown().await.expect("shutdown");
+}
+
+/// The stored list goes with the job, and a job that could not be stored leaves none.
+#[tokio::test]
+async fn the_stored_host_list_goes_with_its_download() {
+    let root = TempDir::new().unwrap();
+    let (runtime, client) = boot(&root).await;
+    let mut wanted = request("http://127.0.0.1:9/file", &["127.0.0.1"], true);
+    wanted.dest_dir = Some(root.path().join("files").to_string_lossy().into_owned());
+
+    let id = client.enqueue(&wanted).await.unwrap().id;
+    let rows = ["dl_dest", "dl_hosts", "dl_private"].map(|key| format!("{key}:{id}"));
+    assert_eq!(stored_job_settings(&root), rows);
+    client.delete_download(&id, false).await.expect("delete");
+    assert_eq!(stored_job_settings(&root), [""; 0]);
+
+    let dirs = resolve_app_dirs(Some(&root.path().join("portable")), None).unwrap();
+    rusqlite::Connection::open(dirs.db_path())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON downloads BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+    client.enqueue(&wanted).await.expect_err("cannot be stored");
+    assert_eq!(stored_job_settings(&root), [""; 0]);
     runtime.shutdown.cancel();
     runtime.wait_and_shutdown().await.expect("shutdown");
 }

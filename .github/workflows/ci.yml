@@ -11,10 +11,11 @@ on:
 permissions:
   contents: read
 
-# A newer push replaces the run of the older one.
+# A newer push replaces the run of the older one. A manual run has its own group: it neither
+# cancels a push run nor is cancelled by one.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
   CARGO_TERM_COLOR: always

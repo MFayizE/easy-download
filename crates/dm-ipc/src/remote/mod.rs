@@ -397,6 +397,18 @@ pub fn query_has_secret_param(query: &str) -> bool {
     })
 }
 
+/// The answer to a request that carries a credential in its URL.
+fn refuse_secret_query(uri: &axum::http::Uri) -> Option<Response> {
+    uri.query().is_some_and(query_has_secret_param).then(|| {
+        api_err(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidUrl,
+            "credentials must not be sent in the URL",
+            false,
+        )
+    })
+}
+
 fn is_state_changing(m: &Method) -> bool {
     !matches!(*m, Method::GET | Method::HEAD | Method::OPTIONS)
 }
@@ -432,13 +444,8 @@ pub(crate) async fn remote_middleware(
 
     // (0) credentials in URLs are refused outright and never logged - before ANYTHING is served,
     // so `GET /?token=...` is a 400 even for the embedded Web UI.
-    if req.uri().query().is_some_and(query_has_secret_param) {
-        return api_err(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::InvalidUrl,
-            "credentials must not be sent in the URL",
-            false,
-        );
+    if let Some(refusal) = refuse_secret_query(req.uri()) {
+        return refusal;
     }
 
     // (1) the embedded Web UI (feature `web-ui`): static, same-origin, no credential, never /v1/*.

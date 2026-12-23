@@ -103,6 +103,10 @@ With `--base-path`, the daemon SHALL serve the Web UI, API and event socket belo
 - **WHEN** `--base-path /ezdl` is set and a client requests `/v1/health`
 - **THEN** the response is `404`
 
+#### Scenario: Credential in the URL outside the prefix
+- **WHEN** `--base-path /ezdl` is set and a client requests `/ezdl?token=x` or `/v1/health?api_key=x`
+- **THEN** the response is `400` with the security headers, not a redirect or `404`
+
 #### Scenario: Invalid value refused at startup
 - **WHEN** the value is `ezdl`, `/ezdl/`, `/a/../b` or contains `%`, `?` or `#`
 - **THEN** startup fails with a configuration error

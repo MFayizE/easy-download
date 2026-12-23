@@ -8,7 +8,7 @@ use axum::http::{HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 
-use super::secure_headers;
+use super::{refuse_secret_query, secure_headers};
 use crate::server::ApiError;
 
 /// What a request path means below a base path.
@@ -51,6 +51,10 @@ pub(crate) fn mount(inner: Router, base: &str) -> Router {
     let strip = move |mut req: Request, next: Next| {
         let base = std::sync::Arc::clone(&base);
         async move {
+            // `inner` checks this too, but never sees the requests answered here.
+            if let Some(refusal) = refuse_secret_query(req.uri()) {
+                return refusal;
+            }
             match place(&base, req.uri()) {
                 Placed::Inside(path_and_query) => {
                     let mut parts = req.uri().clone().into_parts();

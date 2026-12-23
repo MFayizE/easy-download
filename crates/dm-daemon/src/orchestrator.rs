@@ -2651,6 +2651,9 @@ impl DaemonService for DaemonServiceAdapter {
                 .await;
             if let Err(err) = inserted {
                 mgr.scrub_ephemeral(&id);
+                for key in ["dl_dest", "dl_private", HOSTS_KEY] {
+                    let _ = mgr.store.delete_setting(&format!("{key}:{id}")).await;
+                }
                 return Err(db_to_api_error(err));
             }
 

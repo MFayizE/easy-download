@@ -580,6 +580,46 @@ async fn path_confusion_never_gets_past_the_base_path() {
     assert_eq!(c.request("POST", "/ezdl", &auth, None).await.status, 404);
 }
 
+/// A credential in the URL gets the same refusal wherever the request points.
+#[tokio::test]
+async fn url_credentials_are_refused_inside_and_outside_the_base_path() {
+    let stack = start(Opts {
+        base_path: Some("/ezdl"),
+        ..DEFAULT_OPTS
+    })
+    .await;
+    let mut c = Client::new(stack.addr);
+    for path in [
+        "/ezdl",
+        "/ezdl/",
+        "/ezdl/v1/health",
+        "/v1/health",
+        "/",
+        "/x",
+    ] {
+        for query in ["token=secret", "api_key=secret", "a=b&Session=secret"] {
+            let url = format!("{path}?{query}");
+            let mut stream = TcpStream::connect(stack.addr).await.unwrap();
+            let head = format!("HEAD {url} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            assert!(answer.starts_with("HTTP/1.1 400 "), "HEAD {url}: {answer}");
+            for method in ["GET", "POST"] {
+                let r = c.request(method, &url, &[], None).await;
+                assert_eq!(r.status, 400, "{method} {url}");
+                assert!(r.text().contains("credentials must not be sent in the URL"));
+                assert!(!r.text().contains("secret"));
+                assert_eq!(r.header("location"), None);
+                assert_eq!(r.header("cache-control"), Some("no-store"));
+                assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
+                assert_eq!(r.header("referrer-policy"), Some("no-referrer"));
+            }
+        }
+    }
+    assert_eq!(stack.state.argon2_runs(), 0);
+}
+
 /// Tasks 4.1 and 4.2: sign-in, CSRF and the event socket below a base path.
 #[tokio::test]
 async fn cookie_login_and_events_work_below_a_base_path() {
@@ -962,12 +1002,16 @@ fn login_headers(origin: &str) -> Vec<(&str, String)> {
 }
 
 async fn login(c: &mut Client, key: &str, extra: &[(&str, &str)]) -> Resp {
+    login_at(c, "", key, extra).await
+}
+
+async fn login_at(c: &mut Client, base: &str, key: &str, extra: &[(&str, &str)]) -> Resp {
     let hdrs = login_headers(ORIGIN);
     let mut refs: Vec<(&str, &str)> = hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     refs.extend_from_slice(extra);
     let body = serde_json::json!({ "key": key }).to_string();
-    c.request("POST", "/v1/auth/session", &refs, Some(body.as_bytes()))
-        .await
+    let path = format!("{base}/v1/auth/session");
+    c.request("POST", &path, &refs, Some(body.as_bytes())).await
 }
 
 fn cookie_of(resp: &Resp) -> String {
@@ -1265,9 +1309,22 @@ async fn revoking_a_key_kills_its_cached_verification_and_every_cookie_session()
 
 #[tokio::test]
 async fn forwarded_headers_are_ignored_unless_trust_proxy_and_walked_right_to_left() {
+    check_forwarded_headers(None).await;
+}
+
+/// The lockout and the proxy rules need the peer address, which must survive the prefix removal.
+#[tokio::test]
+async fn forwarded_headers_and_lockout_work_the_same_below_a_base_path() {
+    check_forwarded_headers(Some("/ezdl")).await;
+}
+
+async fn check_forwarded_headers(base_path: Option<&'static str>) {
+    let health = format!("{}/v1/health", base_path.unwrap_or_default());
+    let health = health.as_str();
     // (a) no --trust-proxy: a spoofed XFF can never move a client into a fresh bucket.
     let stack = start(Opts {
         trust_proxy: false,
+        base_path,
         ..DEFAULT_OPTS
     })
     .await;
@@ -1279,7 +1336,7 @@ async fn forwarded_headers_are_ignored_unless_trust_proxy_and_walked_right_to_le
         let r = c
             .request(
                 "GET",
-                "/v1/health",
+                health,
                 &[
                     ("Authorization", auth.as_str()),
                     ("X-Forwarded-For", ip.as_str()),
@@ -1294,7 +1351,7 @@ async fn forwarded_headers_are_ignored_unless_trust_proxy_and_walked_right_to_le
     let r = c
         .request(
             "GET",
-            "/v1/health",
+            health,
             &[
                 ("Authorization", auth.as_str()),
                 ("X-Forwarded-For", "10.77.77.77"),
@@ -1308,7 +1365,11 @@ async fn forwarded_headers_are_ignored_unless_trust_proxy_and_walked_right_to_le
     );
 
     // (b) trusted proxy: the right-most untrusted hop is the client; left-hand spoofing is moot.
-    let stack = start(DEFAULT_OPTS).await;
+    let stack = start(Opts {
+        base_path,
+        ..DEFAULT_OPTS
+    })
+    .await;
     let mut c = Client::new(stack.addr);
     for i in 0..11u8 {
         let guess = generate_key().expect("g").full;
@@ -1317,7 +1378,7 @@ async fn forwarded_headers_are_ignored_unless_trust_proxy_and_walked_right_to_le
         let r = c
             .request(
                 "GET",
-                "/v1/health",
+                health,
                 &[
                     ("Authorization", auth.as_str()),
                     ("X-Forwarded-For", spoof.as_str()),
@@ -1332,7 +1393,7 @@ async fn forwarded_headers_are_ignored_unless_trust_proxy_and_walked_right_to_le
     let r = c
         .request(
             "GET",
-            "/v1/health",
+            health,
             &[
                 ("Authorization", auth.as_str()),
                 ("X-Forwarded-For", "8.8.8.8, 7.7.7.7"),
@@ -1347,7 +1408,7 @@ async fn forwarded_headers_are_ignored_unless_trust_proxy_and_walked_right_to_le
     let r = c
         .request(
             "GET",
-            "/v1/health",
+            health,
             &[
                 ("Authorization", auth.as_str()),
                 ("X-Forwarded-For", "8.8.8.8"),
@@ -1402,16 +1463,32 @@ async fn ws_upgrade_at(
 
 #[tokio::test]
 async fn websocket_requires_credential_checks_origin_and_enforces_remote_sub_caps() {
-    let stack = start(DEFAULT_OPTS).await;
+    check_websocket(None).await;
+}
+
+#[tokio::test]
+async fn websocket_checks_and_sub_caps_are_the_same_below_a_base_path() {
+    check_websocket(Some("/ezdl")).await;
+}
+
+async fn check_websocket(base_path: Option<&'static str>) {
+    let events = format!("{}/v1/events", base_path.unwrap_or_default());
+    let events = events.as_str();
+    let stack = start(Opts {
+        base_path,
+        ..DEFAULT_OPTS
+    })
+    .await;
     let (_, key) = make_key(&stack, RemoteScope::Read).await;
     let auth = bearer(&key);
 
     // Credential required.
-    let (st, _) = ws_upgrade(stack.addr, &[]).await;
+    let (st, _) = ws_upgrade_at(stack.addr, events, &[]).await;
     assert_eq!(st, 401);
     // A browser origin that is not the public origin is refused even with a valid key.
-    let (st, _) = ws_upgrade(
+    let (st, _) = ws_upgrade_at(
         stack.addr,
+        events,
         &[
             ("Authorization", auth.as_str()),
             ("Origin", "https://evil.example"),
@@ -1422,9 +1499,10 @@ async fn websocket_requires_credential_checks_origin_and_enforces_remote_sub_cap
 
     // Cookie session + foreign Origin: refused; exact Origin: accepted.
     let mut c = Client::new(stack.addr);
-    let cookie = cookie_of(&login(&mut c, &key, &[]).await);
-    let (st, _) = ws_upgrade(
+    let cookie = cookie_of(&login_at(&mut c, base_path.unwrap_or_default(), &key, &[]).await);
+    let (st, _) = ws_upgrade_at(
         stack.addr,
+        events,
         &[
             ("Cookie", cookie.as_str()),
             ("Origin", "https://evil.example"),
@@ -1432,8 +1510,9 @@ async fn websocket_requires_credential_checks_origin_and_enforces_remote_sub_cap
     )
     .await;
     assert_eq!(st, 403);
-    let (st, s) = ws_upgrade(
+    let (st, s) = ws_upgrade_at(
         stack.addr,
+        events,
         &[("Cookie", cookie.as_str()), ("Origin", ORIGIN)],
     )
     .await;
@@ -1443,8 +1522,9 @@ async fn websocket_requires_credential_checks_origin_and_enforces_remote_sub_cap
     // Per-client cap = 4: the 5th simultaneous subscriber from one client address is refused.
     let mut held = Vec::new();
     for _ in 0..4 {
-        let (st, s) = ws_upgrade(
+        let (st, s) = ws_upgrade_at(
             stack.addr,
+            events,
             &[
                 ("Authorization", auth.as_str()),
                 ("X-Forwarded-For", "198.18.0.1"),
@@ -1454,8 +1534,9 @@ async fn websocket_requires_credential_checks_origin_and_enforces_remote_sub_cap
         assert_eq!(st, 101);
         held.push(s);
     }
-    let (st, _) = ws_upgrade(
+    let (st, _) = ws_upgrade_at(
         stack.addr,
+        events,
         &[
             ("Authorization", auth.as_str()),
             ("X-Forwarded-For", "198.18.0.1"),
@@ -1466,8 +1547,9 @@ async fn websocket_requires_credential_checks_origin_and_enforces_remote_sub_cap
 
     // Global remote cap = 8: a second client fills it, a third is refused (>= 24 slots stay local).
     for _ in 0..4 {
-        let (st, s) = ws_upgrade(
+        let (st, s) = ws_upgrade_at(
             stack.addr,
+            events,
             &[
                 ("Authorization", auth.as_str()),
                 ("X-Forwarded-For", "198.18.0.2"),
@@ -1477,8 +1559,9 @@ async fn websocket_requires_credential_checks_origin_and_enforces_remote_sub_cap
         assert_eq!(st, 101);
         held.push(s);
     }
-    let (st, _) = ws_upgrade(
+    let (st, _) = ws_upgrade_at(
         stack.addr,
+        events,
         &[
             ("Authorization", auth.as_str()),
             ("X-Forwarded-For", "198.18.0.3"),
