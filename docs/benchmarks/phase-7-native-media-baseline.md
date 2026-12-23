@@ -1,6 +1,6 @@
-# Phase 7 Empirical Baseline — Native Media Engine (Milestone 7.1)
+# Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.2)
 
-> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
+> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
 
 ---
 
@@ -142,3 +142,45 @@ GitHub-hosted runners, CI run `51138989416` (commit `415deb8`), release builds.
 - **Fetch throughput.** It measured `96 %`, `92 %` and then `87 %` on successive runs. A segment kept its connection while it was synced, and records were written one at a time. The connection is now released when the response has arrived (`415deb8`). The margin over `90 %` is small, and runners differ in speed.
 
 **Fuzzing:** run `51118635495` (commit `7f4f2f5`) ran both new targets for 10 minutes each under `-rss_limit_mb=512` on a CI runner, with no finding: `fuzz_hls_segment_plan` `7,125,223` executions (peak `318 MB`) and `fuzz_mp4_fmp4_demux` `7,790,644` executions (peak `453 MB`). The development host has no `cargo-fuzz`; there the same target bodies replay the seeds and `proptest` mutations on stable Rust.
+
+---
+
+## 7. Milestone 7.2 — `S7.9` and the `T47` check
+
+Manual checks on 2026-12-23, Windows 11 x64, with a real `ezdl-daemon` build, its own data directory and the official programs. They are not CI jobs. Each download ran once, so the times show the order of magnitude only.
+
+### 7.1 Installs and updates
+
+| Step | Result |
+| :--- | :--- |
+| Install `yt-dlp` (latest) | `2026.12.12`, `5.5 s`, SHA-256 `4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6` |
+| Install Deno (pinned) | `2.9.9`, `16.8 s`, SHA-256 of `deno.exe` `0c4af03c7512cd49fb3133539a75d4df13359ea4dc60fbf0029c8303ec061b88` |
+| Check Deno for an update | `2.9.10` available, nothing installed |
+| Update, then roll back | `2.9.10`, then `2.9.9` again |
+
+Release files: Deno `2.9.9` archives are `39.7`–`44.4 MB` for the six targets and `84.1`–`102.6 MB` unpacked; `yt-dlp` `2026.12.12` is `22.9`–`41.4 MB`. The Windows checksum file for Deno is `Get-FileHash` text with CRLF line ends, and its hashes equal the GitHub digests.
+
+### 7.2 `S7.9` — one real YouTube video
+
+Video `jNQXAC9IVRw`, format `b[ext=mp4]/bv[ext=mp4]`, through `POST /v1/media/enqueue`:
+
+| JavaScript runtime | Outcome | Size | Time |
+| :--- | :--- | ---: | ---: |
+| Managed Deno `2.9.9` | completed | `629,172 B` | `17.1 s` |
+| Approved local Node `22.17.0` | completed | `629,172 B` | `13.6 s` |
+| None | completed, but only a smaller format was offered | `223,779 B` | `5.4 s` |
+
+No temporary `yt-dlp` folder was left after any run. The result says nothing about other videos or later changes at the site.
+
+### 7.3 `T47` — planted `deno.exe` with the real `yt-dlp`
+
+`yt-dlp` `2026.12.12` was started in a folder that holds a planted `deno.exe`:
+
+| Arguments | Runtime `yt-dlp` reports |
+| :--- | :--- |
+| none (its default search) | `deno-unknown (unsupported)`: it found the planted file |
+| ours: `--no-js-runtimes --js-runtimes deno:<absolute path> --no-remote-components` | `deno-2.9.9`, then `[jsc:deno] Solving JS challenges using deno` |
+| the same with `--js-runtimes` before `--no-js-runtimes` | `none (disabled)` |
+| no runtime installed: `--no-js-runtimes --no-remote-components` | `none (disabled)`, with a warning that no runtime was found |
+
+The first row shows that the threat is real, and the third that the order of the arguments matters. The automated tests check the order.

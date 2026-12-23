@@ -3,11 +3,15 @@
 ## ADDED Requirements
 
 ### Requirement: Native Stream Routes
-The daemon SHALL provide `POST /v1/streams/inspect` and `POST /v1/streams` for the native engine. Neither MUST start another program. Inspection SHALL return qualities, audio tracks, duration, an estimated size when known, and either support or a specific refusal reason.
+The daemon SHALL provide `POST /v1/streams/inspect` and `POST /v1/streams` for the native engine. Neither MUST start another program. Inspection SHALL return qualities, audio tracks, duration, an estimated size when known, and either support or a specific refusal reason. A refusal because of DRM SHALL be marked with `drm_protected`.
 
 #### Scenario: Inspect and enqueue
 - **WHEN** a client inspects a supported stream and enqueues one returned quality and audio track
 - **THEN** one download is created with the normal states, events, pause, resume and cancel
+
+#### Scenario: Only the address is given
+- **WHEN** a client sends only `url` and leaves out `variant_id`, `audio_id`, `source_title`, `filename`, `dest_dir`, `referrer_url`, `headers`, `proxy`, `allow_private_network` and `start_paused`
+- **THEN** the request is valid, and the best supported quality and the default audio track are saved
 
 #### Scenario: Unsupported stream
 - **WHEN** a client enqueues a DRM-protected or live stream
@@ -19,6 +23,10 @@ The daemon SHALL provide `POST /v1/streams/inspect` and `POST /v1/streams` for t
 
 ### Requirement: Additive Phase 7 Routes
 The daemon SHALL add `POST /v1/sidecars/{name}/check-update`, `POST /v1/sidecars/{name}/rollback`, `GET /v1/downloads/{id}/diagnostics`, `GET /v1/folders/recent`, `GET /v1/downloads/{id}/receipt`, `GET|POST /v1/signing-keys`, `DELETE /v1/signing-keys/{id}`, `GET|POST /v1/remotes`, `DELETE /v1/remotes/{id}` and `POST /v1/downloads/{id}/handoff`. Existing routes, fields and access classes MUST keep their meaning. New fields on existing types MUST be optional.
+
+#### Scenario: Sidecar update check and rollback
+- **WHEN** a remote caller of any scope uses either sidecar route
+- **THEN** the response is `404`, as for every local-only route
 
 #### Scenario: Older client
 - **WHEN** a client from the previous release uses the new daemon

@@ -218,7 +218,7 @@ Per-user targets: Windows `HKCU\Software\Google\Chrome\NativeMessagingHosts\dev.
 | `read` | `GET|DELETE /v1/auth/session`, `GET /v1/health`, `/v1/stats`, `/v1/downloads`, `/v1/downloads/{id}`, `/v1/downloads/{id}/peers` (remote: counts + webseed hosts only), `/v1/history/search`, `/v1/rules`, `/v1/schedule`, `/v1/settings`, `/v1/sidecars`, `/v1/events` (WS); `POST /v1/rules/test` |
 | `control` | `POST /v1/downloads` (`J`), `/v1/protocols/metalink` (`J`), `/v1/protocols/torrent` (`J`), `/v1/downloads/{id}/pause|resume|cancel|refresh|verify|extract`, `/v1/downloads/pause-all`, `/v1/downloads/resume-all`; `DELETE /v1/downloads/{id}` (`delete_file` only under the root) |
 | `admin` | `POST /v1/media/inspect`, `POST /v1/media/enqueue` (`J`), `PUT /v1/settings` (`J`), `POST /v1/rules` (`J`), `PUT|DELETE /v1/rules/{id}` (`J` on PUT), `PUT /v1/schedule`, `POST /v1/downloads/{id}/relink`, `DELETE /v1/sidecars/{name}`, `GET|PUT /v1/postproc/settings`, `GET|PUT /v1/network/settings`, `GET /v1/network/interfaces` |
-| `local-only` | `POST /v1/sidecars/{name}/install`, `POST /v1/sftp/approve-host-key`, `POST /v1/sidecars/{name}/approve-path`, `POST /v1/downloads/{id}/preview`, `POST /v1/power-action`, `POST|DELETE /v1/vault/{kind}` (write-only; `GET` stays `405` everywhere), `POST /v1/daemon/shutdown`, `GET|POST /v1/remote/keys`, `DELETE /v1/remote/keys/{id8}` |
+| `local-only` | `POST /v1/sidecars/{name}/install`, `POST /v1/sidecars/{name}/check-update`, `POST /v1/sidecars/{name}/rollback`, `POST /v1/sftp/approve-host-key`, `POST /v1/sidecars/{name}/approve-path`, `POST /v1/downloads/{id}/preview`, `POST /v1/power-action`, `POST|DELETE /v1/vault/{kind}` (write-only; `GET` stays `405` everywhere), `POST /v1/daemon/shutdown`, `GET|POST /v1/remote/keys`, `DELETE /v1/remote/keys/{id8}` |
 
 Remote callers are further limited: no `proxy` on enqueue, no `ftp`/`ftps`/`sftp`/`s3`/`hf`/`gh` downloads, refresh, extract and partial deletion only inside the root (a refresh reuses no stored headers, proxy or private-network opt-in), no private-address media URLs, plain media file names only, and `allow_private_network` / `allow_lan_peers` forced `false`.
 
@@ -236,15 +236,15 @@ Remote callers are further limited: no `proxy` on enqueue, no `ftp`/`ftps`/`sftp
   - **Server-side authority is unchanged:** the scope table, `--remote-dest-root` jail and forced `allow_private_network = false` apply to the CLI exactly as to any other remote caller (`ezdl --remote … add http://127.0.0.1:9/x --allow-private-network` ⇒ `SSRF_BLOCKED`).
   - **Library entry point:** `dm_ipc::IpcClient::connect_remote(base_url, Redacted<String>, TlsPolicy)` (feature `remote-client`; `TlsPolicy::{PlatformVerifier, PinnedLeaf(LeafPin)}`; validation is synchronous, each request then dials its own verified TLS session).
 
-### 5.3 Phase 7 — Native Streams, Provenance, Hand-Off & MCP *(locked at Gate 2; the two stream routes shipped in `M7.1`, the rest are not implemented yet)*
+### 5.3 Phase 7 — Native Streams, Provenance, Hand-Off & MCP *(locked at Gate 2; the two stream routes shipped in `M7.1` and the two sidecar routes in `M7.2`; the rest are not implemented yet)*
 
 **Additive routes (14).** No existing route changes its meaning or class. The policy table grows from 58 to 72 rows. `J` = destination jail.
 
 | Method & Path | Class | Purpose | Request → Response |
 | :--- | :--- | :--- | :--- |
-| `POST /v1/streams/inspect` | `control` | Inspect an HLS or DASH stream; starts no program | `{ url, referrer_url?, headers?, proxy?, allow_private_network? }` → `{ supported, reason?, kind?, variants, audio, duration_ms?, estimated_bytes? }` |
+| `POST /v1/streams/inspect` | `control` | Inspect an HLS or DASH stream; starts no program | `{ url, referrer_url?, headers?, proxy?, allow_private_network? }` → `{ supported, reason?, drm_protected?, kind?, variants, audio, duration_ms?, estimated_bytes? }` |
 | `POST /v1/streams` | `control`, `J` | Save a stream as `.mp4` | `{ url, variant_id?, audio_id?, dest_dir?, filename?, source_title?, referrer_url?, headers?, proxy?, allow_private_network?, start_paused? }` → `201 { id, state, dedup_warning? }` |
-| `POST /v1/sidecars/{name}/check-update` | `local-only` | Compare installed and latest version | → `{ installed, latest, minimum, update_available }` |
+| `POST /v1/sidecars/{name}/check-update` | `local-only` | Compare installed and latest version | → `{ installed?, latest, minimum?, update_available, download_bytes }` |
 | `POST /v1/sidecars/{name}/rollback` | `local-only` | Restore the previous version | → sidecar status |
 | `GET /v1/downloads/{id}/diagnostics` | `read` | Main cause of the current speed | → `{ cause, measurements, suggested_action? }` |
 | `GET /v1/folders/recent` | `read` | Up to 5 recent folders; remote callers see only folders inside the root | → `{ folders }` |
@@ -259,11 +259,13 @@ Remote callers are further limited: no `proxy` on enqueue, no `ftp`/`ftps`/`sftp
 
 - **Optional fields on existing types:** `allowed_hosts` on enqueue; a signature option on verify; metered status in `GET /v1/stats`; the metered policy and `overflow_dir` in settings. Clients send a new settings field only when the user changes it, because older daemons reject unknown settings fields.
 - **Stream requests (`M7.1`):** unknown fields are refused (`400`, without echoing the body). Without `variant_id` the best supported quality is saved; without `audio_id`, the default track. Inspection answers `200` with `supported: false` and a reason for a stream that cannot be saved; enqueue answers `422` with `details.reason` (`LIMIT`, `MANIFEST`, `LIVE`, `DRM` or `UNSUPPORTED`) and creates nothing.
+- **Stream refusals:** `drm_protected` is `true` only when DRM is the reason, and is left out otherwise.
+- **Sidecar routes (`M7.2`):** `{name}` is `yt-dlp` or `deno`. The check downloads release metadata only and installs nothing; to update, a client sends the returned `latest` as `version` to `POST /v1/sidecars/{name}/install`. The version that was replaced is kept for one rollback, which is refused below the minimum version. Sidecar status gains `managed_install`, `below_minimum`, `minimum_version?` and `previous_version?`. `node` can be approved by path, never installed.
 - **Remote stream requests (`RF-2`):** `allow_private_network` forced to `false`; `proxy` refused; folder, staging data and output inside `--remote-dest-root`; space check for twice the media size; headers validated by `validate_request_headers`.
 - **`/v1/media/*` stays `admin`**, because those routes start `yt-dlp`.
 - **`--base-path /ezdl`:** the prefix is removed once, before routing, authentication and policy. Requests without it receive `404`. `ezdl --remote` and saved remotes then accept `https://host/ezdl`; any path that is not a valid base path is still refused.
 - **Session cookie:** `__Host-ezdl_session[_<suffix>]`, always with `Path=/`.
-- **Native messaging:** the closed RPC `enqueue_stream` is added; `inspect_stream` moves to `/v1/streams/inspect`.
+- **Native messaging (`M7.2`):** the closed RPC `enqueue_stream` is added with `url`, `consent` and the optional `variant_id`, `audio_id`, `filename`, `dest_dir`, `source_title`, `referrer` and `headers`. The host always sends `allow_private_network = false` and no proxy, and accepts `dest_dir` only inside the user's own download folder. `inspect_stream` moves to `/v1/streams/inspect` and answers `supported`, `reason?`, `kind`, `drm_status`, the choices, `duration_ms?` and `estimated_bytes?`. Neither starts a program.
 
 **`ezdl mcp`** *(local IPC only, feature `mcp`, absent from the container image)* serves MCP over standard input and output for revisions `2025-11-25` and `2026-07-28`.
 

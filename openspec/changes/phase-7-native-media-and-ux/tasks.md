@@ -38,15 +38,15 @@
 
 ## 2. Milestone 7.2 — `yt-dlp`, Deno and the Extension
 
-- [ ] 2.1 `SidecarKind::Deno` with managed install of `v2.9.9`: `.zip` with one expected file, size limit, standard and PowerShell checksum formats, GitHub digest comparison. Verify: tests for disagreeing hashes, additional file, link, `..`, duplicate name and oversized file; fixtures for both checksum formats.
-- [ ] 2.2 Approval of local Deno `>= 2.8.1` and Node `>= 22` through `approve_sidecar_path`; Node has no install route. Verify: accept and refuse tests at the version limits; a changed file needs new approval.
-- [ ] 2.3 Explicit runtime arguments and a check before each start. Verify: argument snapshot contains `--no-js-runtimes`, `--js-runtimes <name>:<absolute path>` and `--no-remote-components`; on Windows, a planted `deno.exe` in the working directory is never started.
-- [ ] 2.4 Private `yt-dlp` temporary folder if task 1.2 showed that it is needed. Verify: mode `0700`, removed after success, failure and cancellation.
-- [ ] 2.5 Update check, update, minimum versions and rollback, with `local-only` routes. Verify: interrupted update keeps the old version; versions below the minimum do not start; rollback below the minimum is refused.
-- [ ] 2.6 First-use prompt in the desktop app. Verify: component test that nothing is requested before acceptance; declining leaves native streams working.
-- [ ] 2.7 Native host RPC `enqueue_stream`, and `inspect_stream` moved to the native engine. Verify: closed-type tests, duplicate-key test, older-host test, and proof that no process starts.
-- [ ] 2.8 Extension badge count, `Alt+Shift+V` and the paired picker. Verify: unit tests for badge precedence; Chromium and Firefox end-to-end tests; `R-1`–`R-14` pass with unchanged permissions.
-- [ ] 2.9 **Spike `S7.9`:** one real YouTube download with managed Deno and one with Node. Verify: results recorded with versions and date. This is a manual check, not a CI job.
+- [x] 2.1 `SidecarKind::Deno` with managed install of `v2.9.9`: `.zip` with one expected file, size limit, standard and PowerShell checksum formats, GitHub digest comparison. Verify: tests for disagreeing hashes, additional file, link, `..`, duplicate name and oversized file; fixtures for both checksum formats.
+- [x] 2.2 Approval of local Deno `>= 2.8.1` and Node `>= 22` through `approve_sidecar_path`; Node has no install route. Verify: accept and refuse tests at the version limits; a changed file needs new approval.
+- [x] 2.3 Explicit runtime arguments and a check before each start. Verify: argument snapshot contains `--no-js-runtimes`, `--js-runtimes <name>:<absolute path>` and `--no-remote-components`; on Windows, a planted `deno.exe` in the working directory is never started.
+- [x] 2.4 Private `yt-dlp` temporary folder if task 1.2 showed that it is needed. Verify: mode `0700`, removed after success, failure and cancellation.
+- [x] 2.5 Update check, update, minimum versions and rollback, with `local-only` routes. Verify: interrupted update keeps the old version; versions below the minimum do not start; rollback below the minimum is refused.
+- [x] 2.6 First-use prompt in the desktop app. Verify: component test that nothing is requested before acceptance; declining leaves native streams working.
+- [x] 2.7 Native host RPC `enqueue_stream`, and `inspect_stream` moved to the native engine. Verify: closed-type tests, duplicate-key test, older-host test, and proof that no process starts.
+- [x] 2.8 Extension badge count, `Alt+Shift+V` and the paired picker. Verify: unit tests for badge precedence; Chromium and Firefox end-to-end tests; `R-1`–`R-14` pass with unchanged permissions.
+- [x] 2.9 **Spike `S7.9`:** one real YouTube download with managed Deno and one with Node. Verify: results recorded with versions and date. This is a manual check, not a CI job.
 - **Exit 7.2:** `T47` tests green; `arm64` growth ≤ 80 KB; extension zips reproducible; standing checks green.
 
   ```bash

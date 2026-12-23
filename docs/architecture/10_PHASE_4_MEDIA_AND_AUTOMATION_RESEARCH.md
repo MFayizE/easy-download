@@ -57,7 +57,7 @@ Attempted project-scoped install per authorization:
 ## 4. Browser Stream Sniffer & DRM Classification (Zero New Permissions)
 
 - **Permissions & Zero-Network Extension Boundary (`R-6` Unchanged):** Uses **ZERO** new required or optional permissions — reuses existing Phase 3 optional `webRequest` + `<all_urls>` grant (`onHeadersReceived` + `onBeforeRequest`). `apps/extension` MUST NOT call `fetch()` or `XMLHttpRequest` (`connect-src 'none'`); it captures ONLY stream URL, MIME, `Content-Length`, `tabId`, page title, and `referrer`.
-- **Daemon-Side Manifest Fetch & DRM Classification:** Manifest fetching (`<= 2 MiB`) and DRM scanning run strictly inside `ezdl-daemon` (`dm-net` + `dm-postproc::media::manifest`, fuzzed by `fuzz_hls_dash_manifest`) via the closed native-host RPC `inspect_stream { url, referrer?, headers?, consent }`.
+- **Daemon-Side Manifest Fetch & DRM Classification:** Manifest fetching (`<= 2 MiB`) and DRM scanning run strictly inside `ezdl-daemon` (`dm-net` + `dm-postproc::media::manifest`, fuzzed by `fuzz_hls_dash_manifest`) via the closed native-host RPC `inspect_stream { url, referrer?, headers?, consent }`. *(Since `M7.2` this RPC uses the native stream engine; see doc 06 §5.3.)*
 - **Detection Rules:**
   - HLS: `.m3u8` path or `Content-Type` matching `application/vnd.apple.mpegurl` / `application/x-mpegurl`.
   - DASH: `.mpd` path or `Content-Type` matching `application/dash+xml`.

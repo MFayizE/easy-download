@@ -20,7 +20,7 @@ Optional external sidecars (`yt-dlp`, `FFmpeg`, Deno) MUST remain excluded from 
 ## ADDED Requirements
 
 ### Requirement: Managed Deno Installation
-The Sidecar Manager SHALL offer Deno for all six supported targets. It MUST check the downloaded archive against both the release checksum file and the digest published by GitHub, and MUST refuse the install if either is missing or different. It MUST extract only the one expected program file, with a size limit of `256 MiB`, and MUST pin the SHA-256 of the extracted file.
+The Sidecar Manager SHALL offer Deno for all six supported targets. It MUST check the downloaded archive against both the release checksum file and the digest published by GitHub, and MUST refuse the install if either is missing or different. It MUST extract only the one expected program file, with a size limit of `160 MiB` that does not rely on the size the archive declares, and MUST pin the SHA-256 of the extracted file.
 
 #### Scenario: Checksum formats
 - **WHEN** Deno is installed on Windows, where the checksum file is `Get-FileHash` text with uppercase hex and CRLF line ends, or on Linux or macOS, where it is the standard format
@@ -40,6 +40,10 @@ Every `yt-dlp` start MUST pass `--no-js-runtimes` and `--no-remote-components`. 
 #### Scenario: Planted runtime ignored
 - **WHEN** a `deno.exe` exists in the download folder, the working directory or `PATH` but is not approved
 - **THEN** it is never started
+
+#### Scenario: Private temporary folder
+- **WHEN** `yt-dlp` starts
+- **THEN** its temporary files go to a new folder under the data directory that only the user can open, and the folder is removed after success, failure or cancellation
 
 #### Scenario: Runtime changed after installation
 - **WHEN** the runtime file no longer matches its pinned hash
