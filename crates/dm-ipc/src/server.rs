@@ -27,8 +27,8 @@ use dm_protocol::v1::{
     ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse, ScheduleConfig,
     SearchResponse, SettingsPatch, SettingsView, SftpApproveHostKeyRequest,
     SftpApproveHostKeyResponse, ShutdownRequest, SidecarApprovePathRequest, SidecarInstallRequest,
-    SidecarStatusDto, StreamEnqueueRequest, StreamInspectRequest, StreamInspectResponse,
-    TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest, VerifyResponse,
+    SidecarStatusDto, SidecarUpdateDto, StreamEnqueueRequest, StreamInspectRequest,
+    StreamInspectResponse, TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest, VerifyResponse,
 };
 use dm_protocol::v1::{
     PluginExtractRequest, PluginExtractResponse, PluginInstallRequest, PluginInstallResponse,
@@ -344,6 +344,15 @@ pub trait DaemonService: Send + Sync + 'static {
         _name: String,
         _req: SidecarApprovePathRequest,
     ) -> BoxFuture<'_, Result<SidecarStatusDto, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("sidecars not supported")) })
+    }
+    fn check_sidecar_update(
+        &self,
+        _name: String,
+    ) -> BoxFuture<'_, Result<SidecarUpdateDto, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found("sidecars not supported")) })
+    }
+    fn rollback_sidecar(&self, _name: String) -> BoxFuture<'_, Result<SidecarStatusDto, ApiError>> {
         Box::pin(async { Err(ApiError::not_found("sidecars not supported")) })
     }
     fn remove_sidecar(&self, _name: String) -> BoxFuture<'_, Result<(), ApiError>> {
@@ -724,6 +733,16 @@ fn core_routes() -> Routes {
             "/v1/sidecars/{name}/approve-path",
             &["POST"],
             post(handle_approve_sidecar_path),
+        )
+        .add(
+            "/v1/sidecars/{name}/check-update",
+            &["POST"],
+            post(handle_check_sidecar_update),
+        )
+        .add(
+            "/v1/sidecars/{name}/rollback",
+            &["POST"],
+            post(handle_rollback_sidecar),
         )
         .add("/v1/media/inspect", &["POST"], post(handle_inspect_media))
         .add("/v1/media/enqueue", &["POST"], post(handle_enqueue_media))
@@ -1346,6 +1365,20 @@ async fn handle_approve_sidecar_path(
     Json(req): Json<SidecarApprovePathRequest>,
 ) -> Result<Json<SidecarStatusDto>, ApiError> {
     Ok(Json(state.service.approve_sidecar_path(name, req).await?))
+}
+
+async fn handle_check_sidecar_update(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<SidecarUpdateDto>, ApiError> {
+    Ok(Json(state.service.check_sidecar_update(name).await?))
+}
+
+async fn handle_rollback_sidecar(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<SidecarStatusDto>, ApiError> {
+    Ok(Json(state.service.rollback_sidecar(name).await?))
 }
 
 async fn handle_remove_sidecar(

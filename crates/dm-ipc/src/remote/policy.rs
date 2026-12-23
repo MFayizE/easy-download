@@ -82,7 +82,11 @@ pub fn classify(method: &str, template: &str) -> Option<RouteClass> {
         // ---- local-only (never routed remotely) ----
         (
             "POST",
-            "/v1/sidecars/{name}/approve-path" | "/v1/downloads/{id}/preview" | "/v1/power-action",
+            "/v1/sidecars/{name}/approve-path"
+            | "/v1/sidecars/{name}/check-update"
+            | "/v1/sidecars/{name}/rollback"
+            | "/v1/downloads/{id}/preview"
+            | "/v1/power-action",
         ) => LocalOnly,
         ("POST" | "DELETE", "/v1/vault/{kind}") => LocalOnly,
         // Installing runs a caller-named binary; a pinned host key receives the vault password.
@@ -152,6 +156,8 @@ pub const POLICY_ROWS: &[(&str, &str)] = &[
     ("GET", "/v1/network/interfaces"),
     ("POST", "/v1/sftp/approve-host-key"),
     ("POST", "/v1/sidecars/{name}/approve-path"),
+    ("POST", "/v1/sidecars/{name}/check-update"),
+    ("POST", "/v1/sidecars/{name}/rollback"),
     ("POST", "/v1/downloads/{id}/preview"),
     ("POST", "/v1/power-action"),
     ("POST", "/v1/vault/{kind}"),
@@ -202,7 +208,7 @@ mod tests {
         assert_eq!(classify("POST", "/v1/media/enqueue"), Some(Admin));
         assert_eq!(classify("POST", "/v1/streams/inspect"), Some(Control));
         assert_eq!(classify("POST", "/v1/streams"), Some(Control));
-        assert_eq!(POLICY_ROWS.len(), 60);
+        assert_eq!(POLICY_ROWS.len(), 62);
         assert_eq!(classify("POST", "/v1/downloads/{id}/relink"), Some(Admin));
         assert_eq!(classify("GET", "/v1/postproc/settings"), Some(Admin));
         assert_eq!(classify("GET", "/v1/network/interfaces"), Some(Admin));
@@ -213,6 +219,8 @@ mod tests {
             ("POST", "/v1/daemon/shutdown"),
             ("POST", "/v1/downloads/{id}/preview"),
             ("POST", "/v1/sidecars/{name}/approve-path"),
+            ("POST", "/v1/sidecars/{name}/check-update"),
+            ("POST", "/v1/sidecars/{name}/rollback"),
             ("GET", "/v1/remote/keys"),
             ("POST", "/v1/remote/keys"),
             ("DELETE", "/v1/remote/keys/{id8}"),

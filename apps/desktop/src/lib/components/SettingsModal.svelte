@@ -213,7 +213,7 @@
           { id: "network", label: "DoH, VPN & Protocols" },
           { id: "rules", label: "Routing Rules" },
           { id: "schedule", label: "Scheduler & Throttling" },
-          { id: "sidecars", label: "Sidecars" },
+          { id: "sidecars", label: "Media & Sidecars" },
           { id: "automation", label: "Automation" },
           { id: "browsers", label: "Browser Integration" },
           { id: "about", label: "Portable & About" },

@@ -35,6 +35,7 @@ import type {
   SettingsViewDto,
   SftpApproveHostKeyResponse,
   SidecarStatusDto,
+  SidecarUpdateDto,
   StatsView,
   UiPreferencesPatch,
   UiPreferencesView,
@@ -143,6 +144,10 @@ export const api = {
   approveSidecarPath: (args: { name: string; path: string; variant?: string }) =>
     invoke<SidecarStatusDto>("approve_sidecar_path", { args }),
   removeSidecar: (name: string) => invoke<void>("remove_sidecar", { args: { name } }),
+  checkSidecarUpdate: (name: string) =>
+    invoke<SidecarUpdateDto>("check_sidecar_update", { args: { name } }),
+  rollbackSidecar: (name: string) =>
+    invoke<SidecarStatusDto>("rollback_sidecar", { args: { name } }),
   getPostprocSettings: () => invoke<PostProcSettingsView>("get_postproc_settings"),
   updatePostprocSettings: (settings: PostProcSettingsDto) =>
     invoke<PostProcSettingsView>("update_postproc_settings", { settings }),

@@ -581,6 +581,69 @@ fn m44_args_redact_secrets_and_responses_stay_clean() {
     ));
 }
 
+/// `check_sidecar_update` and `rollback_sidecar`: a closed name, granted to the main window only.
+#[test]
+fn m72_sidecar_update_commands_are_narrow_and_main_window_only() {
+    use ezdl_desktop_lib::commands::{
+        SidecarNameArgs, validate_managed_sidecar_name, validate_sidecar_name,
+    };
+
+    for name in ["yt-dlp", "deno"] {
+        assert_eq!(validate_managed_sidecar_name(name).unwrap(), name);
+    }
+    for name in [
+        "node",
+        "ffmpeg",
+        "7z",
+        "unrar",
+        "",
+        "YT-DLP",
+        "deno/../x",
+        "deno?x=1",
+    ] {
+        let refused = validate_managed_sidecar_name(name);
+        assert!(
+            matches!(refused, Err(CommandError::Validation { .. })),
+            "{name}"
+        );
+    }
+    assert!(validate_sidecar_name("node").is_ok());
+    assert!(validate_sidecar_name("deno/install").is_err());
+    let args = serde_json::from_str::<SidecarNameArgs>;
+    assert!(args(r#"{"name":"deno"}"#).is_ok());
+    assert!(args(r#"{"name":"deno","url":"https://evil.test/x"}"#).is_err());
+
+    let main = include_str!("../capabilities/default.json");
+    let basket = include_str!("../capabilities/drop-basket.json");
+    for permission in ["allow-check-sidecar-update", "allow-rollback-sidecar"] {
+        assert!(main.contains(permission), "{permission}");
+        assert!(!basket.contains(permission), "{permission}");
+    }
+    assert!(!basket.contains("sidecar"));
+
+    // What the commands return holds versions and sizes, never a token or a URL.
+    let update = serde_json::to_value(dm_protocol::v1::SidecarUpdateDto {
+        installed: Some("2.9.9".to_owned()),
+        latest: "2.9.10".to_owned(),
+        minimum: Some("2.8.1".to_owned()),
+        update_available: true,
+        download_bytes: 44_000_000,
+    })
+    .unwrap();
+    let mut fields: Vec<_> = update.as_object().unwrap().keys().cloned().collect();
+    fields.sort();
+    assert_eq!(
+        fields,
+        [
+            "download_bytes",
+            "installed",
+            "latest",
+            "minimum",
+            "update_available"
+        ]
+    );
+}
+
 #[test]
 fn m54_all_11_vault_kinds_and_phase5_dtos_never_leak_secrets() {
     use ezdl_desktop_lib::commands::VaultSetArgs;

@@ -47,9 +47,9 @@ type BoxedIo = Box<dyn IoStream>;
 /// Closed allowlist validator for sidecar names before constructing IPC URL paths.
 fn validate_sidecar_name(name: &str) -> Result<&str, IpcError> {
     match name {
-        "yt-dlp" | "ffmpeg" | "7z" | "unrar" => Ok(name),
+        "yt-dlp" | "ffmpeg" | "7z" | "unrar" | "deno" | "node" => Ok(name),
         _ => Err(IpcError::Protocol(
-            "invalid sidecar name (expected yt-dlp, ffmpeg, 7z, or unrar)".to_owned(),
+            "invalid sidecar name (expected yt-dlp, deno, node, ffmpeg, 7z, or unrar)".to_owned(),
         )),
     }
 }
@@ -656,6 +656,30 @@ impl IpcClient {
         .await
     }
 
+    /// Asks for the latest release of `yt-dlp` or Deno. Installs nothing.
+    pub async fn check_sidecar_update(
+        &self,
+        name: &str,
+    ) -> Result<dm_protocol::v1::SidecarUpdateDto, IpcError> {
+        let name = validate_sidecar_name(name)?;
+        self.request_json::<(), _>(
+            Method::POST,
+            &format!("/v1/sidecars/{name}/check-update"),
+            None,
+        )
+        .await
+    }
+
+    /// Returns to the version before the last install.
+    pub async fn rollback_sidecar(
+        &self,
+        name: &str,
+    ) -> Result<dm_protocol::v1::SidecarStatusDto, IpcError> {
+        let name = validate_sidecar_name(name)?;
+        self.request_json::<(), _>(Method::POST, &format!("/v1/sidecars/{name}/rollback"), None)
+            .await
+    }
+
     pub async fn remove_sidecar(&self, name: &str) -> Result<(), IpcError> {
         let name = validate_sidecar_name(name)?;
         self.request_empty::<()>(Method::DELETE, &format!("/v1/sidecars/{name}"), None)
@@ -1035,7 +1059,7 @@ mod tests {
 
     #[test]
     fn allowlists_reject_path_traversal_and_unknown_values() {
-        for ok in ["yt-dlp", "ffmpeg", "7z", "unrar"] {
+        for ok in ["yt-dlp", "deno", "node", "ffmpeg", "7z", "unrar"] {
             assert_eq!(validate_sidecar_name(ok).ok(), Some(ok));
         }
         for bad in [

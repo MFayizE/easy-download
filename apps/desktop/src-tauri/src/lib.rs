@@ -165,6 +165,8 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::install_sidecar,
             commands::approve_sidecar_path,
             commands::remove_sidecar,
+            commands::check_sidecar_update,
+            commands::rollback_sidecar,
             commands::get_postproc_settings,
             commands::update_postproc_settings,
             commands::vault_set_secret,

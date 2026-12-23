@@ -2292,11 +2292,22 @@ pub async fn list_sidecars(
     .await
 }
 
-fn validate_sidecar_name(raw: &str) -> Result<String, CommandError> {
+pub fn validate_sidecar_name(raw: &str) -> Result<String, CommandError> {
     match raw {
-        "yt-dlp" | "ffmpeg" | "7z" | "unrar" => Ok(raw.to_owned()),
+        "yt-dlp" | "deno" | "node" | "ffmpeg" | "7z" | "unrar" => Ok(raw.to_owned()),
         _ => Err(CommandError::Validation {
-            message: "Invalid sidecar name (expected yt-dlp, ffmpeg, 7z, or unrar).".to_owned(),
+            message: "Invalid sidecar name (expected yt-dlp, deno, node, ffmpeg, 7z, or unrar)."
+                .to_owned(),
+        }),
+    }
+}
+
+/// Only the tools the daemon installs itself have updates and a previous version.
+pub fn validate_managed_sidecar_name(raw: &str) -> Result<String, CommandError> {
+    match raw {
+        "yt-dlp" | "deno" => Ok(raw.to_owned()),
+        _ => Err(CommandError::Validation {
+            message: "Only yt-dlp and deno have managed updates.".to_owned(),
         }),
     }
 }
@@ -2415,6 +2426,31 @@ pub async fn remove_sidecar(
     let name = validate_sidecar_name(&args.name)?;
     with_client(&state.supervisor, move |c| async move {
         c.remove_sidecar(&name).await
+    })
+    .await
+}
+
+/// Asks the daemon for the latest release. Installs nothing.
+#[tauri::command]
+pub async fn check_sidecar_update(
+    state: State<'_, AppState>,
+    args: SidecarNameArgs,
+) -> Result<dm_protocol::v1::SidecarUpdateDto, CommandError> {
+    let name = validate_managed_sidecar_name(&args.name)?;
+    with_client(&state.supervisor, move |c| async move {
+        c.check_sidecar_update(&name).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rollback_sidecar(
+    state: State<'_, AppState>,
+    args: SidecarNameArgs,
+) -> Result<dm_protocol::v1::SidecarStatusDto, CommandError> {
+    let name = validate_managed_sidecar_name(&args.name)?;
+    with_client(&state.supervisor, move |c| async move {
+        c.rollback_sidecar(&name).await
     })
     .await
 }

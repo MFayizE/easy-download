@@ -698,6 +698,30 @@ pub struct SidecarStatusDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub license_disclosure: String,
+    /// `POST /v1/sidecars/{name}/install` can install it without further details.
+    #[serde(default)]
+    pub managed_install: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_version: Option<String>,
+    /// Installed, but too old (or of unknown version) to be started.
+    #[serde(default)]
+    pub below_minimum: bool,
+    /// The version `POST /v1/sidecars/{name}/rollback` returns to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_version: Option<String>,
+}
+
+/// `POST /v1/sidecars/{name}/check-update`. Checking installs nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidecarUpdateDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<String>,
+    /// Send back as `version` to the install route to update.
+    pub latest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<String>,
+    pub update_available: bool,
+    pub download_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -844,6 +868,9 @@ pub struct StreamInspectResponse {
     pub supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The reason is copy protection (DRM).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drm_protected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<StreamKind>,
     #[serde(default)]

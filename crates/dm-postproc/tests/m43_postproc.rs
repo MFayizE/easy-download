@@ -118,6 +118,7 @@ fn part_a_ytdlp_rejects_bad_optional_flags() {
         embed_chapters: false,
         embed_thumbnail: false,
         verified_ffmpeg: None,
+        js_runtime: None,
     };
     for bad in [
         "--exec=calc",

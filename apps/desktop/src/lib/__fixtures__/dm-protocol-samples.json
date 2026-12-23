@@ -182,7 +182,16 @@
   "sidecarStatus": {
     "name": "ffmpeg",
     "installed": false,
-    "license_disclosure": "FFmpeg LGPLv2.1+ optional external sidecar."
+    "license_disclosure": "FFmpeg LGPLv2.1+ optional external sidecar.",
+    "managed_install": false,
+    "below_minimum": false
+  },
+  "sidecarUpdate": {
+    "installed": "2.9.9",
+    "latest": "2.9.10",
+    "minimum": "2.8.1",
+    "update_available": true,
+    "download_bytes": 44390000
   },
   "mediaInspect": {
     "kind": "hls",

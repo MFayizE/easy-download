@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "../ipc";
-  import type { SidecarStatusDto } from "../types";
+  import type { SidecarStatusDto, SidecarUpdateDto } from "../types";
+  import MediaToolsDialog from "./MediaToolsDialog.svelte";
 
   let rows = $state<SidecarStatusDto[]>([]);
   let busy = $state(false);
@@ -8,6 +9,19 @@
   let notice = $state<string | null>(null);
   let ffmpegVariant = $state<"lgpl" | "gpl">("lgpl");
   let acceptedByName = $state<Record<string, boolean>>({});
+  let setupOpen = $state(false);
+  let updates = $state<Record<string, SidecarUpdateDto>>({});
+
+  /** The tools the setup dialog would install; empty when both are in place. */
+  const missing = $derived(
+    rows
+      .filter((r) => r.managed_install && (!r.installed || r.below_minimum))
+      // Deno is only one of two possible runtimes.
+      .filter((r) => r.name !== "deno" || !rows.some((n) => n.name === "node" && n.installed && !n.below_minimum))
+      .map((r) => r.name),
+  );
+
+  const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`;
 
   async function refresh() {
     busy = true;
@@ -50,6 +64,59 @@
     }
   }
 
+  /** Runs one action and shows its result; the list is read again either way. */
+  async function act(failed: string, action: () => Promise<string>) {
+    busy = true;
+    errorMsg = null;
+    notice = null;
+    let problem: string | null = null;
+    try {
+      notice = await action();
+    } catch (err) {
+      problem = (err as { message?: string } | null)?.message ?? failed;
+    }
+    await refresh();
+    errorMsg = problem ?? errorMsg;
+  }
+
+  /** Only called from the accept button of the setup dialog. */
+  async function onSetupAccepted() {
+    const names = missing;
+    setupOpen = false;
+    await act("Could not install the media tools.", async () => {
+      for (const name of names) {
+        await api.installSidecar({ name, variant: "upstream", licenseAccepted: true });
+      }
+      return `Installed and verified ${names.join(" and ")}.`;
+    });
+  }
+
+  async function onCheckUpdate(name: string) {
+    await act(`Could not check ${name} for updates.`, async () => {
+      const found = await api.checkSidecarUpdate(name);
+      updates = { ...updates, [name]: found };
+      return found.update_available
+        ? `${name} ${found.latest} is available.`
+        : `${name} is up to date.`;
+    });
+  }
+
+  async function onInstallUpdate(name: string, version: string) {
+    await act(`Could not update ${name}.`, async () => {
+      await api.installSidecar({ name, variant: "upstream", licenseAccepted: true, version });
+      updates = Object.fromEntries(Object.entries(updates).filter(([n]) => n !== name));
+      return `Updated ${name} to ${version}.`;
+    });
+  }
+
+  async function onRollback(name: string) {
+    await act(`Could not roll back ${name}.`, async () => {
+      const now = await api.rollbackSidecar(name);
+      updates = Object.fromEntries(Object.entries(updates).filter(([n]) => n !== name));
+      return `${name} is back on ${now.version ?? "the previous version"}.`;
+    });
+  }
+
   async function onRemove(name: string) {
     busy = true;
     errorMsg = null;
@@ -72,6 +139,23 @@
     verified before execution.
   </p>
 
+  <div class="setup">
+    <div>
+      <strong>Saving from video sites</strong>
+      <p class="hint">
+        HLS and DASH streams are saved by the built-in engine and need no extra tools. Other video
+        sites need <span class="mono">yt-dlp</span> and a JavaScript runtime.
+      </p>
+    </div>
+    {#if missing.length > 0}
+      <button type="button" class="btn" disabled={busy} onclick={() => (setupOpen = true)}>
+        Set up…
+      </button>
+    {:else if rows.length > 0}
+      <span class="badge installed">Ready</span>
+    {/if}
+  </div>
+
   {#if errorMsg}
     <p class="banner danger" role="alert">{errorMsg}</p>
   {/if}
@@ -88,6 +172,7 @@
             <span class="badge" class:installed={row.installed}>
               {row.installed ? "Pinned" : "Not installed"}
             </span>
+            {#if row.version}<span class="version mono">{row.version}</span>{/if}
           </div>
           <div class="actions">
             <button
@@ -98,6 +183,38 @@
             >
               Browse & approve…
             </button>
+            {#if row.installed && row.managed_install}
+              {@const update = updates[row.name]}
+              {#if update?.update_available}
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={busy}
+                  onclick={() => void onInstallUpdate(row.name, update.latest)}
+                >
+                  Install update {update.latest} ({megabytes(update.download_bytes)})
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={busy}
+                  onclick={() => void onCheckUpdate(row.name)}
+                >
+                  Check for update
+                </button>
+              {/if}
+            {/if}
+            {#if row.previous_version}
+              <button
+                type="button"
+                class="btn"
+                disabled={busy}
+                onclick={() => void onRollback(row.name)}
+              >
+                Roll back to {row.previous_version}
+              </button>
+            {/if}
             {#if row.installed}
               <button
                 type="button"
@@ -111,6 +228,11 @@
           </div>
         </div>
         <p class="disclosure">{row.license_disclosure}</p>
+        {#if row.below_minimum}
+          <p class="disclosure warn">
+            Not used: version {row.minimum_version} or newer is needed.
+          </p>
+        {/if}
         {#if row.name === "ffmpeg"}
           <div class="variant-row">
             <label>
@@ -143,7 +265,28 @@
   </div>
 </div>
 
+<MediaToolsDialog
+  open={setupOpen}
+  onDecline={() => (setupOpen = false)}
+  onAccept={() => void onSetupAccepted()}
+/>
+
 <style>
+  .setup {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    font-size: 13px;
+  }
+  .version {
+    margin-left: 6px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .disclosure.warn {
+    color: var(--status-danger);
+  }
   .sidecars-panel {
     display: flex;
     flex-direction: column;
@@ -205,6 +348,8 @@
   }
   .actions {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 6px;
   }
   .meta {

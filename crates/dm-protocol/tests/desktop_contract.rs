@@ -18,6 +18,8 @@ struct ContractBundle {
     schedule: ScheduleConfig,
     #[serde(rename = "sidecarStatus")]
     sidecar_status: SidecarStatusDto,
+    #[serde(rename = "sidecarUpdate")]
+    sidecar_update: dm_protocol::v1::SidecarUpdateDto,
     #[serde(rename = "mediaInspect")]
     media_inspect: MediaInspectResponse,
     #[serde(rename = "postprocSettings")]
@@ -70,6 +72,7 @@ fn desktop_contract_fixtures_match_rust_dm_protocol() {
     );
     let _ = serde_json::to_string(&bundle.schedule).expect("re-serialize schedule");
     let _ = serde_json::to_string(&bundle.sidecar_status).expect("re-serialize sidecarStatus");
+    assert!(bundle.sidecar_update.update_available);
     let _ = serde_json::to_string(&bundle.media_inspect).expect("re-serialize mediaInspect");
     let _ = serde_json::to_string(&bundle.postproc_settings).expect("re-serialize postproc");
     let _ = serde_json::to_string(&bundle.preview).expect("re-serialize preview");

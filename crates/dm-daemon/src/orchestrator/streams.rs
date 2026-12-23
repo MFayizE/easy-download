@@ -465,6 +465,7 @@ impl DownloadManager {
             Ok(found) => found,
             Err(error) if refuses_the_stream(&error) => {
                 return Ok(StreamInspectResponse {
+                    drm_protected: matches!(error, StreamError::Drm(_)),
                     reason: Some(error.to_string()),
                     ..StreamInspectResponse::default()
                 });
@@ -475,6 +476,7 @@ impl DownloadManager {
         Ok(StreamInspectResponse {
             supported: true,
             reason: None,
+            drm_protected: false,
             kind: Some(match found.kind {
                 Kind::Hls => StreamKind::Hls,
                 Kind::Dash => StreamKind::Dash,

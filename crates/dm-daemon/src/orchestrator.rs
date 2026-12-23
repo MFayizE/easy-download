@@ -2217,6 +2217,22 @@ fn plugins_ready(
     service.ok_or_else(|| ApiError::internal("plugin support is unavailable"))
 }
 
+/// RF-2: a remote caller reaches no private network, chooses no proxy, and keeps the output and
+/// its staging folder (which sits beside it) inside the root.
+fn confine_remote_stream(
+    mut req: dm_protocol::v1::StreamEnqueueRequest,
+) -> Result<dm_protocol::v1::StreamEnqueueRequest, ApiError> {
+    if dm_ipc::caller::is_remote() {
+        req.allow_private_network = false;
+        if req.proxy.is_some() {
+            return Err(remote_proxy_error());
+        }
+        req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+        dm_ipc::caller::check_remote_file_name(req.filename.as_deref())?;
+    }
+    Ok(req)
+}
+
 impl DaemonService for DaemonServiceAdapter {
     fn health(&self) -> BoxFuture<'_, Result<HealthResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
@@ -3369,12 +3385,30 @@ impl DaemonService for DaemonServiceAdapter {
         req: dm_protocol::v1::SidecarApprovePathRequest,
     ) -> BoxFuture<'_, Result<dm_protocol::v1::SidecarStatusDto, ApiError>> {
         let pp = Arc::clone(&self.0.postproc);
-        Box::pin(async move { pp.approve_sidecar_path(&name, &req) })
+        let cancel = self.0.shutdown_token.child_token();
+        Box::pin(async move { pp.approve_sidecar_path(&name, &req, cancel).await })
     }
 
     fn remove_sidecar(&self, name: String) -> BoxFuture<'_, Result<(), ApiError>> {
         let pp = Arc::clone(&self.0.postproc);
         Box::pin(async move { pp.remove_sidecar(&name) })
+    }
+
+    fn check_sidecar_update(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::SidecarUpdateDto, ApiError>> {
+        let pp = Arc::clone(&self.0.postproc);
+        let cancel = self.0.shutdown_token.child_token();
+        Box::pin(async move { pp.check_sidecar_update(&name, cancel).await })
+    }
+
+    fn rollback_sidecar(
+        &self,
+        name: String,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::SidecarStatusDto, ApiError>> {
+        let pp = Arc::clone(&self.0.postproc);
+        Box::pin(async move { pp.rollback_sidecar(&name).await })
     }
 
     fn inspect_media(
@@ -3422,7 +3456,7 @@ impl DaemonService for DaemonServiceAdapter {
                     .map_err(net_to_api_error)?;
             }
             let settings = mgr.current_settings();
-            let (exe, args) = mgr
+            let options = mgr
                 .postproc
                 .validate_media_enqueue(&req, &settings.default_dest_dir)?;
             let dest_dir = req
@@ -3469,13 +3503,12 @@ impl DaemonService for DaemonServiceAdapter {
             let store = Arc::clone(&mgr.store);
             let job_id = id.clone();
             let events_tx = mgr.events_tx.clone();
+            let sidecars = mgr.postproc.processor.sidecars.clone();
             tokio::spawn(async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(64);
                 let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
-                let res = dm_postproc::media::runner::run_process_tree_with_cancel(
-                    &exe, &args, cancel, tx,
-                )
-                .await;
+                let res =
+                    dm_postproc::media::runner::run_ytdlp(&sidecars, &options, cancel, tx).await;
                 let _ = drain.await;
                 match res {
                     Ok(_) => {
@@ -3539,18 +3572,8 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
-            let mut req = req;
-            // RF-2: a remote caller reaches no private network, chooses no proxy, and keeps the
-            // output and its staging folder (which sits beside it) inside the root.
-            if dm_ipc::caller::is_remote() {
-                req.allow_private_network = false;
-                if req.proxy.is_some() {
-                    return Err(remote_proxy_error());
-                }
-                req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
-                dm_ipc::caller::check_remote_file_name(req.filename.as_deref())?;
-            }
-            mgr.enqueue_stream_request(req).await
+            mgr.enqueue_stream_request(confine_remote_stream(req)?)
+                .await
         })
     }
 
@@ -4305,19 +4328,14 @@ mod remote_refresh_tests {
         }
     }
 
-    /// Four refreshers and four readers on one job: a reader must never see the URL of one
-    /// refresh with the headers of another.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_url_is_only_ever_read_with_its_own_headers() {
+    async fn manager(root: &std::path::Path) -> std::sync::Arc<super::DownloadManager> {
         use std::sync::Arc;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
         let (store, _) =
             super::SqliteStore::open(dm_db::DbConfig::new(root.join("t.db"))).expect("store");
         let transport =
             super::SecureHttpTransport::new(dm_net::TransportConfig::default()).expect("transport");
-        let mgr = Arc::new(
+        Arc::new(
             super::DownloadManager::new(
                 Arc::new(store),
                 Arc::new(transport),
@@ -4329,7 +4347,101 @@ mod remote_refresh_tests {
                 super::CancellationToken::new(),
             )
             .await,
+        )
+    }
+
+    /// Answers every request with the same playlist and records the request lines.
+    async fn serve_playlist(
+        body: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 2048];
+                let n = socket.read(&mut request).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..n]);
+                let path = text.split(' ').nth(1).unwrap_or_default().to_owned();
+                log.lock().expect("log").push(path);
+                let _ = socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        (format!("http://{address}"), seen)
+    }
+
+    /// Task 1.13: a remote job without room for twice its result is refused inside the root,
+    /// before any segment is requested or any folder is created.
+    #[tokio::test]
+    async fn a_remote_stream_without_space_is_refused_before_its_segments() {
+        // One playlist is both the master and, at 900 Tbit/s, far larger than any disk.
+        const PLAYLIST: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-BITRATE:900000000000\n\
+             #EXTINF:4,\nseg0.aac\n#EXT-X-ENDLIST\n";
+        const MASTER: &str = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000000000000\n";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("remote-root");
+        std::fs::create_dir(&root).expect("root");
+        let mgr = manager(dir.path()).await;
+        let (media, media_seen) = serve_playlist(PLAYLIST).await;
+        let master: &'static str = Box::leak(format!("{MASTER}{media}/v.m3u8\n").into_boxed_str());
+        let (site, _) = serve_playlist(master).await;
+
+        let request = dm_protocol::v1::StreamEnqueueRequest {
+            url: format!("{site}/master.m3u8"),
+            dest_dir: Some("films".to_owned()),
+            filename: Some("a.mp4".to_owned()),
+            allow_private_network: true,
+            ..dm_protocol::v1::StreamEnqueueRequest::default()
+        };
+        let caller = dm_ipc::caller::RemoteCaller {
+            dest_root: root.clone(),
+        };
+        let refused = dm_ipc::caller::scope(caller, async {
+            let mut confined = super::confine_remote_stream(request).expect("inside the root");
+            assert!(
+                !confined.allow_private_network,
+                "a remote caller never has it"
+            );
+            let folder = std::path::PathBuf::from(confined.dest_dir.as_deref().expect("folder"));
+            assert!(folder.starts_with(root.canonicalize().expect("canonical root")));
+            // Only because the test site is on the loopback address.
+            confined.allow_private_network = true;
+            Box::pin(mgr.enqueue_stream_request(confined)).await
+        })
+        .await
+        .expect_err("no disk holds it");
+
+        assert_eq!(
+            refused.envelope.error.code,
+            super::ErrorCode::InsufficientDiskSpace
         );
+        let requested = media_seen.lock().expect("log").clone();
+        assert_eq!(requested, ["/v.m3u8"], "no segment was requested");
+        assert_eq!(std::fs::read_dir(&root).expect("root").count(), 0);
+    }
+
+    /// Four refreshers and four readers on one job: a reader must never see the URL of one
+    /// refresh with the headers of another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_url_is_only_ever_read_with_its_own_headers() {
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let mgr = manager(root).await;
         let id = mgr
             .store
             .insert_download(super::NewDownloadRecord {

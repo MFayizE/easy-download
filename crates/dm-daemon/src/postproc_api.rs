@@ -17,9 +17,13 @@ use dm_postproc::hooks::HookConfig;
 use dm_postproc::media::manifest::{
     DrmVerdict, MAX_MANIFEST_BYTES, ManifestKind, inspect_manifest,
 };
-use dm_postproc::media::runner::{YtDlpOptions, build_ytdlp_args};
+use dm_postproc::media::private_temp::sweep_stale;
+use dm_postproc::media::runner::{RunnerError, YtDlpOptions, prepare_ytdlp};
 use dm_postproc::postproc::{PostProcSettings, PostProcessor, SessionPowerAction};
-use dm_postproc::sidecars::{SidecarKind, SidecarManager, SidecarVariant};
+use dm_postproc::sidecars::{
+    ReleaseSource, SidecarError, SidecarKind, SidecarManager, SidecarOrigin, SidecarRecord,
+    SidecarVariant, ToolVersion,
+};
 use dm_postproc::vault::{SecretKind, SecretVault, build_default_vault};
 use dm_postproc::webhooks::{WebhookConfig, WebhookTemplate};
 use dm_protocol::ErrorCode;
@@ -28,8 +32,8 @@ use dm_protocol::v1::{
     ExtractDownloadResponse, HookConfigDto, MediaEnqueueRequest, MediaInspectRequest,
     MediaInspectResponse, MediaVariantDto, PostProcSettingsDto, PostProcSettingsView,
     PowerActionRequest, PowerActionResponse, PreviewDownloadResponse, SessionPowerActionDto,
-    SidecarApprovePathRequest, SidecarInstallRequest, SidecarStatusDto, VaultConfiguredView,
-    VaultWriteRequest, WebhookConfigDto,
+    SidecarApprovePathRequest, SidecarInstallRequest, SidecarStatusDto, SidecarUpdateDto,
+    VaultConfiguredView, VaultWriteRequest, WebhookConfigDto,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -131,6 +135,9 @@ impl DaemonPostProc {
                 labels.webhooks.insert(bearer_label.clone());
             }
         }
+        // Nothing of this daemon runs yet, so whatever is there belongs to a dead one.
+        sweep_stale(processor.sidecars.data_dir());
+        processor.sidecars.sweep_unlisted_versions();
         Self {
             processor,
             settings: RwLock::new(loaded_settings),
@@ -208,42 +215,34 @@ impl DaemonPostProc {
             .sidecars
             .load_manifest()
             .map_err(|e| ApiError::internal(e.to_string()))?;
-        let mut out = Vec::with_capacity(SidecarKind::ALL.len());
-        for kind in SidecarKind::ALL {
-            if let Some(rec) = manifest.entries.get(&kind) {
-                out.push(SidecarStatusDto {
-                    name: sidecar_kind_str(kind).to_owned(),
-                    installed: true,
-                    path: Some(rec.path.to_string_lossy().into_owned()),
-                    sha256_hex: Some(rec.sha256_hex.clone()),
-                    variant: Some(variant_str(rec.variant).to_owned()),
-                    origin: Some(format!("{:?}", rec.origin).to_ascii_lowercase()),
-                    version: rec.version.clone(),
-                    license_disclosure: SidecarVariant::license_disclosure(kind, rec.variant)
-                        .to_owned(),
-                });
-            } else {
-                let default_var = if kind == SidecarKind::Ffmpeg {
-                    SidecarVariant::Lgpl
-                } else {
-                    SidecarVariant::Upstream
-                };
-                out.push(SidecarStatusDto {
-                    name: sidecar_kind_str(kind).to_owned(),
-                    installed: false,
-                    path: None,
-                    sha256_hex: None,
-                    variant: None,
-                    origin: None,
-                    version: None,
-                    license_disclosure: SidecarVariant::license_disclosure(kind, default_var)
-                        .to_owned(),
-                });
-            }
-        }
-        Ok(out)
+        Ok(SidecarKind::ALL
+            .into_iter()
+            .map(|kind| {
+                sidecar_status(
+                    kind,
+                    manifest.entries.get(&kind),
+                    manifest.previous.get(&kind),
+                )
+            })
+            .collect())
     }
 
+    fn current_sidecar(&self, kind: SidecarKind) -> Result<SidecarStatusDto, ApiError> {
+        let manifest = self
+            .processor
+            .sidecars
+            .load_manifest()
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        Ok(sidecar_status(
+            kind,
+            manifest.entries.get(&kind),
+            manifest.previous.get(&kind),
+        ))
+    }
+
+    /// Without addresses, `yt-dlp` and Deno come from their official release, where both hash
+    /// sources are checked. The older form with three addresses still works for every tool but
+    /// Deno, which arrives as an archive, and Node, which is never installed.
     pub async fn install_sidecar(
         &self,
         name: &str,
@@ -251,58 +250,76 @@ impl DaemonPostProc {
         cancel: CancellationToken,
     ) -> Result<SidecarStatusDto, ApiError> {
         let kind = parse_sidecar_kind(name)?;
-        let variant = parse_sidecar_variant(&req.variant)?;
         if !req.license_accepted {
             return Err(ApiError::bad_request(
                 ErrorCode::Conflict,
                 "explicit license acceptance is required before installing sidecars",
             ));
         }
-        let binary_url = req.binary_url.as_deref().ok_or_else(|| {
-            ApiError::bad_request(ErrorCode::InvalidUrl, "binary_url is required")
-        })?;
-        let checksums_url = req.checksums_url.as_deref().ok_or_else(|| {
-            ApiError::bad_request(ErrorCode::InvalidUrl, "checksums_url is required")
-        })?;
-        let asset_name = req.asset_name.as_deref().ok_or_else(|| {
-            ApiError::bad_request(ErrorCode::InvalidUrl, "asset_name is required")
-        })?;
-
-        let verified = self
-            .processor
-            .sidecars
+        let sidecars = &self.processor.sidecars;
+        let transport = &self.processor.transport;
+        if kind == SidecarKind::Node {
+            return Err(sidecar_error(&SidecarError::NoManagedInstall(kind)));
+        }
+        let named =
+            req.binary_url.is_some() || req.checksums_url.is_some() || req.asset_name.is_some();
+        if kind.has_managed_install() && !named {
+            sidecars
+                .install_release(
+                    transport,
+                    &ReleaseSource::github(),
+                    kind,
+                    req.version.as_deref(),
+                    req.license_accepted,
+                    cancel,
+                )
+                .await
+                .map_err(|e| sidecar_error(&e))?;
+            return self.current_sidecar(kind);
+        }
+        if kind == SidecarKind::Deno {
+            return Err(ApiError::bad_request(
+                ErrorCode::InvalidUrl,
+                "Deno is installed only from its official release",
+            ));
+        }
+        let variant = parse_sidecar_variant(&req.variant)?;
+        let required = |value: &Option<String>, name: &str| {
+            value.clone().ok_or_else(|| {
+                ApiError::bad_request(ErrorCode::InvalidUrl, format!("{name} is required"))
+            })
+        };
+        let has_minimum = kind.minimum_version().is_some();
+        sidecars
             .install_managed_sidecar(
-                &self.processor.transport,
+                transport,
                 kind,
                 variant,
                 req.license_accepted,
-                binary_url,
-                checksums_url,
-                asset_name,
+                &required(&req.binary_url, "binary_url")?,
+                &required(&req.checksums_url, "checksums_url")?,
+                &required(&req.asset_name, "asset_name")?,
                 false, // Never allow private network on IPC install route.
-                req.version.clone(),
-                cancel,
+                // A minimum is not enforced on what the caller says the version is.
+                req.version.filter(|_| !has_minimum),
+                cancel.clone(),
             )
             .await
-            .map_err(|e| ApiError::bad_request(ErrorCode::Conflict, e.to_string()))?;
-
-        Ok(SidecarStatusDto {
-            name: sidecar_kind_str(kind).to_owned(),
-            installed: true,
-            path: Some(verified.exe_path.to_string_lossy().into_owned()),
-            sha256_hex: Some(verified.sha256_hex),
-            variant: Some(variant_str(verified.variant).to_owned()),
-            origin: Some("managed".to_owned()),
-            version: req.version,
-            license_disclosure: SidecarVariant::license_disclosure(kind, verified.variant)
-                .to_owned(),
-        })
+            .map_err(|e| sidecar_error(&e))?;
+        if has_minimum {
+            sidecars
+                .confirm_version(kind, cancel)
+                .await
+                .map_err(|e| sidecar_error(&e))?;
+        }
+        self.current_sidecar(kind)
     }
 
-    pub fn approve_sidecar_path(
+    pub async fn approve_sidecar_path(
         &self,
         name: &str,
         req: &SidecarApprovePathRequest,
+        cancel: CancellationToken,
     ) -> Result<SidecarStatusDto, ApiError> {
         let kind = parse_sidecar_kind(name)?;
         let variant = match req.variant.as_deref() {
@@ -310,23 +327,14 @@ impl DaemonPostProc {
             None if kind == SidecarKind::Ffmpeg => SidecarVariant::Lgpl,
             None => SidecarVariant::Upstream,
         };
-        let path = PathBuf::from(&req.path);
-        let verified = self
-            .processor
+        self.processor
             .sidecars
-            .approve_system_path(kind, &path, variant, None)
-            .map_err(|e| ApiError::bad_request(ErrorCode::Conflict, e.to_string()))?;
-        Ok(SidecarStatusDto {
-            name: sidecar_kind_str(kind).to_owned(),
-            installed: true,
-            path: Some(verified.exe_path.to_string_lossy().into_owned()),
-            sha256_hex: Some(verified.sha256_hex),
-            variant: Some(variant_str(verified.variant).to_owned()),
-            origin: Some("user_approved_path".to_owned()),
-            version: None,
-            license_disclosure: SidecarVariant::license_disclosure(kind, verified.variant)
-                .to_owned(),
-        })
+            .approve_local_program(kind, Path::new(&req.path), variant, cancel)
+            .await
+            .map_err(|e| sidecar_error(&e))?;
+        let mut status = self.current_sidecar(kind)?;
+        status.origin = Some("user_approved_path".to_owned());
+        Ok(status)
     }
 
     pub fn remove_sidecar(&self, name: &str) -> Result<(), ApiError> {
@@ -337,6 +345,42 @@ impl DaemonPostProc {
             .remove_sidecar(kind)
             .map_err(|e| ApiError::internal(e.to_string()))?;
         Ok(())
+    }
+
+    pub async fn check_sidecar_update(
+        &self,
+        name: &str,
+        cancel: CancellationToken,
+    ) -> Result<SidecarUpdateDto, ApiError> {
+        let kind = parse_sidecar_kind(name)?;
+        let found = self
+            .processor
+            .sidecars
+            .check_update(
+                &self.processor.transport,
+                &ReleaseSource::github(),
+                kind,
+                cancel,
+            )
+            .await
+            .map_err(|e| sidecar_error(&e))?;
+        Ok(SidecarUpdateDto {
+            installed: found.installed,
+            latest: found.latest,
+            minimum: kind.minimum_version().map(str::to_owned),
+            update_available: found.update_available,
+            download_bytes: found.download_bytes,
+        })
+    }
+
+    pub async fn rollback_sidecar(&self, name: &str) -> Result<SidecarStatusDto, ApiError> {
+        let kind = parse_sidecar_kind(name)?;
+        let sidecars = self.processor.sidecars.clone();
+        tokio::task::spawn_blocking(move || sidecars.rollback(kind))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(|e| sidecar_error(&e))?;
+        self.current_sidecar(kind)
     }
 
     pub async fn inspect_media(
@@ -408,18 +452,7 @@ impl DaemonPostProc {
         &self,
         req: &MediaEnqueueRequest,
         default_dest_dir: &str,
-    ) -> Result<(PathBuf, Vec<std::ffi::OsString>), ApiError> {
-        let verified_ytdlp = self
-            .processor
-            .sidecars
-            .verify_before_exec(SidecarKind::YtDlp)
-            .map_err(|e| ApiError::conflict(ErrorCode::Conflict, e.to_string()))?;
-        let verified_ffmpeg = self
-            .processor
-            .sidecars
-            .verify_before_exec(SidecarKind::Ffmpeg)
-            .ok()
-            .map(|v| v.exe_path);
+    ) -> Result<YtDlpOptions, ApiError> {
         let out_tpl = ytdlp_output_template(
             req.dest_dir.as_deref().unwrap_or(default_dest_dir),
             req.filename.as_deref(),
@@ -433,11 +466,15 @@ impl DaemonPostProc {
             embed_subtitles: req.embed_subtitles,
             embed_chapters: req.embed_chapters,
             embed_thumbnail: req.embed_thumbnail,
-            verified_ffmpeg,
+            verified_ffmpeg: None,
+            js_runtime: None,
         };
-        let args = build_ytdlp_args(&opts)
-            .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
-        Ok((verified_ytdlp.exe_path, args))
+        // Reports a missing, changed or outdated tool now. The job verifies again when it starts.
+        prepare_ytdlp(&self.processor.sidecars, &opts).map_err(|e| match e {
+            RunnerError::Sidecar(e) => ApiError::conflict(ErrorCode::Conflict, e.to_string()),
+            e => ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()),
+        })?;
+        Ok(opts)
     }
 
     pub async fn extract_download(
@@ -702,21 +739,66 @@ pub fn is_safe_media_for_preview(filename: &str, content_type: Option<&str>) -> 
 }
 
 fn parse_sidecar_kind(raw: &str) -> Result<SidecarKind, ApiError> {
-    match raw.to_ascii_lowercase().as_str() {
-        "yt-dlp" | "yt_dlp" | "ytdlp" => Ok(SidecarKind::YtDlp),
-        "ffmpeg" => Ok(SidecarKind::Ffmpeg),
-        "7z" | "sevenzip" | "seven_zip" => Ok(SidecarKind::SevenZip),
-        "unrar" => Ok(SidecarKind::Unrar),
-        _ => Err(ApiError::not_found(format!("unknown sidecar `{raw}`"))),
+    let name = raw.to_ascii_lowercase();
+    match name.as_str() {
+        "yt_dlp" | "ytdlp" => Some(SidecarKind::YtDlp),
+        "sevenzip" | "seven_zip" => Some(SidecarKind::SevenZip),
+        name => SidecarKind::from_name(name),
+    }
+    .ok_or_else(|| ApiError::not_found(format!("unknown sidecar `{raw}`")))
+}
+
+fn sidecar_error(error: &SidecarError) -> ApiError {
+    match error {
+        SidecarError::NoPreviousVersion(_) | SidecarError::NotInstalled(_) => {
+            ApiError::not_found(error.to_string())
+        }
+        _ => ApiError::bad_request(ErrorCode::Conflict, error.to_string()),
     }
 }
 
-fn sidecar_kind_str(kind: SidecarKind) -> &'static str {
-    match kind {
-        SidecarKind::YtDlp => "yt-dlp",
-        SidecarKind::Ffmpeg => "ffmpeg",
-        SidecarKind::SevenZip => "7z",
-        SidecarKind::Unrar => "unrar",
+fn sidecar_status(
+    kind: SidecarKind,
+    current: Option<&SidecarRecord>,
+    previous: Option<&SidecarRecord>,
+) -> SidecarStatusDto {
+    let version = |r: &SidecarRecord| r.version.as_deref().and_then(ToolVersion::parse);
+    let minimum = kind.minimum_version().and_then(ToolVersion::parse);
+    let default_variant = if kind == SidecarKind::Ffmpeg {
+        SidecarVariant::Lgpl
+    } else {
+        SidecarVariant::Upstream
+    };
+    let usable = |r: &SidecarRecord| {
+        minimum
+            .as_ref()
+            .is_none_or(|min| version(r).is_some_and(|v| v >= *min))
+    };
+    SidecarStatusDto {
+        name: kind.as_str().to_owned(),
+        installed: current.is_some(),
+        path: current.map(|r| r.path.to_string_lossy().into_owned()),
+        sha256_hex: current.map(|r| r.sha256_hex.clone()),
+        variant: current.map(|r| variant_str(r.variant).to_owned()),
+        origin: current.map(|r| {
+            match r.origin {
+                SidecarOrigin::Managed => "managed",
+                SidecarOrigin::UserApprovedPath => "userapprovedpath",
+            }
+            .to_owned()
+        }),
+        version: current.and_then(|r| r.version.clone()),
+        license_disclosure: SidecarVariant::license_disclosure(
+            kind,
+            current.map_or(default_variant, |r| r.variant),
+        )
+        .to_owned(),
+        managed_install: kind.has_managed_install(),
+        minimum_version: kind.minimum_version().map(str::to_owned),
+        below_minimum: current.is_some_and(|r| !usable(r)),
+        previous_version: previous
+            .filter(|r| usable(r))
+            .map(|r| r.version.clone().unwrap_or_else(|| "unknown".to_owned())),
     }
 }
 

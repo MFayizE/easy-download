@@ -53,6 +53,8 @@ const APP_COMMANDS: &[&str] = &[
     "install_sidecar",
     "approve_sidecar_path",
     "remove_sidecar",
+    "check_sidecar_update",
+    "rollback_sidecar",
     "get_postproc_settings",
     "update_postproc_settings",
     "vault_set_secret",

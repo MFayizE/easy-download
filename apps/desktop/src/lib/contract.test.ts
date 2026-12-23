@@ -34,6 +34,7 @@ describe("dm-protocol <-> desktop contract fixture", () => {
     expect(fixture.ruleTest.matched).toBe(true);
     expect(fixture.schedule.enabled).toBe(true);
     expect(fixture.sidecarStatus.name).toBe("ffmpeg");
+    expect(fixture.sidecarUpdate.latest).toBe("2.9.10");
     expect(fixture.mediaInspect.drm_status).toBe("drm_unsupported");
     expect(fixture.postprocSettings.vault_configured.memory_only).toBe(true);
     expect(fixture.preview.mime_type).toBe("video/mp4");

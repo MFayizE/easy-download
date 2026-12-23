@@ -558,7 +558,7 @@ async fn m45_2_tampered_sidecar_and_plaintext_http_refused() {
         SidecarKind::YtDlp,
         &fake_exe,
         SidecarVariant::Upstream,
-        None,
+        Some("2026.12.12".to_owned()),
     )
     .unwrap();
     assert!(mgr.verify_before_exec(SidecarKind::YtDlp).is_ok());
@@ -593,6 +593,7 @@ fn m45_3_shell_metacharacter_filename_stays_discrete_argv() {
         embed_chapters: false,
         embed_thumbnail: false,
         verified_ffmpeg: None,
+        js_runtime: None,
     })
     .unwrap();
     assert!(ytdlp_args.iter().any(|a| a == "--"));

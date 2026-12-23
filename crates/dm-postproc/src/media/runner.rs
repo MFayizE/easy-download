@@ -3,6 +3,9 @@
 //! - Zero shell invocation (`Command::new(exe).args(&argv)` only).
 //! - `yt-dlp` ALWAYS passes `--no-config`, `--no-exec`, `--newline`, `--progress`,
 //!   `--no-playlist` (unless explicitly opted in), and `--` before the validated URL.
+//! - `yt-dlp` ALWAYS passes `--no-js-runtimes` and `--no-remote-components`; a JavaScript runtime
+//!   is named only by the absolute path of a sidecar verified just before the start (`T47`).
+//! - `yt-dlp` runs in, and unpacks itself into, a private folder of its own (`RF-4`).
 //! - SponsorBlock (`--sponsorblock-remove`) defaults strictly **OFF**.
 //! - Bounded line reader (`<= 16 KiB/line`) prevents stdout/stderr OOM.
 //! - Process-tree termination via `dm_platform::ProcessTreeGuard` achieves `< 1 s` cancel.
@@ -17,7 +20,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::sidecars::{SidecarKind, VerifiedSidecar};
+use super::private_temp::PrivateTempDir;
+use crate::sidecars::{SidecarError, SidecarKind, SidecarManager, VerifiedSidecar};
 
 /// Hard maximum line length retained by the subprocess progress reader (`16 KiB`).
 pub const MAX_PROGRESS_LINE_BYTES: usize = 16 * 1024;
@@ -34,6 +38,49 @@ pub enum MediaProgress {
     Line(String),
 }
 
+/// A verified JavaScript runtime for `yt-dlp`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsRuntime {
+    name: &'static str,
+    exe: PathBuf,
+}
+
+impl JsRuntime {
+    /// Only Deno and Node, by absolute path.
+    pub fn from_verified(sidecar: &VerifiedSidecar) -> Result<Self, RunnerError> {
+        if !matches!(sidecar.kind, SidecarKind::Deno | SidecarKind::Node) {
+            return Err(RunnerError::WrongSidecar(sidecar.kind));
+        }
+        let exe = without_verbatim_prefix(&sidecar.exe_path);
+        if !exe.is_absolute() {
+            return Err(RunnerError::InvalidOption(
+                "js_runtime",
+                "must be an absolute path".to_owned(),
+            ));
+        }
+        Ok(Self {
+            name: sidecar.kind.as_str(),
+            exe,
+        })
+    }
+
+    fn argument(&self) -> OsString {
+        let mut value = OsString::from(self.name);
+        value.push(":");
+        value.push(&self.exe);
+        value
+    }
+}
+
+/// `C:\x` instead of the `\\?\C:\x` that `canonicalize` returns on Windows, which not every program
+/// accepts. Other forms are left as they are.
+fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    path.to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|rest| rest.as_bytes().get(1) == Some(&b':') && rest.len() < 260)
+        .map_or_else(|| path.to_path_buf(), PathBuf::from)
+}
+
 /// Options controlling `yt-dlp` argument construction.
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
@@ -47,6 +94,7 @@ pub struct YtDlpOptions {
     pub embed_chapters: bool,
     pub embed_thumbnail: bool,
     pub verified_ffmpeg: Option<PathBuf>,
+    pub js_runtime: Option<JsRuntime>,
 }
 
 /// Options controlling lossless `FFmpeg` remux recipes (`OD-4.1`).
@@ -77,6 +125,8 @@ pub enum RunnerError {
     InvalidOption(&'static str, String),
     #[error("wrong sidecar kind `{0:?}` for requested operation")]
     WrongSidecar(SidecarKind),
+    #[error(transparent)]
+    Sidecar(#[from] SidecarError),
     #[error("media job cancelled")]
     Cancelled,
     #[error("subprocess exited with {0}")]
@@ -131,7 +181,15 @@ pub fn build_ytdlp_args(opts: &YtDlpOptions) -> Result<Vec<OsString>, RunnerErro
         OsString::from("--no-exec"),
         OsString::from("--newline"),
         OsString::from("--progress"),
+        // Clears the runtimes `yt-dlp` would look for by name, so it must come before the one it
+        // may use.
+        OsString::from("--no-js-runtimes"),
     ];
+    if let Some(ref runtime) = opts.js_runtime {
+        args.push(OsString::from("--js-runtimes"));
+        args.push(runtime.argument());
+    }
+    args.push(OsString::from("--no-remote-components"));
     if opts.allow_playlist {
         args.push(OsString::from("--yes-playlist"));
     } else {
@@ -318,8 +376,40 @@ pub async fn run_process_tree_with_cancel(
     on_line: mpsc::Sender<String>,
 ) -> Result<ExitStatus, RunnerError> {
     let mut cmd = Command::new(exe);
-    cmd.args(args)
-        .stdin(Stdio::null())
+    cmd.args(args);
+    run_command(cmd, cancel, on_line).await
+}
+
+/// A command that runs in `temp` and also uses it for temporary files.
+pub(crate) fn prepare_command(
+    exe: &Path,
+    args: &[OsString],
+    temp: &PrivateTempDir,
+    clear_env: bool,
+) -> Command {
+    let mut cmd = Command::new(exe);
+    if clear_env {
+        cmd.env_clear();
+    }
+    cmd.args(args).current_dir(temp.path());
+    let variables: &[&str] = if cfg!(windows) {
+        &["TEMP", "TMP"]
+    } else {
+        &["TMPDIR"]
+    };
+    for name in variables {
+        cmd.env(name, temp.path());
+    }
+    cmd
+}
+
+/// Runs `cmd` as [`run_process_tree_with_cancel`] describes.
+pub(crate) async fn run_command(
+    mut cmd: Command,
+    cancel: CancellationToken,
+    on_line: mpsc::Sender<String>,
+) -> Result<ExitStatus, RunnerError> {
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     configure_command_process_group(&mut cmd);
@@ -411,19 +501,65 @@ pub async fn run_process_tree_with_cancel(
     }
 }
 
-/// Convenience helper invoking a verified `yt-dlp` sidecar with hardened flags.
+/// Verifies `yt-dlp`, the JavaScript runtime and `FFmpeg` as they are on disk now, and builds the
+/// command line from what was verified. The runtime and `FFmpeg` in `opts` are replaced.
+pub fn prepare_ytdlp(
+    sidecars: &SidecarManager,
+    opts: &YtDlpOptions,
+) -> Result<(PathBuf, Vec<OsString>), RunnerError> {
+    let ytdlp = sidecars.verify_before_exec(SidecarKind::YtDlp)?;
+    let opts = YtDlpOptions {
+        js_runtime: sidecars
+            .verify_js_runtime()?
+            .map(|runtime| JsRuntime::from_verified(&runtime))
+            .transpose()?,
+        verified_ffmpeg: sidecars
+            .verify_before_exec(SidecarKind::Ffmpeg)
+            .ok()
+            .map(|ffmpeg| ffmpeg.exe_path),
+        ..opts.clone()
+    };
+    Ok((ytdlp.exe_path, build_ytdlp_args(&opts)?))
+}
+
+/// Verifies the sidecars again and starts `yt-dlp` at once, in a private folder that is removed
+/// when it ends, however it ends.
 pub async fn run_ytdlp(
-    verified: &VerifiedSidecar,
+    sidecars: &SidecarManager,
     opts: &YtDlpOptions,
     cancel: CancellationToken,
     on_line: mpsc::Sender<String>,
 ) -> Result<ExitStatus, RunnerError> {
-    if verified.kind != SidecarKind::YtDlp {
-        return Err(RunnerError::WrongSidecar(verified.kind));
+    let (manager, options) = (sidecars.clone(), opts.clone());
+    let stop = cancel.child_token();
+    // Dropping this future must stop the program too, before its folder is removed.
+    let stop_on_return = stop.clone().drop_guard();
+    let (exe, args, temp) = tokio::task::spawn_blocking(move || {
+        let temp = PrivateTempDir::create(manager.data_dir())?;
+        let (exe, args) = prepare_ytdlp(&manager, &options)?;
+        Ok::<_, RunnerError>((exe, args, temp))
+    })
+    .await
+    .map_err(|e| RunnerError::Io(std::io::Error::other(e.to_string())))??;
+    let has_runtime = args.iter().any(|a| a == "--js-runtimes");
+    let command = prepare_command(&exe, &args, &temp, false);
+    let result = run_command(command, stop, on_line).await;
+    drop(stop_on_return);
+    let _ = tokio::task::spawn_blocking(move || drop(temp)).await;
+    match result {
+        Err(RunnerError::NonZeroExit(message))
+            if !has_runtime && message.contains("JavaScript runtime") =>
+        {
+            Err(RunnerError::NonZeroExit(format!(
+                "{NO_RUNTIME_HINT} ({message})"
+            )))
+        }
+        other => other,
     }
-    let args = build_ytdlp_args(opts)?;
-    run_process_tree_with_cancel(&verified.exe_path, &args, cancel, on_line).await
 }
+
+const NO_RUNTIME_HINT: &str = "this site needs a JavaScript runtime: install Deno, or approve a \
+     local Deno or Node, in Settings under Media & Sidecars";
 
 /// Convenience helper invoking a verified `FFmpeg` sidecar with lossless recipes.
 pub async fn run_ffmpeg_remux(

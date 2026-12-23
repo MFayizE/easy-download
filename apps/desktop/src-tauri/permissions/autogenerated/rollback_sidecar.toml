@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rollback-sidecar"
+description = "Enables the rollback_sidecar command without any pre-configured scope."
+commands.allow = ["rollback_sidecar"]
+
+[[permission]]
+identifier = "deny-rollback-sidecar"
+description = "Denies the rollback_sidecar command without any pre-configured scope."
+commands.deny = ["rollback_sidecar"]

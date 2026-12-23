@@ -357,6 +357,21 @@ pub fn write_secret_file_user_only(path: &Path, content: &[u8]) -> Result<(), Pl
     }
 }
 
+/// Creates one new directory only the current user can open: mode `0700` on Unix, a protected
+/// current-user-only DACL on Windows. Fails if `path` already exists.
+pub fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
+    #[cfg(windows)]
+    {
+        windows::create_private_dir(path)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(path)?;
+        Ok(())
+    }
+}
+
 /// Ensures the parent directory of a Unix Domain Socket exists with `0700`
 /// permissions (no-op on Windows).
 pub fn ensure_private_socket_dir(sock_path: &Path) -> Result<(), PlatformError> {

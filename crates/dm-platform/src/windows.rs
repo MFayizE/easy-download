@@ -23,9 +23,9 @@ use windows_sys::Win32::Security::{
     TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, GetDiskFreeSpaceExW, GetVolumeInformationW,
-    GetVolumePathNameW, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
-    MOVEFILE_REPLACE_EXISTING, MoveFileExW, UnlockFileEx,
+    CREATE_ALWAYS, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, GetDiskFreeSpaceExW,
+    GetVolumeInformationW, GetVolumePathNameW, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    LockFileEx, MOVEFILE_REPLACE_EXISTING, MoveFileExW, UnlockFileEx,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE};
@@ -109,8 +109,11 @@ unsafe impl Sync for OwnedSecurityDescriptor {}
 impl OwnedSecurityDescriptor {
     /// Builds a `SECURITY_DESCRIPTOR` from `D:(A;;GA;;;<CURRENT_USER_SID>)`.
     pub fn for_current_user() -> Result<Self, PlatformError> {
-        let sddl = build_current_user_sddl()?;
-        let sddl_wide = to_wide_null(OsStr::new(&sddl))?;
+        Self::from_sddl(&build_current_user_sddl()?)
+    }
+
+    fn from_sddl(sddl: &str) -> Result<Self, PlatformError> {
+        let sddl_wide = to_wide_null(OsStr::new(sddl))?;
         let mut sd_ptr: *mut c_void = ptr::null_mut();
 
         // SAFETY: `sddl_wide` is a NUL-terminated UTF-16 string; `sd_ptr` is a
@@ -218,6 +221,27 @@ pub fn write_secret_file_user_only(path: &Path, content: &[u8]) -> Result<(), Pl
     drop(sd);
 
     rename_replace(&tmp_path, path)
+}
+
+/// Creates one new directory that only the current user can open, as can only they everything
+/// created inside it later. The ACL is set at creation; an existing path is an error.
+pub fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
+    let sid = current_user_sid_string()?;
+    let sd = OwnedSecurityDescriptor::from_sddl(&format!("D:P(A;OICI;GA;;;{sid})"))?;
+    let sa = sd.as_security_attributes();
+    let wide = to_wide_null(path.as_os_str())?;
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path and `sa` points to a valid descriptor that
+    // `sd` keeps alive for the whole call; the API only reads both.
+    let ok = unsafe { CreateDirectoryW(wide.as_ptr(), &raw const sa) };
+    if ok == 0 {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        return Err(PlatformError::Win32 {
+            code,
+            context: "CreateDirectoryW(private directory)",
+        });
+    }
+    Ok(())
 }
 
 /// Queries the current process user SID as a canonical string (e.g. `S-1-5-21-...`).

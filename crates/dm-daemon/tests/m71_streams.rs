@@ -16,10 +16,11 @@ use aws_lc_rs::iv::FixedLength;
 use bytes::Bytes;
 use dm_ipc::{IpcClient, IpcError};
 use dm_platform::resolve_app_dirs;
+use dm_postproc::sidecars::{SidecarKind, SidecarManager, SidecarVariant};
 use dm_protocol::ErrorCode;
 use dm_protocol::v1::{
-    CancelRequest, DownloadDetail, DownloadState, EnqueueRequest, ResumeRequest,
-    StreamEnqueueRequest, StreamInspectRequest,
+    CancelRequest, DownloadDetail, DownloadState, EnqueueRequest, MediaEnqueueRequest,
+    ResumeRequest, StreamEnqueueRequest, StreamInspectRequest,
 };
 use http::{Request, Response, StatusCode};
 use http_body_util::Full;
@@ -586,6 +587,7 @@ async fn refused_streams_create_no_download() {
             .expect("inspect");
         assert!(!inspection.supported, "{path}");
         assert!(inspection.reason.is_some(), "{path}");
+        assert_eq!(inspection.drm_protected, path == "/drm.m3u8", "{path}");
         let refused = client
             .enqueue_stream(&bed.request(bed.url(path), "no.mp4"))
             .await;
@@ -628,6 +630,86 @@ async fn refused_streams_create_no_download() {
         .expect("list");
     assert_eq!(list.items.len(), 0);
     assert_eq!(bed.site.requests("/s0.aac"), 0);
+}
+
+/// Task 2.7: neither stream route starts an approved program. The last part shows that the
+/// approved stand-in does leave its mark when something starts it.
+#[tokio::test]
+async fn stream_routes_start_no_program() {
+    let bed = Bed::new().await;
+    clear_stream(&bed.site, 2, 100);
+    let mark = bed.root.path().join("program-was-started");
+    let program = bed.root.path().join(if cfg!(windows) {
+        "yt-dlp.cmd"
+    } else {
+        "yt-dlp"
+    });
+    std::fs::write(
+        &program,
+        if cfg!(windows) {
+            format!("@echo x> \"{}\"\r\n", mark.display())
+        } else {
+            format!("#!/bin/sh\necho x > '{}'\n", mark.display())
+        },
+    )
+    .expect("program");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let dirs = resolve_app_dirs(Some(&bed.portable), None).expect("dirs");
+    let sidecars = SidecarManager::new(dirs.root_dir.join("sidecars"));
+    for (kind, version) in [
+        (SidecarKind::YtDlp, Some("2026.12.12")),
+        (SidecarKind::Ffmpeg, None),
+    ] {
+        sidecars
+            .approve_system_path(
+                kind,
+                &program,
+                SidecarVariant::Upstream,
+                version.map(str::to_owned),
+            )
+            .expect("approve");
+    }
+    let (_daemon, client) = start_daemon(&bed.portable, &bed.log).await;
+
+    let url = bed.url("/index.m3u8");
+    let inspection = client
+        .inspect_stream(&StreamInspectRequest {
+            url: url.clone(),
+            allow_private_network: true,
+            ..StreamInspectRequest::default()
+        })
+        .await
+        .expect("inspect");
+    assert!(inspection.supported, "{:?}", inspection.reason);
+    let created = client
+        .enqueue_stream(&bed.request(url.clone(), "saved.mp4"))
+        .await
+        .expect("enqueue");
+    completed(&client, &created.id).await;
+    assert!(!mark.exists(), "a stream route started a program");
+
+    client
+        .enqueue_media(&MediaEnqueueRequest {
+            url: "https://example.com/video".to_owned(),
+            dest_dir: Some(bed.dest.to_string_lossy().into_owned()),
+            filename: Some("other.mp4".to_owned()),
+            format_selector: None,
+            allow_playlist: false,
+            embed_subtitles: false,
+            embed_chapters: false,
+            embed_thumbnail: false,
+        })
+        .await
+        .expect("media job");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !mark.exists() {
+        assert!(Instant::now() < deadline, "the stand-in never ran");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 /// Task 1.11: fetching a stream is at least 90 % as fast as a plain download of the same bytes

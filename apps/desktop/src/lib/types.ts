@@ -451,6 +451,18 @@ export interface SidecarStatusDto {
   origin?: string | null;
   version?: string | null;
   license_disclosure: string;
+  managed_install: boolean;
+  minimum_version?: string | null;
+  below_minimum: boolean;
+  previous_version?: string | null;
+}
+
+export interface SidecarUpdateDto {
+  installed?: string | null;
+  latest: string;
+  minimum?: string | null;
+  update_available: boolean;
+  download_bytes: number;
 }
 
 export interface PostProcSettingsDto {

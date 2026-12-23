@@ -186,6 +186,9 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.dm-protocol]
 opt-level = "s"
+# Sidecar installs and starting other programs (M7.2); hashing itself is in `sha2`.
+[profile.release.package.dm-postproc]
+opt-level = "s"
 
 # Phase 6 M6.6: keep the plugin sandbox engine fast in debug/test builds so the hostile-plugin suite
 # measures the real containment timing (fuel traps, watchdog) instead of unoptimised interpreter speed.

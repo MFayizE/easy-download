@@ -1020,8 +1020,16 @@ async fn remote_callers_cannot_act_on_a_local_job_outside_the_jail() {
     .await;
     assert_eq!(resp.status, 403, "{resp:?}");
 
-    // Installing a binary and pinning a host key are not served remotely at all.
-    for path in ["/v1/sidecars/yt-dlp/install", "/v1/sftp/approve-host-key"] {
+    // Choosing which program runs and pinning a host key are not served remotely at all.
+    for path in [
+        "/v1/sidecars/yt-dlp/install",
+        "/v1/sidecars/yt-dlp/approve-path",
+        "/v1/sidecars/yt-dlp/check-update",
+        "/v1/sidecars/yt-dlp/rollback",
+        "/v1/sidecars/deno/check-update",
+        "/v1/sidecars/deno/rollback",
+        "/v1/sftp/approve-host-key",
+    ] {
         let resp = send("POST", path, Some("{}".to_owned())).await;
         assert_eq!(resp.status, 404, "{path}: {resp:?}");
     }

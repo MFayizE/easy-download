@@ -58,6 +58,8 @@
     "allow-install-sidecar",
     "allow-approve-sidecar-path",
     "allow-remove-sidecar",
+    "allow-check-sidecar-update",
+    "allow-rollback-sidecar",
     "allow-get-postproc-settings",
     "allow-update-postproc-settings",
     "allow-vault-set-secret",
