@@ -413,7 +413,8 @@ jobs:
         run: cargo test --workspace --locked
       - name: Show what this system answers about metered connections (S7.6 on macOS, S7.7 on Linux)
         # Part of the suite above; here its measurements are printed.
-        run: cargo test --workspace --locked --lib metered:: -- --nocapture
+        run: |
+          cargo test --workspace --locked --lib metered:: -- --nocapture
 
   # ---------------------------------------------------------------------------
   # Phase 6 — Milestone 6.1: opt-in authenticated remote stack (`--features remote`)
