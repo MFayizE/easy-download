@@ -172,10 +172,23 @@ async fn cause_server_limit_per_connection() {
         .faults
         .connection_bps
         .store(400_000, Ordering::SeqCst);
-    let id = bed.add(&server, "file.bin", 4).await;
-    let found = bed
-        .diagnosis(&id, LONG, |d| d.cause != SlowCause::Unknown)
-        .await;
+    // The speed at two and three connections is measured once, while the transfer starts. If this
+    // computer stalls then, the honest answer stays "unknown", and only a new transfer can tell.
+    let mut attempt = 0;
+    let found = loop {
+        attempt += 1;
+        let id = bed.add(&server, &format!("file-{attempt}.bin"), 4).await;
+        let since = Instant::now();
+        let found = bed
+            .diagnosis(&id, LONG, |d| {
+                d.cause != SlowCause::Unknown || since.elapsed() > Duration::from_secs(20)
+            })
+            .await;
+        if found.cause != SlowCause::Unknown || attempt == 3 {
+            break found;
+        }
+        bed.client.pause(&id).await.expect("pause");
+    };
     assert_eq!(found.cause, SlowCause::ServerPerConnCap, "{found:?}");
     assert_eq!(found.action, None);
     assert_eq!(found.evidence.connections, Some(4));

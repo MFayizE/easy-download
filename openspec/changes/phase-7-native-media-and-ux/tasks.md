@@ -104,12 +104,12 @@ Delivered in two parts: `M7.4a` is `4.1`, `4.2`, `4.3` and `4.5`; `M7.4b` is `4.
 
 ## 6. Milestone 7.6 — Exit
 
-- [ ] 6.1 End-to-end suite across the CLI, desktop, extension, Web UI and container. Verify: green in CI.
-- [ ] 6.2 Security exit suite that maps each of `T44`–`T51` to passing tests. Verify: the table in doc `07` names every test.
-- [ ] 6.3 All 20 fuzz targets, one hour each for the three new ones. Verify: no open finding.
-- [ ] 6.4 Six-target `release.yml` dry run. Verify: every installer below 20,000,000 B and at most 1,000,000 B above Phase 6 run `51025122257`; both images at most 60,000,000 B; total `arm64` growth at most 1,500,000 B (`48,504,871 B`; the Architect raised it from 1,150,000 B after `M7.5`, because the six post-download steps of Phase 4 are now part of the daemon).
-- [ ] 6.5 Complete the baseline document with measured values. Verify: every target in `design.md` §8 has a result.
-- [ ] 6.6 Run `openspec-verify-change`. Verify: no critical issue.
+- [x] 6.1 End-to-end suite across the CLI, desktop, extension, Web UI and container. Verify: green in CI.
+- [x] 6.2 Security exit suite that maps each of `T44`–`T51` to passing tests. Verify: the table in doc `07` names every test.
+- [x] 6.3 All 20 fuzz targets, one hour each for the three new ones. Verify: no open finding.
+- [x] 6.4 Six-target `release.yml` dry run. Verify: every installer below 20,000,000 B and at most 1,000,000 B above Phase 6 run `51025122257`; both images at most 60,000,000 B; total `arm64` growth at most 1,500,000 B (`48,504,871 B`; the Architect raised it from 1,150,000 B after `M7.5`, because the six post-download steps of Phase 4 are now part of the daemon).
+- [x] 6.5 Complete the baseline document with measured values. Verify: every target in `design.md` §8 has a result.
+- [x] 6.6 Run `openspec-verify-change`. Verify: no critical issue.
 - **Exit 7.6:** the Architect signs off Phase 7.
 
   ```bash

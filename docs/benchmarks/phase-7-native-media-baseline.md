@@ -1,6 +1,6 @@
-# Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.5)
+# Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.6)
 
-> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Milestone 7.3: `S7.6`, `S7.7`, speed limit, diagnostics and fuzzing (§8). Milestone 7.4a: `S7.8`, the Web UI below a path (§9). Milestone 7.4b: `ezdl mcp` and hand-off (§10). Milestone 7.5: `S7.10`, provenance and the CI cache (§11). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
+> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Milestone 7.3: `S7.6`, `S7.7`, speed limit, diagnostics and fuzzing (§8). Milestone 7.4a: `S7.8`, the Web UI below a path (§9). Milestone 7.4b: `ezdl mcp` and hand-off (§10). Milestone 7.5: `S7.10`, provenance and the CI cache (§11). Milestone 7.6: the exit summary (§12). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
 
 ---
 
@@ -418,3 +418,109 @@ Measured by the CI run `51338175024`.
 The total after the run still contains one old entry of `631 MB`, and GitHub removes entries only some time after the total passes 10 GB. What one generation needs is the better measure: about `8.5 GB` for the eleven Rust caches present after the run, `0.9 GB` for Rust on the Windows desktop job, whose entry had already been removed, and about `1.0 GB` for BuildKit and npm. That is about `10.3 GB`, so the change helps but **does not reach the limit of 10 GB**. `remote-ci` found its cache in this run.
 
 The run took 24 minutes, against 27 for the last run with code changes. `lint-and-fmt` and the two extension tests, which now read the cache of the Ubuntu test matrix, took one to two minutes.
+
+---
+
+## 12. Milestone 7.6 — Phase 7 exit
+
+CI figures come from commit `e04fcfb`: CI on demand with the benchmarks, run `51376268173`; release dry run, run `51376261919`. The one-hour fuzz run `51367158961` used commit `aedc5b2`, whose parsers are the same. The run of the last commit of this milestone is named in the hand-over.
+
+### 12.1 Every target of `design.md` §8
+
+| Metric | Target | Result | Met | Source |
+| :--- | :--- | :--- | :---: | :--- |
+| Plan a 2 MiB playlist | `< 50 ms` | HLS, 20,000 segments: `15.11 ms`; DASH, 40,000 segments in two tracks: `44.24 ms` (first run: `12.19` / `37.55 ms`) | yes | `stream_plan_bench.rs`, median of 21 |
+| Segment throughput against a plain download | `>= 90 %` | `92 %` (`413` / `450 MB/s`); first run `108 %` | yes | `m71_streams` `throughput_is_close_to_a_plain_download` |
+| Assembly speed | `>= 150 MB/s` | `695 MB/s`; first run `432 MB/s` | yes | `stream_assembly_bench.rs` `two_hours`, `3,671,980,334 B` |
+| Frames in the output | 100 % | `1,080` of `1,080` pictures (`S7.1`), `1,419` of `1,419` (`S7.2`); `0` corrupted in Chromium | yes | §2, §6, `web-e2e` |
+| Audio/video offset at the end | `<= 40 ms` | each track ends within `40 ms` of its source | yes | asserted by `encrypted_stream_with_separate_audio_is_saved` |
+| Faststart output | 100 % | `moov` before `mdat` in every saved stream | yes | §2, asserted in `m71_streams` |
+| Extra memory, 2-hour stream | `<= 96 MB` | `89,567,232 B` | yes | as the assembly speed |
+| Downloaded again after a crash | unfinished segments only | `0` finished segments, killed while downloading and while assembling | yes | `a_daemon_killed_while_downloading_fetches_only_the_missing_segments`, `a_daemon_killed_while_assembling_finishes_without_downloading_again` |
+| Diagnostics response, p95 | `< 50 ms` | `0.87 ms` with 16 downloads (debug build) | yes | `sixteen_downloads_are_diagnosed_quickly_and_silently` |
+| Cost of asking once a second | `< 1 %` | `-0.02 %`, which is noise | yes | `m73` `speed::polling` |
+| Reaction to a metered network | `<= 35 s` | at most `15 s` between two questions, plus one answer | yes | by construction (`POLL`); pause and resume are tested with a shorter interval, the full time was not measured |
+| `ezdl mcp` first response | `< 200 ms` | median `12.4 ms`, slowest `55.6 ms` | yes | §10.1, local; not measured again |
+| Idle daemon memory | `< 25 MB` | `17,502,208 B` on Linux x64, empty database | yes | `perf-benchmarks` |
+| `arm64` image | `<= 48,504,871 B` | `48,381,383 B` (`+1,376,512 B` in Phase 7) | yes | `container-ci` |
+| `amd64` image | `<= 60,000,000 B` | `41,710,729 B` | yes | `container-ci` |
+| Default `ezdl-daemon`, `dist` | `<= 23,000,000 B` | `22,446,720 B` | yes | `remote-ci` |
+| `ezdl`, `dist` | `<= 8,000,000 B` | `7,405,416 B` | yes | `remote-ci` |
+
+### 12.2 Installers against Phase 6
+
+Phase 6 = run `51025122257` (`afffd6c`); Phase 7 = run `51376261919`. Bytes. Limits: below `20,000,000` and at most `+1,000,000`; AppImages contain GTK and WebKit and have their own limit of `120,000,000`.
+
+| Installer | Phase 6 | Phase 7 | Change |
+| :--- | ---: | ---: | ---: |
+| windows-x86_64 `.exe` | `7,863,035` | **`8,463,804`** | `+600,769` |
+| windows-x86_64 `.msi` | `11,075,584` | **`11,702,272`** | `+626,688` |
+| windows-aarch64 `.exe` | `6,969,525` | **`7,537,560`** | `+568,035` |
+| macos-x86_64 `.dmg` | `11,408,433` | **`12,086,857`** | `+678,424` |
+| macos-aarch64 `.dmg` | `10,342,067` | **`10,973,040`** | `+630,973` |
+| linux-x86_64 `.deb` | `13,502,072` | **`14,129,466`** | `+627,394` |
+| linux-x86_64 `.rpm` | `13,506,179` | **`14,136,979`** | `+630,800` |
+| linux-x86_64 `.AppImage` | `90,888,696` | **`91,470,328`** | `+581,632` |
+| linux-aarch64 `.deb` | `12,895,728` | **`13,520,848`** | `+625,120` |
+| linux-aarch64 `.rpm` | `12,900,115` | **`13,523,849`** | `+623,734` |
+| linux-aarch64 `.AppImage` | `88,480,264` | **`89,033,224`** | `+552,960` |
+
+**This target failed first and was fixed, not relaxed.** In the dry run `51367166588` the `.msi` had grown by `1,007,616 B`, the x64 `.deb` by `1,015,650 B` and the x64 `.rpm` by `1,021,108 B`. Most of the growth is the new code of the daemon. The avoidable part was in `ezdl-native-host` (`+249 KB` compressed): it was built together with the daemon, so it got crate features that it does not use, and it was optimised for speed. It is now built on its own and for size. `release.yml` compares every installer with Phase 6 and fails above the limit.
+
+### 12.3 One hour of fuzzing for each new target
+
+| Target | Executions | Peak memory | Findings |
+| :--- | ---: | ---: | ---: |
+| `fuzz_hls_segment_plan` | `21,782,222` | `296 MB` | 0 |
+| `fuzz_mp4_fmp4_demux` | `13,263,550` | `407 MB` | 0 |
+| `fuzz_curl_parser` | `30,321,952` | `579 MB` | 0 |
+
+`fuzz_hls_segment_plan` and `fuzz_mp4_fmp4_demux` ran with `-rss_limit_mb=512`, `fuzz_curl_parser` with `2048`. All 20 targets compile in the CI job `fuzz-compile`; the other 17 were not run for an hour in this milestone.
+
+### 12.4 End-to-end coverage by surface
+
+| Surface | CI job | What runs |
+| :--- | :--- | :--- |
+| CLI | `test-matrix` on five systems | `local_cli.rs`, `mcp.rs`, `tui_tests.rs` start the real `ezdl` and `ezdl-daemon` |
+| Daemon | `test-matrix`, `remote-ci` | `m71_streams`, `m72_sidecars`, `m73`, `m74_allowed_hosts`, `m74_handoff` (two daemons), `m75`: real daemon, local servers, killed and restarted |
+| Desktop | `frontend-ci`, `desktop-rust` on five systems | components against a mocked bridge; the Rust side against a mock daemon. **No test drives the finished window.** |
+| Extension | `extension-e2e-chromium`, `extension-e2e-firefox` | `m33`, `m34`, `m35`, `m45`, `m72` in Chromium with the real native host and daemon; Firefox native messaging. The Phase 7 stream picker is tested in Chromium only. |
+| Web UI | `web-e2e` | Playwright in Chromium and Firefox at `/` and behind two kinds of proxy; streams saved without a sidecar and played in Chromium |
+| Container | `container-ci` on `amd64` and `arm64` | hardened start, health, sidecars under a `noexec` `/tmp`, sizes, `SIGTERM` |
+
+### 12.5 Found and fixed during the exit check
+
+An independent check of all 80 requirements and 220 scenarios of the change led to these changes:
+
+- A playlist whose segments point to an internal address written as a number is refused when it is inspected, not only when it is downloaded.
+- A daemon without an approved FFmpeg tells `yt-dlp` not to look for one on `PATH`; an approved FFmpeg that was changed is an error.
+- A helper program on a `noexec` volume fails with a message that names the cause.
+- "Resume anyway" on a metered connection survives a short time in which the system gives no answer.
+- The desktop app sends the two new settings only when they were changed, so an older daemon accepts the rest.
+- The extension forgets the found streams when its permission is withdrawn.
+- A deleted download leaves no settings row; two older kinds of row (`dl_motw`, `dl_proto`) used to stay behind.
+- Planning a large DASH manifest read the whole XML three times (`105 ms` on the development computer). It now reads only the chosen parts again. The margin on the CI runner is small (`44 ms` of `50 ms`), and the development computer needs `68 ms`.
+- Four texts of the specification were made to match the approved code: the `arm64` and crate limits, the two functions of `dm-platform` with `unsafe`, the diagnostics answer and the order of the extension badge.
+
+### 12.6 Known limits
+
+**Behaviour**
+
+- The daemon can find `yt-dlp` or FFmpeg on `PATH` and suggest them, but no interface shows the suggestion yet.
+- The Web UI was not installed on an Android phone (§9.2).
+- An fMP4 file whose `esds` box leaves out the `SLConfigDescriptor` is refused (§5).
+- The installers are not signed by Apple or Microsoft (§11.1). Without `MINISIGN_SECRET_KEY` the release has no minisign signature.
+- The Actions cache of one generation is about as large as the limit of 10 GB (§11.5).
+
+**Tests that are weaker than the wording of the specification**
+
+- Streams: the caps of 2,000,000 samples and 256 MiB for a segment have no test at their real size; HEVC in a transport stream is tested on parts; a codec change is tested in the engine, not in a whole job; the mark of the web is checked on Windows only.
+- Helper programs: the branches for symbolic links and file permissions, the offer to update a program below its minimum version, and a full disk while unpacking have no test.
+- Hand-off: a remote that is down or refuses the key is tested only in part; `ezdl handoff` without `--send-headers` is not run against a daemon; there is no recorded client or daemon of an earlier release to test against.
+- `ezdl mcp`: the time to the first answer is measured without a daemon, and the automatic test takes the best of eight starts; the output on standard error is not checked.
+- Metered connections: that there is one message in the log, and that a download continues from its saved position, is not asserted.
+- Diagnostics: the answer for a remote key with the `read` scope is checked by its status, not its content.
+- The key of the operating system's credential store is tested on Windows; on macOS and Linux only the choice of the store is.
+- The diagnosis "the server limits each connection" is measured while a transfer starts. If the computer stalls then, the answer stays "unknown"; this happened once on a macOS runner, and the test now tries up to three transfers.
+- The desktop message for a download that went to the second folder has no test.
+- The exact crate lists are compared for Linux x64 only.
