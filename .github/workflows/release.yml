@@ -215,7 +215,10 @@ jobs:
           [ -n "$dev_id" ] || { echo "::error::could not read DEV_EXTENSION_IDS from ids.rs"; exit 1; }
           # Separate invocations on purpose: building `dm-cli` (which enables `dm-ipc/remote-client`)
           # in the same cargo command would unify that feature into the daemon / native host builds.
-          cargo build --locked --profile dist -p dm-daemon -p dm-native-host --target "$TARGET"
+          cargo build --locked --profile dist -p dm-daemon --target "$TARGET"
+          # On its own, so that it gets no feature of the daemon, and optimised for size: it only
+          # passes small messages on.
+          CARGO_PROFILE_DIST_OPT_LEVEL=s cargo build --locked --profile dist -p dm-native-host --target "$TARGET"
           cargo build --locked --profile dist -p dm-cli --target "$TARGET"
           host_bin="target/$TARGET/dist/ezdl-native-host${BIN_EXT}"
           if grep -c -F -- "$dev_id" "$host_bin" >/dev/null; then
@@ -278,6 +281,13 @@ jobs:
                 echo "::error::Installer ${SAFE_NAME} is ${SZ} bytes (>= ${MAX_BYTES} byte SLO limit)"
                 exit 1
               fi
+            fi
+            before="$(awk -v p="$PLATFORM_KEY" -v e="${SAFE_NAME##*.}" '$1 == p && $2 == e { print $3 }' .github/ci/phase-6-installer-sizes.txt | tr -d '\r')"
+            [ -n "$before" ] || { echo "::error::no Phase 6 size for ${SAFE_NAME} on ${PLATFORM_KEY}"; exit 1; }
+            echo "Growth of ${SAFE_NAME} since Phase 6: ${before} -> ${SZ} bytes = $((SZ - before)) (limit 1000000)"
+            if [ $((SZ - before)) -gt 1000000 ]; then
+              echo "::error::${SAFE_NAME} grew by $((SZ - before)) bytes since Phase 6 (limit 1000000)"
+              exit 1
             fi
             cp "$f" "$OUT/${SAFE_NAME}"
             INSTALLER_COUNT=$((INSTALLER_COUNT + 1))

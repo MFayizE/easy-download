@@ -1,0 +1,13 @@
+# Installers of the Phase 6 release dry run 51025122257, in bytes. Phase 7 may add at most
+# 1,000,000 B to each (design.md, section 8). `release.yml` compares.
+windows-x86_64 exe 7863035
+windows-x86_64 msi 11075584
+windows-aarch64 exe 6969525
+macos-x86_64 dmg 11408433
+macos-aarch64 dmg 10342067
+linux-x86_64 deb 13502072
+linux-x86_64 rpm 13506179
+linux-x86_64 AppImage 90888696
+linux-aarch64 deb 12895728
+linux-aarch64 rpm 12900115
+linux-aarch64 AppImage 88480264

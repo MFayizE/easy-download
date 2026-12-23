@@ -65,6 +65,12 @@ export function startProxy({ prefix, strip, target, cert, key }) {
       upstream.pipe(socket).pipe(upstream);
     });
     up.on("response", (r) => {
+      // The connection ends after this answer. Say so, or the client may send its next request on it.
+      const kept = [];
+      for (let i = 0; i < r.rawHeaders.length; i += 2) {
+        if (!/^(connection|keep-alive)$/i.test(r.rawHeaders[i])) kept.push(r.rawHeaders[i], r.rawHeaders[i + 1]);
+      }
+      r.rawHeaders = [...kept, "Connection", "close"];
       reply(socket, r);
       r.pipe(socket);
     });

@@ -1210,6 +1210,8 @@ jobs:
             echo "OK: ${target} has 0 matches for: ${banned}"
           done
       - name: Build dist host and assert no dev extension ID, size budget
+        env:
+          CARGO_PROFILE_DIST_OPT_LEVEL: s # as in release.yml
         run: |
           set -euo pipefail
           dev_id="$(grep -E '^pub const DEV_EXTENSION_IDS' crates/dm-native-host/src/ids.rs | grep -oE '"[a-p]{32}"' | tr -d '"' | head -n1)"

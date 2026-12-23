@@ -171,6 +171,8 @@ doc_markdown = "allow"
 
 # Size-optimized profile used ONLY for the sidecar bundled into desktop installers
 # (`cargo build --profile dist -p dm-daemon`). Ordinary `release` (benchmarks, CI) is unchanged.
+# `ezdl-native-host` is built with `CARGO_PROFILE_DIST_OPT_LEVEL=s` on top of it. A package override
+# here would leave its symbols in, because it has a program (see below).
 [profile.dist]
 inherits = "release"
 lto = "fat"
