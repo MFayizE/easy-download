@@ -34,6 +34,28 @@ jobs:
             dict: dictionaries/fts5_and_json.dict
           - target: fuzz_ipc_json_payloads
             dict: dictionaries/fts5_and_json.dict
+          - target: fuzz_native_frame
+            dict: dictionaries/fts5_and_json.dict
+          - target: fuzz_native_sanitize
+            dict: dictionaries/http_and_ssrf.dict
+          - target: fuzz_archive_member_paths
+            dict: dictionaries/archive.dict
+          - target: fuzz_hls_dash_manifest
+            dict: dictionaries/manifest.dict
+          - target: fuzz_checksum_file
+            dict: dictionaries/checksum.dict
+          - target: fuzz_metalink_xml
+            dict: dictionaries/metalink.dict
+          - target: fuzz_torrent_bencode
+            dict: dictionaries/torrent.dict
+          - target: fuzz_remote_auth_header
+            dict: dictionaries/remote_auth.dict
+          - target: fuzz_cookie_header
+            dict: dictionaries/cookie_and_forwarded.dict
+          - target: fuzz_plugin_manifest
+            dict: dictionaries/plugin_manifest.dict
+          - target: fuzz_plugin_frame
+            dict: dictionaries/plugin_frame.dict
           - target: fuzz_hls_segment_plan
             dict: dictionaries/stream_plan.dict
             rss_mb: 512

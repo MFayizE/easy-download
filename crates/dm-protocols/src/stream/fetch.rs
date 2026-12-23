@@ -160,10 +160,7 @@ impl RequestContext {
             async move {
                 let slot = match slot {
                     Some(slot) => slot,
-                    None => Arc::clone(slots)
-                        .acquire_owned()
-                        .await
-                        .map_err(|_| StreamError::Cancelled)?,
+                    None => wait_for_slot(slots, &self.cancel).await?,
                 };
                 self.store_once(resource, encryption, path, slot).await
             }
@@ -225,6 +222,18 @@ impl RequestContext {
         written?;
         Ok(received)
     }
+}
+
+/// A retry waits for a connection again, but not past a cancellation.
+async fn wait_for_slot(
+    slots: &Arc<Semaphore>,
+    cancel: &CancellationToken,
+) -> Result<OwnedSemaphorePermit, StreamError> {
+    cancel
+        .run_until_cancelled(Arc::clone(slots).acquire_owned())
+        .await
+        .and_then(Result::ok)
+        .ok_or(StreamError::Cancelled)
 }
 
 enum Part {
@@ -370,6 +379,17 @@ mod tests {
             status_error(404, None),
             Err(StreamError::Net(NetError::HttpStatus { status: 404 }))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_retry_waiting_for_a_slot_stops_when_cancelled() {
+        let slots = Arc::new(Semaphore::new(1));
+        let _busy = Arc::clone(&slots).acquire_owned().await;
+        let cancel = CancellationToken::new();
+        let waiting = wait_for_slot(&slots, &cancel);
+        cancel.cancel();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+        assert!(matches!(outcome, Ok(Err(StreamError::Cancelled))));
     }
 
     #[test]

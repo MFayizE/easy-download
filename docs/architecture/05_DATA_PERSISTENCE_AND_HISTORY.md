@@ -214,6 +214,22 @@ $$\text{Write } \texttt{.edpart} \xrightarrow{\text{1}} \texttt{sync\_data(.edpa
 | **W5: Crash during `Finalizing` AFTER atomic rename, BEFORE DB `Completed` commit** | DB state is `Finalizing`; `computed_blake3` was **mandatorily persisted** inside the `Verifying -> Finalizing` SQLite transaction *before* atomic rename; `.edpart` no longer exists; `<final_name>` **exists** at `final_path`. | Startup reconciler sees `state = Finalizing`, `.edpart` absent, `final_path` present: confirms `final_path` file size matches `total_bytes` and spot-checks Block 0 + tail block `blake3::hazmat` CV (or full hash on `<= 1 MiB` files) against the mandatory persisted `computed_blake3` / `download_block_hashes` -> commits `state = Completed, file_presence = Present, dirty = 0`! | **0 data loss, 0 duplicate download.** Unconditional deterministic reconciliation. |
 | **W6: External corruption / truncation of `.edpart` while paused** | `.edpart` size `< max(verified_cursor)` or tampered bytes on disk. | On resume, daemon checks `.edpart` size and spot-checks boundary + random sampled `download_block_hashes` (or full scan if `dirty = 1`). If mismatch detected, transitions to `Failed(LocalFileCorrupted)` or re-downloads only corrupted `1 MiB` blocks! | **0 silent corruption.** Corrupted blocks are never served as valid. |
 
+### Native Stream Jobs: Two-Step `Finalizing` (Phase 7)
+
+A native stream job (`scheme = 'stream'`) shows `Finalizing` with progress while it assembles its segments, which takes much longer than a rename. The hash of the output does not exist yet at that point. The job therefore reaches the rename through **two** transactions:
+
+1. `state = 'Finalizing', dirty = 1`, with `computed_blake3 IS NULL`. This row makes no promise about the output file.
+2. After the output is written, hashed and synced: `computed_blake3` is stored while the row is already `Finalizing`. Only then may the download mark and the atomic rename follow.
+
+**Invariant:** no file is renamed to `final_path` while `computed_blake3 IS NULL`. `W4` and `W5` therefore always find the hash they need.
+
+Startup recovery (`crates/dm-db/src/recovery.rs`) handles `state = 'Finalizing' AND computed_blake3 IS NULL` as follows:
+
+| Row | Meaning | Recovery |
+| :--- | :--- | :--- |
+| Has rows in `stream_segments` | Assembly was interrupted. | The job becomes `Paused` and keeps its recorded segments. Resuming assembles again from the segments on disk and downloads only missing ones. |
+| Has none | The state cannot be proven. | `Failed(LocalFileCorrupted)`. It is never reported as `Completed`. |
+
 **Proof Conclusion:** Across all six failure windows (`W1–W6`), the causal barrier (`sync_data` before DB commit) + `1 MiB` BLAKE3 verification on `dirty = 1` recovery + `Finalizing` dual-path reconciliation mathematically guarantees **zero silent byte corruption** and caps uncheckpointed work loss strictly at the `8–16 MiB` flush window.
 
 ---
