@@ -22,5 +22,5 @@ pub use schema::{
 };
 pub use store::{
     DbConfig, EnqueueKeyClaim, NewDownloadRecord, ProbeMetadataUpdate, RemoteKeyRow,
-    SavedRemoteRow, SqliteStore, StoreOpenReport,
+    SavedRemoteRow, SigningKeyRow, SqliteStore, StoreOpenReport,
 };

@@ -198,6 +198,7 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
                         id: SAMPLE_ID.into(),
                         algo: None,
                         expected_hex: None,
+                        check_signature: false,
                     },
                 )
                 .await
@@ -918,4 +919,116 @@ async fn remote_keys_go_one_way_and_a_handoff_never_assumes_consent() {
         assert!(!basket.contains(permission), "{permission}");
     }
     assert!(!basket.contains("remote") && !basket.contains("handoff"));
+}
+
+/// Task 5.1: a file with a failed signature is refused in Rust, whatever the web view asks for and
+/// whatever state the download reports.
+#[test]
+fn a_file_with_a_failed_signature_is_never_opened() {
+    use dm_protocol::v1::{DownloadDetail, DownloadState, SignatureStatus};
+    use ezdl_desktop_lib::commands::{CommandError, openable_path};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path().to_string_lossy().into_owned();
+    let detail = |state: DownloadState, signature: Option<&str>| -> DownloadDetail {
+        let mut summary = serde_json::to_value(common::sample_summary()).unwrap();
+        summary["state"] = serde_json::to_value(state).unwrap();
+        summary["final_path"] = serde_json::json!(path);
+        let mut json = serde_json::json!({
+            "summary": summary, "accept_ranges": true, "segments": [],
+        });
+        if let Some(status) = signature {
+            json["signature"] = serde_json::json!({ "status": status });
+        }
+        serde_json::from_value(json).unwrap()
+    };
+    for accepted in [
+        None,
+        Some("verified"),
+        Some("not_verified"),
+        Some("unsupported"),
+    ] {
+        let opened = openable_path(detail(DownloadState::Completed, accepted));
+        assert_eq!(opened.unwrap(), path, "{accepted:?}");
+    }
+    let failed = detail(DownloadState::Completed, Some("failed"));
+    assert_eq!(
+        failed.signature.as_ref().unwrap().status,
+        SignatureStatus::Failed
+    );
+    let Err(CommandError::Validation { message }) = openable_path(failed) else {
+        panic!("opened");
+    };
+    assert!(message.contains("signature check"), "{message}");
+    assert!(openable_path(detail(DownloadState::Failed, Some("failed"))).is_err());
+    assert!(openable_path(detail(DownloadState::Failed, None)).is_err());
+
+    // The only command that opens a download goes through that check.
+    let source = include_str!("../src/commands.rs");
+    let open_file = source.split("pub async fn open_file<").nth(1).unwrap();
+    let body = open_file.split("\n}\n").next().unwrap();
+    assert!(body.contains("openable_path(detail)?"), "{body}");
+}
+
+/// Tasks 5.1 and 5.2: the four commands are granted to the main window only, take closed
+/// arguments, and a receipt never replaces a file.
+#[tokio::test]
+async fn keys_and_receipts_belong_to_the_main_window() {
+    use ezdl_desktop_lib::commands::{
+        AddSigningKeyArgs, CommandError, add_signing_key_impl, delete_signing_key_impl,
+        export_receipt_impl, list_signing_keys_impl,
+    };
+    let mock = start_mock(true, 1).await;
+    let sup = Supervisor::new(
+        mock.dirs.clone(),
+        Arc::new(NeverSpawn),
+        Duration::from_secs(2),
+        Box::new(|_| {}),
+    );
+    sup.connect().await;
+
+    let add = serde_json::json!({ "name": "Publisher", "publicKey": "RW..." });
+    let args = serde_json::from_value::<AddSigningKeyArgs>(add.clone()).unwrap();
+    assert_eq!(
+        add_signing_key_impl(&sup, args).await.unwrap().name,
+        "Publisher"
+    );
+    let mut extra = add;
+    extra["trusted"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<AddSigningKeyArgs>(extra).is_err());
+    assert_eq!(list_signing_keys_impl(&sup).await.unwrap().len(), 1);
+    let id = |id: &str| IdArgs { id: id.to_owned() };
+    delete_signing_key_impl(&sup, id("E7620F1842B4E81F"))
+        .await
+        .unwrap();
+    for bad in ["", "../remotes", "E7620F1842B4E81", "E7620F1842B4E81G"] {
+        assert!(
+            delete_signing_key_impl(&sup, id(bad)).await.is_err(),
+            "{bad}"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.iso.ezdl-receipt.json");
+    export_receipt_impl(&sup, SAMPLE_ID, &path).await.unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    let receipt: dm_protocol::receipt::Receipt = serde_json::from_str(&written).unwrap();
+    assert_eq!(receipt, common::sample_receipt());
+    std::fs::write(&path, "mine").unwrap();
+    let refused = export_receipt_impl(&sup, SAMPLE_ID, &path).await;
+    assert!(matches!(refused, Err(CommandError::Validation { .. })));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+
+    let main = include_str!("../capabilities/default.json");
+    let basket = include_str!("../capabilities/drop-basket.json");
+    for permission in [
+        "allow-list-signing-keys",
+        "allow-add-signing-key",
+        "allow-delete-signing-key",
+        "allow-export-receipt",
+    ] {
+        assert!(main.contains(permission), "{permission}");
+        assert!(!basket.contains(permission), "{permission}");
+    }
+    assert!(!basket.contains("signing") && !basket.contains("receipt"));
 }

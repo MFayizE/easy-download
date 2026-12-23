@@ -16,6 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::MethodRouter;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use dm_protocol::receipt::Receipt;
 use dm_protocol::v1::RemoteScope;
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
@@ -27,8 +28,9 @@ use dm_protocol::v1::{
     ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse, ScheduleConfig,
     SearchResponse, SettingsPatch, SettingsView, SftpApproveHostKeyRequest,
     SftpApproveHostKeyResponse, ShutdownRequest, SidecarApprovePathRequest, SidecarInstallRequest,
-    SidecarStatusDto, SidecarUpdateDto, StreamEnqueueRequest, StreamInspectRequest,
-    StreamInspectResponse, TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest, VerifyResponse,
+    SidecarStatusDto, SidecarUpdateDto, SigningKeyCreateRequest, SigningKeyListResponse,
+    SigningKeyView, StreamEnqueueRequest, StreamInspectRequest, StreamInspectResponse,
+    TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest, VerifyResponse,
 };
 use dm_protocol::v1::{
     HandoffRequest, HandoffResponse, SavedRemoteCreateRequest, SavedRemoteListResponse,
@@ -451,6 +453,25 @@ pub trait DaemonService: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<HandoffResponse, ApiError>> {
         Box::pin(async { Err(ApiError::not_found(REMOTES_UNSUPPORTED)) })
     }
+    /// Lists the approved minisign keys.
+    fn list_signing_keys(&self) -> BoxFuture<'_, Result<SigningKeyListResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(SIGNATURES_UNSUPPORTED)) })
+    }
+    /// Approves a minisign key.
+    fn add_signing_key(
+        &self,
+        _req: SigningKeyCreateRequest,
+    ) -> BoxFuture<'_, Result<SigningKeyView, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(SIGNATURES_UNSUPPORTED)) })
+    }
+    /// Withdraws the approval of a minisign key.
+    fn delete_signing_key(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(SIGNATURES_UNSUPPORTED)) })
+    }
+    /// The signed receipt of a completed download.
+    fn download_receipt(&self, _id: String) -> BoxFuture<'_, Result<Receipt, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(SIGNATURES_UNSUPPORTED)) })
+    }
     /// Lists installed plugins (Phase 6 M6.6; default: daemon built without `plugins`).
     fn plugin_list(&self) -> BoxFuture<'_, Result<PluginListResponse, ApiError>> {
         Box::pin(async { Err(ApiError::not_found(PLUGINS_UNSUPPORTED)) })
@@ -483,6 +504,37 @@ pub trait DaemonService: Send + Sync + 'static {
         Box::pin(async { Err(ApiError::not_found(PLUGINS_UNSUPPORTED)) })
     }
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent>;
+}
+
+const SIGNATURES_UNSUPPORTED: &str = "signatures and receipts not supported";
+
+async fn handle_list_signing_keys(
+    State(state): State<AppState>,
+) -> Result<Json<SigningKeyListResponse>, ApiError> {
+    Ok(Json(state.service.list_signing_keys().await?))
+}
+
+async fn handle_add_signing_key(
+    State(state): State<AppState>,
+    Json(req): Json<SigningKeyCreateRequest>,
+) -> Result<(StatusCode, Json<SigningKeyView>), ApiError> {
+    let view = state.service.add_signing_key(req).await?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+async fn handle_delete_signing_key(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    state.service.delete_signing_key(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_download_receipt(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Receipt>, ApiError> {
+    Ok(Json(state.service.download_receipt(id).await?))
 }
 
 const REMOTES_UNSUPPORTED: &str = "saved remotes not supported";
@@ -834,6 +886,22 @@ fn core_routes() -> Routes {
             "/v1/downloads/{id}/handoff",
             &["POST"],
             post(handle_handoff),
+        )
+        // Phase 7 M7.5: which keys are trusted is LocalOnly; a receipt is Read.
+        .add(
+            "/v1/signing-keys",
+            &["GET", "POST"],
+            get(handle_list_signing_keys).post(handle_add_signing_key),
+        )
+        .add(
+            "/v1/signing-keys/{id}",
+            &["DELETE"],
+            axum::routing::delete(handle_delete_signing_key),
+        )
+        .add(
+            "/v1/downloads/{id}/receipt",
+            &["GET"],
+            get(handle_download_receipt),
         )
         // Phase 6 M6.6: plugin management is LocalOnly (see `remote::policy`).
         .add("/v1/plugins", &["GET"], get(handle_plugin_list))

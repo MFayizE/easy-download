@@ -291,7 +291,29 @@ export interface DownloadDetailView {
   /** Names only; the values stay in the daemon. */
   requestHeaderNames?: string[];
   handoff?: HandoffView | null;
+  /** Checks and actions after the download; absent if there were none. */
+  postprocStatus?: string | null;
+  postprocMessage?: string | null;
+  signature?: SignatureView | null;
   segments: SegmentViewDto[];
+}
+
+export type SignatureStatus = "none" | "verified" | "not_verified" | "unsupported" | "failed";
+
+/** Result of a minisign check. */
+export interface SignatureView {
+  status: SignatureStatus;
+  keyId: string | null;
+  keyName: string | null;
+  trustedComment: string | null;
+}
+
+/** A minisign key that the user approved. */
+export interface SigningKey {
+  id: string;
+  name: string;
+  publicKey: string;
+  createdAt: number;
 }
 
 /** The saved remote that took a download over. */
@@ -337,6 +359,7 @@ export interface VerifyView {
   algo: ChecksumAlgo;
   computedHex: string;
   blake3Hex: string;
+  signature?: SignatureView | null;
 }
 
 export interface RefreshView {
@@ -361,6 +384,8 @@ export interface SettingsViewDto {
   overwriteExisting: boolean;
   sqliteSynchronousFull: boolean;
   pauseOnMetered: boolean;
+  /** Used when a new download does not fit in its normal folder. */
+  overflowDir?: string | null;
 }
 
 export interface SettingsPatchDto {
@@ -373,6 +398,7 @@ export interface SettingsPatchDto {
   overwriteExisting?: boolean;
   sqliteSynchronousFull?: boolean;
   pauseOnMetered?: boolean;
+  overflowDir?: string | null;
 }
 
 export interface BasketItemView {
@@ -474,7 +500,14 @@ export type DiscreteEventView =
   | { type: "media_preview_ready"; id: string }
   | { type: "completed"; id: string; totalBytes: number; blake3Hex: string }
   | { type: "download_failed"; id: string; code: string; message: string; retryable: boolean }
-  | { type: "rule_applied"; id: string; ruleId: string | null; ruleName: string | null; category: string };
+  | {
+      type: "rule_applied";
+      id: string;
+      /** `null` for the overflow folder, which is not a rule. */
+      ruleId: string | null;
+      ruleName: string | null;
+      category: string;
+    };
 
 export interface ResyncPayload {
   items: DownloadRow[];

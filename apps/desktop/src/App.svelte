@@ -649,10 +649,32 @@
     }
   }
 
+  async function loadFolder(id: string) {
+    try {
+      const { summary } = await api.getDownloadDetail(id);
+      const existing = cache.rows.get(id);
+      if (!existing) return;
+      existing.destDir = summary.destDir;
+      rowMap.set(id, { ...existing });
+    } catch {
+      // The next resync brings the folder.
+    }
+  }
+
+  let postprocTimer: ReturnType<typeof setTimeout> | undefined;
+
   async function loadInspectedDetail(id: string) {
     try {
       const detail = await api.getDownloadDetail(id);
-      if (inspectedId === id) inspectedDetail = detail;
+      if (inspectedId !== id) return;
+      inspectedDetail = detail;
+      // No event tells when the checks and actions after a download are over.
+      if (detail.postprocStatus === "running") {
+        clearTimeout(postprocTimer);
+        postprocTimer = setTimeout(() => {
+          if (inspectedId === id) void loadInspectedDetail(id);
+        }, 2000);
+      }
     } catch {
       // Keep summary data visible if detail call fails temporarily.
     }
@@ -904,6 +926,13 @@
       void loadStats();
     } else if (evt.type === "rule_applied") {
       pushLog(evt.id, `Routed to ${evt.category}${evt.ruleName ? ` (${evt.ruleName})` : ""}`);
+      if (evt.ruleId === null) {
+        const text = "Not enough space in the usual folder. Saving to the overflow folder.";
+        announce(text);
+        pushToast(text, "info");
+      }
+      // Events carry no path, so the new folder is read from the download.
+      void loadFolder(evt.id);
     }
   }
 
@@ -1315,15 +1344,23 @@
           void api.resumeDownload(row.id, true).then(() => Promise.all([loadStats(), loadInitialList()]));
         }}
         onCancel={(row) => void cancelOne(row)}
-        onOpenFile={(id) => void api.openFile(id).catch(() => showNotice("Could not open file."))}
+        onOpenFile={(id) =>
+          void api
+            .openFile(id)
+            .catch((e) =>
+              showNotice((e as { message?: string } | null)?.message ?? "Could not open file."),
+            )}
         onRevealInFolder={(id) => void api.revealInFolder(id).catch(() => showNotice("Could not reveal file."))}
-        onVerify={async (id, algo, expectedHex) => {
+        onVerify={async (id, algo, expectedHex, checkSignature) => {
           try {
-            return await api.verifyDownload({
+            const result = await api.verifyDownload({
               id,
               ...(algo ? { algo } : {}),
               ...(expectedHex ? { expectedHex } : {}),
+              ...(checkSignature ? { checkSignature } : {}),
             });
+            if (checkSignature) void loadInspectedDetail(id);
+            return result;
           } catch {
             showNotice("Checksum verification failed.");
             return null;
@@ -1332,6 +1369,16 @@
         onOpenRefresh={(row) => (refreshTarget = row)}
         onOpenRelink={(row) => (relinkTarget = row)}
         onOpenHandoff={(row) => (handoffTarget = row)}
+        onExportReceipt={(id) => {
+          void api
+            .exportReceipt(id)
+            .then((written) => {
+              if (written) showNotice("Receipt written.");
+            })
+            .catch((e) =>
+              showNotice((e as { message?: string } | null)?.message ?? "Could not export the receipt."),
+            );
+        }}
         onDelete={requestDelete}
         onCopy={(text, label) => void copyText(text, label)}
         onExtract={(id) => {

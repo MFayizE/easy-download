@@ -190,6 +190,10 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::add_remote,
             commands::delete_remote,
             commands::handoff_download,
+            commands::list_signing_keys,
+            commands::add_signing_key,
+            commands::delete_signing_key,
+            commands::export_receipt,
             commands::quit_app,
             commands::quit_and_stop_daemon,
         ])

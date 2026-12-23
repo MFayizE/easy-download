@@ -210,6 +210,7 @@ async fn m24_refresh_verify_relink_delete_file_and_g5_fields() {
             &VerifyRequest {
                 algo: Some(ChecksumAlgo::Blake3),
                 expected_hex: Some(expected_blake3.clone()),
+                ..VerifyRequest::default()
             },
         )
         .await

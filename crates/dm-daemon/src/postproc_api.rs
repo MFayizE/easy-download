@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
 use dm_core::traits::{IntegrityVerifier as _, MetadataStore as _};
@@ -72,6 +73,8 @@ pub struct DaemonPostProc {
     pub processor: Arc<PostProcessor>,
     settings: RwLock<PostProcSettingsDto>,
     vault_labels: Mutex<VaultLabelIndex>,
+    /// Lets webhooks reach a private address. Only tests set it.
+    pub webhooks_reach_private_for_test: AtomicBool,
 }
 
 impl DaemonPostProc {
@@ -142,6 +145,7 @@ impl DaemonPostProc {
             processor,
             settings: RwLock::new(loaded_settings),
             vault_labels: Mutex::new(labels),
+            webhooks_reach_private_for_test: AtomicBool::new(false),
         }
     }
 

@@ -4,8 +4,10 @@
 //! and secret redaction primitives for `EASY DOWNLOAD`.
 
 pub mod allowed_hosts;
+pub mod base64;
 pub mod curl;
 pub mod error;
+pub mod receipt;
 pub mod redacted;
 pub mod request_headers;
 pub mod v1;

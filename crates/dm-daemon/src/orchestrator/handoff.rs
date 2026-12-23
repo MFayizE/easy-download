@@ -61,7 +61,7 @@ fn is_http(url: &str) -> bool {
 }
 
 /// Characters that could make a label or a remote's message look like something else.
-fn is_deceptive(c: char) -> bool {
+pub(super) fn is_deceptive(c: char) -> bool {
     c.is_control()
         || matches!(
             c,

@@ -902,6 +902,40 @@ impl IpcClient {
         .await
     }
 
+    /// `GET /v1/signing-keys` (local-only): the approved minisign keys.
+    pub async fn list_signing_keys(
+        &self,
+    ) -> Result<dm_protocol::v1::SigningKeyListResponse, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/signing-keys", None)
+            .await
+    }
+
+    /// `POST /v1/signing-keys` (local-only): approves a minisign key.
+    pub async fn add_signing_key(
+        &self,
+        req: &dm_protocol::v1::SigningKeyCreateRequest,
+    ) -> Result<dm_protocol::v1::SigningKeyView, IpcError> {
+        self.request_json(Method::POST, "/v1/signing-keys", Some(req))
+            .await
+    }
+
+    /// `DELETE /v1/signing-keys/{id}` (local-only): withdraws an approval.
+    pub async fn delete_signing_key(&self, id: &str) -> Result<(), IpcError> {
+        let id = validate_path_segment_id(id)?;
+        self.request_empty::<()>(Method::DELETE, &format!("/v1/signing-keys/{id}"), None)
+            .await
+    }
+
+    /// `GET /v1/downloads/{id}/receipt`: the signed receipt of a completed download.
+    pub async fn download_receipt(
+        &self,
+        id: &str,
+    ) -> Result<dm_protocol::receipt::Receipt, IpcError> {
+        let id = validate_path_segment_id(id)?;
+        self.request_json::<(), _>(Method::GET, &format!("/v1/downloads/{id}/receipt"), None)
+            .await
+    }
+
     pub async fn vault_set(
         &self,
         kind: &str,

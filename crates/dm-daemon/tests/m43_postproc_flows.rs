@@ -281,11 +281,15 @@ async fn m43_daemon_flows_vault_preview_media_checksum_vt_webhook() {
 
     // Sibling checksum auto-fetch: match, cross-origin redirect refused, >64 KiB refused.
     let pp = &runtime.manager.postproc.processor;
+    let sibling = dm_postproc::checksum::SiblingAccess {
+        transport: pp.transport.clone(),
+        proxy: None,
+        allow_private_network: true,
+    };
     let found = fetch_sibling_checksum(
-        &pp.transport,
+        &sibling,
         &format!("http://{addr}/file.iso"),
         "file.iso",
-        true,
         CancellationToken::new(),
     )
     .await
@@ -295,10 +299,9 @@ async fn m43_daemon_flows_vault_preview_media_checksum_vt_webhook() {
 
     assert!(
         fetch_sibling_checksum(
-            &pp.transport,
+            &sibling,
             &format!("http://{addr}/redirect.iso"),
             "redirect.iso",
-            true,
             CancellationToken::new(),
         )
         .await
@@ -307,10 +310,9 @@ async fn m43_daemon_flows_vault_preview_media_checksum_vt_webhook() {
     );
     assert!(
         fetch_sibling_checksum(
-            &pp.transport,
+            &sibling,
             &format!("http://{addr}/huge.iso"),
             "huge.iso",
-            true,
             CancellationToken::new(),
         )
         .await

@@ -106,6 +106,34 @@ impl CoalescedPositionedStorage {
             .and_then(|h| h.get(download_id).copied())
     }
 
+    /// The volume of `dir`, or of the nearest folder above it that exists.
+    pub fn nearest_volume(&self, dir: &Path) -> Result<VolumeInfo, StorageError> {
+        let existing = dir
+            .ancestors()
+            .find(|d| d.is_dir())
+            .unwrap_or_else(|| Path::new("."));
+        self.prober
+            .probe_volume(existing)
+            .map_err(|e| StorageError::Io(e.to_string()))
+    }
+
+    /// Whether a file of `total` bytes fits on `volume` with the safety margin.
+    pub fn check_volume(&self, volume: &VolumeInfo, total: u64) -> Result<(), StorageError> {
+        let too_large = (volume.fs_kind == FileSystemKind::Fat32 && total > FAT32_MAX_FILE_SIZE)
+            || volume.max_file_size.is_some_and(|max| total > max);
+        if too_large {
+            return Err(StorageError::Fat32SizeLimit { size: total });
+        }
+        let needed = total.saturating_add(self.free_space_margin_bytes);
+        if volume.available_bytes < needed {
+            return Err(StorageError::InsufficientDiskSpace {
+                needed,
+                available: volume.available_bytes,
+            });
+        }
+        Ok(())
+    }
+
     /// Seeds previously checkpointed `1 MiB` block chaining values into an active
     /// writer session when resuming from SQLite.
     pub async fn seed_verified_blocks(
@@ -288,21 +316,7 @@ impl StorageBackend for CoalescedPositionedStorage {
                 .map_err(|e| StorageError::Io(e.to_string()))?;
 
             if let Some(total) = spec.total_bytes {
-                if vol.fs_kind == FileSystemKind::Fat32 && total > FAT32_MAX_FILE_SIZE {
-                    return Err(StorageError::Fat32SizeLimit { size: total });
-                }
-                if let Some(max_sz) = vol.max_file_size
-                    && total > max_sz
-                {
-                    return Err(StorageError::Fat32SizeLimit { size: total });
-                }
-                let needed = total.saturating_add(self.free_space_margin_bytes);
-                if vol.available_bytes < needed {
-                    return Err(StorageError::InsufficientDiskSpace {
-                        needed,
-                        available: vol.available_bytes,
-                    });
-                }
+                self.check_volume(&vol, total)?;
             }
 
             let partial_path = spec.dest.partial_path();

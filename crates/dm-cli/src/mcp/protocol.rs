@@ -15,6 +15,8 @@ use super::{MAX_LINE_BYTES, Options};
 
 pub const LEGACY_VERSION: &str = "2025-11-25";
 pub const MODERN_VERSION: &str = "2026-07-28";
+/// How much of an unknown version is repeated in the error.
+const MAX_VERSION_CHARS: usize = 64;
 /// Newest first.
 pub const SUPPORTED_VERSIONS: [&str; 2] = [MODERN_VERSION, LEGACY_VERSION];
 
@@ -250,7 +252,9 @@ impl Server {
             return Err(Failure {
                 code: UNSUPPORTED_VERSION,
                 message: "Unsupported protocol version".to_owned(),
-                data: Some(json!({ "supported": SUPPORTED_VERSIONS, "requested": version })),
+                data: Some(
+                    json!({ "supported": SUPPORTED_VERSIONS, "requested": clean_text(version, MAX_VERSION_CHARS) }),
+                ),
             });
         }
         if !meta

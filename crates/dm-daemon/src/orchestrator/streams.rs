@@ -211,15 +211,6 @@ fn remove_staging(staging: &Path) -> bool {
     std::fs::remove_dir(staging).is_ok()
 }
 
-/// The volume of the nearest existing folder at or above `dir`.
-fn volume_of(dir: &Path) -> Result<VolumeInfo, StorageError> {
-    let existing = dir
-        .ancestors()
-        .find(|p| p.is_dir())
-        .unwrap_or_else(|| Path::new("."));
-    dm_platform::probe_volume(existing).map_err(|e| StorageError::Io(e.to_string()))
-}
-
 /// Segments stay until the final rename, so a job needs up to twice the size of its result.
 fn check_space(volume: &VolumeInfo, estimate: Option<u64>, held: u64) -> Result<(), StorageError> {
     let Some(size) = estimate else {
@@ -515,6 +506,29 @@ impl DownloadManager {
         })
     }
 
+    /// The file of a new stream download, and the overflow folder if it goes there.
+    fn stream_target(
+        &self,
+        dest_dir: &Path,
+        name: &str,
+        estimate: Option<u64>,
+    ) -> Result<(SafeDestPath, Option<PathBuf>), ApiError> {
+        let mut target = resolve_safe_dest(dest_dir, name)
+            .map_err(|e| ApiError::bad_request(e.to_error_code(), e.to_string()))?;
+        let overflow = self
+            .choose_folder(
+                target.dest_dir(),
+                self.overflow_for_caller().as_deref(),
+                |volume| check_space(volume, estimate, 0),
+            )
+            .map_err(storage_to_api_error)?;
+        if let Some(folder) = &overflow {
+            target = resolve_safe_dest(folder, name)
+                .map_err(|e| ApiError::bad_request(e.to_error_code(), e.to_string()))?;
+        }
+        Ok((target, overflow))
+    }
+
     /// Plans the stream and, only when it can be saved, creates its download. The caller has
     /// already applied the remote-caller rules to `req`.
     pub(super) async fn enqueue_stream_request(
@@ -547,11 +561,7 @@ impl DownloadManager {
             PathBuf::from,
         );
         let name = file_name(req.filename.as_deref(), req.source_title.as_deref(), &url);
-        let target = resolve_safe_dest(&dest_dir, &name)
-            .map_err(|e| ApiError::bad_request(e.to_error_code(), e.to_string()))?;
-        volume_of(target.dest_dir())
-            .and_then(|volume| check_space(&volume, estimate, 0))
-            .map_err(storage_to_api_error)?;
+        let (target, overflow) = self.stream_target(&dest_dir, &name, estimate)?;
         let dedup_warning = self
             .store
             .find_dedup_match(Some(&req.url), None)
@@ -606,6 +616,9 @@ impl DownloadManager {
                 .delete_setting(&format!("{DESCRIPTOR_KEY}:{id}"))
                 .await;
             return Err(db_to_api_error(error));
+        }
+        if let Some(folder) = &overflow {
+            self.tell_overflow(&id, CATEGORY, folder);
         }
         if !req.start_paused {
             self.spawn_download_runner(id.clone(), false);
@@ -736,7 +749,7 @@ impl DownloadManager {
                 .map_err(|e| internal(&e))?;
         }
         std::fs::create_dir_all(planned.dest_dir()).map_err(|e| internal(&e))?;
-        let volume = volume_of(planned.dest_dir())?;
+        let volume = self.storage.nearest_volume(planned.dest_dir())?;
         let held = self
             .store
             .get_download(id)

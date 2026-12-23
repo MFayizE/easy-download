@@ -83,6 +83,10 @@
     "allow-add-remote",
     "allow-delete-remote",
     "allow-handoff-download",
+    "allow-list-signing-keys",
+    "allow-add-signing-key",
+    "allow-delete-signing-key",
+    "allow-export-receipt",
     "allow-quit-app",
     "allow-quit-and-stop-daemon"
   ]

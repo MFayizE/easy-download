@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
 mod curl_input;
+#[cfg(feature = "receipt")]
+mod receipt;
 #[cfg(feature = "remote")]
 mod remote_cert;
 mod remotes;
+mod signing_keys;
 mod why;
 
 use std::collections::BTreeMap;
@@ -24,8 +27,9 @@ use dm_protocol::v1::{
     EnqueueRequest, FilePresence, MetalinkEnqueueRequest, PluginInstallRequest,
     PluginInstallResponse, PriorityMode, ProxyScheme, ProxySpec, RefreshRequest, RelinkRequest,
     RemoteKeyCreateRequest, RemoteScope, ResumeRequest, SftpApproveHostKeyRequest, ShutdownRequest,
-    SidecarInstallRequest, SidecarUpdateDto, StreamEnqueueRequest, StreamInspectRequest,
-    StreamInspectResponse, StreamKind, TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest,
+    SidecarInstallRequest, SidecarUpdateDto, SignatureStatus, StreamEnqueueRequest,
+    StreamInspectRequest, StreamInspectResponse, StreamKind, TorrentEnqueueRequest,
+    VaultWriteRequest, VerifyRequest,
 };
 
 #[derive(Debug, Parser)]
@@ -353,6 +357,27 @@ enum Commands {
         /// Optional expected checksum (`algo:hex`).
         #[arg(long, value_name = "ALGO:HEX")]
         expected: Option<String>,
+        /// Also check the minisign signature, from the `.minisig` file beside the download or the
+        /// one found when it was downloaded.
+        #[arg(long)]
+        signature: bool,
+        /// The `.minisig` file to check. Includes `--signature`.
+        #[arg(long, value_name = "PATH")]
+        minisig: Option<PathBuf>,
+    },
+
+    /// Manage the minisign keys that you trust. A signature by any other key is shown as
+    /// "present, not verified".
+    SigningKey {
+        #[command(subcommand)]
+        action: signing_keys::SigningKeyAction,
+    },
+
+    /// Export or check a signed receipt, which shows later changes to a download.
+    #[cfg(feature = "receipt")]
+    Receipt {
+        #[command(subcommand)]
+        action: receipt::ReceiptAction,
     },
 
     /// Manage the background `ezdl-daemon` process.
@@ -838,6 +863,11 @@ fn local_only_subcommand(cmd: &Commands) -> Option<&'static str> {
         Commands::Sftp { .. } => Some("sftp"),
         Commands::Remotes { .. } => Some("remotes"),
         Commands::Handoff { .. } => Some("handoff"),
+        Commands::SigningKey { .. } => Some("signing-key"),
+        #[cfg(feature = "receipt")]
+        Commands::Receipt {
+            action: receipt::ReceiptAction::Verify { .. },
+        } => Some("receipt verify"),
         #[cfg(feature = "mcp")]
         Commands::Mcp { .. } => Some("mcp"),
         _ => None,
@@ -939,6 +969,25 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
     {
         // Pure local file generation: no daemon connection (and no autostart) is needed.
         return remote_cert::handle(action, cli.json);
+    }
+
+    #[cfg(feature = "receipt")]
+    if let Commands::Receipt {
+        action:
+            receipt::ReceiptAction::Verify {
+                receipt_path,
+                file,
+                signer,
+            },
+    } = &cli.command
+    {
+        return receipt::verify(
+            &dirs,
+            receipt_path,
+            file.as_deref(),
+            signer.as_deref(),
+            cli.json,
+        );
     }
 
     let curl = match &cli.command {
@@ -1499,7 +1548,21 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
             print_json(&detail)?;
             Ok(())
         }
-        Commands::Verify { id, expected } => {
+        Commands::SigningKey { action } => signing_keys::run(&client, action, cli.json).await,
+        #[cfg(feature = "receipt")]
+        Commands::Receipt { action } => match action {
+            receipt::ReceiptAction::Export { id, out_path } => {
+                receipt::export(&client, &id, &out_path, cli.json).await
+            }
+            // Handled above, without a daemon.
+            receipt::ReceiptAction::Verify { .. } => unreachable!(),
+        },
+        Commands::Verify {
+            id,
+            expected,
+            signature,
+            minisig,
+        } => {
             let (algo, expected_hex) = match expected.as_deref() {
                 Some(spec) => {
                     let parsed = parse_checksum_spec(spec)?;
@@ -1507,8 +1570,23 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                 }
                 None => (None, None),
             };
+            // The daemon has another working folder.
+            let signature_path = minisig
+                .as_deref()
+                .map(std::path::absolute)
+                .transpose()
+                .map_err(|e| format!("invalid --minisig path: {e}"))?
+                .map(|p| p.to_string_lossy().into_owned());
             let resp = client
-                .verify(&id, &VerifyRequest { algo, expected_hex })
+                .verify(
+                    &id,
+                    &VerifyRequest {
+                        algo,
+                        expected_hex,
+                        check_signature: signature || minisig.is_some(),
+                        signature_path,
+                    },
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             if cli.json {
@@ -1518,6 +1596,16 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                     "verify {}: matched={} ({:?}={})",
                     id, resp.matched, resp.algo, resp.computed_hex
                 );
+                if let Some(view) = &resp.signature {
+                    println!("signature: {}", signing_keys::describe(view));
+                }
+            }
+            if resp
+                .signature
+                .as_ref()
+                .is_some_and(|s| s.status != SignatureStatus::Verified)
+            {
+                return Err(format!("the signature of `{id}` was not verified"));
             }
             if !resp.matched {
                 return Err(format!("checksum mismatch for `{id}`"));

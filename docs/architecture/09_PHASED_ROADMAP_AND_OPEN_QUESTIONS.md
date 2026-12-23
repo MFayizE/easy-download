@@ -135,7 +135,7 @@ flowchart LR
 - **Milestones:** `M6.1` remote core + Phase 5 folds · `M6.2` `ezdl --remote` · `M6.3` `apps/web` + peers · `M6.4` `ezdl tui` · `M6.5` OCI + systemd · `M6.6` WASM plugins (spike-gated) · `M6.7` exit.
 - **Exit Criteria:** Hostile WASM plugin containment tests, remote auth rate-limit / CSRF / scope-matrix tests, Docker ARM64/x64 smoke tests passing; Desktop installers `< 20 MB` unchanged; all banned-crate/`h3`/`audit`/`deny` gates green with and without the new features.
 
-### Phase 7 — Native Media Engine & v1.1 Pack *(Gate 2 locked — OpenSpec change `phase-7-native-media-and-ux`; `M7.1`–`M7.4b` implemented)*
+### Phase 7 — Native Media Engine & v1.1 Pack *(Gate 2 locked — OpenSpec change `phase-7-native-media-and-ux`; `M7.1`–`M7.5` implemented)*
 - **Entry Criteria:** Phase 6 complete (met: archived `4217767`).
 - **JIT Gate:** ADR-034…039, threats `T44`–`T51`, rulings `OD-7.1`–`OD-7.6`, refinements `RF-1`–`RF-4`. Research: [12_PHASE_7_NATIVE_MEDIA_AND_UX_RESEARCH.md](12_PHASE_7_NATIVE_MEDIA_AND_UX_RESEARCH.md).
 - **Milestones:**
@@ -144,7 +144,7 @@ flowchart LR
   - `M7.3` `curl` import, recent folders, slow-download explanation, metered networks
   - `M7.4a` `--base-path`, installable Web UI, `allowed_hosts`; `M7.4b` hand-off, `ezdl mcp`
   - `M7.5` minisign, receipts, space check, `overflow_dir`, package-manager files
-    - **Part A, first:** connect the steps after a download. `PostProcessor::run` in `dm-postproc` has six steps with tests: sibling checksum file, antivirus scan, VirusTotal lookup, automatic extraction, user hook and webhook. The daemon never calls it after a download, although the settings of all six can be changed. Until `M7.5` no release may claim that they run by themselves. Extraction that the user starts, the power action and plugin hooks do work. Task `5.1` changes the same path. The request for the sibling file must go through the transport of the job, so that `allowed_hosts` and the block on private addresses apply to it.
+    - Part A connected the six steps after a download (checksum file, antivirus scan, VirusTotal lookup, extraction, user hook, webhooks). Before `M7.5` the daemon never called them, although their settings could be changed.
   - `M7.6` exit
 - **Exit Criteria:** supported streams saved without sidecars; `T44`–`T51` tests green; 20 fuzz targets; images `<= 60,000,000 B`; installers `< 20,000,000 B` with at most `1,000,000 B` growth; all standing checks green.
 

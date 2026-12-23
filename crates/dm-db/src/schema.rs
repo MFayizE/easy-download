@@ -246,6 +246,17 @@ CREATE TABLE IF NOT EXISTS enqueue_keys (
 CREATE INDEX IF NOT EXISTS idx_enqueue_keys_download ON enqueue_keys(download_id);
 ";
 
+/// Forward-only Phase 7 migration (`v006_phase7_signing_keys`): minisign public keys the user has
+/// approved. `id` is the key ID as minisign prints it.
+pub const MIGRATION_V006_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS signing_keys (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    public_key  TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+);
+";
+
 /// Forward-only Phase 4 migration (`v002_phase4_postproc`).
 ///
 /// Strictly nullable non-secret columns only — API keys, webhook URLs/tokens,

@@ -736,6 +736,11 @@ async fn m45_5_hash_only_virustotal_zero_upload_and_auto_sha256() {
         .unwrap();
     let transport = SecureHttpTransport::new(TransportConfig::default()).unwrap();
     let sidecars = SidecarManager::new(tmp.path().join("sidecars"));
+    let sibling = dm_postproc::checksum::SiblingAccess {
+        transport: transport.clone(),
+        proxy: None,
+        allow_private_network: true,
+    };
     let proc = PostProcessor::new(transport, vault, sidecars);
     let settings = PostProcSettings {
         virustotal_enabled: true,
@@ -753,6 +758,7 @@ async fn m45_5_hash_only_virustotal_zero_upload_and_auto_sha256() {
                 sha256_hex: None, // Force auto-SHA-256 on BLAKE3-only download!
                 blake3_hex: Some(blake3::hash(bytes).to_hex().to_string()),
                 archive_password_label: None,
+                sibling,
                 allow_private_for_test: true,
                 vt_base_url_override_for_test: Some(format!("http://{addr}/api/v3")),
             },

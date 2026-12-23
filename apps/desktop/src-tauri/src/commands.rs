@@ -19,8 +19,8 @@ use dm_protocol::v1::{
     DownloadStatsResponse, DownloadSummary, EnqueueRequest, FilePresence, HealthResponse,
     Http3Mode, PriorityMode, RefreshRequest, RefreshVerificationMethod, RelinkRequest,
     ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse, ScheduleConfig,
-    ScheduleSlot, SearchResponse, SegmentState, SettingsPatch, SettingsView, ThrottleReason,
-    VerifyRequest,
+    ScheduleSlot, SearchResponse, SegmentState, SettingsPatch, SettingsView, SignatureStatus,
+    ThrottleReason, VerifyRequest,
 };
 use dm_protocol::v1::{DownloadDiagnostics, MeteredStatus, PauseReason};
 use serde::{Deserialize, Serialize};
@@ -257,6 +257,10 @@ pub struct DownloadDetailView {
     /// Names only: a stored value never reaches the web view.
     pub request_header_names: Vec<String>,
     pub handoff: Option<HandoffDto>,
+    /// State of the checks and actions after the download, `null` if there were none.
+    pub postproc_status: Option<String>,
+    pub postproc_message: Option<String>,
+    pub signature: Option<SignatureDto>,
     pub segments: Vec<SegmentViewDto>,
 }
 
@@ -368,6 +372,9 @@ impl From<DownloadDetail> for DownloadDetailView {
             motw_mechanism: d.motw_mechanism,
             request_header_names: d.request_header_names,
             handoff: d.handoff.map(HandoffDto::from),
+            postproc_status: d.postproc_status,
+            postproc_message: d.postproc_message,
+            signature: d.signature.map(SignatureDto::from),
             segments: d
                 .segments
                 .into_iter()
@@ -390,6 +397,8 @@ pub struct VerifyArgs {
     pub id: String,
     pub algo: Option<ChecksumAlgo>,
     pub expected_hex: Option<String>,
+    #[serde(default)]
+    pub check_signature: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -399,6 +408,8 @@ pub struct VerifyView {
     pub algo: ChecksumAlgo,
     pub computed_hex: String,
     pub blake3_hex: String,
+    /// `null` unless the signature was to be checked.
+    pub signature: Option<SignatureDto>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -445,6 +456,7 @@ pub struct SettingsViewDto {
     pub overwrite_existing: bool,
     pub sqlite_synchronous_full: bool,
     pub pause_on_metered: bool,
+    pub overflow_dir: Option<String>,
 }
 
 impl From<SettingsView> for SettingsViewDto {
@@ -459,6 +471,7 @@ impl From<SettingsView> for SettingsViewDto {
             overwrite_existing: s.overwrite_existing,
             sqlite_synchronous_full: s.sqlite_synchronous_full,
             pause_on_metered: s.pause_on_metered,
+            overflow_dir: s.overflow_dir,
         }
     }
 }
@@ -477,6 +490,9 @@ pub struct SettingsPatchDto {
     pub overwrite_existing: Option<bool>,
     pub sqlite_synchronous_full: Option<bool>,
     pub pause_on_metered: Option<bool>,
+    /// `null` removes the folder.
+    #[serde(default, deserialize_with = "dm_protocol::v1::present")]
+    pub overflow_dir: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -904,6 +920,8 @@ pub async fn verify_impl(sup: &Supervisor, args: VerifyArgs) -> Result<VerifyVie
     let req = VerifyRequest {
         algo: args.algo,
         expected_hex,
+        check_signature: args.check_signature,
+        signature_path: None,
     };
     with_client(sup, |c| async move { c.verify(&id, &req).await })
         .await
@@ -912,6 +930,7 @@ pub async fn verify_impl(sup: &Supervisor, args: VerifyArgs) -> Result<VerifyVie
             algo: r.algo,
             computed_hex: r.computed_hex,
             blake3_hex: r.blake3_hex,
+            signature: r.signature.map(SignatureDto::from),
         })
 }
 
@@ -967,6 +986,10 @@ pub async fn update_settings_impl(
         .as_deref()
         .map(validate_display_path)
         .transpose()?;
+    let overflow_dir = match &patch.overflow_dir {
+        Some(Some(dir)) => Some(Some(validate_display_path(dir)?)),
+        other => other.clone(),
+    };
     if let Some(n) = patch.max_concurrent_downloads
         && !(1..=16).contains(&n)
     {
@@ -998,6 +1021,7 @@ pub async fn update_settings_impl(
         overwrite_existing: patch.overwrite_existing,
         sqlite_synchronous_full: patch.sqlite_synchronous_full,
         pause_on_metered: patch.pause_on_metered,
+        overflow_dir,
     };
     with_client(sup, |c| async move { c.update_settings(&req).await })
         .await
@@ -1416,6 +1440,32 @@ pub async fn reveal_in_folder<R: Runtime>(
         })
 }
 
+/// The path of a file that may be opened: completed, still there, and without a failed signature.
+///
+/// # Errors
+/// Returns [`CommandError::Validation`] with the reason.
+pub fn openable_path(detail: DownloadDetail) -> Result<String, CommandError> {
+    let refused = |message: &str| CommandError::Validation {
+        message: message.to_owned(),
+    };
+    if detail
+        .signature
+        .is_some_and(|s| s.status == SignatureStatus::Failed)
+    {
+        return Err(refused(
+            "The signature check of this file failed. It may have been changed, so it is not opened.",
+        ));
+    }
+    if detail.summary.state != DownloadState::Completed {
+        return Err(refused("Only completed downloads can be opened."));
+    }
+    detail
+        .summary
+        .final_path
+        .filter(|p| std::path::Path::new(p).is_file())
+        .ok_or_else(|| refused("The completed file no longer exists on disk."))
+}
+
 /// Opens a completed, daemon-owned download path using the OS default handler strictly from Rust.
 /// Accepts ONLY a validated `download_id` (never a raw path from JS).
 #[tauri::command]
@@ -1430,18 +1480,7 @@ pub async fn open_file<R: Runtime>(
         |c| async move { c.get_download(&id).await },
     )
     .await?;
-    if detail.summary.state != DownloadState::Completed {
-        return Err(CommandError::Validation {
-            message: "Only completed downloads can be opened.".to_owned(),
-        });
-    }
-    let path = detail
-        .summary
-        .final_path
-        .filter(|p| std::path::Path::new(p).is_file())
-        .ok_or_else(|| CommandError::Validation {
-            message: "The completed file no longer exists on disk.".to_owned(),
-        })?;
+    let path = openable_path(detail)?;
     app.opener()
         .open_path(path, None::<&str>)
         .map_err(|_| CommandError::Internal {
@@ -2025,6 +2064,7 @@ pub async fn open_downloaded_update<R: Runtime>(
     let req = VerifyRequest {
         algo: Some(ChecksumAlgo::Sha256),
         expected_hex: Some(expected_sha),
+        ..VerifyRequest::default()
     };
     let verify = with_client(&state.supervisor, |c| async move {
         c.verify(&dl_id, &req).await
@@ -3183,6 +3223,191 @@ pub async fn handoff_download(
     args: HandoffArgs,
 ) -> Result<HandoffResultDto, CommandError> {
     handoff_impl(&state.supervisor, args).await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 7 M7.5: signatures, approved keys and receipts (main window only)
+// ---------------------------------------------------------------------------------------------
+
+/// Result of a minisign check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignatureDto {
+    pub status: SignatureStatus,
+    pub key_id: Option<String>,
+    pub key_name: Option<String>,
+    pub trusted_comment: Option<String>,
+}
+
+impl From<dm_protocol::v1::SignatureView> for SignatureDto {
+    fn from(s: dm_protocol::v1::SignatureView) -> Self {
+        Self {
+            status: s.status,
+            key_id: s.key_id,
+            key_name: s.key_name,
+            trusted_comment: s.trusted_comment,
+        }
+    }
+}
+
+/// A minisign key that the user approved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SigningKeyDto {
+    pub id: String,
+    pub name: String,
+    pub public_key: String,
+    pub created_at: i64,
+}
+
+impl From<dm_protocol::v1::SigningKeyView> for SigningKeyDto {
+    fn from(k: dm_protocol::v1::SigningKeyView) -> Self {
+        Self {
+            id: k.id,
+            name: k.name,
+            public_key: k.public_key,
+            created_at: k.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AddSigningKeyArgs {
+    pub name: String,
+    pub public_key: String,
+}
+
+/// Lists the approved keys.
+///
+/// # Errors
+/// Returns [`CommandError`] when the daemon cannot be reached.
+pub async fn list_signing_keys_impl(sup: &Supervisor) -> Result<Vec<SigningKeyDto>, CommandError> {
+    let list = with_client(sup, |c| async move { c.list_signing_keys().await }).await?;
+    Ok(list.items.into_iter().map(SigningKeyDto::from).collect())
+}
+
+/// Approves a key.
+///
+/// # Errors
+/// Returns [`CommandError`] when the daemon refuses the name or the key.
+pub async fn add_signing_key_impl(
+    sup: &Supervisor,
+    args: AddSigningKeyArgs,
+) -> Result<SigningKeyDto, CommandError> {
+    let request = dm_protocol::v1::SigningKeyCreateRequest {
+        name: args.name,
+        public_key: args.public_key,
+    };
+    with_client(sup, |c| async move { c.add_signing_key(&request).await })
+        .await
+        .map(SigningKeyDto::from)
+}
+
+/// Withdraws an approval. `args.id` is a key ID of 16 hexadecimal digits.
+///
+/// # Errors
+/// Returns [`CommandError`] when the ID is malformed or unknown.
+pub async fn delete_signing_key_impl(sup: &Supervisor, args: IdArgs) -> Result<(), CommandError> {
+    if args.id.len() != 16 || !args.id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CommandError::Validation {
+            message: "The key ID is not valid.".to_owned(),
+        });
+    }
+    with_client(sup, |c| async move { c.delete_signing_key(&args.id).await }).await
+}
+
+/// Writes the signed receipt of a completed download to `path`, which must not exist yet.
+///
+/// # Errors
+/// Returns [`CommandError`] when there is no receipt, or when the file cannot be created.
+pub async fn export_receipt_impl(
+    sup: &Supervisor,
+    id: &str,
+    path: &std::path::Path,
+) -> Result<(), CommandError> {
+    use std::io::Write as _;
+
+    let id = validate_download_id(id)?.to_owned();
+    let receipt = with_client(sup, |c| async move { c.download_receipt(&id).await }).await?;
+    let failed = || CommandError::Internal {
+        message: "The receipt could not be written.".to_owned(),
+    };
+    let mut text = serde_json::to_string_pretty(&receipt).map_err(|_| failed())?;
+    text.push('\n');
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => CommandError::Validation {
+                message: "A file with this name already exists. It was not changed.".to_owned(),
+            },
+            _ => failed(),
+        })?;
+    if file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .is_err()
+    {
+        drop(file);
+        // This call created the file, and half a receipt is of no use.
+        let _ = std::fs::remove_file(path);
+        return Err(failed());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_signing_keys(
+    state: State<'_, AppState>,
+) -> Result<Vec<SigningKeyDto>, CommandError> {
+    list_signing_keys_impl(&state.supervisor).await
+}
+
+#[tauri::command]
+pub async fn add_signing_key(
+    state: State<'_, AppState>,
+    args: AddSigningKeyArgs,
+) -> Result<SigningKeyDto, CommandError> {
+    add_signing_key_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn delete_signing_key(
+    state: State<'_, AppState>,
+    args: IdArgs,
+) -> Result<(), CommandError> {
+    delete_signing_key_impl(&state.supervisor, args).await
+}
+
+/// Asks for a file name **from Rust** and writes the receipt there. The web view sends no path.
+/// Returns whether a receipt was written; `false` means that the user closed the dialog.
+#[tauri::command]
+pub async fn export_receipt<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: IdArgs,
+) -> Result<bool, CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    let wanted = id.clone();
+    let detail = with_client(&state.supervisor, |c| async move {
+        c.get_download(&wanted).await
+    })
+    .await?;
+    let name = format!("{}.ezdl-receipt.json", detail.summary.filename);
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().set_file_name(name).blocking_save_file()
+    })
+    .await
+    .map_err(|_| CommandError::Internal {
+        message: "The file picker could not be opened.".to_owned(),
+    })?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+        return Ok(false);
+    };
+    export_receipt_impl(&state.supervisor, &id, &path).await?;
+    Ok(true)
 }
 
 #[cfg(test)]

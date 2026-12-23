@@ -1284,6 +1284,7 @@ async fn max_concurrent_downloads_keeps_excess_downloads_queued() {
             overwrite_existing: None,
             sqlite_synchronous_full: None,
             pause_on_metered: None,
+            overflow_dir: None,
         })
         .await
         .expect("set max_concurrent_downloads=1");

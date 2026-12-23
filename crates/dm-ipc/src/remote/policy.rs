@@ -46,6 +46,8 @@ pub fn classify(method: &str, template: &str) -> Option<RouteClass> {
         // ---- read ----
         ("GET", "/v1/health" | "/v1/stats" | "/v1/downloads" | "/v1/downloads/{id}") => Read,
         ("GET", "/v1/downloads/{id}/peers" | "/v1/downloads/{id}/diagnostics") => Read,
+        // The source address in it has no user information, query or fragment.
+        ("GET", "/v1/downloads/{id}/receipt") => Read,
         // Remote callers see only folders inside `--remote-dest-root`.
         ("GET", "/v1/folders/recent") => Read,
         ("GET", "/v1/history/search" | "/v1/rules" | "/v1/schedule" | "/v1/settings") => Read,
@@ -100,6 +102,9 @@ pub fn classify(method: &str, template: &str) -> Option<RouteClass> {
         ("GET" | "POST", "/v1/remotes") => LocalOnly,
         ("DELETE", "/v1/remotes/{id}") => LocalOnly,
         ("POST", "/v1/downloads/{id}/handoff") => LocalOnly,
+        // Which signatures count as valid is decided on the machine that uses the files.
+        ("GET" | "POST", "/v1/signing-keys") => LocalOnly,
+        ("DELETE", "/v1/signing-keys/{id}") => LocalOnly,
         // Installing/enabling code is a local-machine decision: never remote, even with admin.
         ("GET", "/v1/plugins") => LocalOnly,
         (
@@ -125,6 +130,7 @@ pub const POLICY_ROWS: &[(&str, &str)] = &[
     ("GET", "/v1/downloads/{id}"),
     ("GET", "/v1/downloads/{id}/peers"),
     ("GET", "/v1/downloads/{id}/diagnostics"),
+    ("GET", "/v1/downloads/{id}/receipt"),
     ("GET", "/v1/folders/recent"),
     ("GET", "/v1/history/search"),
     ("GET", "/v1/rules"),
@@ -178,6 +184,9 @@ pub const POLICY_ROWS: &[(&str, &str)] = &[
     ("POST", "/v1/remotes"),
     ("DELETE", "/v1/remotes/{id}"),
     ("POST", "/v1/downloads/{id}/handoff"),
+    ("GET", "/v1/signing-keys"),
+    ("POST", "/v1/signing-keys"),
+    ("DELETE", "/v1/signing-keys/{id}"),
     ("GET", "/v1/plugins"),
     ("POST", "/v1/plugins/install"),
     ("POST", "/v1/plugins/{id}/enable"),
@@ -220,8 +229,12 @@ mod tests {
         assert_eq!(classify("POST", "/v1/media/enqueue"), Some(Admin));
         assert_eq!(classify("POST", "/v1/streams/inspect"), Some(Control));
         assert_eq!(classify("POST", "/v1/streams"), Some(Control));
-        assert_eq!(POLICY_ROWS.len(), 68);
-        for path in ["/v1/folders/recent", "/v1/downloads/{id}/diagnostics"] {
+        assert_eq!(POLICY_ROWS.len(), 72);
+        for path in [
+            "/v1/folders/recent",
+            "/v1/downloads/{id}/diagnostics",
+            "/v1/downloads/{id}/receipt",
+        ] {
             assert_eq!(classify("GET", path), Some(Read), "{path}");
         }
         assert_eq!(classify("POST", "/v1/downloads/{id}/relink"), Some(Admin));
@@ -243,6 +256,9 @@ mod tests {
             ("POST", "/v1/remotes"),
             ("DELETE", "/v1/remotes/{id}"),
             ("POST", "/v1/downloads/{id}/handoff"),
+            ("GET", "/v1/signing-keys"),
+            ("POST", "/v1/signing-keys"),
+            ("DELETE", "/v1/signing-keys/{id}"),
             ("GET", "/v1/plugins"),
             ("POST", "/v1/plugins/install"),
             ("POST", "/v1/plugins/{id}/enable"),

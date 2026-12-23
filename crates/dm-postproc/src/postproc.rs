@@ -9,6 +9,10 @@
 //! 5. Opt-in `argv`-only user hook (`60 s` default timeout)
 //! 6. Opt-in SSRF-safe webhook notification (`Redacted<String>` secrets)
 //!
+//! Steps 1 to 3 are checks and 4 to 6 use the file. A failed check stops the pipeline before
+//! step 4. The daemon checks a minisign signature before the file gets its final name, so a
+//! download with a wrong signature never reaches this pipeline.
+//!
 //! **Hard invariant:** A failure in ANY post-processing step is recorded honestly
 //! in [`PostProcReport`] and **NEVER** deletes the completed download file.
 
@@ -24,10 +28,10 @@ use sha2::{Digest as _, Sha256, Sha512};
 use tokio_util::sync::CancellationToken;
 
 use crate::archive::{
-    ArchiveFormat, ExtractRequest, extract_archive, rar::extract_rar_with_sidecar,
+    ArchiveError, ArchiveFormat, ExtractRequest, extract_archive, rar::extract_rar_with_sidecar,
 };
 use crate::av::{AvConfig, AvVerdict, scan_file};
-use crate::checksum::{SiblingChecksum, fetch_sibling_checksum};
+use crate::checksum::{SiblingAccess, fetch_sibling_checksum};
 use crate::hooks::{HookConfig, HookContext, HookResult, run_hook};
 use crate::sidecars::{SidecarKind, SidecarManager};
 use crate::vault::{SecretKind, SecretVault};
@@ -107,7 +111,7 @@ impl PowerActionState {
 }
 
 /// Inputs describing a completed download passed into [`PostProcessor::run`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CompletedDownloadCtx {
     pub download_id: String,
     pub final_url: String,
@@ -117,6 +121,9 @@ pub struct CompletedDownloadCtx {
     pub sha256_hex: Option<String>,
     pub blake3_hex: Option<String>,
     pub archive_password_label: Option<String>,
+    /// How files beside the download are requested.
+    pub sibling: SiblingAccess,
+    /// Lets webhooks reach a private address. Only tests set it.
     pub allow_private_for_test: bool,
     pub vt_base_url_override_for_test: Option<String>,
 }
@@ -124,7 +131,11 @@ pub struct CompletedDownloadCtx {
 /// Non-secret outcome report produced by [`PostProcessor::run`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PostProcReport {
+    /// `ok`, `completed_with_warnings`, or `blocked` when a check failed.
     pub status: String,
+    /// The check that stopped the pipeline before anything used the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by: Option<String>,
     pub sibling_checksum_algo: Option<ChecksumAlgo>,
     pub sibling_checksum_hex: Option<String>,
     pub sibling_checksum_verified: Option<bool>,
@@ -134,6 +145,63 @@ pub struct PostProcReport {
     pub extract_error: Option<String>,
     pub hook_result: Option<HookResult>,
     pub webhook_results: Vec<(String, WebhookResult)>,
+}
+
+impl PostProcReport {
+    /// One line for the user when the result is not plain `ok`.
+    pub fn message(&self) -> Option<String> {
+        let blocked = match self.blocked_by.as_deref() {
+            Some("checksum") => Some("the file does not match the checksum beside it"),
+            Some("antivirus") => Some("the virus scanner did not report the file as clean"),
+            Some("virustotal") => Some("VirusTotal knows this file as harmful"),
+            _ => None,
+        };
+        if let Some(why) = blocked {
+            return Some(format!(
+                "{why}; it was not extracted and no hook or webhook ran"
+            ));
+        }
+        let mut notes = Vec::new();
+        if let Some(error) = &self.extract_error {
+            notes.push(format!("extraction failed: {error}"));
+        }
+        if self
+            .hook_result
+            .as_ref()
+            .is_some_and(|r| !matches!(r, HookResult::Succeeded | HookResult::Skipped))
+        {
+            notes.push("the hook failed".to_owned());
+        }
+        for (name, result) in &self.webhook_results {
+            if !matches!(
+                result,
+                WebhookResult::Delivered { .. } | WebhookResult::Skipped
+            ) {
+                notes.push(format!("the webhook `{name}` was not delivered"));
+            }
+        }
+        if let Some(
+            VtLookupResult::Error { .. }
+            | VtLookupResult::RateLimited { .. }
+            | VtLookupResult::MissingApiKey,
+        ) = self.vt_result
+        {
+            notes.push("VirusTotal gave no answer".to_owned());
+        }
+        (!notes.is_empty()).then(|| notes.join("; "))
+    }
+}
+
+impl PostProcSettings {
+    /// Whether a completed file needs anything. Every step is off by default.
+    pub fn applies_to(&self, file: &Path) -> bool {
+        self.sibling_checksum_autofetch
+            || self.av.enabled
+            || self.virustotal_enabled
+            || (self.auto_extract && ArchiveFormat::detect(file).is_some())
+            || self.hook.enabled
+            || self.webhooks.iter().any(|w| w.enabled)
+    }
 }
 
 /// Unified sequential post-download automation runner.
@@ -179,14 +247,9 @@ impl PostProcessor {
 
         // 1. Same-origin sibling checksum auto-fetch (`<= 64 KiB`).
         if settings.sibling_checksum_autofetch
-            && let Some(found) = fetch_sibling_checksum(
-                &self.transport,
-                &ctx.final_url,
-                &ctx.filename,
-                ctx.allow_private_for_test,
-                cancel.clone(),
-            )
-            .await
+            && let Some(found) =
+                fetch_sibling_checksum(&ctx.sibling, &ctx.final_url, &ctx.filename, cancel.clone())
+                    .await
         {
             report.sibling_checksum_algo = Some(found.algo);
             report.sibling_checksum_hex = Some(found.expected_hex.clone());
@@ -259,7 +322,9 @@ impl PostProcessor {
                     cancel.clone(),
                 )
                 .await;
-                if !matches!(vt, VtLookupResult::Found { summary, .. } if summary.malicious == 0) {
+                if !matches!(vt, VtLookupResult::NotFound { .. })
+                    && !matches!(&vt, VtLookupResult::Found { summary, .. } if summary.malicious == 0)
+                {
                     had_warning_or_error = true;
                 }
                 report.vt_result = Some(vt);
@@ -271,8 +336,20 @@ impl PostProcessor {
             }
         }
 
+        if cancel.is_cancelled() {
+            // A check that was stopped says nothing about the file.
+            "interrupted".clone_into(&mut report.status);
+            return report;
+        }
+        report.blocked_by = failed_check(&report).map(str::to_owned);
+        if report.blocked_by.is_some() {
+            "blocked".clone_into(&mut report.status);
+            return report;
+        }
+
         // 4. Opt-in safe auto-extraction.
         if settings.auto_extract
+            && !cancel.is_cancelled()
             && let Some(format) = ArchiveFormat::detect(&ctx.file_path)
         {
             let dest_dir = ctx
@@ -292,42 +369,35 @@ impl PostProcessor {
                 .map(|r| r.expose_secret().to_owned());
             let mut req = ExtractRequest::new(&ctx.file_path, &dest_dir);
             req.password = password;
+            req.cancel = Some(cancel.clone());
             req.delete_archive_after_extract = settings.delete_archive_after_extract;
-            // Only require verified checksum when an external sibling checksum was actually found;
-            // if a checksum was found and failed verification, deletion is strictly blocked.
+            // A checksum that was found must have matched before the archive may be deleted.
             req.require_checksum_verified = report.sibling_checksum_hex.is_some();
             req.checksum_verified = report.sibling_checksum_verified == Some(true);
 
-            let res = if format == ArchiveFormat::Rar {
-                match self
-                    .sidecars
+            let sidecars = self.sidecars.clone();
+            let extracted = tokio::task::spawn_blocking(move || {
+                if format != ArchiveFormat::Rar {
+                    return extract_archive(&req);
+                }
+                let tool = sidecars
                     .verify_before_exec(SidecarKind::Unrar)
-                    .or_else(|_| self.sidecars.verify_before_exec(SidecarKind::SevenZip))
-                {
-                    Ok(verified) => extract_rar_with_sidecar(&verified, &req),
-                    Err(e) => {
-                        had_warning_or_error = true;
-                        report.extract_error = Some(e.to_string());
-                        Err(crate::archive::ArchiveError::UnsupportedFormat(
-                            e.to_string(),
-                        ))
-                    }
-                }
-            } else {
-                extract_archive(&req)
-            };
-
-            match res {
-                Ok(_) => {
-                    report.extracted_to = Some(dest_dir);
-                }
-                Err(e) => {
-                    had_warning_or_error = true;
-                    if report.extract_error.is_none() {
-                        report.extract_error = Some(e.to_string());
-                    }
-                }
+                    .or_else(|_| sidecars.verify_before_exec(SidecarKind::SevenZip))
+                    .map_err(|e| ArchiveError::UnsupportedFormat(e.to_string()))?;
+                extract_rar_with_sidecar(&tool, &req)
+            })
+            .await;
+            match extracted {
+                Ok(Ok(_)) => report.extracted_to = Some(dest_dir),
+                Ok(Err(e)) => report.extract_error = Some(e.to_string()),
+                Err(e) => report.extract_error = Some(e.to_string()),
             }
+            had_warning_or_error |= report.extract_error.is_some();
+        }
+
+        if cancel.is_cancelled() {
+            "interrupted".clone_into(&mut report.status);
+            return report;
         }
 
         // 5. Opt-in `argv`-only user hook.
@@ -345,6 +415,11 @@ impl PostProcessor {
                 had_warning_or_error = true;
             }
             report.hook_result = Some(hr);
+        }
+
+        if cancel.is_cancelled() {
+            "interrupted".clone_into(&mut report.status);
+            return report;
         }
 
         report.status = if had_warning_or_error {
@@ -387,6 +462,28 @@ impl PostProcessor {
         }
 
         report
+    }
+}
+
+/// The check that found something wrong with the file. A virus scan that did not finish counts,
+/// because the user asked for the file to be scanned first. An unanswered VirusTotal lookup does
+/// not: most files are unknown there.
+fn failed_check(report: &PostProcReport) -> Option<&'static str> {
+    if report.sibling_checksum_verified == Some(false) {
+        return Some("checksum");
+    }
+    if report
+        .av_verdict
+        .as_ref()
+        .is_some_and(|v| *v != AvVerdict::Clean)
+    {
+        return Some("antivirus");
+    }
+    match report.vt_result {
+        Some(VtLookupResult::Found { ref summary, .. }) if summary.malicious > 0 => {
+            Some("virustotal")
+        }
+        _ => None,
     }
 }
 
@@ -437,6 +534,3 @@ fn hex_lower(bytes: &[u8]) -> String {
     }
     out
 }
-
-#[allow(dead_code)]
-fn _keep_sibling_checksum_import(_: &SiblingChecksum) {}

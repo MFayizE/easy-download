@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-signing-keys"
+description = "Enables the list_signing_keys command without any pre-configured scope."
+commands.allow = ["list_signing_keys"]
+
+[[permission]]
+identifier = "deny-list-signing-keys"
+description = "Denies the list_signing_keys command without any pre-configured scope."
+commands.deny = ["list_signing_keys"]

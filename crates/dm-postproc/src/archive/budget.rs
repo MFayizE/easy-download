@@ -2,6 +2,8 @@
 
 use std::io::{self, Read};
 
+use tokio_util::sync::CancellationToken;
+
 /// Configurable extraction safety limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExtractLimits {
@@ -48,6 +50,8 @@ pub enum BombLimitError {
     MaxFileCount { limit: u64 },
     #[error("archive exceeded maximum compression ratio ({max_ratio}:1)")]
     MaxCompressionRatio { max_ratio: u64 },
+    #[error("extraction was cancelled")]
+    Cancelled,
 }
 
 /// Shared cumulative extraction budget measured strictly on actual bytes written.
@@ -57,6 +61,7 @@ pub struct ExtractBudget {
     limits: ExtractLimits,
     total_written: u64,
     file_count: u64,
+    cancel: Option<CancellationToken>,
 }
 
 impl ExtractBudget {
@@ -66,10 +71,30 @@ impl ExtractBudget {
             limits,
             total_written: 0,
             file_count: 0,
+            cancel: None,
         }
     }
 
+    /// Also stops when `cancel` is cancelled.
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: Option<CancellationToken>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    fn check_cancelled(&self) -> Result<(), BombLimitError> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(BombLimitError::Cancelled);
+        }
+        Ok(())
+    }
+
     pub fn record_entry(&mut self) -> Result<(), BombLimitError> {
+        self.check_cancelled()?;
         self.file_count = self.file_count.saturating_add(1);
         if self.file_count > self.limits.max_file_count {
             return Err(BombLimitError::MaxFileCount {
@@ -80,6 +105,7 @@ impl ExtractBudget {
     }
 
     pub fn record_bytes(&mut self, delta: u64) -> Result<(), BombLimitError> {
+        self.check_cancelled()?;
         self.total_written = self.total_written.saturating_add(delta);
         if self.total_written > self.limits.max_total_bytes {
             return Err(BombLimitError::MaxTotalBytes {

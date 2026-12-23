@@ -9,18 +9,21 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use dm_platform::{
     RawMotw, apply_raw_motw, configure_command_process_group, read_origin_or_raw_motw,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::archive::budget::{BombLimitError, ExtractBudget, ExtractLimits};
 use crate::archive::sanitize::{SeenPaths, sanitize_member_path};
 use crate::archive::{
     ArchiveError, ArchiveFormat, ExtractReport, ExtractRequest, StagingGuard,
-    detect_single_top_dir, inspect_multivolume, move_tree_no_clobber,
+    detect_single_top_dir, inspect_multivolume, move_tree_no_clobber, space,
 };
 use crate::sidecars::{SidecarKind, VerifiedSidecar};
 
@@ -186,6 +189,40 @@ fn audit_dir_recursive(
     Ok(())
 }
 
+/// Runs the extractor and stops it when `cancel` is cancelled.
+fn run_cancellable(
+    mut cmd: Command,
+    cancel: Option<&CancellationToken>,
+) -> Result<std::process::Output, ArchiveError> {
+    let mut child = cmd.spawn()?;
+    let mut pipe = child.stderr.take();
+    // The pipe is drained while waiting, so a talkative extractor cannot block on it.
+    let reader = std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        if let Some(pipe) = pipe.as_mut() {
+            let _ = pipe.by_ref().take(64 * 1024).read_to_end(&mut kept);
+            let _ = std::io::copy(pipe, &mut std::io::sink());
+        }
+        kept
+    });
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(BombLimitError::Cancelled.into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: Vec::new(),
+        stderr: reader.join().unwrap_or_default(),
+    })
+}
+
 /// Extracts a `.rar` / `.part1.rar` archive using an explicitly verified
 /// [`VerifiedSidecar`] (`SevenZip` or `Unrar`) and runs [`audit_staging_tree`]
 /// before moving any extracted files out of staging.
@@ -203,6 +240,7 @@ pub fn extract_rar_with_sidecar(
     let limits = req
         .limits
         .unwrap_or_else(|| ExtractLimits::for_archive_size(archive_size));
+    space::check_free_space(req, ArchiveFormat::Rar)?;
     let motw = read_origin_or_raw_motw(&req.archive_path, req.origin_fallback.as_ref())?;
 
     let staging = StagingGuard::create_sibling(&req.dest_dir)?;
@@ -220,7 +258,7 @@ pub fn extract_rar_with_sidecar(
         .stderr(Stdio::piped());
     configure_command_process_group(&mut cmd);
 
-    let output = cmd.output()?;
+    let output = run_cancellable(cmd, req.cancel.as_ref())?;
     if !output.status.success() {
         let stderr_preview = String::from_utf8_lossy(&output.stderr);
         let lower = stderr_preview.to_ascii_lowercase();

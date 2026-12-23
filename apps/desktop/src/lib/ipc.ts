@@ -33,6 +33,7 @@ import type {
   RoutingRuleDto,
   RuleTestView,
   SavedRemote,
+  SigningKey,
   ScheduleConfigDto,
   SearchHistoryView,
   SessionPowerAction,
@@ -81,8 +82,12 @@ export const api = {
   getDownloadPeers: (id: string) =>
     invoke<DownloadPeersView>("get_download_peers", { args: { id } }),
   getDownloadDetail: (id: string) => invoke<DownloadDetailView>("get_download_detail", { args: { id } }),
-  verifyDownload: (args: { id: string; algo?: ChecksumAlgo; expectedHex?: string }) =>
-    invoke<VerifyView>("verify_download", { args }),
+  verifyDownload: (args: {
+    id: string;
+    algo?: ChecksumAlgo;
+    expectedHex?: string;
+    checkSignature?: boolean;
+  }) => invoke<VerifyView>("verify_download", { args }),
   refreshDownload: (args: { id: string; newUrl: string; referrerUrl?: string }) =>
     invoke<RefreshView>("refresh_download", { args }),
   relinkDownload: (args: { id: string; newPath: string; verifyBlake3?: boolean }) =>
@@ -203,6 +208,14 @@ export const api = {
   deleteRemote: (id: string) => invoke<void>("delete_remote", { args: { id } }),
   handoffDownload: (args: { id: string; remoteId: string; sendHeaders: boolean }) =>
     invoke<HandoffResult>("handoff_download", { args }),
+
+  // Phase 7 M7.5 commands (main window only; never drop-basket)
+  listSigningKeys: () => invoke<SigningKey[]>("list_signing_keys"),
+  addSigningKey: (args: { name: string; publicKey: string }) =>
+    invoke<SigningKey>("add_signing_key", { args }),
+  deleteSigningKey: (id: string) => invoke<void>("delete_signing_key", { args: { id } }),
+  /** Rust asks for the file name. `false`: the user closed the dialog. */
+  exportReceipt: (id: string) => invoke<boolean>("export_receipt", { args: { id } }),
 
   onProgress: (cb: (payload: ProgressPayload) => void): Promise<UnlistenFn> =>
     listen<ProgressPayload>("progress", (e) => cb(e.payload)),

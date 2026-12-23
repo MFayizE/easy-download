@@ -78,6 +78,10 @@ const APP_COMMANDS: &[&str] = &[
     "add_remote",
     "delete_remote",
     "handoff_download",
+    "list_signing_keys",
+    "add_signing_key",
+    "delete_signing_key",
+    "export_receipt",
     "quit_app",
     "quit_and_stop_daemon",
 ];

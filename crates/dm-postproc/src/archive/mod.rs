@@ -2,6 +2,7 @@
 //!
 //! Defenses enforced unconditionally across every supported format (`.zip`, `.7z`,
 //! `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.zst`, `.tar.xz`):
+//! - Free-space check of the declared size, before anything is created
 //! - Same-volume sibling staging directory (`.ezdl-extract-<uuid>/`) with RAII cleanup
 //! - Fail-closed member path validation (zip-slip, drive/UNC, BiDi, NUL, reserved names)
 //! - **`CVE-2026-58052`** NTFS ADS rejection (`:` anywhere in member name)
@@ -17,12 +18,14 @@ pub mod formats;
 pub mod multivolume;
 pub mod rar;
 pub mod sanitize;
+pub mod space;
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use dm_platform::{OriginMetadata, PlatformError, read_origin_or_raw_motw, rename_noreplace};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub use budget::{BombLimitError, ExtractBudget, ExtractLimits};
@@ -79,6 +82,10 @@ pub enum ArchiveError {
     UnsupportedFormat(String),
     #[error("multi-volume archive is incomplete; missing part `{missing_part}`")]
     IncompleteMultiVolume { missing_part: String },
+    #[error(
+        "not enough free space to extract: {needed} bytes are needed and {available} are available"
+    )]
+    InsufficientDiskSpace { needed: u64, available: u64 },
     #[error("invalid or missing archive password")]
     InvalidPassword,
     #[error("corrupt or unreadable archive: {0}")]
@@ -107,6 +114,10 @@ pub struct ExtractRequest {
     pub delete_archive_after_extract: bool,
     pub require_checksum_verified: bool,
     pub checksum_verified: bool,
+    /// Stops the extraction; the staging folder is removed.
+    pub cancel: Option<CancellationToken>,
+    /// Pretends that the destination has this much free space. Only tests set it.
+    pub available_bytes_override_for_test: Option<u64>,
 }
 
 impl ExtractRequest {
@@ -121,6 +132,8 @@ impl ExtractRequest {
             delete_archive_after_extract: false,
             require_checksum_verified: false,
             checksum_verified: false,
+            cancel: None,
+            available_bytes_override_for_test: None,
         }
     }
 }
@@ -299,11 +312,13 @@ pub fn extract_archive(req: &ExtractRequest) -> Result<ExtractReport, ArchiveErr
         .limits
         .unwrap_or_else(|| ExtractLimits::for_archive_size(archive_size));
 
+    space::check_free_space(req, format)?;
+
     let motw = read_origin_or_raw_motw(&req.archive_path, req.origin_fallback.as_ref())?;
     let staging = StagingGuard::create_sibling(&req.dest_dir)?;
     let canonical_staging = staging.path().canonicalize()?;
 
-    let mut budget = ExtractBudget::new(archive_size, limits);
+    let mut budget = ExtractBudget::new(archive_size, limits).with_cancel(req.cancel.clone());
     let mut seen = SeenPaths::default();
 
     // 5. Run audited custom per-entry extractor loop (never bulk .extract() / .unpack()).

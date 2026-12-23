@@ -17,6 +17,7 @@
   import RulesEditor from "./RulesEditor.svelte";
   import ScheduleEditor from "./ScheduleEditor.svelte";
   import SidecarsTab from "./SidecarsTab.svelte";
+  import SigningKeysTab from "./SigningKeysTab.svelte";
 
   export type SettingsTab =
     | "general"
@@ -26,6 +27,7 @@
     | "sidecars"
     | "automation"
     | "remotes"
+    | "signing-keys"
     | "browsers"
     | "about";
 
@@ -102,6 +104,7 @@
 
   let activeTab = $state<SettingsTab>("general");
   let destDir = $state("");
+  let overflowDir = $state("");
   let maxConcurrent = $state(4);
   let maxConns = $state(8);
   let writeBufferMb = $state(16);
@@ -111,6 +114,7 @@
   let overwriteExisting = $state(false);
   let sqliteFull = $state(false);
   let savedMsg = $state<string | null>(null);
+  let saveError = $state<string | null>(null);
   let saving = $state(false);
   let updateStatus = $state<UpdateCheckView | null>(null);
   let checkingUpdates = $state(false);
@@ -153,6 +157,7 @@
         void refreshBrowserStatus();
       }
       destDir = settings.defaultDestDir;
+      overflowDir = settings.overflowDir ?? "";
       maxConcurrent = settings.maxConcurrentDownloads;
       maxConns = settings.defaultMaxConnsPerDownload;
       writeBufferMb = settings.writeBufferMb;
@@ -163,6 +168,7 @@
       sqliteFull = settings.sqliteSynchronousFull;
       pauseOnMetered = settings.pauseOnMetered;
       savedMsg = null;
+      saveError = null;
     }
   });
 
@@ -170,6 +176,7 @@
     e.preventDefault();
     saving = true;
     savedMsg = null;
+    saveError = null;
     try {
       const capMb = globalMaxMb.trim() ? Number.parseFloat(globalMaxMb.trim()) : null;
       const globalMaxBps =
@@ -178,6 +185,7 @@
           : null;
       await onSaveSettings({
         defaultDestDir: destDir.trim(),
+        overflowDir: overflowDir.trim() || null,
         maxConcurrentDownloads: Math.max(1, Math.min(16, maxConcurrent)),
         defaultMaxConnsPerDownload: Math.max(1, Math.min(16, maxConns)),
         writeBufferMb: Math.max(4, Math.min(32, writeBufferMb)),
@@ -188,6 +196,9 @@
         pauseOnMetered,
       });
       savedMsg = "Settings saved.";
+    } catch (err) {
+      saveError =
+        (err as { message?: string } | null)?.message ?? "Could not save the settings.";
     } finally {
       saving = false;
     }
@@ -221,6 +232,7 @@
           { id: "sidecars", label: "Media & Sidecars" },
           { id: "automation", label: "Automation" },
           { id: "remotes", label: "Saved Remotes" },
+          { id: "signing-keys", label: "Signing Keys" },
           { id: "browsers", label: "Browser Integration" },
           { id: "about", label: "Portable & About" },
         ] as tab (tab.id)}
@@ -255,6 +267,26 @@
                   onclick={async () => {
                     const p = await onPickDirectory();
                     if (p) destDir = p;
+                  }}
+                >
+                  Browse…
+                </button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="overflow-dir">
+                Overflow folder, used when a download does not fit in its normal folder (optional)
+              </label>
+              <div class="inline">
+                <input id="overflow-dir" type="text" bind:value={overflowDir} placeholder="None" />
+                <button
+                  type="button"
+                  class="btn secondary"
+                  aria-label="Browse for the overflow folder"
+                  onclick={async () => {
+                    const p = await onPickDirectory();
+                    if (p) overflowDir = p;
                   }}
                 >
                   Browse…
@@ -311,6 +343,7 @@
             </label>
 
             <div class="actions">
+              {#if saveError}<span class="caveat update-error" role="alert">{saveError}</span>{/if}
               {#if savedMsg}<span class="saved">{savedMsg}</span>{/if}
               <button type="submit" class="btn primary" disabled={saving}>
                 {saving ? "Saving…" : "Save settings"}
@@ -319,6 +352,8 @@
           </form>
         {:else if activeTab === "network"}
           <NetworkProtocolsTab />
+        {:else if activeTab === "signing-keys"}
+          <SigningKeysTab />
         {:else if activeTab === "rules"}
           <RulesEditor
             {rules}

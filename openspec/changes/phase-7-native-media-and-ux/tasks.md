@@ -91,11 +91,11 @@ Delivered in two parts: `M7.4a` is `4.1`, `4.2`, `4.3` and `4.5`; `M7.4b` is `4.
 
 ## 5. Milestone 7.5 — Trust and Distribution
 
-- [ ] 5.1 minisign verification with the locked `aws-lc-rs` and `blake2`; approved keys through `local-only` routes. Verify: upstream-tool fixtures; wrong key, unknown key, changed trusted comment and old format; a failed check prevents extraction and actions; no new crate.
-- [ ] 5.2 Signed receipts, `ezdl receipt export|verify`, and careful wording in the UI. Verify: each changed field is detected; no user information or query in the output; an existing file is not overwritten.
-- [ ] 5.3 Free-space check before extraction. Verify: too large, understated, overflowing and undeclared sizes.
-- [ ] 5.4 `overflow_dir`. Verify: each scenario of "Overflow Folder"; remote callers stay inside the root.
-- [ ] 5.5 Winget, Scoop, Homebrew-tap and AUR generators in `release.yml`. **Spike `S7.10`.** Verify: hashes match `SHA256SUMS`; validators pass; hostile version text refused; no publishing credentials in the workflow.
+- [x] 5.1 minisign verification with the locked `aws-lc-rs` and `blake2`; approved keys through `local-only` routes. Verify: upstream-tool fixtures; wrong key, unknown key, changed trusted comment and old format; a failed check prevents extraction and actions; no new crate.
+- [x] 5.2 Signed receipts, `ezdl receipt export|verify`, and careful wording in the UI. Verify: each changed field is detected; no user information or query in the output; an existing file is not overwritten.
+- [x] 5.3 Free-space check before extraction. Verify: too large, understated, overflowing and undeclared sizes.
+- [x] 5.4 `overflow_dir`. Verify: each scenario of "Overflow Folder"; remote callers stay inside the root.
+- [x] 5.5 Winget, Scoop, Homebrew-tap and AUR generators in `release.yml`. **Spike `S7.10`.** Verify: hashes match `SHA256SUMS`; validators pass; hostile version text refused; no publishing credentials in the workflow.
 - **Exit 7.5:** `T51` tests green; `arm64` growth ≤ 150 KB; standing checks green.
 
   ```bash

@@ -263,6 +263,10 @@ fn local_only_subcommands_fail_fast_and_never_dial() {
         vec!["sidecar", "update", "deno", "--yes"],
         vec!["sidecar", "rollback", "deno"],
         vec!["sftp", "approve-host-key", "host", "ssh-ed25519 AAAA"],
+        vec!["signing-key", "list"],
+        vec!["signing-key", "add", "x", "RWAAAA"],
+        vec!["signing-key", "remove", "0000000000000000"],
+        vec!["receipt", "verify", "x.ezdl-receipt.json"],
     ] {
         let mut full = vec!["--remote", url.as_str()];
         full.extend(args.iter().copied());

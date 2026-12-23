@@ -1116,6 +1116,8 @@ dependencies = [
 name = "dm-cli"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "blake3",
  "clap",
  "crossterm",
  "dm-ipc",
@@ -1326,6 +1328,8 @@ name = "dm-postproc"
 version = "0.1.0"
 dependencies = [
  "apple-native-keyring-store",
+ "aws-lc-rs",
+ "blake2",
  "bzip2",
  "dm-core",
  "dm-net",

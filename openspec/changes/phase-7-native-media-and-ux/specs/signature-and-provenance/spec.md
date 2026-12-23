@@ -36,7 +36,7 @@ Routes that list, add or remove signing keys MUST be local-only.
 - **THEN** the response is `404` and the approved keys are unchanged
 
 ### Requirement: Signed Download Receipts
-On request, the daemon SHALL export an `.ezdl-receipt.json` with the file name, size, SHA-256 and BLAKE3 hashes, completion time, application version, signature result, and source URL without user information or query. It MUST be signed with a key created on that installation. The export MUST NOT overwrite an existing file. The user interface MUST describe a receipt as evidence of later changes and MUST NOT describe it as proof of origin.
+On request, the daemon SHALL export an `.ezdl-receipt.json` with the file name, size, BLAKE3 hash, SHA-256 hash if one was calculated, completion time, application version, signature result, and source URL without user information or query. It MUST be signed with a key created on that installation. The export MUST NOT overwrite an existing file. The user interface MUST describe a receipt as evidence of later changes and MUST NOT describe it as proof of origin.
 
 #### Scenario: Edited receipt detected
 - **WHEN** any field of an exported receipt is changed

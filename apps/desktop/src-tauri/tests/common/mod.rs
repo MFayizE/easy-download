@@ -7,13 +7,15 @@ use std::time::Duration;
 
 use dm_ipc::{ApiError, BearerToken, BoxFuture, DaemonService, IpcClient, IpcEndpoint, serve_ipc};
 use dm_platform::{AppDirs, resolve_app_dirs_with_env};
+use dm_protocol::receipt::{RECEIPT_SCHEMA, Receipt};
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
     DownloadSummary, EnqueueRequest, EnqueueResponse, FilePresence, HandoffRequest,
     HandoffResponse, HandoffView, HealthResponse, ListDownloadsResponse, PriorityMode,
     RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
     SavedRemoteCreateRequest, SavedRemoteListResponse, SavedRemoteView, SearchResponse,
-    SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
+    SettingsPatch, SettingsView, ShutdownRequest, SignatureStatus, SigningKeyCreateRequest,
+    SigningKeyListResponse, SigningKeyView, VerifyRequest, VerifyResponse,
 };
 use tempfile::TempDir;
 use tokio::sync::broadcast;
@@ -59,6 +61,33 @@ pub fn sample_remote() -> SavedRemoteView {
         url: "https://nas.example:8443".to_owned(),
         pin_sha256: Some("ab".repeat(32)),
         created_at: 3,
+    }
+}
+
+pub fn sample_key(name: String) -> SigningKeyView {
+    SigningKeyView {
+        id: "E7620F1842B4E81F".to_owned(),
+        name,
+        public_key: "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3".to_owned(),
+        created_at: 5,
+    }
+}
+
+pub fn sample_receipt() -> Receipt {
+    Receipt {
+        schema: RECEIPT_SCHEMA.to_owned(),
+        app_version: "0.1.0".to_owned(),
+        issued_at: 6,
+        completed_at: Some(5),
+        filename: "big.iso".to_owned(),
+        total_bytes: 1000,
+        blake3: "ab".repeat(32),
+        sha256: None,
+        signature_status: SignatureStatus::None,
+        signature_key_id: None,
+        source_url: "https://cdn.example.com/big.iso".to_owned(),
+        signer_pubkey_b64: String::new(),
+        ed25519_signature_b64: String::new(),
     }
 }
 
@@ -171,6 +200,9 @@ impl DaemonService for MockDaemon {
                 protocol: Some(dm_protocol::v1::ProtocolKind::H2),
                 motw_mechanism: Some("Zone.Identifier".to_owned()),
                 handoff: None,
+                postproc_status: Some("ok".to_owned()),
+                postproc_message: None,
+                signature: None,
                 request_header_names: Vec::new(),
                 segments: vec![dm_protocol::v1::SegmentView {
                     segment_id: 0,
@@ -243,6 +275,7 @@ impl DaemonService for MockDaemon {
                 algo: req.algo.unwrap_or(dm_protocol::v1::ChecksumAlgo::Blake3),
                 computed_hex: "aa".repeat(32),
                 blake3_hex: "aa".repeat(32),
+                signature: None,
             })
         })
     }
@@ -301,6 +334,7 @@ impl DaemonService for MockDaemon {
                 overwrite_existing: false,
                 sqlite_synchronous_full: false,
                 pause_on_metered: false,
+                overflow_dir: None,
             })
         })
     }
@@ -321,6 +355,7 @@ impl DaemonService for MockDaemon {
                 overwrite_existing: patch.overwrite_existing.unwrap_or(false),
                 sqlite_synchronous_full: patch.sqlite_synchronous_full.unwrap_or(false),
                 pause_on_metered: patch.pause_on_metered.unwrap_or(false),
+                overflow_dir: patch.overflow_dir.flatten(),
             })
         })
     }
@@ -386,6 +421,25 @@ impl DaemonService for MockDaemon {
     }
     fn delete_remote(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Ok(()) })
+    }
+    fn list_signing_keys(&self) -> BoxFuture<'_, Result<SigningKeyListResponse, ApiError>> {
+        Box::pin(async {
+            Ok(SigningKeyListResponse {
+                items: vec![sample_key("Publisher".to_owned())],
+            })
+        })
+    }
+    fn add_signing_key(
+        &self,
+        req: SigningKeyCreateRequest,
+    ) -> BoxFuture<'_, Result<SigningKeyView, ApiError>> {
+        Box::pin(async move { Ok(sample_key(req.name)) })
+    }
+    fn delete_signing_key(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn download_receipt(&self, _id: String) -> BoxFuture<'_, Result<Receipt, ApiError>> {
+        Box::pin(async { Ok(sample_receipt()) })
     }
     fn handoff(
         &self,

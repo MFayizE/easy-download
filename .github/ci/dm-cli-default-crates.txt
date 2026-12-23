@@ -3,11 +3,13 @@ anstream
 anstyle
 anstyle-parse
 anstyle-query
+arrayvec
 atomic-waker
 aws-lc-rs
 aws-lc-sys
 base64
 bitflags
+blake3
 block-buffer
 bytes
 castaway
@@ -21,6 +23,7 @@ cmake
 colorchoice
 compact_str
 const-oid
+constant_time_eq
 convert_case
 cpufeatures
 crossterm

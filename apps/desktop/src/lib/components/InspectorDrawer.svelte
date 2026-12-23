@@ -2,7 +2,9 @@
   import {
     formatBytes,
     formatPercent,
+    formatPostproc,
     formatProtocol,
+    formatSignature,
     formatSpeed,
     formatStateLabel,
   } from "../format";
@@ -50,6 +52,7 @@
     loadDiagnostics,
     onOpenSettings,
     onOpenHandoff,
+    onExportReceipt,
   }: {
     open: boolean;
     dock: "bottom" | "right";
@@ -71,6 +74,7 @@
       id: string,
       algo?: ChecksumAlgo,
       expectedHex?: string,
+      checkSignature?: boolean,
     ) => Promise<VerifyView | null>;
     onOpenRefresh: (row: DownloadRow) => void;
     onOpenRelink: (row: DownloadRow) => void;
@@ -84,12 +88,14 @@
     loadDiagnostics?: (id: string) => Promise<DownloadDiagnostics>;
     onOpenSettings?: (tab: "general" | "schedule") => void;
     onOpenHandoff?: (row: DownloadRow) => void;
+    onExportReceipt?: (id: string) => void;
   } = $props();
 
   let activeTab = $state<InspectorTab>("overview");
   let selectedSegId = $state<number | null>(null);
   let verifyAlgo = $state<ChecksumAlgo>("blake3");
   let verifyExpectedHex = $state("");
+  let verifySignature = $state(false);
   let verifyResult = $state<VerifyView | null>(null);
   let verifyOpen = $state(false);
   let verifying = $state(false);
@@ -166,7 +172,11 @@
       (effectiveRow.filePresence === "Present" || effectiveRow.filePresence === "Relocated"),
   );
   let canReveal = $derived(canOpen);
-  let canVerify = $derived(canOpen);
+  let signatureFailed = $derived(detail?.signature?.status === "failed");
+  // A file whose signature failed after the download can be checked again.
+  let canVerify = $derived(
+    canOpen || (signatureFailed && effectiveRow?.filePresence === "Present"),
+  );
   let canExtract = $derived(
     canOpen &&
       effectiveRow !== null &&
@@ -244,7 +254,7 @@
     verifying = true;
     try {
       const hex = verifyExpectedHex.trim() || undefined;
-      verifyResult = await onVerify(effectiveRow.id, verifyAlgo, hex);
+      verifyResult = await onVerify(effectiveRow.id, verifyAlgo, hex, verifySignature);
     } finally {
       verifying = false;
     }
@@ -459,6 +469,10 @@
             placeholder="Expected hex (optional)"
             class="mono"
           />
+          <label class="verify-signature">
+            <input type="checkbox" bind:checked={verifySignature} />
+            <span>Check the signature</span>
+          </label>
           <button type="submit" class="btn primary small" disabled={verifying}>
             {verifying ? "Checking…" : "Run check"}
           </button>
@@ -472,6 +486,9 @@
             ({verifyResult.algo.toUpperCase()}):
             <code>{verifyResult.computedHex.slice(0, 24)}…</code>
           </span>
+          {#if verifyResult.signature}
+            <span>Signature: {formatSignature(verifyResult.signature)}</span>
+          {/if}
           <button
             type="button"
             class="mini-btn"
@@ -544,6 +561,35 @@
             </dd>
           {/if}
 
+          {#if detail?.signature}
+            <dt>Signature</dt>
+            <dd class:err-text={signatureFailed}>{formatSignature(detail.signature)}</dd>
+          {/if}
+
+          {#if detail?.postprocStatus}
+            <dt>After download</dt>
+            <dd class:err-text={detail.postprocStatus === "blocked"}>
+              {formatPostproc(detail.postprocStatus, detail.postprocMessage)}
+            </dd>
+          {/if}
+
+          {#if effectiveRow.state === "Completed" && onExportReceipt}
+            <dt>Receipt</dt>
+            <dd>
+              <button
+                type="button"
+                class="mini-btn"
+                onclick={() => onExportReceipt(effectiveRow.id)}
+              >
+                Export receipt…
+              </button>
+              <span class="receipt-note">
+                Signed by this installation — detects later changes; does not prove origin to third
+                parties
+              </span>
+            </dd>
+          {/if}
+
           {#if detail?.errorMessage}
             <dt>Error</dt>
             <dd class="err-text">{detail.errorMessage}</dd>
@@ -611,6 +657,16 @@
 {/if}
 
 <style>
+  .receipt-note {
+    font-size: var(--fs-xs);
+    color: var(--text-secondary);
+  }
+  .verify-signature {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    white-space: nowrap;
+  }
   .drawer {
     flex-shrink: 0;
     background: var(--bg-surface);

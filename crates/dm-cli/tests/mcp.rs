@@ -545,6 +545,30 @@ fn strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// The version text of the client comes back in an error, so it is cut and cleaned.
+#[test]
+fn an_unknown_protocol_version_is_returned_short_and_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::start(dir.path(), &[]);
+    let version = format!("2099\u{1b}[31m\u{202e}\r\n{}", "9".repeat(100_000));
+    session.send(
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientCapabilities": {},
+        } } })
+        .to_string(),
+    );
+    let error = session.receive()["error"].clone();
+    assert_eq!(error["code"], -32022);
+    let requested = error["data"]["requested"].as_str().unwrap();
+    assert!(requested.starts_with("2099"), "{requested}");
+    assert!(requested.chars().count() <= 65, "{}", requested.len());
+    assert!(
+        !requested.chars().any(|c| c.is_control() || c == '\u{202e}'),
+        "{requested:?}"
+    );
+}
+
 #[test]
 fn a_bad_line_gets_an_error_and_the_next_one_is_answered() {
     let dir = tempfile::tempdir().unwrap();

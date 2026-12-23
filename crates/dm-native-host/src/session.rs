@@ -1577,6 +1577,9 @@ mod tests {
             protocol: None,
             motw_mechanism: None,
             handoff: None,
+            postproc_status: None,
+            postproc_message: None,
+            signature: None,
             request_header_names: Vec::new(),
             segments: Vec::new(),
         }
@@ -1639,6 +1642,7 @@ mod tests {
                     overwrite_existing: false,
                     sqlite_synchronous_full: false,
                     pause_on_metered: false,
+                    overflow_dir: None,
                 })
             })
         }

@@ -80,7 +80,9 @@ describe("Part A regression tests", () => {
     const hexIn = screen.getByLabelText("Expected checksum hex (optional)");
     await fireEvent.input(hexIn, { target: { value: "deadbeef" } });
     await fireEvent.click(screen.getByRole("button", { name: "Run check" }));
-    await waitFor(() => expect(onVerify).toHaveBeenCalledWith(baseRow.id, "sha256", "deadbeef"));
+    await waitFor(() =>
+      expect(onVerify).toHaveBeenCalledWith(baseRow.id, "sha256", "deadbeef", false),
+    );
   });
 
   it("surfaces daemon mismatch message on RefreshIdentityMismatch 409", async () => {

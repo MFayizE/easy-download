@@ -7,7 +7,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::schema::{
     MIGRATION_V001_SQL, MIGRATION_V002_SQL, MIGRATION_V003_SQL, MIGRATION_V004_SQL,
-    MIGRATION_V005_SQL,
+    MIGRATION_V005_SQL, MIGRATION_V006_SQL,
 };
 
 struct Migration {
@@ -41,6 +41,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 5,
         name: "v005_phase7_remotes",
         sql: MIGRATION_V005_SQL,
+    },
+    Migration {
+        version: 6,
+        name: "v006_phase7_signing_keys",
+        sql: MIGRATION_V006_SQL,
     },
 ];
 

@@ -209,6 +209,17 @@ enum WriteCmd {
         id: String,
         reply: oneshot::Sender<Result<bool, DbError>>,
     },
+    InsertSigningKey {
+        row: Box<SigningKeyRow>,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+    DeleteSigningKey {
+        id: String,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+    InterruptPostproc {
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
     ClaimEnqueueKey {
         key: String,
         url: String,
@@ -967,6 +978,74 @@ impl SqliteStore {
         .map_err(|e| DbError::Backend(format!("list_saved_remotes panicked: {e}")))?
     }
 
+    /// Saves an approved minisign key. Returns `false` when a key with this ID exists already.
+    pub async fn insert_signing_key(&self, row: SigningKeyRow) -> Result<bool, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::InsertSigningKey {
+                row: Box::new(row),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Removes an approved minisign key. Returns `false` when the ID is unknown.
+    pub async fn delete_signing_key(&self, id: &str) -> Result<bool, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::DeleteSigningKey {
+                id: id.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Marks the post-download actions that a stopped daemon left unfinished.
+    pub async fn interrupt_unfinished_postproc(&self) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::InterruptPostproc { reply: tx })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Lists the approved minisign keys, oldest first.
+    pub async fn list_signing_keys(&self) -> Result<Vec<SigningKeyRow>, DbError> {
+        let reader = self.acquire_reader();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, public_key, created_at
+                     FROM signing_keys ORDER BY created_at, id",
+                )
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            stmt.query_map([], |row| {
+                Ok(SigningKeyRow {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    public_key: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })
+            .map_err(|e| DbError::Backend(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| DbError::Backend(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("list_signing_keys panicked: {e}")))?
+    }
+
     /// Reserves `key` for a download that is about to be inserted as `download_id`.
     ///
     /// The caller must hold one lock over this call and that insert: a key whose download does not
@@ -1586,6 +1665,15 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
         }
         WriteCmd::DeleteSavedRemote { id, reply } => {
             let _ = reply.send(exec_delete_saved_remote(conn, &id));
+        }
+        WriteCmd::InsertSigningKey { row, reply } => {
+            let _ = reply.send(exec_insert_signing_key(conn, &row));
+        }
+        WriteCmd::DeleteSigningKey { id, reply } => {
+            let _ = reply.send(exec_delete_signing_key(conn, &id));
+        }
+        WriteCmd::InterruptPostproc { reply } => {
+            let _ = reply.send(exec_interrupt_postproc(conn));
         }
         WriteCmd::ClaimEnqueueKey {
             key,
@@ -2213,6 +2301,15 @@ pub struct SavedRemoteRow {
     pub created_at: i64,
 }
 
+/// One minisign public key that the user has approved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigningKeyRow {
+    pub id: String,
+    pub name: String,
+    pub public_key: String,
+    pub created_at: i64,
+}
+
 /// Result of [`SqliteStore::claim_enqueue_key`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnqueueKeyClaim {
@@ -2238,6 +2335,31 @@ fn exec_delete_saved_remote(conn: &mut Connection, id: &str) -> Result<bool, DbE
     conn.execute("DELETE FROM saved_remotes WHERE id = ?1", params![id])
         .map(|n| n > 0)
         .map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_insert_signing_key(conn: &mut Connection, row: &SigningKeyRow) -> Result<bool, DbError> {
+    conn.execute(
+        "INSERT INTO signing_keys (id, name, public_key, created_at)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
+        params![row.id, row.name, row.public_key, row.created_at],
+    )
+    .map(|n| n > 0)
+    .map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_delete_signing_key(conn: &mut Connection, id: &str) -> Result<bool, DbError> {
+    conn.execute("DELETE FROM signing_keys WHERE id = ?1", params![id])
+        .map(|n| n > 0)
+        .map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_interrupt_postproc(conn: &mut Connection) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE downloads SET postproc_status = 'interrupted' WHERE postproc_status = 'running'",
+        [],
+    )
+    .map(|_| ())
+    .map_err(|e| DbError::Backend(e.to_string()))
 }
 
 fn exec_claim_enqueue_key(
@@ -2396,56 +2518,7 @@ fn exec_upsert_host_max_conns(
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))
 }
 
-fn query_download_detail(conn: &Connection, id: &str) -> Result<DownloadDetail, DbError> {
-    let (
-        summary,
-        final_url,
-        referrer_url,
-        source_title,
-        accept_ranges,
-        etag,
-        last_modified,
-        content_type,
-        checksum_algo,
-        expected_checksum,
-        computed_sha256,
-        tags_json,
-        notes,
-        error_message,
-    ) = conn
-        .query_row(
-            "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
-                    downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
-                    error_code, created_at, updated_at, completed_at,
-                    final_url, referrer_url, source_title, accept_ranges, etag, last_modified,
-                    content_type, checksum_algo, expected_checksum, computed_sha256,
-                    tags_json, notes, error_message
-             FROM downloads WHERE id = ?1",
-            params![id],
-            |row| {
-                let summary = map_download_summary(row)?;
-                Ok((
-                    summary,
-                    row.get::<_, Option<String>>(16)?,
-                    row.get::<_, Option<String>>(17)?,
-                    row.get::<_, Option<String>>(18)?,
-                    row.get::<_, i64>(19)? != 0,
-                    row.get::<_, Option<String>>(20)?,
-                    row.get::<_, Option<String>>(21)?,
-                    row.get::<_, Option<String>>(22)?,
-                    row.get::<_, Option<String>>(23)?,
-                    row.get::<_, Option<String>>(24)?,
-                    row.get::<_, Option<String>>(25)?,
-                    row.get::<_, String>(26)?,
-                    row.get::<_, String>(27)?,
-                    row.get::<_, Option<String>>(28)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|e| DbError::Backend(e.to_string()))?
-        .ok_or_else(|| DbError::NotFound(id.to_owned()))?;
-
+fn query_segments(conn: &Connection, id: &str) -> Result<Vec<SegmentView>, DbError> {
     let mut seg_stmt = conn
         .prepare(
             "SELECT segment_id, start_offset, end_offset, verified_cursor, state
@@ -2475,6 +2548,62 @@ fn query_download_detail(conn: &Connection, id: &str) -> Result<DownloadDetail, 
     for s in seg_rows {
         segments.push(s.map_err(|e| DbError::Backend(e.to_string()))?);
     }
+    Ok(segments)
+}
+
+fn query_download_detail(conn: &Connection, id: &str) -> Result<DownloadDetail, DbError> {
+    let (
+        summary,
+        final_url,
+        referrer_url,
+        source_title,
+        accept_ranges,
+        etag,
+        last_modified,
+        content_type,
+        checksum_algo,
+        expected_checksum,
+        computed_sha256,
+        tags_json,
+        notes,
+        error_message,
+        postproc_status,
+    ) = conn
+        .query_row(
+            "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
+                    downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
+                    error_code, created_at, updated_at, completed_at,
+                    final_url, referrer_url, source_title, accept_ranges, etag, last_modified,
+                    content_type, checksum_algo, expected_checksum, computed_sha256,
+                    tags_json, notes, error_message, postproc_status
+             FROM downloads WHERE id = ?1",
+            params![id],
+            |row| {
+                let summary = map_download_summary(row)?;
+                Ok((
+                    summary,
+                    row.get::<_, Option<String>>(16)?,
+                    row.get::<_, Option<String>>(17)?,
+                    row.get::<_, Option<String>>(18)?,
+                    row.get::<_, i64>(19)? != 0,
+                    row.get::<_, Option<String>>(20)?,
+                    row.get::<_, Option<String>>(21)?,
+                    row.get::<_, Option<String>>(22)?,
+                    row.get::<_, Option<String>>(23)?,
+                    row.get::<_, Option<String>>(24)?,
+                    row.get::<_, Option<String>>(25)?,
+                    row.get::<_, String>(26)?,
+                    row.get::<_, String>(27)?,
+                    row.get::<_, Option<String>>(28)?,
+                    row.get::<_, Option<String>>(29)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| DbError::Backend(e.to_string()))?
+        .ok_or_else(|| DbError::NotFound(id.to_owned()))?;
+
+    let segments = query_segments(conn, id)?;
 
     let expected = match (checksum_algo.as_deref(), expected_checksum) {
         (Some(a), Some(hex)) => str_to_checksum_algo(a).map(|algo| ChecksumSpec { algo, hex }),
@@ -2499,6 +2628,9 @@ fn query_download_detail(conn: &Connection, id: &str) -> Result<DownloadDetail, 
         protocol: None,
         motw_mechanism: None,
         handoff: None,
+        postproc_status,
+        postproc_message: None,
+        signature: None,
         request_header_names: Vec::new(),
         segments,
     })

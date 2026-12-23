@@ -50,6 +50,7 @@ use crate::protocols_api::{
 };
 use crate::resume::{self, ResumeDescriptor, ResumeKind};
 
+mod after_download;
 mod handoff;
 mod policies;
 pub use policies::spawn_speed_governor;
@@ -167,6 +168,13 @@ pub struct DownloadManager {
     enqueue_key_lock: tokio::sync::Mutex<()>,
     /// Makes a saved remote and its key in the credential store one unit.
     remotes_lock: tokio::sync::Mutex<()>,
+    /// The app folder; the receipt key lives in it.
+    data_dir: PathBuf,
+    /// Makes creating the receipt key one unit.
+    receipt_key_lock: tokio::sync::Mutex<()>,
+    /// Checks and actions after a download, by download.
+    actions: Mutex<HashMap<String, after_download::ActionTask>>,
+    action_turns: tokio::sync::Semaphore,
     /// `true` only under `--insecure-allow-plaintext-remote` (reported by `/v1/health`).
     remote_insecure: AtomicBool,
     /// WASM plugin registry + sandbox supervisor (feature `plugins`; unset = unavailable).
@@ -196,6 +204,7 @@ impl DownloadManager {
             overwrite_existing: false,
             sqlite_synchronous_full: false,
             pause_on_metered: false,
+            overflow_dir: None,
         };
 
         let loaded_settings = match store.get_setting(SETTINGS_DB_KEY).await {
@@ -210,9 +219,10 @@ impl DownloadManager {
         };
 
         // `<data>/resume` sits next to `<data>/sidecars` (both under the app root directory).
-        let resume_dir = sidecars_dir
+        let data_dir = sidecars_dir
             .parent()
-            .map_or_else(|| PathBuf::from("resume"), |root| root.join("resume"));
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let resume_dir = data_dir.join("resume");
         let postproc = Arc::new(
             DaemonPostProc::new(&store, Arc::clone(&transport), sidecars_dir, portable).await,
         );
@@ -228,6 +238,9 @@ impl DownloadManager {
             .await,
         );
         let metered = Self::load_metered_policy(&store).await;
+        if let Err(err) = store.interrupt_unfinished_postproc().await {
+            warn!(error = %err, "failed marking interrupted post-download actions");
+        }
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let manager = Self {
             store,
@@ -255,6 +268,10 @@ impl DownloadManager {
             metered_save: tokio::sync::Mutex::new(()),
             enqueue_key_lock: tokio::sync::Mutex::new(()),
             remotes_lock: tokio::sync::Mutex::new(()),
+            data_dir,
+            receipt_key_lock: tokio::sync::Mutex::new(()),
+            actions: Mutex::new(HashMap::new()),
+            action_turns: tokio::sync::Semaphore::new(after_download::PARALLEL_ACTIONS),
             remote_insecure: AtomicBool::new(false),
             #[cfg(feature = "plugins")]
             plugins: std::sync::OnceLock::new(),
@@ -437,6 +454,10 @@ impl DownloadManager {
             for (_, entry) in entries {
                 let _ = entry.handle.await;
             }
+            // A download that just completed may have started its actions.
+            for actions in self.stop_all_actions() {
+                let _ = actions.await;
+            }
         })
         .await;
 
@@ -461,6 +482,7 @@ impl DownloadManager {
                 overwrite_existing: false,
                 sqlite_synchronous_full: false,
                 pause_on_metered: false,
+                overflow_dir: None,
             },
             |g| g.clone(),
         )
@@ -613,10 +635,9 @@ impl DownloadManager {
             .await
             .map_err(db_to_api_error)?;
         // Until it completes, the final path is only a plan: a file there is someone else's.
-        let final_path = detail
-            .summary
-            .final_path
-            .filter(|_| detail.summary.state == DownloadState::Completed);
+        let owned = detail.summary.state == DownloadState::Completed
+            || self.failed_after_completion(id).await;
+        let final_path = detail.summary.final_path.filter(|_| owned);
         let files = DeletableFiles {
             dest_dir: detail.summary.dest_dir,
             filename: detail.summary.filename,
@@ -1096,7 +1117,7 @@ impl DownloadManager {
             }
         };
 
-        let safe_dest = route.dest;
+        let mut safe_dest = route.dest;
         if let Some(ref rule_id) = route.matched_rule_id {
             let rule_name = rules
                 .iter()
@@ -1109,6 +1130,36 @@ impl DownloadManager {
                 category: route.category.clone(),
                 dest_dir: safe_dest.dest_dir().to_string_lossy().into_owned(),
             });
+        }
+        // Decided once, before anything is written: a job with data stays in its folder.
+        if let (false, Some(size)) = (preserve_existing_dest, probe.total_bytes) {
+            let folder = match self.overflow_for_job(id, safe_dest.dest_dir(), size).await {
+                Ok(folder) => folder,
+                Err(err) => {
+                    self.fail_download(
+                        id,
+                        DownloadState::Probing,
+                        err.to_error_code(),
+                        err.to_string(),
+                        err.is_retryable(),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            if let Some(folder) = folder {
+                match self.move_to_overflow(id, &folder, &safe_dest).await {
+                    Ok(dest) => {
+                        safe_dest = dest;
+                        self.tell_overflow(id, &route.category, &folder);
+                    }
+                    Err((code, message)) => {
+                        self.fail_download(id, DownloadState::Probing, code, message, true)
+                            .await;
+                        return;
+                    }
+                }
+            }
         }
         let final_path_str = safe_dest.final_path().to_string_lossy().into_owned();
         let temp_path_str = safe_dest.partial_path().to_string_lossy().into_owned();
@@ -1256,6 +1307,19 @@ impl DownloadManager {
 
         match run_result {
             TransferOutcome::Completed { total_bytes } => {
+                let signature = match self.find_signature(&eph, &probe.final_url, &cancel).await {
+                    after_download::FoundSignature::Text(raw) => Some(raw),
+                    after_download::FoundSignature::None => None,
+                    after_download::FoundSignature::Interrupted => {
+                        let _ = self.storage.close_for_pause(handle).await;
+                        let _ = self
+                            .store
+                            .update_state(id, DownloadState::Paused, false, None, None)
+                            .await;
+                        self.emit_state_change(id, DownloadState::Running, DownloadState::Paused);
+                        return;
+                    }
+                };
                 let _ = self
                     .store
                     .update_state(id, DownloadState::Verifying, true, None, None)
@@ -1276,6 +1340,20 @@ impl DownloadManager {
                         return;
                     }
                 };
+
+                // Before the row can say `Finalizing`: recovery renames such a file without
+                // another look. A crash here repeats the check on the next run.
+                if let Err(message) = self.admit_file(id, signature, &summary.partial_path).await {
+                    self.fail_download(
+                        id,
+                        DownloadState::Verifying,
+                        ErrorCode::LocalFileCorrupted,
+                        message,
+                        false,
+                    )
+                    .await;
+                    return;
+                }
 
                 // Mandatory W5 causal barrier: persist `computed_blake3` inside SQLite
                 // `Finalizing` transaction BEFORE atomic rename executes!
@@ -1378,6 +1456,9 @@ impl DownloadManager {
                 }
 
                 let completed_size = finalized.total_bytes.max(total_bytes);
+                let has_actions = self
+                    .announce_actions(id, Path::new(&finalized.final_path))
+                    .await;
                 if let Err(err) = self
                     .store
                     .mark_completed(
@@ -1397,16 +1478,30 @@ impl DownloadManager {
                 self.emit_state_change(id, DownloadState::Finalizing, DownloadState::Completed);
                 self.emit(DownloadEvent::Completed {
                     id: id.to_owned(),
-                    final_path: finalized.final_path,
+                    final_path: finalized.final_path.clone(),
                     total_bytes: completed_size,
-                    blake3_hex: finalized.blake3_hex,
+                    blake3_hex: finalized.blake3_hex.clone(),
                 });
-                // If queue just drained while a session-scoped power action is armed, emit countdown.
-                let is_drained = self.running.lock().is_ok_and(|r| r.len() <= 1)
-                    && self.pending_queue.lock().is_ok_and(|q| q.is_empty());
-                if is_drained && let Some(evt) = self.postproc.take_armed_power_event() {
-                    self.emit(evt);
+                if has_actions {
+                    let sha256_hex = detail
+                        .expected_checksum
+                        .filter(|c| c.algo == ChecksumAlgo::Sha256)
+                        .map(|c| c.hex.to_ascii_lowercase());
+                    self.start_actions(
+                        id,
+                        &eph,
+                        after_download::CompletedFile {
+                            final_url: probe.final_url,
+                            path: PathBuf::from(finalized.final_path),
+                            total_bytes: completed_size,
+                            blake3_hex: finalized.blake3_hex,
+                            sha256_hex,
+                        },
+                    );
                 }
+                // If queue just drained while a session-scoped power action is armed, emit
+                // countdown. With actions to do, their task does it.
+                self.offer_power_action(1);
             }
             TransferOutcome::Paused {
                 downloaded_bytes,
@@ -2650,6 +2745,13 @@ impl DaemonService for DaemonServiceAdapter {
                     .map_err(db_to_api_error)?;
             }
 
+            if let Some(folder) = mgr.caller_overflow() {
+                mgr.store
+                    .set_setting(&format!("{}:{id}", after_download::OVERFLOW_KEY), folder)
+                    .await
+                    .map_err(db_to_api_error)?;
+            }
+
             if let Some(hosts) = &allowed_hosts {
                 let list = serde_json::to_string(hosts.as_slice())
                     .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -2708,7 +2810,13 @@ impl DaemonService for DaemonServiceAdapter {
                 .await;
             if let Err(err) = inserted {
                 mgr.scrub_ephemeral(&id);
-                for key in ["dl_dest", "dl_private", HOSTS_KEY, handoff::VAULT_JOB_KEY] {
+                for key in [
+                    "dl_dest",
+                    "dl_private",
+                    HOSTS_KEY,
+                    handoff::VAULT_JOB_KEY,
+                    after_download::OVERFLOW_KEY,
+                ] {
                     let _ = mgr.store.delete_setting(&format!("{key}:{id}")).await;
                 }
                 // There is no download, but its idempotency key goes too.
@@ -2846,6 +2954,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .await
                 .ok()
                 .flatten();
+            mgr.add_after_download(&mut detail).await;
             if !dm_ipc::caller::is_remote() {
                 mgr.add_local_details(&mut detail).await;
             }
@@ -3063,6 +3172,7 @@ impl DaemonService for DaemonServiceAdapter {
                 entry.cancel.cancel();
                 let _ = tokio::time::timeout(Duration::from_secs(2), entry.handle).await;
             }
+            mgr.stop_actions(&id).await;
             // The run that just ended may have moved the download, so the paths are checked again.
             let files = if delete_file {
                 mgr.deletable_files(&id).await.ok().flatten()
@@ -3098,6 +3208,9 @@ impl DaemonService for DaemonServiceAdapter {
                 streams::DESCRIPTOR_KEY,
                 handoff::VAULT_JOB_KEY,
                 handoff::HANDOFF_KEY,
+                after_download::OVERFLOW_KEY,
+                after_download::SIGNATURE_KEY,
+                after_download::POSTPROC_KEY,
             ] {
                 let _ = mgr.store.delete_setting(&format!("{key}:{id}")).await;
             }
@@ -3236,6 +3349,11 @@ impl DaemonService for DaemonServiceAdapter {
                 if let Some(dir) = &eph.explicit_dest_dir {
                     persisted.push((format!("dl_dest:{id}"), dir.to_string_lossy().into_owned()));
                 }
+                // The new address decides the size, so the folder is the remote caller's choice.
+                persisted.push((
+                    format!("{}:{id}", after_download::OVERFLOW_KEY),
+                    mgr.caller_overflow().unwrap_or_default(),
+                ));
             }
             eph.headers = merged_headers;
             // Its own task: a caller that disconnects now must not leave half of the change behind.
@@ -3302,6 +3420,13 @@ impl DaemonService for DaemonServiceAdapter {
                 .relink_file(&id, &req.new_path)
                 .await
                 .map_err(db_to_api_error)?;
+            if !req.verify_blake3 && !mgr.failed_after_completion(&id).await {
+                // It may be another file, so an earlier signature result says nothing about it.
+                let _ = mgr
+                    .store
+                    .delete_setting(&format!("{}:{id}", after_download::SIGNATURE_KEY))
+                    .await;
+            }
             Ok(RelinkResponse {
                 id,
                 file_presence: FilePresence::Relocated,
@@ -3360,11 +3485,21 @@ impl DaemonService for DaemonServiceAdapter {
             });
             let matched = expected.is_none_or(|exp| exp.eq_ignore_ascii_case(&computed_hex));
 
+            let signature = if req.check_signature || req.signature_path.is_some() {
+                Some(
+                    mgr.verify_signature(&detail, path, &blake3_hex, &req)
+                        .await?,
+                )
+            } else {
+                None
+            };
+
             Ok(VerifyResponse {
                 matched,
                 algo,
                 computed_hex,
                 blake3_hex,
+                signature,
             })
         })
     }
@@ -3403,6 +3538,9 @@ impl DaemonService for DaemonServiceAdapter {
             if let Some(dir) = patch.default_dest_dir.as_deref() {
                 patch.default_dest_dir = dm_ipc::caller::jail_optional_dir(Some(dir))?;
             }
+            if let Some(Some(dir)) = patch.overflow_dir.as_ref() {
+                patch.overflow_dir = Some(checked_overflow_dir(dir)?);
+            }
             let updated = {
                 let mut g = mgr
                     .settings
@@ -3434,6 +3572,9 @@ impl DaemonService for DaemonServiceAdapter {
                 }
                 if let Some(v) = patch.pause_on_metered {
                     g.pause_on_metered = v;
+                }
+                if let Some(v) = patch.overflow_dir {
+                    g.overflow_dir = v;
                 }
                 g.clone()
             };
@@ -3821,6 +3962,7 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<dm_protocol::v1::ExtractDownloadResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            mgr.refuse_failed_signature(&id).await?;
             mgr.postproc
                 .extract_download(&mgr.store, Some(&mgr.verifier), &id, req)
                 .await
@@ -3832,7 +3974,10 @@ impl DaemonService for DaemonServiceAdapter {
         id: String,
     ) -> BoxFuture<'_, Result<dm_protocol::v1::PreviewDownloadResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
-        Box::pin(async move { mgr.postproc.preview_download(&mgr.store, &id).await })
+        Box::pin(async move {
+            mgr.refuse_failed_signature(&id).await?;
+            mgr.postproc.preview_download(&mgr.store, &id).await
+        })
     }
 
     fn get_postproc_settings(
@@ -4091,9 +4236,51 @@ impl DaemonService for DaemonServiceAdapter {
         })
     }
 
+    fn list_signing_keys(
+        &self,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::SigningKeyListResponse, ApiError>> {
+        Box::pin(self.0.signing_keys())
+    }
+
+    fn add_signing_key(
+        &self,
+        req: dm_protocol::v1::SigningKeyCreateRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::SigningKeyView, ApiError>> {
+        Box::pin(self.0.approve_signing_key(req))
+    }
+
+    fn delete_signing_key(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async move { self.0.remove_signing_key(&id).await })
+    }
+
+    fn download_receipt(
+        &self,
+        id: String,
+    ) -> BoxFuture<'_, Result<dm_protocol::receipt::Receipt, ApiError>> {
+        Box::pin(async move { self.0.receipt(&id).await })
+    }
+
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent> {
         self.0.events_tx.subscribe()
     }
+}
+
+/// The overflow folder to store, `None` for an empty text. It must exist now, but it may be missing
+/// later: an unplugged drive is ignored then, and its path is never created.
+fn checked_overflow_dir(raw: &str) -> Result<Option<String>, ApiError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let dir = dm_ipc::caller::jail_required_path(raw)?;
+    let path = Path::new(&dir);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            "the overflow folder must be an existing folder with an absolute path",
+        ));
+    }
+    Ok(Some(dir))
 }
 
 /// A proxy endpoint may be a private address, so a remote-chosen one would reach the daemon's own

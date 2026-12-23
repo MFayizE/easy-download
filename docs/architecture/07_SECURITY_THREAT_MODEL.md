@@ -181,7 +181,7 @@ Controls and tests are specified in `openspec/changes/phase-3-browser-integratio
 
 ### 2.9 Phase 7 — Native Media, Sidecar Updates, MCP, Hand-Off & Provenance Threats T44–T51
 
-Locked at Gate 2. `T44`–`T46` (`M7.1`), `T47` (`M7.2`) and `T48` (`M7.3`) are implemented and name their tests; the other gates are planned, and `M7.6` completes this column.
+Locked at Gate 2. `T44`–`T46` (`M7.1`), `T47` (`M7.2`), `T48` (`M7.3`), `T49` and `T50` (`M7.4`) and `T51` (`M7.5`) are implemented and name their tests; `M7.6` reviews this column.
 
 | ID | Threat (STRIDE) | Mitigation | Planned gate |
 | :--- | :--- | :--- | :--- |
@@ -192,7 +192,7 @@ Locked at Gate 2. `T44`–`T46` (`M7.1`), `T47` (`M7.2`) and `T48` (`M7.3`) are 
 | **T48** | **A pasted `curl` command writes outside the folder, reads files, weakens TLS or leaks secrets** (T, I) | closed option list; `-o` is a plain file name through `SafeDestPath` (`RF-1`); `-u`, `@file`, `-K` and bodies refused; `-k` has no effect; standard input only; redacted errors | **Implemented (`M7.3`):** `an_output_that_is_not_a_plain_name_refuses_the_command`, `options_that_read_files_send_data_or_carry_credentials_are_refused`, `shell_syntax_is_never_expanded`, `insecure_proxy_and_name_resolution_only_warn`, `headers_pass_the_rules_of_every_other_request`, `no_message_contains_a_secret`, `a_curl_command_as_an_argument_exits_with_2_and_is_not_repeated`, `request_headers_reach_only_the_field_of_the_add_dialog` (desktop); `output_names_agree_with_the_sanitizer` and `fuzz_curl_parser` |
 | **T49** | **Text in a page or file name steers an AI assistant into misusing `ezdl mcp`** (E, I) | read-only by default; fixed tool list enforced per call; no headers, proxy or private network; URL queries removed; rate limit; host list including redirects | **Implemented (`M7.4b`):** `the_tool_list_is_fixed_and_write_tools_need_the_flag`, `arguments_outside_the_schema_never_reach_the_daemon`, `the_eleventh_add_in_a_minute_is_refused`, `allow_host_is_passed_on_and_an_older_daemon_is_refused`, `results_hold_no_secrets_and_no_control_characters`, `with_the_real_daemon_no_private_address_and_no_other_host_is_contacted` (`dm-cli/tests/mcp.rs`); redirects: `dm-daemon/tests/m74_allowed_hosts.rs` |
 | **T50** | **Base path bypasses policy; cookie overwritten from a sibling domain; hand-off leaks credentials** (S, E, I) | prefix removed once before policy; `__Host-` cookie; hand-off only over verified HTTPS (platform trust store or `PinnedLeafCertVerifier`), no redirects, headers only with `send_headers: true` (`RF-3`), key in the OS credential store | policy matrix with and without a prefix (`remote_stack.rs`, `M7.4a`); Playwright behind both kinds of proxy; path-confusion tests; hand-off (`dm-daemon/tests/m74_handoff.rs`, `M7.4b`): `a_wrong_pin_ends_the_connection_before_anything_is_sent`, `a_saved_remote_needs_https_and_its_key_is_never_stored_or_shown`, `headers_are_sent_only_when_this_handoff_says_so`, `a_lost_answer_and_a_retry_make_one_remote_download` |
-| **T51** | **False assurance from a signature, receipt or package manifest** (S, R) | only user-approved keys; `local-only` key routes; receipts described as evidence of later changes, not origin; hashes taken from the built files; nothing published | unknown-key, wrong-key, changed-comment and edited-receipt tests; manifest hash comparison |
+| **T51** | **False assurance from a signature, receipt or package manifest** (S, R) | only user-approved keys; `local-only` key routes; receipts described as evidence of later changes, not origin; hashes taken from the built files; nothing published | **Implemented (`M7.5`):** `signatures_of_other_programs_are_verified`, `a_changed_file_comment_or_key_is_not_verified`, `old_and_unknown_formats_are_refused` (`dm-postproc/tests/minisign.rs`); `a_failed_signature_stops_everything`, `an_unknown_key_or_an_old_format_is_shown_and_never_trusted`, `files_beside_a_download_are_requested_under_its_own_rules`, `keys_are_approved_and_withdrawn_by_the_user_only`, `a_receipt_is_signed_by_the_installation_and_has_no_secret` (`dm-daemon/tests/m75`); `every_changed_or_removed_field_breaks_the_signature`, `a_receipt_detects_every_change_and_names_its_signer` (receipts); `a_file_with_a_failed_signature_is_never_opened` (desktop); `every hash and URL comes from SHA256SUMS`, `a wrong hash in any file is found`, `release.yml only attaches the manifests to the run` (`packaging/manifests`) |
 
 **Accepted limits:**
 - `yt-dlp` runs with the user's rights, and the daemon cannot check its redirects. Its routes stay `admin`.
@@ -200,6 +200,7 @@ Locked at Gate 2. `T44`–`T46` (`M7.1`), `T47` (`M7.2`) and `T48` (`M7.3`) are 
 - An AI assistant that also has a shell can bypass `ezdl mcp`.
 - Apps that share an origin with the Web UI can act as the signed-in user. Use a dedicated host name.
 - A local attacker with the user's rights can use the receipt-signing key.
+- A missing `.minisig` file is not a failure: whoever controls the server can leave it out, and the download then shows no signature.
 
 ---
 

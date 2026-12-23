@@ -497,6 +497,11 @@ async fn part_a_postproc_computes_missing_sha256_sha512_vt_and_safe_archive_dele
         )
         .expect("set vt key");
     let sidecars = SidecarManager::new(tmp.path().join("sidecars"));
+    let sibling = dm_postproc::checksum::SiblingAccess {
+        transport: transport.clone(),
+        proxy: None,
+        allow_private_network: true,
+    };
     let pp = PostProcessor::new(transport, vault, sidecars);
 
     // 1. Mismatch SHA-256 blocks delete_archive_after_extract even with ctx.sha256_hex = None!
@@ -521,6 +526,7 @@ async fn part_a_postproc_computes_missing_sha256_sha512_vt_and_safe_archive_dele
                 sha256_hex: None,
                 blake3_hex: None,
                 archive_password_label: None,
+                sibling: sibling.clone(),
                 allow_private_for_test: true,
                 vt_base_url_override_for_test: Some(format!("http://{addr}/vt")),
             },
@@ -528,7 +534,10 @@ async fn part_a_postproc_computes_missing_sha256_sha512_vt_and_safe_archive_dele
         )
         .await;
     assert_eq!(rep_bad.sibling_checksum_verified, Some(false));
-    assert_eq!(rep_bad.status, "completed_with_warnings");
+    assert_eq!(rep_bad.status, "blocked");
+    assert_eq!(rep_bad.blocked_by.as_deref(), Some("checksum"));
+    assert!(rep_bad.extracted_to.is_none());
+    assert!(!tmp.path().join("hello.txt").exists());
     assert!(
         bad_zip.exists(),
         "failed checksum MUST block archive deletion"
@@ -558,6 +567,7 @@ async fn part_a_postproc_computes_missing_sha256_sha512_vt_and_safe_archive_dele
                 sha256_hex: None,
                 blake3_hex: None,
                 archive_password_label: None,
+                sibling: sibling.clone(),
                 allow_private_for_test: true,
                 vt_base_url_override_for_test: None,
             },
@@ -588,6 +598,7 @@ async fn part_a_postproc_computes_missing_sha256_sha512_vt_and_safe_archive_dele
                 sha256_hex: None,
                 blake3_hex: None,
                 archive_password_label: None,
+                sibling: sibling.clone(),
                 allow_private_for_test: true,
                 vt_base_url_override_for_test: None,
             },
@@ -614,6 +625,7 @@ async fn part_a_postproc_computes_missing_sha256_sha512_vt_and_safe_archive_dele
                 sha256_hex: None,
                 blake3_hex: None,
                 archive_password_label: None,
+                sibling: sibling.clone(),
                 allow_private_for_test: true,
                 vt_base_url_override_for_test: None,
             },
@@ -642,6 +654,7 @@ async fn part_a_postproc_computes_missing_sha256_sha512_vt_and_safe_archive_dele
                 sha256_hex: None,
                 blake3_hex: None,
                 archive_password_label: None,
+                sibling: sibling.clone(),
                 allow_private_for_test: true,
                 vt_base_url_override_for_test: None,
             },

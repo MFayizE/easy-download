@@ -267,6 +267,16 @@ pub struct DownloadDetail {
     /// The saved remote that accepted this download. Local callers only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<HandoffView>,
+    /// Result of the actions after the download: `running`, `ok`, `completed_with_warnings`,
+    /// `blocked` or `interrupted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postproc_status: Option<String>,
+    /// What a user should know about that result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postproc_message: Option<String>,
+    /// Result of the minisign check, if there was a signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<SignatureView>,
     /// Names of the request headers this download uses, never their values. Local callers only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub request_header_names: Vec<String>,
@@ -357,6 +367,12 @@ pub struct VerifyRequest {
     pub algo: Option<ChecksumAlgo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_hex: Option<String>,
+    /// Also checks the minisign signature: `signature_path`, else the `.minisig` file beside the
+    /// download, else the one that was found beside its address.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_signature: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_path: Option<String>,
 }
 
 /// Response payload for `POST /v1/downloads/{id}/verify`.
@@ -366,6 +382,64 @@ pub struct VerifyResponse {
     pub algo: ChecksumAlgo,
     pub computed_hex: String,
     pub blake3_hex: String,
+    /// Present when `check_signature` was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<SignatureView>,
+}
+
+/// Result of a minisign check. Only `verified` may be shown as verified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignatureStatus {
+    /// No signature was found.
+    None,
+    /// Valid, and made with a key that the user approved.
+    Verified,
+    /// A signature is present, but its key is not approved.
+    NotVerified,
+    /// The signature is present in a format that is not supported.
+    Unsupported,
+    /// The file, the trusted comment or the signature was changed.
+    Failed,
+}
+
+/// The minisign check of one download.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignatureView {
+    pub status: SignatureStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    /// Name the user gave the approved key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_name: Option<String>,
+    /// Present only when `status` is `verified`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_comment: Option<String>,
+}
+
+/// `POST /v1/signing-keys`: approves a minisign public key. Local callers only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SigningKeyCreateRequest {
+    pub name: String,
+    /// The text of a `.pub` file, or its `RW...` line.
+    pub public_key: String,
+}
+
+/// An approved minisign key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SigningKeyView {
+    /// Key ID as minisign prints it.
+    pub id: String,
+    pub name: String,
+    pub public_key: String,
+    pub created_at: i64,
+}
+
+/// `GET /v1/signing-keys`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SigningKeyListResponse {
+    pub items: Vec<SigningKeyView>,
 }
 
 /// Response payload for `GET /v1/history/search`.
@@ -560,6 +634,9 @@ pub struct SettingsView {
     /// Pause downloads while the operating system reports a metered connection.
     #[serde(default)]
     pub pause_on_metered: bool,
+    /// Used for a new download that does not fit on its destination volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overflow_dir: Option<String>,
 }
 
 /// Partial update payload for `PUT /v1/settings`.
@@ -588,6 +665,13 @@ pub struct SettingsPatch {
     pub sqlite_synchronous_full: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_on_metered: Option<bool>,
+    /// An existing folder with an absolute path; `null` removes it, an absent field keeps it.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub overflow_dir: Option<Option<String>>,
 }
 
 /// Tells `null` (`Some(None)`) from an absent field (`None`, through `#[serde(default)]`).
