@@ -415,6 +415,6 @@ Measured by the CI run `51338175024`.
 | Before | `10,520,677,346 B` | 72 |
 | After the first run with the smaller cache | `11,121,644,392 B` | 73 |
 
-The total after the run still contains entries that this run no longer writes or reads for the last time, and GitHub removes entries only some time after the limit of 10 GB is passed. What one generation needs is the better measure: about `8.5 GB` for the eleven Rust caches present after the run, `0.9 GB` for Rust on the Windows desktop job, whose entry had already been removed, and about `1.0 GB` for BuildKit and npm. That is about `10.3 GB`, so the change helps but **does not reach the limit of 10 GB**. `remote-ci` found its cache in this run.
+The total after the run still contains one old entry of `631 MB`, and GitHub removes entries only some time after the total passes 10 GB. What one generation needs is the better measure: about `8.5 GB` for the eleven Rust caches present after the run, `0.9 GB` for Rust on the Windows desktop job, whose entry had already been removed, and about `1.0 GB` for BuildKit and npm. That is about `10.3 GB`, so the change helps but **does not reach the limit of 10 GB**. `remote-ci` found its cache in this run.
 
 The run took 24 minutes, against 27 for the last run with code changes. `lint-and-fmt` and the two extension tests, which now read the cache of the Ubuntu test matrix, took one to two minutes.
