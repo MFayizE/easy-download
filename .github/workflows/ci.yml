@@ -910,6 +910,11 @@ jobs:
           echo "fuzz targets: $targets, in the nightly run: $nightly"
           test "$targets" -eq 20
           test "$nightly" -eq 20
+          # libFuzzer knows the escapes \\, \" and \xNN only, and refuses the whole dictionary.
+          export LC_ALL=C.UTF-8
+          if grep -nvP '^(#.*|\s*|([\w@]+=)?"(\\x[0-9A-Fa-f]{2}|\\\\|\\"|[^\\"])+")\s*$' dictionaries/*.dict; then
+            echo "::error::invalid line in a fuzzing dictionary"; exit 1
+          fi
           cargo fuzz build --target x86_64-unknown-linux-gnu
 
   # ---------------------------------------------------------------------------

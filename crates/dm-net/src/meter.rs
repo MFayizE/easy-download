@@ -13,6 +13,10 @@ pub const WINDOW_SECS: u64 = 5;
 const BUCKETS: usize = 8;
 /// Weight of a new sample in the running averages.
 const ALPHA: f64 = 0.3;
+/// After a change of the number of connections the speed settles first, then it is measured. Both
+/// fit twice into the 2 s for which the scheduler keeps a number, whatever the phase of its clock.
+const SETTLE: Duration = Duration::from_millis(400);
+const MEASURE: Duration = Duration::from_millis(900);
 
 /// Time spent and bytes received, summed over the workers of one transfer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -85,10 +89,13 @@ struct Bucket {
 struct State {
     buckets: [Bucket; BUCKETS],
     connections: Connections,
-    /// Second since which `connections.active` has not changed.
-    steady_since: u64,
+    /// Bytes of the whole transfer.
+    received: u64,
+    /// Since when `connections.active` has not changed.
+    steady_since: Option<Instant>,
+    /// Start of the measurement for this number of connections, and `received` at that time.
+    held: Option<(Instant, u64)>,
     speed_by_connections: BTreeMap<u8, f64>,
-    last_step: u64,
     latency_base_ms: f64,
     latency_ewma_ms: f64,
     latency_fresh: bool,
@@ -143,6 +150,7 @@ impl TransferMeter {
             };
         }
         bucket.work.add(work);
+        state.received += work.bytes;
     }
 
     /// Reports the number of connections; call it about twice a second.
@@ -151,20 +159,26 @@ impl TransferMeter {
     }
 
     pub fn connections_at(&self, connections: Connections, now: Instant) {
-        let second = self.second(now);
         let mut state = self.lock();
-        if state.connections.active != connections.active {
-            state.steady_since = second;
-        }
+        let changed = state.connections.active != connections.active;
         state.connections = connections;
-        // One sample per second, once the last full second belongs to this number alone.
-        if second < state.steady_since + 2 || state.last_step == second {
+        let since = state.steady_since.filter(|_| !changed);
+        let steady_since = *state.steady_since.insert(since.unwrap_or(now));
+        if changed {
+            state.held = None;
+        }
+        if now.saturating_duration_since(steady_since) < SETTLE {
             return;
         }
-        state.last_step = second;
-        let bytes = bucket_of(&state.buckets, second - 1).bytes;
+        let received = state.received;
+        let (start, before) = *state.held.get_or_insert((now, received));
+        let took = now.saturating_duration_since(start);
+        if took < MEASURE {
+            return;
+        }
+        state.held = Some((now, received));
         #[allow(clippy::cast_precision_loss)]
-        let sample = bytes as f64;
+        let sample = (received - before) as f64 / took.as_secs_f64();
         state
             .speed_by_connections
             .entry(connections.active)
@@ -312,6 +326,37 @@ mod tests {
             speeds.into_iter().collect::<Vec<_>>(),
             [(1, 1000), (2, 2000)]
         );
+    }
+
+    /// The scheduler keeps a number of connections for 2 s and looks every 500 ms, at a moment
+    /// that has nothing to do with the start of the transfer.
+    #[test]
+    fn every_step_of_the_ramp_is_measured_in_any_phase() {
+        let start = Instant::now();
+        for phase in (0..1000).step_by(50) {
+            let meter = TransferMeter::started_at(start);
+            for ms in (0..8000u64).step_by(50) {
+                let active = u8::try_from(2 + ms / 2000).expect("small").min(4);
+                let now = start + Duration::from_millis(phase + ms);
+                meter.record_at(bytes(50 * u64::from(active)), now);
+                if ms % 500 == 0 {
+                    meter.connections_at(
+                        Connections {
+                            active,
+                            cap: 4,
+                            cap_learned: false,
+                        },
+                        now,
+                    );
+                }
+            }
+            let speeds = meter.read_at(start + Duration::from_secs(9));
+            assert_eq!(
+                speeds.speed_by_connections.into_iter().collect::<Vec<_>>(),
+                [(2, 2000), (3, 3000), (4, 4000)],
+                "phase {phase} ms"
+            );
+        }
     }
 
     #[test]

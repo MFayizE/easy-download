@@ -756,6 +756,19 @@ fn cookie_of(resp: &Resp) -> String {
     sc.split(';').next().expect("cookie pair").to_owned()
 }
 
+/// Found by `fuzz_remote_auth_header`: the key of a login is JSON text, so unlike a header it may
+/// hold any character, and everybody who reaches the port may send it.
+#[tokio::test]
+async fn a_login_key_of_the_right_length_with_other_characters_is_only_refused() {
+    let stack = start(DEFAULT_OPTS).await;
+    let (_, key) = make_key(&stack, RemoteScope::Control).await;
+    let mut c = Client::new(stack.addr);
+    let bad = format!("ezdl_1234567\u{420}{}", "A".repeat(43));
+    assert_eq!(bad.len(), key.len());
+    assert_eq!(login(&mut c, &bad, &[]).await.status, 401);
+    assert_eq!(login(&mut c, &key, &[]).await.status, 200);
+}
+
 #[tokio::test]
 async fn cookie_login_sets_hardened_cookie_and_enforces_origin_csrf_and_rotation() {
     let stack = start(DEFAULT_OPTS).await;

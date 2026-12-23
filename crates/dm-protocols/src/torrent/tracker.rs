@@ -137,6 +137,11 @@ pub async fn announce_http_tracker(
         return Err(TrackerError::Failure(format!("HTTP {}", resp.status)));
     }
 
+    if !super::numbers::numbers_fit(&resp.body) {
+        return Err(TrackerError::Failure(
+            "invalid bencode response: a number is too large".to_owned(),
+        ));
+    }
     let decoded: HttpTrackerResponse<'_> = from_bytes(&resp.body)
         .map_err(|e| TrackerError::Failure(format!("invalid bencode response: {e}")))?;
     if let Some(reason) = decoded.failure_reason {

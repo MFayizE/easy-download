@@ -85,13 +85,23 @@ mod tests {
             println!("metered live probe {round}: {answer:?} in {took:?}");
             assert!(took < QUERY_TIMEOUT + Duration::from_secs(1), "{took:?}");
         }
-        // A server without NetworkManager is the only system expected to have no answer.
-        if cfg!(windows) || cfg!(target_os = "macos") {
+        // Expected to have no answer: a server without NetworkManager, and Windows Server.
+        if cfg!(target_os = "macos") || has_the_data_usage_service() {
             let answer = monitor.query().await;
             assert!(
                 matches!(answer, Ok(_) | Err(MeteredError::Undefined)),
                 "{answer:?}"
             );
         }
+    }
+
+    /// Windows answers through its Data Usage service, which Windows Server does not have. There
+    /// the network list manager exists, but it has no `INetworkCostManager`.
+    fn has_the_data_usage_service() -> bool {
+        cfg!(windows)
+            && std::process::Command::new("sc.exe")
+                .args(["query", "DusmSvc"])
+                .output()
+                .is_ok_and(|out| out.status.success())
     }
 }

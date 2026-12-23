@@ -57,7 +57,8 @@ pub fn parse_key(raw: &str) -> Option<ParsedKey<'_>> {
         return None;
     }
     let rest = raw.strip_prefix(KEY_PREFIX)?;
-    let (id8, secret) = rest.split_at(ID8_LEN);
+    // Checked: the key of a login is any text, and a character may lie across this position.
+    let (id8, secret) = rest.split_at_checked(ID8_LEN)?;
     let secret = secret.strip_prefix('_')?;
     if !id8.bytes().all(|b| ID_ALPHABET.contains(&b)) {
         return None;
@@ -282,6 +283,21 @@ mod tests {
             good.to_uppercase(),
         ] {
             assert!(parse_key(&bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_key_with_a_character_across_a_boundary_is_rejected() {
+        let good = generate_key().unwrap().full;
+        for at in 0..good.len() - 2 {
+            for wide in ["\u{420}", "\u{20ac}", "\u{1f511}"] {
+                let Some(rest) = good.get(at + wide.len()..) else {
+                    continue;
+                };
+                let bad = format!("{}{wide}{rest}", &good[..at]);
+                assert_eq!(bad.len(), good.len());
+                assert!(parse_key(&bad).is_none(), "{bad}");
+            }
         }
     }
 

@@ -10,6 +10,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
+use super::numbers::numbers_fit;
 use crate::metalink::validate_metalink_filename;
 
 /// Hard maximum `.torrent` file or BEP-9 `ut_metadata` payload size (`16 MiB`).
@@ -207,6 +208,15 @@ struct RawInfoFile<'a> {
     symlink_path: Option<Vec<ByteBuf<'a>>>,
 }
 
+fn decode<'a, T: Deserialize<'a>>(raw: &'a [u8]) -> Result<T, TorrentError> {
+    if !numbers_fit(raw) {
+        return Err(TorrentError::InvalidBencode(
+            "a number is too large".to_owned(),
+        ));
+    }
+    from_bytes(raw).map_err(|e| TorrentError::InvalidBencode(e.to_string()))
+}
+
 /// Parses and validates a `.torrent` file strictly bounded by `<= 16 MiB`,
 /// `<= 50,000` files, `16 KiB..=32 MiB` pieces, `<= 250,000` piece hashes, and
 /// full path + case-insensitive collision sanitization.
@@ -214,8 +224,7 @@ pub fn parse_torrent_bytes(raw: &[u8]) -> Result<TorrentMetadata, TorrentError> 
     if raw.len() > MAX_TORRENT_BYTES {
         return Err(TorrentError::TooLarge(raw.len()));
     }
-    let parsed: RawTorrent<'_> =
-        from_bytes(raw).map_err(|e| TorrentError::InvalidBencode(e.to_string()))?;
+    let parsed: RawTorrent<'_> = decode(raw)?;
 
     let mut trackers = Vec::new();
     let mut seen_trackers = HashSet::new();
@@ -302,8 +311,7 @@ pub fn verify_bep9_info_dict(
         }
     };
 
-    let info: RawInfo<'_> =
-        from_bytes(raw_info_bytes).map_err(|e| TorrentError::InvalidBencode(e.to_string()))?;
+    let info: RawInfo<'_> = decode(raw_info_bytes)?;
     let mut meta = parse_info_struct(&info, raw_info_bytes, Vec::new(), Vec::new())?;
     meta.info_hash_v2 = v2_hash;
     Ok(meta)
