@@ -1,6 +1,6 @@
-# Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.4b)
+# Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.5)
 
-> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Milestone 7.3: `S7.6`, `S7.7`, speed limit, diagnostics and fuzzing (§8). Milestone 7.4a: `S7.8`, the Web UI below a path (§9). Milestone 7.4b: `ezdl mcp` and hand-off (§10). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
+> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Milestone 7.3: `S7.6`, `S7.7`, speed limit, diagnostics and fuzzing (§8). Milestone 7.4a: `S7.8`, the Web UI below a path (§9). Milestone 7.4b: `ezdl mcp` and hand-off (§10). Milestone 7.5: `S7.10`, provenance and the CI cache (§11). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
 
 ---
 
@@ -363,3 +363,34 @@ Measured by the CI run `51301895514`. The container images, from `container-ci` 
 **One target is missed.** The exit line of `M7.4` allowed the `arm64` image to grow by `150 KB`; it grew by `327,680 B`, five steps of `64 KiB`. The image contains `ezdl-daemon` with the new hand-off code, and the thin `ezdl` with `remotes` and `handoff`. The limits that decide are met: `60,000,000 B` for each image, and `48,154,871 B` for `arm64` at the end of the phase, which leaves `232,240 B` for `M7.5`.
 
 In both images `ezdl mcp --help` ends with exit `2` and `unrecognized subcommand 'mcp'`.
+
+---
+
+## 11. Milestone 7.5 — trust and distribution
+
+### 11.1 `S7.10` — may unsigned builds enter the package repositories?
+
+Read from the upstream documents on 2026-12-23. Nothing was submitted.
+
+**Winget community repository.** The [repository policies](https://github.com/microsoft/winget-pkgs/blob/master/doc/Policies.md), the [authoring guide](https://github.com/microsoft/winget-pkgs/blob/master/doc/Authoring.md), the [validation guide](https://github.com/microsoft/winget-pkgs/blob/master/doc/Validation.md) and the [Windows Package Manager policies](https://learn.microsoft.com/windows/package-manager/package/windows-package-manager-policies) contain no rule that an `exe` installer must be signed. They also do not say that unsigned installers are accepted, so this is the absence of a rule, not a promise. What a submission must pass:
+
+- the installer is scanned with several antivirus engines, and Microsoft Defender scans the installed files; a detection rejects it, also when it is a false positive that the vendor does not resolve;
+- the addresses must not have a poor SmartScreen reputation;
+- the address uses HTTPS and comes from the publisher; the hash matches; the installation needs no input;
+- three manifest files; the single-file form is not allowed; a person accepts the contributor agreement.
+
+An unsigned file cannot inherit reputation from a certificate, so the first two points are the real risk for these builds.
+
+**Scoop.** [`Main`](https://github.com/ScoopInstaller/Main#main-criteria) accepts only non-graphical, well-known developer tools (for example 500 stars or 150 forks on GitHub), so EASY DOWNLOAD is not eligible. [`Extras`](https://github.com/ScoopInstaller/Extras) takes what does not fit there; its pull-request form asks for an issue first. Neither document mentions signatures. An own bucket needs nobody's approval.
+
+**Homebrew.** The [rules for casks](https://docs.brew.sh/Acceptable-Casks) require apps to pass Gatekeeper without switching it off, so the unsigned macOS builds are **not eligible for the official cask repository**. An own tap is possible.
+
+**AUR** has no review before publication. The generated package is `easy-download-bin`.
+
+### 11.2 Package-manager files
+
+`packaging/manifests` has no dependency. `validate.mjs` checks the Winget and Scoop files against the published schemas. `winget validate` accepted the generated Winget files on Windows 11 (`Manifest validation succeeded.`). In CI, `brew style`, `ruby -c`, `bash -n` and `makepkg --printsrcinfo` check the rest. `release.yml` attaches the files to its run; the job has `contents: read`, no secret and no step that sends anything. That workflow was not run in this milestone; its dry run belongs to `M7.6`.
+
+### 11.3 Steps after a download
+
+`dm-daemon/tests/m75` downloads files from a local server and shows that the checksum file is requested, the scanner runs, the archive is extracted, and the hook and the webhook fire; that the default settings send no other request; and that a failed signature, checksum or scan stops everything after it.
