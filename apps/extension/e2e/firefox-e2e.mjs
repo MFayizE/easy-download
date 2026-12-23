@@ -256,6 +256,8 @@ writeFileSync(
     'user_pref("datareporting.policy.dataSubmissionEnabled", false);',
     'user_pref("toolkit.telemetry.enabled", false);',
     'user_pref("extensions.autoDisableScopes", 0);',
+    // The first-run terms dialog blocks every tab switch while it is open.
+    'user_pref("termsofuse.bypassNotification", true);',
   ].join("\n") + "\n",
 );
 
@@ -490,6 +492,11 @@ try {
   assert.equal(afterKill.daemon?.state, "offline", `expected offline after kill, got: ${JSON.stringify(afterKill)}`);
 
   // 4. S1: Positive control (host alive while port open), then explicit disconnect -> 0 host PIDs.
+  // The picker in step 3b used the extension's own connection, which closes after 20 s without use.
+  for (let i = 0; i < 250 && listPidsMatching(hostBin).length > 0; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.deepEqual(listPidsMatching(hostBin), [], "S1 FAIL: ezdl-native-host still alive after the picker was closed");
   await evalInActor(
     rdp,
     consoleActor,
