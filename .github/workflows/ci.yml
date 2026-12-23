@@ -521,6 +521,12 @@ jobs:
           cargo build --locked --profile dist -p dm-daemon
           final_default="$(stat -c %s target/dist/ezdl-daemon)"
           [ "$final_default" -le 23000000 ] || { echo "::error::default ezdl-daemon grew to ${final_default} B"; exit 1; }
+          for program in ezdl ezdl-daemon; do
+            if readelf -SW "target/dist/$program" | grep -q ' \.symtab '; then
+              echo "::error::$program has a symbol table; see the note on package profiles in Cargo.toml"
+              exit 1
+            fi
+          done
           echo "OK: ezdl (remote + tui) ${ezdl_size} B <= 8,000,000 B; thin ${thin_size} B; default ezdl-daemon ${final_default} B <= 23,000,000 B"
 
   # ---------------------------------------------------------------------------

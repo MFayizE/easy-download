@@ -11,6 +11,9 @@ pub const MAX_REQUEST_HEADERS: usize = 32;
 /// Names and values together.
 pub const MAX_REQUEST_HEADERS_TOTAL_BYTES: usize = 16 * 1024;
 
+/// How much of a header name a message repeats. A name may be as long as all headers together.
+const SHOWN_NAME_CHARS: usize = 64;
+
 /// Why a set of headers is refused. Values never appear in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeaderProblem {
@@ -30,9 +33,14 @@ impl fmt::Display for HeaderProblem {
             Self::TooMany => write!(f, "too many request headers (max {MAX_REQUEST_HEADERS})"),
             Self::InvalidName => f.write_str("invalid HTTP header name"),
             Self::Duplicate(name) => {
-                write!(f, "duplicate request header `{name}` (case-insensitive)")
+                write!(
+                    f,
+                    "duplicate request header `{name:.SHOWN_NAME_CHARS$}` (case-insensitive)"
+                )
             }
-            Self::Disallowed(name) => write!(f, "disallowed request header `{name}`"),
+            Self::Disallowed(name) => {
+                write!(f, "disallowed request header `{name:.SHOWN_NAME_CHARS$}`")
+            }
             Self::InvalidValue => {
                 f.write_str("invalid control or non-ASCII bytes in request header value")
             }

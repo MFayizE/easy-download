@@ -194,8 +194,11 @@ opt-level = "s"
 # Sidecar installs and starting other programs (M7.2); hashing itself is in `sha2`.
 [profile.release.package.dm-postproc]
 opt-level = "s"
-# The command line client, and D-Bus for a few small questions to the system (M7.3).
-[profile.release.package.dm-cli]
+# Reading arguments, and D-Bus for a few small questions to the system (M7.3). Never list a package
+# that has a program, such as `dm-cli`: Cargo then leaves its symbols in, whatever `strip` says.
+[profile.release.package.clap_builder]
+opt-level = "s"
+[profile.release.package.clap_lex]
 opt-level = "s"
 [profile.release.package.zbus]
 opt-level = "s"

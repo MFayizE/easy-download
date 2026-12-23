@@ -191,7 +191,14 @@ The first row shows that the threat is real, and the third that the order of the
 
 ### 8.1 `S7.6` — macOS path monitor
 
-The live probe runs in the `Test Matrix (macos-15)` job. Its figures are added here after the first run of this milestone.
+The live probe in the `Test Matrix (macos-15)` job (Apple silicon) answered:
+
+| Question | Answer | Time |
+| :--- | :--- | ---: |
+| first, starts the `nw_path_monitor_t` | `Unmetered` | `2.28 ms` |
+| later, reads the last update | `Unmetered` | `1.5`–`6 µs` |
+
+**Decision:** `Network.framework` through `block2 0.6.2`, with one monitor for the life of the daemon. `objc2-exception-helper` is absent on both macOS targets; a CI gate checks it.
 
 ### 8.2 `S7.7` — NetworkManager: change signal or polling
 
@@ -209,7 +216,9 @@ Measured with NetworkManager `1.46.0` in a temporary Ubuntu 24.04 container, wit
 
 NetworkManager also sent a `PropertiesChanged` signal `0.15 s` after a change. **Decision: polling.** A read costs less than `4 ms`, so one read every `15 s` is free in practice and stays inside the promised `35 s`. A signal would need the same read at the start and after every restart of the service, and a second way for the state to go wrong.
 
-On Windows 11, `INetworkCostManager::GetCost` answered `Unmetered` in `5`–`11 ms` (local).
+On Windows 11, `INetworkCostManager::GetCost` answered `Unmetered` in `5`–`11 ms` (local, and in CI on `windows-11-arm`).
+
+Windows Server 2025 has the network list manager, but no `INetworkCostManager`: it has no Data Usage service (`DusmSvc`). The answer there is `Unavailable` in `1.4`–`3.2 ms`, and the daemon never pauses. A system without NetworkManager, like the Linux runners, behaves the same way.
 
 ### 8.3 Shared speed limit
 
@@ -228,6 +237,31 @@ Local, debug build, `16` active downloads: `p50 669 µs`, `p95 894.7 µs`, maxim
 
 Asking about all `16` downloads once a second did not slow the transfers: in two runs the measured difference was below `0.4 %` and in favour of the polled windows, which is noise. The limit is `1 %`.
 
-### 8.5 CI figures and fuzzing
+Release build in CI (`ubuntu-latest`): `p50 220.6 µs`, **`p95 279.1 µs`**, maximum `653.7 µs`. With `16` transfers, `16.00 MiB/s` without and `16.00 MiB/s` with one question per download and second (`+0.03 %` loss).
 
-The figures of the CI run are added here after it has finished.
+### 8.5 Image size
+
+The first build of this milestone was `458,752 B` larger than `M7.2` on `arm64`; `170 KB` are allowed. About `112 KB` of code came from `zbus` and `100 KB` from the client. `zbus` with its helpers and `clap_builder` are now built with `opt-level = "s"`; neither has a hot loop. File sizes inside the `arm64` image:
+
+| File | `M7.2` | `M7.3` first | `M7.3` |
+| :--- | ---: | ---: | ---: |
+| `ezdl-daemon` (`remote,web-ui`) | `18,653,800` | `18,981,480` | `18,719,336` |
+| `ezdl` (thin) | `2,233,480` | `2,364,552` | `2,299,016` |
+| Whole image | `47,463,751` | `47,922,503` | **`47,594,823`** (`+131,072`) |
+
+The linker aligns segments to `64 KiB` on `arm64`, so these sizes change in steps of `65,536 B`.
+
+A setting for `dm-cli` itself does not work: when a package that has a program gets its own profile settings, Cargo `1.100.1` leaves the symbols in the program (`strip = "debuginfo"` instead of `"symbols"`), which added `570 KB`. CI now refuses a shipped program with a symbol table.
+
+### 8.6 Fuzzing
+
+`fuzz_curl_parser` ran for `601 s` in run `51243531279`: `5,766,122` executions, `3,367` corpus entries, no finding. A second run found that a refused header name of any length was repeated in the error message. The message now shows at most `64` characters of it, and the input is a seed.
+
+The first run was also the first one of ten minutes for every target, and it found two older defects:
+
+* `fuzz_remote_auth_header`: `parse_key` cut a key between the bytes of one character. The key in the body of `POST /v1/auth/session` is any text, so anybody who reached the port of a daemon with remote access could end it before login; shipped builds abort on a panic. Fixed, with a test over HTTP.
+* `fuzz_torrent_bencode`: `librqbit-bencode` does not check that a number fits its type. Shipped builds wrapped around and stayed within bounds. Such data is now refused for `.torrent` files, tracker answers and peer messages.
+
+`fuzz_checksum_file` and `fuzz_cookie_header` did not start, because their dictionaries used `\n`, `\r` and `\t`, which libFuzzer does not know. The `fuzz-compile` job now checks the syntax of every dictionary.
+
+After these fixes the other `19` targets ran for ten minutes each without a finding (run `51247220546`).
