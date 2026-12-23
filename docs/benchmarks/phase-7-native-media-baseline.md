@@ -307,4 +307,15 @@ Chromium for desktop reports no reason against installation when certificate err
 | CSS, gzip | `3,077 B` | `20,000 B` |
 | All files | `142,960 B` | `400,000 B` |
 
-The manifest and the icons take `4,815 B`. SHA-256 of `apps/web/dist` from `scripts/hash-dist.mjs`: `21dfa1502b23130099698150b01624a3dd7f25d9953be9ed5c39c825315320ea` on Windows 11.
+The manifest and the icons take `4,815 B`. SHA-256 of `apps/web/dist` from `scripts/hash-dist.mjs`: `21dfa1502b23130099698150b01624a3dd7f25d9953be9ed5c39c825315320ea` on Windows 11 and, for two clean builds, on the Linux runner.
+
+### 9.4 Image size
+
+Measured by `container-ci` in run `51273263133`:
+
+| | `M7.3` | `M7.4a` | Change |
+| :--- | ---: | ---: | ---: |
+| `arm64` | `47,594,823 B` | `47,594,951 B` | `+128 B` |
+| `amd64` | `40,743,361 B` | `40,795,345 B` | `+51,984 B` |
+
+The limits, `60,000,000 B` for each image and `48,154,871 B` for `arm64` at the end of the phase, are judged at `M7.6`; both are met now. The code grew more than these numbers show, because the linker fills up existing `64 KiB` steps on `arm64` (§8.5).
