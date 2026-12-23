@@ -186,6 +186,10 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::approve_sftp_host_key,
             commands::enqueue_metalink,
             commands::enqueue_torrent,
+            commands::list_remotes,
+            commands::add_remote,
+            commands::delete_remote,
+            commands::handoff_download,
             commands::quit_app,
             commands::quit_and_stop_daemon,
         ])

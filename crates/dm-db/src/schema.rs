@@ -224,6 +224,28 @@ CREATE TABLE IF NOT EXISTS stream_segments (
 ) WITHOUT ROWID;
 ";
 
+/// Forward-only Phase 7 migration (`v005_phase7_remotes`).
+///
+/// `saved_remotes` never holds an API key: that is only in the OS credential store.
+/// `enqueue_keys` remembers which download a request with an idempotency key created. It stores
+/// a hash of the URL, and it has no foreign key because it is written before the download.
+pub const MIGRATION_V005_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS saved_remotes (
+    id          TEXT PRIMARY KEY,
+    label       TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    pin_sha256  TEXT,
+    created_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS enqueue_keys (
+    idempotency_key TEXT PRIMARY KEY,
+    download_id     TEXT NOT NULL,
+    url_sha256      TEXT NOT NULL,
+    created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_enqueue_keys_download ON enqueue_keys(download_id);
+";
+
 /// Forward-only Phase 4 migration (`v002_phase4_postproc`).
 ///
 /// Strictly nullable non-secret columns only — API keys, webhook URLs/tokens,

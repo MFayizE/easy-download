@@ -35,7 +35,7 @@ bytes.workspace = true
 clap.workspace = true
 dm-core.workspace = true
 dm-db.workspace = true
-dm-ipc = { workspace = true, default-features = false, features = ["server"] }
+dm-ipc = { workspace = true, default-features = false, features = ["server", "remote-client"] }
 dm-net.workspace = true
 dm-plugins = { workspace = true, optional = true, features = ["supervisor"] }
 dm-platform = { workspace = true, features = ["metered"] }

@@ -87,6 +87,7 @@ fn enqueue_req(url: String, dest_dir: String) -> EnqueueRequest {
         tags: Vec::new(),
         notes: None,
         allowed_hosts: None,
+        idempotency_key: None,
     }
 }
 

@@ -661,6 +661,8 @@ impl DaemonPostProc {
             SecretKind::SshPassphrase => labels.ssh_passphrase = true,
             SecretKind::SftpPassword => labels.sftp_password = true,
             SecretKind::FtpPassword => labels.ftp_password = true,
+            // Saved remotes keep their own list; the vault routes never name this kind.
+            SecretKind::RemoteApiKey(_) => {}
         }
         Ok(())
     }
@@ -692,6 +694,8 @@ impl DaemonPostProc {
             SecretKind::SshPassphrase => labels.ssh_passphrase = false,
             SecretKind::SftpPassword => labels.sftp_password = false,
             SecretKind::FtpPassword => labels.ftp_password = false,
+            // Saved remotes keep their own list; the vault routes never name this kind.
+            SecretKind::RemoteApiKey(_) => {}
         }
         Ok(())
     }

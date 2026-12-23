@@ -19,7 +19,7 @@ use dm_core::traits::{
     FileAllocationSpec, IntegrityVerifier as _, MetadataStore as _, OriginInfo, ProbeRequest,
     RangeRequest, RouteInput, SegmentCheckpoint, SmartRouter as _, StorageBackend as _,
 };
-use dm_db::{NewDownloadRecord, ProbeMetadataUpdate, SqliteStore};
+use dm_db::{EnqueueKeyClaim, NewDownloadRecord, ProbeMetadataUpdate, SqliteStore};
 use dm_ipc::{ApiError, BoxFuture, DaemonService, RemoteKeyRecord};
 use dm_net::meter::{Connections, Work};
 use dm_net::{AllowedHosts, SecureHttpTransport, TransferMeter, validate_request_url};
@@ -50,6 +50,7 @@ use crate::protocols_api::{
 };
 use crate::resume::{self, ResumeDescriptor, ResumeKind};
 
+mod handoff;
 mod policies;
 pub use policies::spawn_speed_governor;
 mod streams;
@@ -162,6 +163,10 @@ pub struct DownloadManager {
     metered: MeteredPolicy,
     /// Orders the writes of the list in `metered`.
     metered_save: tokio::sync::Mutex<()>,
+    /// Makes looking up an idempotency key and inserting its download one unit.
+    enqueue_key_lock: tokio::sync::Mutex<()>,
+    /// Makes a saved remote and its key in the credential store one unit.
+    remotes_lock: tokio::sync::Mutex<()>,
     /// `true` only under `--insecure-allow-plaintext-remote` (reported by `/v1/health`).
     remote_insecure: AtomicBool,
     /// WASM plugin registry + sandbox supervisor (feature `plugins`; unset = unavailable).
@@ -248,6 +253,8 @@ impl DownloadManager {
             speed_wake: tokio::sync::Notify::new(),
             metered,
             metered_save: tokio::sync::Mutex::new(()),
+            enqueue_key_lock: tokio::sync::Mutex::new(()),
+            remotes_lock: tokio::sync::Mutex::new(()),
             remote_insecure: AtomicBool::new(false),
             #[cfg(feature = "plugins")]
             plugins: std::sync::OnceLock::new(),
@@ -716,9 +723,13 @@ impl DownloadManager {
             return;
         };
         let handle = tokio::spawn(async move {
-            Arc::clone(&mgr)
-                .run_download_lifecycle(&id_clone, restart_from_zero, cancel_clone, pause_clone)
-                .await;
+            Box::pin(Arc::clone(&mgr).run_download_lifecycle(
+                &id_clone,
+                restart_from_zero,
+                cancel_clone,
+                pause_clone,
+            ))
+            .await;
             if let Ok(mut map) = mgr.running.lock() {
                 map.remove(&id_clone);
             }
@@ -2396,6 +2407,7 @@ impl DaemonService for DaemonServiceAdapter {
                 uptime_ms: u64::try_from(mgr.started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
                 active_downloads: active,
                 insecure: mgr.remote_insecure.load(Ordering::SeqCst),
+                supports_allowed_hosts: true,
             })
         })
     }
@@ -2468,6 +2480,10 @@ impl DaemonService for DaemonServiceAdapter {
             }
             let trimmed_url = req.url.trim().to_owned();
             let allowed_hosts = job_host_list(&trimmed_url, req.allowed_hosts.as_deref())?;
+            if let Some(key) = req.idempotency_key.as_deref() {
+                handoff::check_idempotency_key(key, &trimmed_url)?;
+            }
+            let mut uses_vault = false;
             // Direct scheme dispatch for sftp://, ftps://, ftp:// using SecretVault credentials.
             if trimmed_url.starts_with("sftp://")
                 || trimmed_url.starts_with("ftps://")
@@ -2545,6 +2561,7 @@ impl DaemonService for DaemonServiceAdapter {
                     )
                     .await?;
                 apply_resolved_cloud_target(&mut req, resolved);
+                uses_vault = true;
             }
             let parsed_url = validate_request_url(&req.url, req.allow_private_network)
                 .map_err(net_to_api_error)?;
@@ -2585,6 +2602,46 @@ impl DaemonService for DaemonServiceAdapter {
             };
 
             let id = uuid::Uuid::now_v7().to_string();
+            // Held until the download is stored, so that a second request with this key waits.
+            let _key_unit = match req.idempotency_key.as_deref() {
+                Some(key) => {
+                    let unit = mgr.enqueue_key_lock.lock().await;
+                    match mgr
+                        .store
+                        .claim_enqueue_key(key, &trimmed_url, &id)
+                        .await
+                        .map_err(db_to_api_error)?
+                    {
+                        EnqueueKeyClaim::Claimed => {}
+                        EnqueueKeyClaim::Existing(id) => {
+                            let detail =
+                                mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
+                            return Ok(EnqueueResponse {
+                                id,
+                                state: detail.summary.state,
+                                dedup_warning: None,
+                            });
+                        }
+                        EnqueueKeyClaim::Conflict => {
+                            return Err(ApiError::conflict(
+                                ErrorCode::Conflict,
+                                "this idempotency_key was already used with another URL",
+                            ));
+                        }
+                    }
+                    Some(unit)
+                }
+                None => None,
+            };
+            if uses_vault {
+                mgr.store
+                    .set_setting(
+                        &format!("{}:{id}", handoff::VAULT_JOB_KEY),
+                        "true".to_owned(),
+                    )
+                    .await
+                    .map_err(db_to_api_error)?;
+            }
             // The chosen folder (no secret) is persisted, so a restart cannot move the file.
             if let Some(ref dir) = req.dest_dir {
                 mgr.store
@@ -2651,9 +2708,11 @@ impl DaemonService for DaemonServiceAdapter {
                 .await;
             if let Err(err) = inserted {
                 mgr.scrub_ephemeral(&id);
-                for key in ["dl_dest", "dl_private", HOSTS_KEY] {
+                for key in ["dl_dest", "dl_private", HOSTS_KEY, handoff::VAULT_JOB_KEY] {
                     let _ = mgr.store.delete_setting(&format!("{key}:{id}")).await;
                 }
+                // There is no download, but its idempotency key goes too.
+                let _ = mgr.store.delete_download(&id).await;
                 return Err(db_to_api_error(err));
             }
 
@@ -2787,6 +2846,9 @@ impl DaemonService for DaemonServiceAdapter {
                 .await
                 .ok()
                 .flatten();
+            if !dm_ipc::caller::is_remote() {
+                mgr.add_local_details(&mut detail).await;
+            }
             Ok(detail)
         })
     }
@@ -2891,6 +2953,11 @@ impl DaemonService for DaemonServiceAdapter {
                     if req.restart_from_zero && mgr.deletable_files(&id).await?.is_none() {
                         return Err(dm_ipc::caller::outside_root_error());
                     }
+                    // Resumed here, so it is no longer only the remote's.
+                    mgr.store
+                        .delete_setting(&format!("{}:{id}", handoff::HANDOFF_KEY))
+                        .await
+                        .map_err(db_to_api_error)?;
                     mgr.override_metered(&id).await;
                     mgr.spawn_download_runner(id, req.restart_from_zero);
                     Ok(())
@@ -2918,7 +2985,9 @@ impl DaemonService for DaemonServiceAdapter {
                     .pending_queue
                     .lock()
                     .is_ok_and(|q| q.iter().any(|(existing, _)| existing == &id));
-                if !already_running && !already_queued {
+                // A handed-off download belongs to the remote until it is resumed by itself.
+                let handed_off = mgr.has_mark(handoff::HANDOFF_KEY, &id).await?;
+                if !already_running && !already_queued && !handed_off {
                     // Restarting deletes the partial file.
                     if restart_from_zero && !matches!(mgr.deletable_files(&id).await, Ok(Some(_))) {
                         continue;
@@ -3027,6 +3096,8 @@ impl DaemonService for DaemonServiceAdapter {
                 HOSTS_KEY,
                 MEDIA_DB_KEY,
                 streams::DESCRIPTOR_KEY,
+                handoff::VAULT_JOB_KEY,
+                handoff::HANDOFF_KEY,
             ] {
                 let _ = mgr.store.delete_setting(&format!("{key}:{id}")).await;
             }
@@ -3976,6 +4047,47 @@ impl DaemonService for DaemonServiceAdapter {
                 .touch_remote_key(&id8, now_ms)
                 .await
                 .map_err(db_to_api_error)
+        })
+    }
+
+    fn list_remotes(
+        &self,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::SavedRemoteListResponse, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move { mgr.list_remotes().await })
+    }
+
+    fn add_remote(
+        &self,
+        req: dm_protocol::v1::SavedRemoteCreateRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::SavedRemoteView, ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move { mgr.add_remote(req).await })
+    }
+
+    fn delete_remote(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>> {
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move { mgr.delete_remote(id).await })
+    }
+
+    fn handoff(
+        &self,
+        id: String,
+        req: dm_protocol::v1::HandoffRequest,
+    ) -> BoxFuture<'_, Result<dm_protocol::v1::HandoffResponse, ApiError>> {
+        Box::pin(async move {
+            let accepted = self.0.send_handoff(&id, req).await?;
+            // Only now, so that a failure leaves the download as it was. The partial file stays.
+            let detail = self
+                .0
+                .store
+                .get_download(&id)
+                .await
+                .map_err(db_to_api_error)?;
+            if handoff::continues_locally(detail.summary.state) {
+                self.pause(id).await?;
+            }
+            Ok(accepted)
         })
     }
 

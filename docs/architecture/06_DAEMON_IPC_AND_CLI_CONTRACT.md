@@ -236,7 +236,7 @@ Remote callers are further limited: no `proxy` on enqueue, no `ftp`/`ftps`/`sftp
   - **Server-side authority is unchanged:** the scope table, `--remote-dest-root` jail and forced `allow_private_network = false` apply to the CLI exactly as to any other remote caller (`ezdl --remote … add http://127.0.0.1:9/x --allow-private-network` ⇒ `SSRF_BLOCKED`).
   - **Library entry point:** `dm_ipc::IpcClient::connect_remote(base_url, Redacted<String>, TlsPolicy)` (feature `remote-client`; `TlsPolicy::{PlatformVerifier, PinnedLeaf(LeafPin)}`; validation is synchronous, each request then dials its own verified TLS session).
 
-### 5.3 Phase 7 — Native Streams, Provenance, Hand-Off & MCP *(locked at Gate 2; the two stream routes shipped in `M7.1`, the two sidecar routes in `M7.2`, and diagnostics and recent folders in `M7.3`; the rest are not implemented yet)*
+### 5.3 Phase 7 — Native Streams, Provenance, Hand-Off & MCP *(locked at Gate 2; the two stream routes shipped in `M7.1`, the two sidecar routes in `M7.2`, diagnostics and recent folders in `M7.3`, and saved remotes and hand-off in `M7.4b`; the receipt and signing-key routes are not implemented yet)*
 
 **Additive routes (14).** No existing route changes its meaning or class. The policy table grows from 58 to 72 rows. `J` = destination jail.
 
@@ -252,10 +252,10 @@ Remote callers are further limited: no `proxy` on enqueue, no `ftp`/`ftps`/`sftp
 | `GET /v1/signing-keys` | `local-only` | Approved minisign keys | → `{ keys }` |
 | `POST /v1/signing-keys` | `local-only` | Approve a key | `{ public_key, label }` → key entry |
 | `DELETE /v1/signing-keys/{id}` | `local-only` | Remove a key | → `204` |
-| `GET /v1/remotes` | `local-only` | Saved remotes, never their keys | → `{ remotes }` |
-| `POST /v1/remotes` | `local-only` | Save a remote | `{ name, url (https), api_key, pin_sha256? }` → entry without the key |
+| `GET /v1/remotes` | `local-only` | Saved remotes, never their keys | → `{ items: [{ id, label, url, pin_sha256?, created_at }] }` |
+| `POST /v1/remotes` | `local-only` | Save a remote | `{ label, url (https), api_key, pin_sha256? }` → `201` entry without the key |
 | `DELETE /v1/remotes/{id}` | `local-only` | Remove a remote and its stored key | → `204` |
-| `POST /v1/downloads/{id}/handoff` | `local-only` | Send a download to a remote | `{ remote_id, send_headers?: false, idempotency_key }` → `{ remote_download_id }` |
+| `POST /v1/downloads/{id}/handoff` | `local-only` | Send a download to a remote | `{ remote_id, send_headers?: false }` → `{ handoff: { remote_id, remote_label, remote_download_id, handed_off_at }, withheld_headers }` |
 
 - **Optional fields on existing types:** `allowed_hosts` on enqueue; a signature option on verify; metered status in `GET /v1/stats`; the metered policy and `overflow_dir` in settings. Clients send a new settings field only when the user changes it, because older daemons reject unknown settings fields.
 - **Stream requests (`M7.1`):** unknown fields are refused (`400`, without echoing the body). Without `variant_id` the best supported quality is saved; without `audio_id`, the default track. Inspection answers `200` with `supported: false` and a reason for a stream that cannot be saved; enqueue answers `422` with `details.reason` (`LIMIT`, `MANIFEST`, `LIVE`, `DRM` or `UNSUPPORTED`) and creates nothing.
@@ -281,7 +281,9 @@ Remote callers are further limited: no `proxy` on enqueue, no `ftp`/`ftps`/`sftp
 | Default | `list_downloads`, `get_download`, `search_history`, `diagnose_download` |
 | `--allow-write` | adds `add_download`, `pause_download`, `resume_download` |
 
-`--allow-host <HOST>` (repeatable) limits `add_download`, including redirects. Results contain no headers, URL queries or credentials.
+`--allow-host <HOST>` (repeatable) limits `add_download`, including redirects; a daemon that does not report `supports_allowed_hosts` is refused then. Results contain no headers, URL queries or credentials.
+
+**Hand-off (`M7.4b`).** The local daemon sends `url`, `filename` and `expected_checksum`, and request headers only when that request sets `send_headers: true`; the answer names the headers that were left out. It adds an `idempotency_key` (at most `128` printable ASCII characters) to the enqueue request. A daemon that has seen the key for the same URL answers with the existing job, and with `409` for another URL, so repeating a hand-off after a lost answer creates no second job. The local job is marked, and paused, only after the remote accepted it. Refused with `409`: BitTorrent, Metalink, `ftp`, `sftp`, stream and media jobs, jobs with a password from the vault, and jobs with `allowed_hosts`, because the remote would not know the limit.
 
 ---
 
@@ -311,11 +313,11 @@ Canonical binary names (locked in Stage 0B review to avoid POSIX `/bin/ed` colli
 | `ezdl peers <ID>` | *(Phase 6, M6.4)* Swarm view of a BitTorrent download: peer count, byte totals, web seeds by host; peer addresses only over local IPC (`peers_redacted` over `--remote`). `--json` prints the raw response. |
 | `ezdl plugin list` / `install <DIR> [--allow-unsigned] [--yes]` / `enable\|disable\|remove\|verify <ID>` / `extract <ID> <URL>` | *(Phase 6, M6.6–M6.7, local IPC only)* Manage and run WASM plugins executed by the out-of-process `ezdl-plugin-host`. `install` without `--yes` only shows what the package asks for; `extract` is the only way an `extract` hook runs. Needs a daemon built with `--features plugins`. |
 | `ezdl add --curl -` | *(Phase 7, `M7.3`)* Read one `curl` command from standard input. It is never accepted as an argument (exit `2`). `-o` is used only as a plain file name; `-u`, `@file`, `-K` and request bodies are refused. Ignored options, and headers with which a browser describes its own connection, are named on standard error. |
-| `ezdl mcp [--allow-write] [--allow-host <HOST>…]` | *(Phase 7, planned, local IPC only)* MCP server on standard input and output (see §5.3). |
+| `ezdl mcp [--allow-write] [--allow-host <HOST>…]` | *(Phase 7, `M7.4b`, local IPC only; refused with exit `2` under `--remote`)* MCP server on standard input and output (see §5.3). `--allow-host` needs `--allow-write`. |
 | `ezdl stream inspect <URL>` / `ezdl stream add <URL>` | *(Phase 7, `M7.1`)* Inspect or save an HLS or DASH stream with the native engine. Both take `-H/--header`, `--referer`, `--proxy`, `--allow-private-network`; `add` also takes `--variant <ID>`, `--audio <ID>`, `-o/--dir`, `-f/--filename` and `--wait`. |
 | `ezdl why <ID>` | *(Phase 7, `M7.3`)* Explain the current speed of a download, with the measurements and at most one action. `--json` prints the raw response. Works with `--remote`. |
 | `ezdl receipt export\|verify` / `signing-key list\|add\|remove` | *(Phase 7, planned)* Signed receipts, and approved minisign keys. Key commands are local IPC only. |
-| `ezdl remotes list\|add\|remove` / `handoff <ID> <REMOTE> [--send-headers]` | *(Phase 7, planned, local IPC only)* Saved remotes and hand-off. The API key is read from an environment variable or standard input. |
+| `ezdl remotes list\|add\|remove` / `handoff <ID> <REMOTE> [--send-headers]` | *(Phase 7, `M7.4b`, local IPC only; refused with exit `2` under `--remote`)* Saved remotes and hand-off. `add <LABEL> <URL>` reads the API key from `--key-env <NAME>` or `--key-stdin`, never from an argument, and pins a self-signed certificate with `--cert-sha256 <HEX>`. |
 | `ezdl sidecar check-update\|update\|rollback <NAME>` | *(Phase 7, `M7.3`, local IPC only; refused with exit `2` under `--remote`)* Explicit sidecar updates. `update` shows the version and size and asks first; `--yes` skips the question, and without a terminal it is required. |
 | `ezdl cancel <ID>` | Cancel download and remove `.edpart` (`--keep-partial` optional). |
 | `ezdl refresh <ID> <NEW_URL>` | Trigger 1-Click Smart Refresh with a newly signed URL + optional `-H` headers. |

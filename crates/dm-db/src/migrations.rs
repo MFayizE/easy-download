@@ -7,6 +7,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::schema::{
     MIGRATION_V001_SQL, MIGRATION_V002_SQL, MIGRATION_V003_SQL, MIGRATION_V004_SQL,
+    MIGRATION_V005_SQL,
 };
 
 struct Migration {
@@ -35,6 +36,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 4,
         name: "v004_phase7_stream_segments",
         sql: MIGRATION_V004_SQL,
+    },
+    Migration {
+        version: 5,
+        name: "v005_phase7_remotes",
+        sql: MIGRATION_V005_SQL,
     },
 ];
 
@@ -108,7 +114,7 @@ pub(crate) fn now_epoch_ms() -> i64 {
     i64::try_from(dur.as_millis()).unwrap_or(i64::MAX)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(digest.len() * 2);
     for b in digest {

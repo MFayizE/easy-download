@@ -9,10 +9,11 @@ use dm_ipc::{ApiError, BearerToken, BoxFuture, DaemonService, IpcClient, IpcEndp
 use dm_platform::{AppDirs, resolve_app_dirs_with_env};
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
-    DownloadSummary, EnqueueRequest, EnqueueResponse, FilePresence, HealthResponse,
-    ListDownloadsResponse, PriorityMode, RefreshRequest, RefreshResponse, RelinkRequest,
-    RelinkResponse, ResumeRequest, RoutingRuleSpec, SearchResponse, SettingsPatch, SettingsView,
-    ShutdownRequest, VerifyRequest, VerifyResponse,
+    DownloadSummary, EnqueueRequest, EnqueueResponse, FilePresence, HandoffRequest,
+    HandoffResponse, HandoffView, HealthResponse, ListDownloadsResponse, PriorityMode,
+    RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
+    SavedRemoteCreateRequest, SavedRemoteListResponse, SavedRemoteView, SearchResponse,
+    SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
 };
 use tempfile::TempDir;
 use tokio::sync::broadcast;
@@ -29,6 +30,8 @@ pub struct MockDaemon {
     pub delete_calls: std::sync::Mutex<Vec<(String, bool)>>,
     pub last_enqueued_url: std::sync::Mutex<Option<String>>,
     pub last_enqueued: std::sync::Mutex<Option<EnqueueRequest>>,
+    pub last_remote: std::sync::Mutex<Option<SavedRemoteCreateRequest>>,
+    pub last_handoff: std::sync::Mutex<Option<(String, HandoffRequest)>>,
 }
 
 impl MockDaemon {
@@ -43,7 +46,19 @@ impl MockDaemon {
             delete_calls: std::sync::Mutex::new(Vec::new()),
             last_enqueued_url: std::sync::Mutex::new(None),
             last_enqueued: std::sync::Mutex::new(None),
+            last_remote: std::sync::Mutex::new(None),
+            last_handoff: std::sync::Mutex::new(None),
         })
+    }
+}
+
+pub fn sample_remote() -> SavedRemoteView {
+    SavedRemoteView {
+        id: SAMPLE_ID.to_owned(),
+        label: "nas".to_owned(),
+        url: "https://nas.example:8443".to_owned(),
+        pin_sha256: Some("ab".repeat(32)),
+        created_at: 3,
     }
 }
 
@@ -82,6 +97,7 @@ impl DaemonService for MockDaemon {
                 uptime_ms: 42,
                 active_downloads: active,
                 insecure: false,
+                supports_allowed_hosts: true,
             })
         })
     }
@@ -154,6 +170,8 @@ impl DaemonService for MockDaemon {
                 error_message: None,
                 protocol: Some(dm_protocol::v1::ProtocolKind::H2),
                 motw_mechanism: Some("Zone.Identifier".to_owned()),
+                handoff: None,
+                request_header_names: Vec::new(),
                 segments: vec![dm_protocol::v1::SegmentView {
                     segment_id: 0,
                     start_offset: 0,
@@ -351,6 +369,41 @@ impl DaemonService for MockDaemon {
         schedule: dm_protocol::v1::ScheduleConfig,
     ) -> BoxFuture<'_, Result<dm_protocol::v1::ScheduleConfig, ApiError>> {
         Box::pin(async move { Ok(schedule) })
+    }
+    fn list_remotes(&self) -> BoxFuture<'_, Result<SavedRemoteListResponse, ApiError>> {
+        Box::pin(async {
+            Ok(SavedRemoteListResponse {
+                items: vec![sample_remote()],
+            })
+        })
+    }
+    fn add_remote(
+        &self,
+        req: SavedRemoteCreateRequest,
+    ) -> BoxFuture<'_, Result<SavedRemoteView, ApiError>> {
+        *self.last_remote.lock().unwrap() = Some(req);
+        Box::pin(async { Ok(sample_remote()) })
+    }
+    fn delete_remote(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn handoff(
+        &self,
+        id: String,
+        req: HandoffRequest,
+    ) -> BoxFuture<'_, Result<HandoffResponse, ApiError>> {
+        *self.last_handoff.lock().unwrap() = Some((id, req));
+        Box::pin(async {
+            Ok(HandoffResponse {
+                handoff: HandoffView {
+                    remote_id: SAMPLE_ID.to_owned(),
+                    remote_label: "nas".to_owned(),
+                    remote_download_id: "r-1".to_owned(),
+                    handed_off_at: 4,
+                },
+                withheld_headers: vec!["Cookie".to_owned()],
+            })
+        })
     }
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent> {
         self.tx.subscribe()

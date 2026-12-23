@@ -5,7 +5,8 @@
     "pid": 1234,
     "portable": true,
     "uptime_ms": 4200,
-    "active_downloads": 2
+    "active_downloads": 2,
+    "supports_allowed_hosts": true
   },
   "stats": {
     "counts_by_state": {

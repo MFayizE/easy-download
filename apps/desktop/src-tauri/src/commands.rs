@@ -254,7 +254,29 @@ pub struct DownloadDetailView {
     pub error_message: Option<String>,
     pub protocol: Option<String>,
     pub motw_mechanism: Option<String>,
+    /// Names only: a stored value never reaches the web view.
+    pub request_header_names: Vec<String>,
+    pub handoff: Option<HandoffDto>,
     pub segments: Vec<SegmentViewDto>,
+}
+
+/// The saved remote that took a download over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffDto {
+    pub remote_label: String,
+    pub remote_download_id: String,
+    pub handed_off_at: i64,
+}
+
+impl From<dm_protocol::v1::HandoffView> for HandoffDto {
+    fn from(h: dm_protocol::v1::HandoffView) -> Self {
+        Self {
+            remote_label: h.remote_label,
+            remote_download_id: h.remote_download_id,
+            handed_off_at: h.handed_off_at,
+        }
+    }
 }
 
 /// One BitTorrent peer (local IPC only; the daemon never sends addresses over the network).
@@ -344,6 +366,8 @@ impl From<DownloadDetail> for DownloadDetailView {
             error_message: d.error_message,
             protocol: d.protocol.map(|p| format!("{p:?}").to_ascii_lowercase()),
             motw_mechanism: d.motw_mechanism,
+            request_header_names: d.request_header_names,
+            handoff: d.handoff.map(HandoffDto::from),
             segments: d
                 .segments
                 .into_iter()
@@ -1143,6 +1167,7 @@ pub async fn add_url_impl(
         tags: Vec::new(),
         notes: None,
         allowed_hosts: None,
+        idempotency_key: None,
     };
     let response = with_client(sup, |c| async move { c.enqueue(&request).await }).await?;
     Ok(AddUrlResult {
@@ -1716,6 +1741,7 @@ async fn fetch_update_bytes_via_daemon(
         tags: vec!["updater".to_owned()],
         notes: None,
         allowed_hosts: None,
+        idempotency_key: None,
     };
     let enq = with_client(sup, |c| async move { c.enqueue(&req).await })
         .await
@@ -1945,6 +1971,7 @@ pub async fn download_update(state: State<'_, AppState>) -> Result<AddUrlResult,
         tags: vec!["updater".to_owned()],
         notes: None,
         allowed_hosts: None,
+        idempotency_key: None,
     };
     let resp = with_client(&state.supervisor, |c| async move { c.enqueue(&req).await }).await?;
     if let Ok(mut guard) = state.verified_update.lock()
@@ -3017,6 +3044,145 @@ pub async fn enqueue_torrent(
         c.enqueue_torrent(&req).await
     })
     .await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 7 M7.4b: saved remotes and hand-off (main window only)
+// ---------------------------------------------------------------------------------------------
+
+/// A saved remote without its key. No command returns the key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDto {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+    pub pin_sha256: Option<String>,
+    pub created_at: i64,
+}
+
+impl From<dm_protocol::v1::SavedRemoteView> for RemoteDto {
+    fn from(r: dm_protocol::v1::SavedRemoteView) -> Self {
+        Self {
+            id: r.id,
+            label: r.label,
+            url: r.url,
+            pin_sha256: r.pin_sha256,
+            created_at: r.created_at,
+        }
+    }
+}
+
+/// The key goes to the daemon, which writes it to the credential store of the system.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AddRemoteArgs {
+    pub label: String,
+    pub url: String,
+    #[serde(default)]
+    pub pin_sha256: Option<String>,
+    #[serde(with = "dm_protocol::redacted::wire_secret")]
+    pub api_key: dm_protocol::Redacted<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HandoffArgs {
+    pub id: String,
+    pub remote_id: String,
+    /// Consent for this one hand-off. Nothing stores it.
+    #[serde(default)]
+    pub send_headers: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffResultDto {
+    pub handoff: HandoffDto,
+    pub withheld_headers: Vec<String>,
+}
+
+/// Lists the saved remotes.
+///
+/// # Errors
+/// Returns [`CommandError`] when the daemon cannot be reached.
+pub async fn list_remotes_impl(sup: &Supervisor) -> Result<Vec<RemoteDto>, CommandError> {
+    let list = with_client(sup, |c| async move { c.list_remotes().await }).await?;
+    Ok(list.items.into_iter().map(RemoteDto::from).collect())
+}
+
+/// Saves a remote.
+///
+/// # Errors
+/// Returns [`CommandError`] when the daemon refuses the address, the pin or the label.
+pub async fn add_remote_impl(
+    sup: &Supervisor,
+    args: AddRemoteArgs,
+) -> Result<RemoteDto, CommandError> {
+    let request = dm_protocol::v1::SavedRemoteCreateRequest {
+        label: args.label,
+        url: args.url,
+        pin_sha256: args.pin_sha256,
+        api_key: args.api_key,
+    };
+    with_client(sup, |c| async move { c.add_remote(&request).await })
+        .await
+        .map(RemoteDto::from)
+}
+
+/// Deletes a saved remote and its key.
+///
+/// # Errors
+/// Returns [`CommandError`] when the id is unknown.
+pub async fn delete_remote_impl(sup: &Supervisor, args: IdArgs) -> Result<(), CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    with_client(sup, |c| async move { c.delete_remote(&id).await }).await
+}
+
+/// Hands a download off to a saved remote.
+///
+/// # Errors
+/// Returns [`CommandError`] when the remote does not accept it. The download is unchanged then.
+pub async fn handoff_impl(
+    sup: &Supervisor,
+    args: HandoffArgs,
+) -> Result<HandoffResultDto, CommandError> {
+    let id = validate_download_id(&args.id)?.to_owned();
+    let request = dm_protocol::v1::HandoffRequest {
+        remote_id: validate_download_id(&args.remote_id)?.to_owned(),
+        send_headers: args.send_headers,
+    };
+    let done = with_client(sup, |c| async move { c.handoff(&id, &request).await }).await?;
+    Ok(HandoffResultDto {
+        handoff: done.handoff.into(),
+        withheld_headers: done.withheld_headers,
+    })
+}
+
+#[tauri::command]
+pub async fn list_remotes(state: State<'_, AppState>) -> Result<Vec<RemoteDto>, CommandError> {
+    list_remotes_impl(&state.supervisor).await
+}
+
+#[tauri::command]
+pub async fn add_remote(
+    state: State<'_, AppState>,
+    args: AddRemoteArgs,
+) -> Result<RemoteDto, CommandError> {
+    add_remote_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn delete_remote(state: State<'_, AppState>, args: IdArgs) -> Result<(), CommandError> {
+    delete_remote_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn handoff_download(
+    state: State<'_, AppState>,
+    args: HandoffArgs,
+) -> Result<HandoffResultDto, CommandError> {
+    handoff_impl(&state.supervisor, args).await
 }
 
 #[cfg(test)]

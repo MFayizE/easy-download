@@ -69,8 +69,8 @@ async fn upgrades_v001_db_to_v002_preserving_rows_and_fts5() {
             r.get(0)
         })
         .expect("max version");
-    // Later migrations (v003, v004) are applied on top of the v001 -> v002 upgrade under test.
-    assert_eq!(ver, 4);
+    // Later migrations (v003 to v005) are applied on top of the v001 -> v002 upgrade under test.
+    assert_eq!(ver, 5);
 
     let (fname, pp_status, av, vt, ext_to): (String, String, String, String, String) = check
         .query_row(

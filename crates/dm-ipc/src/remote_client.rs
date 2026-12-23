@@ -86,7 +86,7 @@ pub(crate) fn parse_base_url(raw: &str) -> Result<ParsedBase, IpcError> {
     let lower_prefix: String = raw.chars().take(8).collect::<String>().to_ascii_lowercase();
     if !lower_prefix.starts_with("https://") {
         let hint = if lower_prefix.starts_with("http://") {
-            "plaintext http:// is refused; `--remote` requires https://"
+            "plaintext http:// is refused; use https://"
         } else {
             "the scheme must be https://"
         };
@@ -98,7 +98,7 @@ pub(crate) fn parse_base_url(raw: &str) -> Result<ParsedBase, IpcError> {
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(bad_url(
-            "credentials in the URL (user:pass@) are not allowed; use --token-env",
+            "credentials in the URL (user:pass@) are not allowed; give the API key separately",
         ));
     }
     if url.query().is_some() || url.fragment().is_some() {

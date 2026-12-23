@@ -29,6 +29,8 @@ pub enum SecretKind {
     SshPassphrase,
     SftpPassword,
     FtpPassword,
+    /// API key of the saved remote with this id.
+    RemoteApiKey(String),
 }
 
 impl SecretKind {
@@ -52,6 +54,10 @@ impl SecretKind {
             Self::SshPassphrase => Ok("ssh_passphrase".to_owned()),
             Self::SftpPassword => Ok("sftp_password".to_owned()),
             Self::FtpPassword => Ok("ftp_password".to_owned()),
+            Self::RemoteApiKey(id) => {
+                validate_secret_label(id)?;
+                Ok(format!("remote:{id}"))
+            }
         }
     }
 }

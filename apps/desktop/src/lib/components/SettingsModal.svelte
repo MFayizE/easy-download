@@ -13,6 +13,7 @@
   } from "../types";
   import AutomationTab from "./AutomationTab.svelte";
   import NetworkProtocolsTab from "./NetworkProtocolsTab.svelte";
+  import RemotesTab from "./RemotesTab.svelte";
   import RulesEditor from "./RulesEditor.svelte";
   import ScheduleEditor from "./ScheduleEditor.svelte";
   import SidecarsTab from "./SidecarsTab.svelte";
@@ -24,6 +25,7 @@
     | "schedule"
     | "sidecars"
     | "automation"
+    | "remotes"
     | "browsers"
     | "about";
 
@@ -218,6 +220,7 @@
           { id: "schedule", label: "Scheduler & Throttling" },
           { id: "sidecars", label: "Media & Sidecars" },
           { id: "automation", label: "Automation" },
+          { id: "remotes", label: "Saved Remotes" },
           { id: "browsers", label: "Browser Integration" },
           { id: "about", label: "Portable & About" },
         ] as tab (tab.id)}
@@ -490,6 +493,8 @@
           </div>
         {:else if activeTab === "sidecars"}
           <SidecarsTab />
+        {:else if activeTab === "remotes"}
+          <RemotesTab />
         {:else if activeTab === "automation"}
           <AutomationTab
             {mediaPlayerPath}

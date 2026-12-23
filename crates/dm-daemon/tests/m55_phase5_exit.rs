@@ -413,6 +413,7 @@ async fn m55_phase5_network_vault_tofu_metalink_torrent_and_kill_switch_e2e() {
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         })
         .await
         .expect("enqueue under kill-switch");
@@ -661,6 +662,7 @@ fn direct_req(url: &str, dl_dir: &Path) -> EnqueueRequest {
         tags: Vec::new(),
         notes: None,
         allowed_hosts: None,
+        idempotency_key: None,
     }
 }
 

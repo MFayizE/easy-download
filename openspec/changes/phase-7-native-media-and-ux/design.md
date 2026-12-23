@@ -169,7 +169,7 @@ The policy table grows from 58 to 72 rows. No existing row changes.
 | **T47** | Tampered, downgraded or planted sidecar | Two hash sources; version floor; absolute path; single-file extraction; hash before use | Tampered archive, path traversal, old version, and planted `deno.exe` tests |
 | **T48** | A pasted `curl` command reads files, weakens TLS or leaks secrets | Allow-list of options; nothing executed or read; plain file name only; `-u` refused; stdin input; redacted errors | `fuzz_curl_parser`; tests for `@file`, `-K`, `-k`, `-o`, `-u` |
 | **T49** | Text in a web page or file name steers an AI assistant into misusing `ezdl mcp` | Read-only default; short tool list; cleaned output; rate limit; host allow-list; no headers | Tool-list snapshot; forbidden-tool, output-cleaning and rate-limit tests |
-| **T50** | Base path bypasses the policy; cookie overwritten from a sibling domain; hand-off leaks credentials | Prefix removed once, before policy; encoded and dotted prefixes refused; `__Host-` cookie; verified HTTPS and per-hand-off consent (`RF-3`) | Path-confusion matrix over all 72 rows; cookie tests; hand-off request snapshot |
+| **T50** | Base path bypasses the policy; cookie overwritten from a sibling domain; hand-off leaks credentials | Prefix removed once, before policy; encoded and dotted prefixes refused; `__Host-` cookie; verified HTTPS and per-hand-off consent (`RF-3`) | Path-confusion matrix over all rows (`68` at `M7.4`, `72` at `M7.5`); cookie tests; hand-off request snapshot |
 | **T51** | False assurance from a signature, receipt or package manifest | User-approved keys only; careful wording; hashes taken from the built files | Unknown-key, wrong-key and edited-receipt tests; manifest hash comparison |
 
 **Accepted limits**

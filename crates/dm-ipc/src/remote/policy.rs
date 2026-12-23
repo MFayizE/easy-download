@@ -96,6 +96,10 @@ pub fn classify(method: &str, template: &str) -> Option<RouteClass> {
         ("POST", "/v1/daemon/shutdown") => LocalOnly,
         ("GET" | "POST", "/v1/remote/keys") => LocalOnly,
         ("DELETE", "/v1/remote/keys/{id8}") => LocalOnly,
+        // Saved remotes name other machines and hold credentials; a hand-off uses one.
+        ("GET" | "POST", "/v1/remotes") => LocalOnly,
+        ("DELETE", "/v1/remotes/{id}") => LocalOnly,
+        ("POST", "/v1/downloads/{id}/handoff") => LocalOnly,
         // Installing/enabling code is a local-machine decision: never remote, even with admin.
         ("GET", "/v1/plugins") => LocalOnly,
         (
@@ -170,6 +174,10 @@ pub const POLICY_ROWS: &[(&str, &str)] = &[
     ("GET", "/v1/remote/keys"),
     ("POST", "/v1/remote/keys"),
     ("DELETE", "/v1/remote/keys/{id8}"),
+    ("GET", "/v1/remotes"),
+    ("POST", "/v1/remotes"),
+    ("DELETE", "/v1/remotes/{id}"),
+    ("POST", "/v1/downloads/{id}/handoff"),
     ("GET", "/v1/plugins"),
     ("POST", "/v1/plugins/install"),
     ("POST", "/v1/plugins/{id}/enable"),
@@ -212,7 +220,7 @@ mod tests {
         assert_eq!(classify("POST", "/v1/media/enqueue"), Some(Admin));
         assert_eq!(classify("POST", "/v1/streams/inspect"), Some(Control));
         assert_eq!(classify("POST", "/v1/streams"), Some(Control));
-        assert_eq!(POLICY_ROWS.len(), 64);
+        assert_eq!(POLICY_ROWS.len(), 68);
         for path in ["/v1/folders/recent", "/v1/downloads/{id}/diagnostics"] {
             assert_eq!(classify("GET", path), Some(Read), "{path}");
         }
@@ -231,6 +239,10 @@ mod tests {
             ("GET", "/v1/remote/keys"),
             ("POST", "/v1/remote/keys"),
             ("DELETE", "/v1/remote/keys/{id8}"),
+            ("GET", "/v1/remotes"),
+            ("POST", "/v1/remotes"),
+            ("DELETE", "/v1/remotes/{id}"),
+            ("POST", "/v1/downloads/{id}/handoff"),
             ("GET", "/v1/plugins"),
             ("POST", "/v1/plugins/install"),
             ("POST", "/v1/plugins/{id}/enable"),

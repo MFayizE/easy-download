@@ -40,6 +40,7 @@
   import Icon, { type IconName } from "./lib/components/Icon.svelte";
   import InspectorDrawer from "./lib/components/InspectorDrawer.svelte";
   import RefreshDialog from "./lib/components/RefreshDialog.svelte";
+  import HandoffDialog from "./lib/components/HandoffDialog.svelte";
   import RelinkDialog from "./lib/components/RelinkDialog.svelte";
   import PowerCountdownModal from "./lib/components/PowerCountdownModal.svelte";
   import SettingsModal, { type SettingsTab } from "./lib/components/SettingsModal.svelte";
@@ -134,6 +135,7 @@
   });
   let refreshTarget = $state<DownloadRow | null>(null);
   let relinkTarget = $state<DownloadRow | null>(null);
+  let handoffTarget = $state<DownloadRow | null>(null);
   let deleteConfirm = $state<{ ids: string[]; count: number } | null>(null);
   let undoToast = $state<{ message: string; ids: string[]; timer: ReturnType<typeof setTimeout> } | null>(null);
   let toasts = $state<{ id: number; message: string; tone: "info" | "ok" | "err"; timer: ReturnType<typeof setTimeout> }[]>([]);
@@ -1329,6 +1331,7 @@
         }}
         onOpenRefresh={(row) => (refreshTarget = row)}
         onOpenRelink={(row) => (relinkTarget = row)}
+        onOpenHandoff={(row) => (handoffTarget = row)}
         onDelete={requestDelete}
         onCopy={(text, label) => void copyText(text, label)}
         onExtract={(id) => {
@@ -1482,6 +1485,29 @@
   onRestartFromZero={async (id) => {
     await api.resumeDownload(id, true);
     await Promise.all([loadStats(), loadInitialList()]);
+  }}
+/>
+
+<HandoffDialog
+  row={handoffTarget}
+  headerNames={inspectedDetail?.summary.id === handoffTarget?.id
+    ? (inspectedDetail?.requestHeaderNames ?? [])
+    : []}
+  onClose={() => (handoffTarget = null)}
+  onDone={({ handoff, withheldHeaders }) => {
+    const id = handoffTarget?.id;
+    handoffTarget = null;
+    showNotice(
+      withheldHeaders.length === 0
+        ? `Handed off to ${handoff.remoteLabel}.`
+        : `Handed off to ${handoff.remoteLabel}. Not sent: ${withheldHeaders.join(", ")}. The site may need them.`,
+    );
+    void Promise.all([loadStats(), loadInitialList()]);
+    if (id && inspectedId === id) void loadInspectedDetail(id);
+  }}
+  onManageRemotes={() => {
+    handoffTarget = null;
+    void openSettings("remotes");
   }}
 />
 

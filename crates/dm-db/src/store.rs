@@ -17,7 +17,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::fts::sanitize_fts5_query;
-use crate::migrations::{now_epoch_ms, run_migrations};
+use crate::migrations::{now_epoch_ms, run_migrations, sha256_hex};
 use crate::recovery::{
     PartialAuditResult, RecoveryHooks, RecoveryReport, audit_partial_file, reconcile_on_startup,
 };
@@ -200,6 +200,20 @@ enum WriteCmd {
         id8: String,
         now_ms: i64,
         reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    InsertSavedRemote {
+        row: Box<SavedRemoteRow>,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    DeleteSavedRemote {
+        id: String,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+    ClaimEnqueueKey {
+        key: String,
+        url: String,
+        download_id: String,
+        reply: oneshot::Sender<Result<EnqueueKeyClaim, DbError>>,
     },
     UpdatePostprocResult {
         id: String,
@@ -895,6 +909,88 @@ impl SqliteStore {
             .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
     }
 
+    /// Saves a remote daemon. Its API key belongs in the OS credential store, never here.
+    pub async fn insert_saved_remote(&self, row: SavedRemoteRow) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::InsertSavedRemote {
+                row: Box::new(row),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Removes a saved remote. Returns `false` when the id is unknown.
+    pub async fn delete_saved_remote(&self, id: &str) -> Result<bool, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::DeleteSavedRemote {
+                id: id.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Lists the saved remotes, oldest first.
+    pub async fn list_saved_remotes(&self) -> Result<Vec<SavedRemoteRow>, DbError> {
+        let reader = self.acquire_reader();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, label, url, pin_sha256, created_at
+                     FROM saved_remotes ORDER BY created_at, id",
+                )
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            stmt.query_map([], |row| {
+                Ok(SavedRemoteRow {
+                    id: row.get(0)?,
+                    label: row.get(1)?,
+                    url: row.get(2)?,
+                    pin_sha256: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(|e| DbError::Backend(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| DbError::Backend(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("list_saved_remotes panicked: {e}")))?
+    }
+
+    /// Reserves `key` for a download that is about to be inserted as `download_id`.
+    ///
+    /// The caller must hold one lock over this call and that insert: a key whose download does not
+    /// exist (yet) counts as free.
+    pub async fn claim_enqueue_key(
+        &self,
+        key: &str,
+        url: &str,
+        download_id: &str,
+    ) -> Result<EnqueueKeyClaim, DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::ClaimEnqueueKey {
+                key: key.to_owned(),
+                url: url.to_owned(),
+                download_id: download_id.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
     /// Marks a key revoked. Returns `false` when the id is unknown or already revoked.
     pub async fn revoke_remote_key(&self, id8: &str, now_ms: i64) -> Result<bool, DbError> {
         let (tx, rx) = oneshot::channel();
@@ -1485,6 +1581,20 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
         WriteCmd::TouchRemoteKey { id8, now_ms, reply } => {
             let _ = reply.send(exec_touch_remote_key(conn, &id8, now_ms));
         }
+        WriteCmd::InsertSavedRemote { row, reply } => {
+            let _ = reply.send(exec_insert_saved_remote(conn, &row));
+        }
+        WriteCmd::DeleteSavedRemote { id, reply } => {
+            let _ = reply.send(exec_delete_saved_remote(conn, &id));
+        }
+        WriteCmd::ClaimEnqueueKey {
+            key,
+            url,
+            download_id,
+            reply,
+        } => {
+            let _ = reply.send(exec_claim_enqueue_key(conn, &key, &url, &download_id));
+        }
         WriteCmd::UpdatePostprocResult {
             id,
             postproc_status,
@@ -1889,6 +1999,11 @@ fn exec_delete_download(conn: &mut Connection, id: &str) -> Result<bool, DbError
     let deleted = tx
         .execute("DELETE FROM downloads WHERE id = ?1", params![id])
         .map_err(|e| DbError::Backend(e.to_string()))?;
+    tx.execute(
+        "DELETE FROM enqueue_keys WHERE download_id = ?1",
+        params![id],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))?;
     Ok(deleted > 0)
 }
@@ -2086,6 +2201,85 @@ pub struct RemoteKeyRow {
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub revoked_at: Option<i64>,
+}
+
+/// One saved remote daemon. It holds no credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedRemoteRow {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+    pub pin_sha256: Option<String>,
+    pub created_at: i64,
+}
+
+/// Result of [`SqliteStore::claim_enqueue_key`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnqueueKeyClaim {
+    /// The key now belongs to the new download.
+    Claimed,
+    /// This download was already created with the same key and URL.
+    Existing(String),
+    /// The key belongs to a download with another URL.
+    Conflict,
+}
+
+fn exec_insert_saved_remote(conn: &mut Connection, row: &SavedRemoteRow) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO saved_remotes (id, label, url, pin_sha256, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![row.id, row.label, row.url, row.pin_sha256, row.created_at],
+    )
+    .map(|_| ())
+    .map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_delete_saved_remote(conn: &mut Connection, id: &str) -> Result<bool, DbError> {
+    conn.execute("DELETE FROM saved_remotes WHERE id = ?1", params![id])
+        .map(|n| n > 0)
+        .map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn exec_claim_enqueue_key(
+    conn: &mut Connection,
+    key: &str,
+    url: &str,
+    download_id: &str,
+) -> Result<EnqueueKeyClaim, DbError> {
+    let backend = |e: rusqlite::Error| DbError::Backend(e.to_string());
+    let url_sha256 = sha256_hex(url.as_bytes());
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(backend)?;
+    let existing: Option<(String, String)> = tx
+        .query_row(
+            "SELECT k.download_id, k.url_sha256 FROM enqueue_keys k
+             JOIN downloads d ON d.id = k.download_id
+             WHERE k.idempotency_key = ?1",
+            params![key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(backend)?;
+    if let Some((id, stored)) = existing {
+        return Ok(if stored == url_sha256 {
+            EnqueueKeyClaim::Existing(id)
+        } else {
+            EnqueueKeyClaim::Conflict
+        });
+    }
+    tx.execute(
+        "INSERT INTO enqueue_keys (idempotency_key, download_id, url_sha256, created_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(idempotency_key) DO UPDATE SET
+             download_id = excluded.download_id,
+             url_sha256  = excluded.url_sha256,
+             created_at  = excluded.created_at",
+        params![key, download_id, url_sha256, now_epoch_ms()],
+    )
+    .map_err(backend)?;
+    tx.commit().map_err(backend)?;
+    Ok(EnqueueKeyClaim::Claimed)
 }
 
 fn map_remote_key_row(row: &Row<'_>) -> rusqlite::Result<RemoteKeyRow> {
@@ -2304,6 +2498,8 @@ fn query_download_detail(conn: &Connection, id: &str) -> Result<DownloadDetail, 
         error_message,
         protocol: None,
         motw_mechanism: None,
+        handoff: None,
+        request_header_names: Vec::new(),
         segments,
     })
 }

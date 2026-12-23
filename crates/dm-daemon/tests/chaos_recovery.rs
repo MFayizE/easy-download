@@ -368,6 +368,7 @@ async fn real_hard_kill_crash_loop_recovers_bit_exact_across_multiple_kills() {
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         })
         .await
         .expect("enqueue");
@@ -524,6 +525,7 @@ async fn rate_limit_429_retry_after_halves_concurrency_persists_host_policy_and_
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         })
         .await
         .expect("enqueue");
@@ -614,6 +616,7 @@ async fn slow_tail_straggler_triggers_hedging_and_writes_bit_exact_output() {
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         })
         .await
         .expect("enqueue");
@@ -717,6 +720,7 @@ async fn simulated_enospc_and_external_edpart_corruption_are_handled_safely() {
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         })
         .await
         .expect("enqueue enospc");
@@ -769,6 +773,7 @@ async fn simulated_enospc_and_external_edpart_corruption_are_handled_safely() {
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         })
         .await
         .expect("enqueue corrupt");
@@ -1063,6 +1068,7 @@ async fn adaptive_dynamic_split_ramps_above_n2_on_per_stream_throttled_server() 
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         })
         .await
         .expect("enqueue ramp");
@@ -1196,6 +1202,7 @@ async fn head_tail_preview_emits_media_preview_ready_before_middle_finishes() {
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         })
         .await
         .expect("enqueue preview");
@@ -1301,6 +1308,7 @@ async fn max_concurrent_downloads_keeps_excess_downloads_queued() {
                 tags: Vec::new(),
                 notes: None,
                 allowed_hosts: None,
+                idempotency_key: None,
             })
             .await
             .expect("enqueue queue item");

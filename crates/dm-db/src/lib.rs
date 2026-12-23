@@ -21,5 +21,6 @@ pub use schema::{
     sqlite_version_string,
 };
 pub use store::{
-    DbConfig, NewDownloadRecord, ProbeMetadataUpdate, RemoteKeyRow, SqliteStore, StoreOpenReport,
+    DbConfig, EnqueueKeyClaim, NewDownloadRecord, ProbeMetadataUpdate, RemoteKeyRow,
+    SavedRemoteRow, SqliteStore, StoreOpenReport,
 };

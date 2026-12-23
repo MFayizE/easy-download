@@ -49,6 +49,7 @@
     loadPeers,
     loadDiagnostics,
     onOpenSettings,
+    onOpenHandoff,
   }: {
     open: boolean;
     dock: "bottom" | "right";
@@ -82,6 +83,7 @@
     /** Explains the speed; polled while the Overview tab of a transfer is open. */
     loadDiagnostics?: (id: string) => Promise<DownloadDiagnostics>;
     onOpenSettings?: (tab: "general" | "schedule") => void;
+    onOpenHandoff?: (row: DownloadRow) => void;
   } = $props();
 
   let activeTab = $state<InspectorTab>("overview");
@@ -198,6 +200,9 @@
       effectiveRow.state !== "Cancelled",
   );
 
+  /** The daemon decides; this only hides the button where a hand-off makes no sense. */
+  let canHandOff = $derived(canCancel && /^https?:/i.test(effectiveRow?.url ?? ""));
+
   $effect(() => {
     // Clear stale verify banner when switching selected download.
     void effectiveRow?.id;
@@ -280,6 +285,9 @@
         {#if activeProtocol}
           <span class="badge mono">{formatProtocol(activeProtocol)}</span>
         {/if}
+        {#if detail?.handoff}
+          <span class="badge info">Handed off to {detail.handoff.remoteLabel}</span>
+        {/if}
         {#if detail?.motwMechanism}
           <span class="badge info" title="Mark-of-the-Web applied">
             <Icon name="shield" size={11} />
@@ -351,6 +359,16 @@
         {#if canRestartFromZero}
           <button type="button" class="btn danger small" onclick={() => onRestartFromZero(effectiveRow)}>
             Restart from 0
+          </button>
+        {/if}
+        {#if canHandOff && onOpenHandoff}
+          <button
+            type="button"
+            class="btn secondary small"
+            onclick={() => onOpenHandoff(effectiveRow)}
+          >
+            <Icon name="external" size={12} />
+            <span>Hand off…</span>
           </button>
         {/if}
         {#if canCancel}

@@ -3,6 +3,7 @@
 mod curl_input;
 #[cfg(feature = "remote")]
 mod remote_cert;
+mod remotes;
 mod why;
 
 use std::collections::BTreeMap;
@@ -268,6 +269,41 @@ enum Commands {
     Why {
         /// Download ID.
         id: String,
+    },
+
+    /// Save other `ezdl-daemon`s, such as one on a NAS, to hand downloads to them.
+    Remotes {
+        #[command(subcommand)]
+        action: remotes::RemotesAction,
+    },
+
+    /// Give a download to a saved remote, which then downloads it itself.
+    ///
+    /// Only the address, the file name and the expected checksum are sent. The local download is
+    /// paused once the remote has accepted it, and its partial file is kept.
+    Handoff {
+        /// Download ID.
+        id: String,
+        /// Label or ID of a saved remote (`ezdl remotes list`).
+        remote: String,
+        /// Also send this download's request headers and cookies to the remote. They may give
+        /// access to your account on that site.
+        #[arg(long)]
+        send_headers: bool,
+    },
+
+    /// Let an AI assistant look at your downloads (Model Context Protocol on stdin and stdout).
+    ///
+    /// It can only read unless you add `--allow-write`. It can never delete or cancel downloads,
+    /// change settings, or use your credentials, headers, cookies or private network.
+    #[cfg(feature = "mcp")]
+    Mcp {
+        /// Also allow adding, pausing and resuming downloads.
+        #[arg(long)]
+        allow_write: bool,
+        /// Let the assistant download only from this exact host. Repeatable.
+        #[arg(long = "allow-host", value_name = "HOST", requires = "allow_write")]
+        allow_hosts: Vec<String>,
     },
 
     /// Show daemon status or live single-download progress.
@@ -674,6 +710,26 @@ async fn main() -> ExitCode {
         eprintln!("error: {}", curl_input::STDIN_ONLY);
         return ExitCode::from(2);
     }
+    if let Commands::Remotes { action } = &cli.command
+        && let Some(why) = action.key_problem()
+    {
+        eprintln!("error: {why}");
+        return ExitCode::from(2);
+    }
+    #[cfg(feature = "mcp")]
+    let mcp_options = match &cli.command {
+        Commands::Mcp {
+            allow_write,
+            allow_hosts,
+        } => match dm_cli::mcp::Options::new(*allow_write, allow_hosts) {
+            Ok(options) => Some(options),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        },
+        _ => None,
+    };
     let remote_client = match prepare_remote(&cli) {
         Ok(client) => client,
         Err(msg) => {
@@ -691,6 +747,12 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    #[cfg(feature = "mcp")]
+    if let Some(options) = mcp_options {
+        dm_cli::mcp::serve(options, || connect_or_autostart(&dirs, !cli.no_autostart)).await;
+        return ExitCode::SUCCESS;
+    }
 
     let remote_mode = remote_client.is_some();
     match run(cli, dirs, remote_client).await {
@@ -774,6 +836,10 @@ fn local_only_subcommand(cmd: &Commands) -> Option<&'static str> {
         Commands::Plugin { .. } => Some("plugin"),
         Commands::Sidecar { .. } => Some("sidecar"),
         Commands::Sftp { .. } => Some("sftp"),
+        Commands::Remotes { .. } => Some("remotes"),
+        Commands::Handoff { .. } => Some("handoff"),
+        #[cfg(feature = "mcp")]
+        Commands::Mcp { .. } => Some("mcp"),
         _ => None,
     }
 }
@@ -1078,6 +1144,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                     tags: Vec::new(),
                     notes: None,
                     allowed_hosts: None,
+                    idempotency_key: None,
                 };
                 let resp = client.enqueue(&req).await.map_err(|e| e.to_string())?;
                 enqueued.push(resp);
@@ -1277,6 +1344,14 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                 .await
                 .map_err(|e| e.to_string())
         }
+        Commands::Remotes { action } => remotes::run(&client, action, cli.json).await,
+        Commands::Handoff {
+            id,
+            remote,
+            send_headers,
+        } => remotes::handoff(&client, &id, &remote, send_headers, cli.json).await,
+        #[cfg(feature = "mcp")]
+        Commands::Mcp { .. } => unreachable!(),
         Commands::Why { id } => {
             let found = client.diagnose(&id).await.map_err(|e| e.to_string())?;
             if cli.json {

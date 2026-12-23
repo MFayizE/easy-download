@@ -74,6 +74,10 @@ const APP_COMMANDS: &[&str] = &[
     "approve_sftp_host_key",
     "enqueue_metalink",
     "enqueue_torrent",
+    "list_remotes",
+    "add_remote",
+    "delete_remote",
+    "handoff_download",
     "quit_app",
     "quit_and_stop_daemon",
 ];

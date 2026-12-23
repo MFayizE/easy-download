@@ -78,11 +78,11 @@ Delivered in two parts: `M7.4a` is `4.1`, `4.2`, `4.3` and `4.5`; `M7.4b` is `4.
 - [x] 4.1 `--base-path`: validation, one prefix removal before routing, redirect to the final slash, and base paths in `ezdl --remote`. Verify: the full policy matrix gives the same results with and without a prefix; path-confusion tests; invalid values refused at startup.
 - [x] 4.2 Cookie instance suffix. Verify: two daemons on one host; attributes unchanged under a base path; invalid suffix refused.
 - [x] 4.3 Web UI: relative URLs, web manifest and icons, `manifest-src 'self'` in the daemon and `W-8`, sign-in attributes, and a check that forbids service workers. **Spike `S7.8`.** Verify: Playwright at `/`, behind a proxy that keeps the prefix and behind one that removes it; no CSP violation; size limits still met.
-- [ ] 4.4 Saved remotes and hand-off (`RF-3`), with `local-only` routes and the key in the OS credential store. Verify: `http` refused for private addresses too; wrong pin fails before the key is sent; headers sent only with `send_headers: true`; lost response creates one job; the private-network exception does not reach downloads.
+- [x] 4.4 Saved remotes and hand-off (`RF-3`), with `local-only` routes and the key in the OS credential store. Verify: `http` refused for private addresses too; wrong pin fails before the key is sent; headers sent only with `send_headers: true`; lost response creates one job; the private-network exception does not reach downloads.
 - [x] 4.5 Optional `allowed_hosts` on enqueue. Verify: a redirect to another host is refused before contact.
-- [ ] 4.6 `ezdl mcp` for `2025-11-25` and `2026-07-28`, as a `dm-cli` feature. Verify: recorded sessions for both versions; tool-list snapshot; write tools refused without `--allow-write`; query strings removed; rate limit; host list; exit when input closes.
-- [ ] 4.7 Keep `mcp` out of the image. Verify: the container job shows that the command does not exist.
-- **Exit 7.4:** `T49` and `T50` tests green; all 72 policy rows covered; `arm64` growth ≤ 150 KB; `ezdl` ≤ 8,000,000 B; standing checks green.
+- [x] 4.6 `ezdl mcp` for `2025-11-25` and `2026-07-28`, as a `dm-cli` feature. Verify: recorded sessions for both versions; tool-list snapshot; write tools refused without `--allow-write`; query strings removed; rate limit; host list; exit when input closes.
+- [x] 4.7 Keep `mcp` out of the image. Verify: the container job shows that the command does not exist.
+- **Exit 7.4:** `T49` and `T50` tests green; all 68 policy rows covered (the last 4 of the 72 come with the receipt and signing-key routes in `M7.5`); `arm64` growth ≤ 150 KB; `ezdl` ≤ 8,000,000 B; standing checks green.
 
   ```bash
   cargo test -p dm-ipc --features remote,web-ui --locked && cargo test -p dm-cli --locked

@@ -1378,6 +1378,7 @@ mod tests {
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         }
     }
 

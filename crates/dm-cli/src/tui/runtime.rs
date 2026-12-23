@@ -375,6 +375,7 @@ async fn add_url(client: &IpcClient, url: String) -> Result<(), IpcError> {
         tags: Vec::new(),
         notes: None,
         allowed_hosts: None,
+        idempotency_key: None,
     };
     client.enqueue(&req).await.map(|_| ())
 }

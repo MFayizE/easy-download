@@ -201,6 +201,7 @@ async fn rules_crud_dry_run_parity_hostile_rejection_and_schedule_persistence() 
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         })
         .await
         .expect("enqueue iso");

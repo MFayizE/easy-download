@@ -1,6 +1,6 @@
-# Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.4a)
+# Phase 7 Empirical Baseline — Native Media Engine and Sidecars (Milestones 7.1–7.4b)
 
-> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Milestone 7.3: `S7.6`, `S7.7`, speed limit, diagnostics and fuzzing (§8). Milestone 7.4a: `S7.8`, the Web UI below a path (§9). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
+> **Status:** Milestone 7.1 engine measured: `S7.1`–`S7.5`, fetch throughput and the end-to-end decode. Milestone 7.2: `S7.9` and the `T47` check (§7). Milestone 7.3: `S7.6`, `S7.7`, speed limit, diagnostics and fuzzing (§8). Milestone 7.4a: `S7.8`, the Web UI below a path (§9). Milestone 7.4b: `ezdl mcp` and hand-off (§10). Figures marked "local" are from a Windows 11 development host; the targets are judged on the CI runner (§6). All local paths are redacted.
 
 ---
 
@@ -319,3 +319,36 @@ Measured by `container-ci` in run `51273263133`:
 | `amd64` | `40,743,361 B` | `40,795,345 B` | `+51,984 B` |
 
 The limits, `60,000,000 B` for each image and `48,154,871 B` for `arm64` at the end of the phase, are judged at `M7.6`; both are met now. The code grew more than these numbers show, because the linker fills up existing `64 KiB` steps on `arm64` (§8.5).
+
+---
+
+## 10. Milestone 7.4b — hand-off and `ezdl mcp`
+
+### 10.1 `ezdl mcp`
+
+`dist` build of `ezdl` (`remote`, `tui`, `mcp`) on Windows 11, three runs of `40` starts, from the start of the process to the first complete answer (`server/discover`):
+
+| | Median | 95th percentile | Slowest | Limit |
+| :--- | ---: | ---: | ---: | ---: |
+| First answer | `12.3`–`12.4 ms` | `14.4`–`32.3 ms` | `55.6 ms` | `200 ms` |
+| Exit after the input closes | `3.0`–`3.2 ms` | `3.5`–`6.9 ms` | `8.6 ms` | `1,000 ms` |
+
+An earlier run, made while the computer compiled, had a median of `15.3 ms` and one or two starts over the limit, the slowest `510 ms`. The automatic test takes the best of eight starts, so it finds a slow program, not a busy machine.
+
+`mcp` adds no crate to `ezdl`, and `Cargo.lock` is unchanged. The recorded sessions for both protocol versions and the tool list are in `crates/dm-cli/tests/snapshots`; `EZDL_UPDATE_SNAPSHOTS=1` writes them again.
+
+The block on redirects outside `--allow-host` is proven in two parts: `ezdl mcp` passes the list on with every `add_download` (`mcp.rs`), and the daemon contacts no other host (`m74_allowed_hosts.rs`). One test over both is not possible on one computer, because `ezdl mcp` never allows a private address.
+
+### 10.2 Hand-off
+
+`m74_handoff.rs` runs two real daemons. A TLS server between them records what the remote receives, and can lose an answer, redirect, or behave like an older release. The policy table has `68` rows; the last four come with `M7.5`. The default `ezdl-daemon` for Linux still has `371` crates, although it now contains the remote client.
+
+Refused, because the remote could not do the same job: downloads with vault credentials, with `allowed_hosts`, and anything that is not a plain `http` or `https` file.
+
+### 10.3 Sizes
+
+| | Size | Limit |
+| :--- | ---: | ---: |
+| `ezdl` (`dist`, Windows x64) | `5,399,552 B` | `8,000,000 B` |
+
+The container images are measured by `container-ci`, which now also checks that `ezdl mcp` does not exist in them.

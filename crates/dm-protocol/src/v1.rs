@@ -154,6 +154,12 @@ pub struct EnqueueRequest {
     /// Daemons before `M7.4a` ignore this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_hosts: Option<Vec<String>>,
+    /// Makes a repeated request safe: a second request with the same key and URL returns the
+    /// download that the first one created, even after a restart. The same key with another URL is
+    /// a conflict. 1 to 128 visible ASCII characters, `http` and `https` URLs only.
+    /// Daemons before `M7.4b` ignore this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 /// Warning emitted on `POST /v1/downloads` when an existing history entry has
@@ -258,6 +264,12 @@ pub struct DownloadDetail {
     /// OS Mark-of-the-Web mechanism applied on finalization, if any (G5, additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motw_mechanism: Option<String>,
+    /// The saved remote that accepted this download. Local callers only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<HandoffView>,
+    /// Names of the request headers this download uses, never their values. Local callers only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_header_names: Vec<String>,
     pub segments: Vec<SegmentView>,
 }
 
@@ -508,6 +520,11 @@ pub struct HealthResponse {
     /// `--insecure-allow-plaintext-remote` (Phase 6, OQ-6.3). Omitted when `false`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub insecure: bool,
+    /// `true` when this daemon enforces [`EnqueueRequest::allowed_hosts`] and honours
+    /// [`EnqueueRequest::idempotency_key`]. An older daemon omits it and would ignore both, so a
+    /// caller that depends on them must check this first.
+    #[serde(default)]
+    pub supports_allowed_hosts: bool,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -1386,6 +1403,69 @@ pub struct RemoteKeyListResponse {
     pub items: Vec<RemoteKeyView>,
 }
 
+// ---- Phase 7 M7.4b: saved remotes and hand-off (local IPC only) ----
+
+/// `POST /v1/remotes`: saves another daemon. The key goes to the OS credential store and is never
+/// returned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedRemoteCreateRequest {
+    pub label: String,
+    /// `https://host[:port]`, with the remote daemon's base path if it has one.
+    pub url: String,
+    /// SHA-256 of the remote's leaf certificate; without it the OS trust store decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_sha256: Option<String>,
+    #[serde(with = "crate::redacted::wire_secret")]
+    pub api_key: Redacted<String>,
+}
+
+/// Non-secret view of a saved remote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedRemoteView {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_sha256: Option<String>,
+    pub created_at: i64,
+}
+
+/// `GET /v1/remotes`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedRemoteListResponse {
+    pub items: Vec<SavedRemoteView>,
+}
+
+/// `POST /v1/downloads/{id}/handoff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffRequest {
+    pub remote_id: String,
+    /// Also sends the download's request headers and cookies. Applies to this request only.
+    #[serde(default)]
+    pub send_headers: bool,
+}
+
+/// The remote accepted the download.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffResponse {
+    pub handoff: HandoffView,
+    /// Names of the headers that were not sent; the site may need them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld_headers: Vec<String>,
+}
+
+/// Where a download was handed off to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffView {
+    pub remote_id: String,
+    pub remote_label: String,
+    /// The download's id on the remote daemon.
+    pub remote_download_id: String,
+    pub handed_off_at: i64,
+}
+
 // ---- Phase 6 M6.6: plugins (local IPC only) ----
 
 /// Capabilities a plugin asks for (deny-by-default).
@@ -1534,6 +1614,7 @@ mod tests {
             tags: vec!["iso".to_owned()],
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         };
 
         let dbg = format!("{req:?}");

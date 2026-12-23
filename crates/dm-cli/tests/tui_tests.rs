@@ -91,6 +91,8 @@ fn detail_for(s: &DownloadSummary) -> DownloadDetail {
         error_message: Some(hostile("error-")),
         protocol: None,
         motw_mechanism: None,
+        handoff: None,
+        request_header_names: Vec::new(),
         segments: Vec::new(),
     }
 }

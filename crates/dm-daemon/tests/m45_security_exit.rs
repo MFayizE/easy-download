@@ -301,6 +301,7 @@ fn enqueue_req(url: String, dest_dir: &Path, expected: Option<ChecksumSpec>) -> 
         tags: Vec::new(),
         notes: None,
         allowed_hosts: None,
+        idempotency_key: None,
     }
 }
 

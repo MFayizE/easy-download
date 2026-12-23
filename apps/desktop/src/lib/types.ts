@@ -288,7 +288,32 @@ export interface DownloadDetailView {
   errorMessage: string | null;
   protocol: string | null;
   motwMechanism: string | null;
+  /** Names only; the values stay in the daemon. */
+  requestHeaderNames?: string[];
+  handoff?: HandoffView | null;
   segments: SegmentViewDto[];
+}
+
+/** The saved remote that took a download over. */
+export interface HandoffView {
+  remoteLabel: string;
+  remoteDownloadId: string;
+  handedOffAt: number;
+}
+
+/** A saved remote daemon. Its API key is in the credential store and never comes back. */
+export interface SavedRemote {
+  id: string;
+  label: string;
+  url: string;
+  pinSha256: string | null;
+  createdAt: number;
+}
+
+export interface HandoffResult {
+  handoff: HandoffView;
+  /** Names of the request headers that were not sent. */
+  withheldHeaders: string[];
 }
 
 export interface SegmentProgressView {

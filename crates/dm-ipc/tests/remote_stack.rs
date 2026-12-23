@@ -481,7 +481,7 @@ async fn check_scope_route_matrix(base_path: Option<&'static str>) {
 /// answer below a base path as without one, and nothing at all without the prefix.
 #[tokio::test]
 async fn all_policy_rows_answer_alike_with_and_without_a_base_path() {
-    assert_eq!(POLICY_ROWS.len(), 64);
+    assert_eq!(POLICY_ROWS.len(), 68);
     for admin in [false, true] {
         let mut answers: Vec<Vec<(String, u16, String)>> = Vec::new();
         for base_path in [None, Some("/apps/ezdl")] {
@@ -525,7 +525,7 @@ async fn all_policy_rows_answer_alike_with_and_without_a_base_path() {
             }
             answers.push(seen);
         }
-        assert_eq!(answers[0].len(), 64 * 4);
+        assert_eq!(answers[0].len(), POLICY_ROWS.len() * 4);
         assert_eq!(answers[0], answers[1], "admin={admin}");
     }
 }

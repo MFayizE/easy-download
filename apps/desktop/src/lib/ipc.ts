@@ -15,6 +15,7 @@ import type {
   DownloadState,
   ExtractDownloadResponse,
   FilePresence,
+  HandoffResult,
   HealthView,
   InspectedSegmentsPayload,
   NativeHostPlanView,
@@ -31,6 +32,7 @@ import type {
   ResyncPayload,
   RoutingRuleDto,
   RuleTestView,
+  SavedRemote,
   ScheduleConfigDto,
   SearchHistoryView,
   SessionPowerAction,
@@ -193,6 +195,14 @@ export const api = {
     allowLanPeers?: boolean;
     allowPrivateNetwork?: boolean;
   }) => invoke<AddUrlResult>("enqueue_torrent", { args }),
+
+  // Phase 7 M7.4b commands (main window only; never drop-basket)
+  listRemotes: () => invoke<SavedRemote[]>("list_remotes"),
+  addRemote: (args: { label: string; url: string; pinSha256?: string; apiKey: string }) =>
+    invoke<SavedRemote>("add_remote", { args }),
+  deleteRemote: (id: string) => invoke<void>("delete_remote", { args: { id } }),
+  handoffDownload: (args: { id: string; remoteId: string; sendHeaders: boolean }) =>
+    invoke<HandoffResult>("handoff_download", { args }),
 
   onProgress: (cb: (payload: ProgressPayload) => void): Promise<UnlistenFn> =>
     listen<ProgressPayload>("progress", (e) => cb(e.payload)),

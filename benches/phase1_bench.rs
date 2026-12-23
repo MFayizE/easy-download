@@ -253,6 +253,7 @@ async fn run_transfer_bench(
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         })
         .await
         .expect("enqueue");

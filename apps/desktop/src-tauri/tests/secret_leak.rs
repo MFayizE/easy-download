@@ -841,3 +841,81 @@ async fn headers_are_sent_to_the_daemon_and_never_returned() {
     }
     assert!(mock.daemon.last_enqueued.lock().unwrap().is_none());
 }
+
+/// Task 4.4: the four commands of saved remotes are granted to the main window only, take closed
+/// arguments, and never return or print the key of a remote.
+#[tokio::test]
+async fn remote_keys_go_one_way_and_a_handoff_never_assumes_consent() {
+    use ezdl_desktop_lib::commands::{
+        AddRemoteArgs, HandoffArgs, add_remote_impl, delete_remote_impl, handoff_impl,
+        list_remotes_impl,
+    };
+    let mock = start_mock(true, 1).await;
+    let sup = Supervisor::new(
+        mock.dirs.clone(),
+        Arc::new(NeverSpawn),
+        Duration::from_secs(2),
+        Box::new(|_| {}),
+    );
+    sup.connect().await;
+
+    let add = serde_json::json!({
+        "label": "nas", "url": "https://nas.example:8443", "apiKey": "SENTINEL-KEY",
+    });
+    let args = serde_json::from_value::<AddRemoteArgs>(add.clone()).unwrap();
+    let mut seen = vec![format!("{args:?}")];
+    let added = add_remote_impl(&sup, args).await.unwrap();
+    let sent = mock.daemon.last_remote.lock().unwrap().take().unwrap();
+    assert_eq!(sent.api_key.expose_secret(), "SENTINEL-KEY");
+    let listed = list_remotes_impl(&sup).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&listed).unwrap(),
+        serde_json::json!([{
+            "id": SAMPLE_ID,
+            "label": "nas",
+            "url": "https://nas.example:8443",
+            "pinSha256": "ab".repeat(32),
+            "createdAt": 3,
+        }])
+    );
+    seen.push(serde_json::to_string(&added).unwrap());
+    for (field, value) in [
+        ("insecure", serde_json::json!(true)),
+        ("apiKey", serde_json::json!(["SENTINEL-KEY"])),
+    ] {
+        let mut wrong = add.clone();
+        wrong[field] = value;
+        let error = serde_json::from_value::<AddRemoteArgs>(wrong).unwrap_err();
+        seen.push(error.to_string());
+    }
+    for text in &seen {
+        assert!(!text.contains("SENTINEL"), "{text}");
+    }
+
+    let plain = serde_json::json!({ "id": SAMPLE_ID, "remoteId": SAMPLE_ID });
+    let args: HandoffArgs = serde_json::from_value(plain.clone()).unwrap();
+    let done = handoff_impl(&sup, args).await.unwrap();
+    assert_eq!(done.withheld_headers, ["Cookie"]);
+    let (_, sent) = mock.daemon.last_handoff.lock().unwrap().take().unwrap();
+    assert!(!sent.send_headers, "off unless this request says so");
+    let mut extra = plain;
+    extra["allowPrivateNetwork"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<HandoffArgs>(extra).is_err());
+
+    let id = |id: &str| IdArgs { id: id.to_owned() };
+    delete_remote_impl(&sup, id(SAMPLE_ID)).await.unwrap();
+    assert!(delete_remote_impl(&sup, id("../settings")).await.is_err());
+
+    let main = include_str!("../capabilities/default.json");
+    let basket = include_str!("../capabilities/drop-basket.json");
+    for permission in [
+        "allow-list-remotes",
+        "allow-add-remote",
+        "allow-delete-remote",
+        "allow-handoff-download",
+    ] {
+        assert!(main.contains(permission), "{permission}");
+        assert!(!basket.contains(permission), "{permission}");
+    }
+    assert!(!basket.contains("remote") && !basket.contains("handoff"));
+}

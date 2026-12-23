@@ -721,6 +721,20 @@ jobs:
           tags: ezdl:ci
           cache-from: type=gha,scope=container-ci-${{ matrix.arch }}
           cache-to: type=gha,scope=container-ci-${{ matrix.arch }},mode=max
+      - name: The image has no `ezdl mcp`
+        run: |
+          set -euo pipefail
+          run() { docker run --rm --network none --entrypoint /usr/local/bin/ezdl ezdl:ci "$@"; }
+          run --version
+          code=0
+          run mcp --help >/tmp/mcp.out 2>&1 || code=$?
+          cat /tmp/mcp.out
+          [ "$code" -eq 2 ] || { echo "::error::\`ezdl mcp\` ended with ${code} instead of 2"; exit 1; }
+          grep -qF "unrecognized subcommand 'mcp'" /tmp/mcp.out || { echo "::error::unexpected answer"; exit 1; }
+          run --help >/tmp/help.out
+          grep -qE '^  add ' /tmp/help.out || { echo "::error::no command list"; exit 1; }
+          if grep -qE '^  mcp ' /tmp/help.out; then echo "::error::\`mcp\` is listed"; exit 1; fi
+          echo "S7.4 the image has no mcp command (exit ${code})"
       - name: Image assertions (architecture, size, user, no shell, no secrets in metadata)
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}

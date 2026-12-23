@@ -251,6 +251,7 @@ async fn check_https_and_wss(pki: &Pki, server: Server) {
             tags: Vec::new(),
             notes: None,
             allowed_hosts: None,
+            idempotency_key: None,
         })
         .await
         .expect("enqueue over HTTPS");

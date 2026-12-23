@@ -7,6 +7,7 @@ describe("dm-protocol <-> desktop contract fixture", () => {
   it("matches Rust-verified dm-protocol v1 shapes for health, stats, list, search, and events", () => {
     expect(fixture.health.api_version).toBe(1);
     expect(typeof fixture.health.portable).toBe("boolean");
+    expect(fixture.health.supports_allowed_hosts).toBe(true);
 
     expect(typeof fixture.stats.global_bps).toBe("number");
     expect(typeof fixture.stats.active).toBe("number");

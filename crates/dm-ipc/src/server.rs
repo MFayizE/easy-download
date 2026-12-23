@@ -31,6 +31,10 @@ use dm_protocol::v1::{
     StreamInspectResponse, TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest, VerifyResponse,
 };
 use dm_protocol::v1::{
+    HandoffRequest, HandoffResponse, SavedRemoteCreateRequest, SavedRemoteListResponse,
+    SavedRemoteView,
+};
+use dm_protocol::v1::{
     PluginExtractRequest, PluginExtractResponse, PluginInstallRequest, PluginInstallResponse,
     PluginListResponse, PluginView,
 };
@@ -424,6 +428,29 @@ pub trait DaemonService: Send + Sync + 'static {
     fn remote_key_touch(&self, _id8: String, _now_ms: i64) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Ok(()) })
     }
+    /// Lists the saved remote daemons, without their keys.
+    fn list_remotes(&self) -> BoxFuture<'_, Result<SavedRemoteListResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(REMOTES_UNSUPPORTED)) })
+    }
+    /// Saves a remote daemon; its key goes to the OS credential store.
+    fn add_remote(
+        &self,
+        _req: SavedRemoteCreateRequest,
+    ) -> BoxFuture<'_, Result<SavedRemoteView, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(REMOTES_UNSUPPORTED)) })
+    }
+    /// Forgets a saved remote and its key.
+    fn delete_remote(&self, _id: String) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(REMOTES_UNSUPPORTED)) })
+    }
+    /// Gives a download to a saved remote.
+    fn handoff(
+        &self,
+        _id: String,
+        _req: HandoffRequest,
+    ) -> BoxFuture<'_, Result<HandoffResponse, ApiError>> {
+        Box::pin(async { Err(ApiError::not_found(REMOTES_UNSUPPORTED)) })
+    }
     /// Lists installed plugins (Phase 6 M6.6; default: daemon built without `plugins`).
     fn plugin_list(&self) -> BoxFuture<'_, Result<PluginListResponse, ApiError>> {
         Box::pin(async { Err(ApiError::not_found(PLUGINS_UNSUPPORTED)) })
@@ -456,6 +483,45 @@ pub trait DaemonService: Send + Sync + 'static {
         Box::pin(async { Err(ApiError::not_found(PLUGINS_UNSUPPORTED)) })
     }
     fn subscribe_events(&self) -> broadcast::Receiver<DownloadEvent>;
+}
+
+const REMOTES_UNSUPPORTED: &str = "saved remotes not supported";
+
+async fn handle_list_remotes(
+    State(state): State<AppState>,
+) -> Result<Json<SavedRemoteListResponse>, ApiError> {
+    Ok(Json(state.service.list_remotes().await?))
+}
+
+async fn handle_add_remote(
+    State(state): State<AppState>,
+    body: Result<Json<SavedRemoteCreateRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<SavedRemoteView>), ApiError> {
+    // The parser's own message may quote the body, which holds the key.
+    let Json(req) = body.map_err(|_| {
+        ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            "expected label, url and api_key, and optionally pin_sha256",
+        )
+    })?;
+    let view = state.service.add_remote(req).await?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+async fn handle_delete_remote(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    state.service.delete_remote(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_handoff(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<HandoffRequest>,
+) -> Result<Json<HandoffResponse>, ApiError> {
+    Ok(Json(state.service.handoff(id, req).await?))
 }
 
 const PLUGINS_UNSUPPORTED: &str =
@@ -753,6 +819,22 @@ fn core_routes() -> Routes {
             get(handle_list_network_interfaces),
         )
         .add("/v1/events", &["GET"], get(handle_events_ws))
+        // Phase 7 M7.4b: saved remotes and hand-off are LocalOnly (see `remote::policy`).
+        .add(
+            "/v1/remotes",
+            &["GET", "POST"],
+            get(handle_list_remotes).post(handle_add_remote),
+        )
+        .add(
+            "/v1/remotes/{id}",
+            &["DELETE"],
+            axum::routing::delete(handle_delete_remote),
+        )
+        .add(
+            "/v1/downloads/{id}/handoff",
+            &["POST"],
+            post(handle_handoff),
+        )
         // Phase 6 M6.6: plugin management is LocalOnly (see `remote::policy`).
         .add("/v1/plugins", &["GET"], get(handle_plugin_list))
         .add(

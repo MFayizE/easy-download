@@ -865,6 +865,43 @@ impl IpcClient {
             .await
     }
 
+    /// `GET /v1/remotes` (local-only): saved remote daemons, without their keys.
+    pub async fn list_remotes(&self) -> Result<dm_protocol::v1::SavedRemoteListResponse, IpcError> {
+        self.request_json::<(), _>(Method::GET, "/v1/remotes", None)
+            .await
+    }
+
+    /// `POST /v1/remotes` (local-only): saves a remote daemon and its API key.
+    pub async fn add_remote(
+        &self,
+        req: &dm_protocol::v1::SavedRemoteCreateRequest,
+    ) -> Result<dm_protocol::v1::SavedRemoteView, IpcError> {
+        self.request_json(Method::POST, "/v1/remotes", Some(req))
+            .await
+    }
+
+    /// `DELETE /v1/remotes/{id}` (local-only): forgets a remote daemon and its key.
+    pub async fn delete_remote(&self, id: &str) -> Result<(), IpcError> {
+        let id = validate_path_segment_id(id)?;
+        self.request_empty::<()>(Method::DELETE, &format!("/v1/remotes/{id}"), None)
+            .await
+    }
+
+    /// `POST /v1/downloads/{id}/handoff` (local-only): gives a download to a saved remote.
+    pub async fn handoff(
+        &self,
+        id: &str,
+        req: &dm_protocol::v1::HandoffRequest,
+    ) -> Result<dm_protocol::v1::HandoffResponse, IpcError> {
+        let id = validate_path_segment_id(id)?;
+        self.request_json(
+            Method::POST,
+            &format!("/v1/downloads/{id}/handoff"),
+            Some(req),
+        )
+        .await
+    }
+
     pub async fn vault_set(
         &self,
         kind: &str,

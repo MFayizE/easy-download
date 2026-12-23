@@ -79,6 +79,10 @@
     "allow-approve-sftp-host-key",
     "allow-enqueue-metalink",
     "allow-enqueue-torrent",
+    "allow-list-remotes",
+    "allow-add-remote",
+    "allow-delete-remote",
+    "allow-handoff-download",
     "allow-quit-app",
     "allow-quit-and-stop-daemon"
   ]

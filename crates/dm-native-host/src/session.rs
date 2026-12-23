@@ -1200,6 +1200,7 @@ fn build_enqueue_request(
         tags: vec![client_tag.to_owned()],
         notes: None,
         allowed_hosts: None,
+        idempotency_key: None,
     }
 }
 
@@ -1575,6 +1576,8 @@ mod tests {
             error_message: None,
             protocol: None,
             motw_mechanism: None,
+            handoff: None,
+            request_header_names: Vec::new(),
             segments: Vec::new(),
         }
     }
@@ -1595,6 +1598,7 @@ mod tests {
                     uptime_ms: 10_000,
                     active_downloads: active,
                     insecure: false,
+                    supports_allowed_hosts: true,
                 })
             })
         }

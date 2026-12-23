@@ -48,6 +48,7 @@ impl DaemonService for MockDaemon {
                 uptime_ms: 1,
                 active_downloads: 0,
                 insecure: false,
+                supports_allowed_hosts: true,
             })
         })
     }
