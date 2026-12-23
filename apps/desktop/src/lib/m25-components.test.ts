@@ -5,7 +5,6 @@ import RefreshDialog from "./components/RefreshDialog.svelte";
 import RulesEditor from "./components/RulesEditor.svelte";
 import ScheduleEditor from "./components/ScheduleEditor.svelte";
 import SegmentMap from "./components/SegmentMap.svelte";
-import SettingsModal from "./components/SettingsModal.svelte";
 import type { DownloadRow, RoutingRuleDto, ScheduleConfigDto } from "./types";
 
 const baseRow: DownloadRow = {
@@ -126,7 +125,7 @@ describe("Part A regression tests", () => {
   });
 });
 
-describe("M2.5 RulesEditor, ScheduleEditor & SettingsModal", () => {
+describe("M2.5 RulesEditor and ScheduleEditor", () => {
   it("runs live dry-run test and creates a routing rule", async () => {
     const onCreate = vi.fn().mockResolvedValue(undefined);
     const onTest = vi.fn().mockResolvedValue({
@@ -184,162 +183,11 @@ describe("M2.5 RulesEditor, ScheduleEditor & SettingsModal", () => {
     const saved = onSave.mock.calls[0]?.[0] as ScheduleConfigDto;
     expect(saved.slots[0]?.mode).toBe("cap_bps");
   });
-
-  it("saves general settings from SettingsModal", async () => {
-    const onSaveSettings = vi.fn().mockResolvedValue(undefined);
-    render(SettingsModal, {
-      open: true,
-      initialTab: "general",
-      settings: {
-        defaultDestDir: "D:/Downloads",
-        maxConcurrentDownloads: 4,
-        defaultMaxConnsPerDownload: 8,
-        writeBufferMb: 16,
-        globalMaxBps: null,
-        http3Mode: "auto",
-        overwriteExisting: false,
-        sqliteSynchronousFull: false,
-        pauseOnMetered: false,
-      },
-      silentMode: false,
-      portable: null,
-      rules: [],
-      schedule: defaultSchedule(),
-      onClose: () => {},
-      onSaveSettings,
-      onToggleSilentMode: () => {},
-      onPickDirectory: async () => null,
-      onCreateRule: async () => {},
-      onUpdateRule: async () => {},
-      onDeleteRule: async () => {},
-      onTestRule: async () => ({
-        matched: false,
-        ruleId: null,
-        ruleName: null,
-        resolvedDestDir: "D:/Downloads",
-        resolvedFilename: "a.bin",
-        category: "General",
-        priorityMode: "NormalSegmented",
-        validationError: null,
-      }),
-      onSaveSchedule: async () => {},
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
-    await waitFor(() => expect(onSaveSettings).toHaveBeenCalled());
-  });
-
-  it("handles unconfigured updater, rejected check alerts, and gates Open installer on download", async () => {
-    const baseProps = {
-      open: true,
-      initialTab: "about" as const,
-      settings: {
-        defaultDestDir: "D:/Downloads",
-        maxConcurrentDownloads: 4,
-        defaultMaxConnsPerDownload: 8,
-        writeBufferMb: 16,
-        globalMaxBps: null,
-        http3Mode: "auto" as const,
-        overwriteExisting: false,
-        sqliteSynchronousFull: false,
-        pauseOnMetered: false,
-      },
-      silentMode: false,
-      portable: null,
-      rules: [],
-      schedule: defaultSchedule(),
-      onClose: () => {},
-      onSaveSettings: async () => {},
-      onToggleSilentMode: () => {},
-      onPickDirectory: async () => null,
-      onCreateRule: async () => {},
-      onUpdateRule: async () => {},
-      onDeleteRule: async () => {},
-      onTestRule: async () => ({
-        matched: false,
-        ruleId: null,
-        ruleName: null,
-        resolvedDestDir: "D:/Downloads",
-        resolvedFilename: "a.bin",
-        category: "General",
-        priorityMode: "NormalSegmented" as const,
-        validationError: null,
-      }),
-      onSaveSchedule: async () => {},
-    };
-
-    const onCheckUnconf = vi.fn().mockResolvedValue({
-      currentVersion: "0.1.0",
-      latestVersion: null,
-      updateAvailable: false,
-      releasedAt: null,
-      notes: null,
-      sha256: null,
-      sizeBytes: null,
-      keyStatus: "unconfigured",
-      message: "Signed release updates are not enabled in this pre-release build.",
-    });
-    const onDownload = vi.fn().mockResolvedValue(undefined);
-    const onOpen = vi.fn().mockResolvedValue(undefined);
-
-    const { unmount } = render(SettingsModal, {
-      ...baseProps,
-      onCheckUpdates: onCheckUnconf,
-      onDownloadUpdate: onDownload,
-      onOpenUpdate: onOpen,
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
-    expect(await screen.findByText(/key: unconfigured/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Download update" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Open installer" })).toBeNull();
-    unmount();
-
-    // Rejected check displays inline role="alert" without unhandled rejection.
-    const onCheckErr = vi.fn().mockRejectedValue({ message: "Daemon unavailable" });
-    const view2 = render(SettingsModal, {
-      ...baseProps,
-      onCheckUpdates: onCheckErr,
-      onDownloadUpdate: onDownload,
-      onOpenUpdate: onOpen,
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Daemon unavailable");
-    view2.unmount();
-
-    // Open installer appears ONLY after Download update succeeds.
-    const onCheckAvail = vi.fn().mockResolvedValue({
-      currentVersion: "0.1.0",
-      latestVersion: "0.2.0",
-      updateAvailable: true,
-      releasedAt: "2026-12-20T00:00:00Z",
-      notes: "New release",
-      sha256: "ab".repeat(32),
-      sizeBytes: 5_000_000,
-      keyStatus: "release",
-      message: "A verified update is available.",
-    });
-    render(SettingsModal, {
-      ...baseProps,
-      onCheckUpdates: onCheckAvail,
-      onDownloadUpdate: onDownload,
-      onOpenUpdate: onOpen,
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
-    const dlBtn = await screen.findByRole("button", { name: "Download update" });
-    expect(screen.queryByRole("button", { name: "Open installer" })).toBeNull();
-    await fireEvent.click(dlBtn);
-    await waitFor(() => expect(onDownload).toHaveBeenCalledTimes(1));
-    const openBtn = await screen.findByRole("button", { name: "Open installer" });
-    await fireEvent.click(openBtn);
-    await waitFor(() => expect(onOpen).toHaveBeenCalledTimes(1));
-  });
 });
 
 describe("InspectorDrawer Peers tab (Phase 6 M6.3)", () => {
   const noop = () => {};
-  it("loads and renders the swarm view, with web-seed hosts, only on the Peers tab", async () => {
+  it("loads the swarm view, with web-seed hosts, only on the Peers tab of a torrent", async () => {
     const loadPeers = vi.fn(async (id: string) => ({
       id,
       isTorrent: true,
@@ -350,11 +198,11 @@ describe("InspectorDrawer Peers tab (Phase 6 M6.3)", () => {
       bytesFromWebseeds: 1024,
       webseeds: [{ host: "mirror.example.org", bytesDownloaded: 1024, evicted: false }],
     }));
-    render(InspectorDrawer, {
+    const { rerender } = render(InspectorDrawer, {
       open: true,
       dock: "bottom",
       heightPx: 260,
-      row: { ...baseRow },
+      row: { ...baseRow, category: "torrent" },
       detail: null,
       liveSegments: null,
       logs: [],
@@ -379,5 +227,9 @@ describe("InspectorDrawer Peers tab (Phase 6 M6.3)", () => {
     expect(await screen.findByText(/203\.0\.113\.7:6881/)).toBeTruthy();
     expect(screen.getByText(/web seed mirror\.example\.org/)).toBeTruthy();
     expect(loadPeers).toHaveBeenCalledWith(baseRow.id);
+
+    await rerender({ row: baseRow });
+    expect(screen.queryByRole("tab", { name: "Peers" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
   });
 });

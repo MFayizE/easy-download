@@ -620,6 +620,7 @@
     width: 100%;
   }
   .row {
+    user-select: none;
     position: absolute;
     top: 0;
     left: 0;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatSpeed } from "../format";
+  import PowerActionSelect from "./PowerActionSelect.svelte";
   import type { SessionPowerAction, StatsView } from "../types";
 
   let {
@@ -40,15 +41,7 @@
   {#if portable}<span class="badge">Portable</span>{/if}
   <label class="after">
     <span>When the queue is done:</span>
-    <select
-      aria-label="When the queue is done"
-      value={powerAction}
-      onchange={(e) => onPowerAction(e.currentTarget.value as SessionPowerAction)}
-    >
-      <option value="none">Do nothing</option>
-      <option value="sleep">Sleep</option>
-      <option value="shutdown">Shut down</option>
-    </select>
+    <PowerActionSelect value={powerAction} onChange={onPowerAction} />
   </label>
 </footer>
 
@@ -75,7 +68,7 @@
     gap: var(--sp-1);
     margin-left: auto;
   }
-  .after select {
+  .after :global(select) {
     height: 22px;
     border: 0;
     border-radius: var(--radius-sm);
@@ -84,7 +77,7 @@
     font-size: var(--fs-xs);
     cursor: pointer;
   }
-  .after select:focus-visible {
+  .after :global(select:focus-visible) {
     outline-offset: -2px;
   }
 </style>

@@ -1,732 +1,261 @@
 <script lang="ts">
+  import { tick, untrack } from "svelte";
+  import Icon from "../brand/Icon.svelte";
+  import { api } from "../ipc";
+  import type { Preferences } from "../preferences.svelte";
+  import {
+    anchor,
+    searchSettings,
+    SECTIONS,
+    sectionOf,
+    type SectionId,
+    type SettingsTarget,
+  } from "../settingsIndex";
+  import { Task } from "../task.svelte";
   import type {
-    Http3Mode,
-    NativeHostPlanView,
-    NativeHostStatusRowView,
     PortableStatus,
-    RoutingRuleDto,
-    RuleTestView,
-    ScheduleConfigDto,
+    SessionPowerAction,
     SettingsPatchDto,
     SettingsViewDto,
-    UpdateCheckView,
   } from "../types";
   import Dialog from "./Dialog.svelte";
-  import AutomationTab from "./AutomationTab.svelte";
-  import NetworkProtocolsTab from "./NetworkProtocolsTab.svelte";
   import RemotesTab from "./RemotesTab.svelte";
-  import RulesEditor from "./RulesEditor.svelte";
-  import ScheduleEditor from "./ScheduleEditor.svelte";
-  import SidecarsTab from "./SidecarsTab.svelte";
-  import SigningKeysTab from "./SigningKeysTab.svelte";
-
-  export type SettingsTab =
-    | "general"
-    | "network"
-    | "rules"
-    | "schedule"
-    | "sidecars"
-    | "automation"
-    | "remotes"
-    | "signing-keys"
-    | "browsers"
-    | "about";
+  import AboutSettings from "./settings/AboutSettings.svelte";
+  import BrowserSettings from "./settings/BrowserSettings.svelte";
+  import GeneralSettings from "./settings/GeneralSettings.svelte";
+  import NetworkSettings from "./settings/NetworkSettings.svelte";
+  import RoutingSettings from "./settings/RoutingSettings.svelte";
+  import SecuritySettings from "./settings/SecuritySettings.svelte";
+  import TaskMessage from "./settings/TaskMessage.svelte";
 
   let {
-    open,
-    initialTab = "general",
-    settings,
-    silentMode,
+    target,
+    prefs,
     portable,
-    rules,
-    schedule,
+    powerAction,
+    onPowerAction,
+    onChanged,
+    onOpenShortcuts,
     onClose,
-    onSaveSettings,
-    onToggleSilentMode,
-    onPickDirectory,
-    onCreateRule,
-    onUpdateRule,
-    onDeleteRule,
-    onTestRule,
-    onSaveSchedule,
-    onCheckUpdates,
-    onDownloadUpdate,
-    onOpenUpdate,
-    onNativeHostStatus,
-    onNativeHostInstallPlan,
-    onNativeHostInstall,
-    onNativeHostUninstall,
-    mediaPlayerPath = null,
-    clipboardMonitor = false,
-    onUpdatePrefs,
   }: {
-    open: boolean;
-    initialTab?: SettingsTab;
-    settings: SettingsViewDto;
-    silentMode: boolean;
+    /** What to show first: a section or one setting. */
+    target: SettingsTarget;
+    prefs: Preferences;
     portable: PortableStatus | null;
-    rules: readonly RoutingRuleDto[];
-    schedule: ScheduleConfigDto;
+    powerAction: SessionPowerAction;
+    onPowerAction: (action: SessionPowerAction) => void;
+    /** The daemon has new limits. */
+    onChanged: () => void;
+    onOpenShortcuts: () => void;
     onClose: () => void;
-    onSaveSettings: (patch: SettingsPatchDto) => Promise<void>;
-    onToggleSilentMode: (silent: boolean) => void;
-    onPickDirectory: () => Promise<string | null>;
-    onCreateRule: (rule: RoutingRuleDto) => Promise<void>;
-    onUpdateRule: (id: string, rule: RoutingRuleDto) => Promise<void>;
-    onDeleteRule: (id: string) => Promise<void>;
-    onTestRule: (args: {
-      url: string;
-      mime?: string;
-      filename?: string;
-      sizeBytes?: number;
-      candidateRule?: RoutingRuleDto;
-    }) => Promise<RuleTestView>;
-    onSaveSchedule: (next: ScheduleConfigDto) => Promise<void>;
-    onCheckUpdates?: () => Promise<UpdateCheckView>;
-    onDownloadUpdate?: () => Promise<void>;
-    onOpenUpdate?: () => Promise<void>;
-    onNativeHostStatus?: (browsers?: string[]) => Promise<NativeHostStatusRowView[]>;
-    onNativeHostInstallPlan?: (browsers?: string[]) => Promise<NativeHostPlanView>;
-    onNativeHostInstall?: (args: {
-      browsers?: string[];
-      confirmed: boolean;
-    }) => Promise<NativeHostPlanView>;
-    onNativeHostUninstall?: (args: {
-      browsers?: string[];
-      confirmed: boolean;
-    }) => Promise<NativeHostPlanView>;
-    mediaPlayerPath?: string | null;
-    clipboardMonitor?: boolean;
-    onUpdatePrefs?: (patch: {
-      mediaPlayerPath?: string | null;
-      clipboardMonitor?: boolean;
-    }) => Promise<void>;
   } = $props();
 
-  let activeTab = $state<SettingsTab>("general");
-  let destDir = $state("");
-  let overflowDir = $state("");
-  let maxConcurrent = $state(4);
-  let maxConns = $state(8);
-  let writeBufferMb = $state(16);
-  let globalMaxMb = $state("");
-  let pauseOnMetered = $state(false);
-  let http3Mode = $state<Http3Mode>("auto");
-  let overwriteExisting = $state(false);
-  let sqliteFull = $state(false);
-  let savedMsg = $state<string | null>(null);
-  let saveError = $state<string | null>(null);
-  let saving = $state(false);
-  let updateStatus = $state<UpdateCheckView | null>(null);
-  let checkingUpdates = $state(false);
-  let downloadingUpdate = $state(false);
-  let updateDownloaded = $state(false);
-  let updateError = $state<string | null>(null);
-  let browserRows = $state<NativeHostStatusRowView[]>([]);
-  let browserBusy = $state(false);
-  let browserError = $state<string | null>(null);
-  let pendingPlan = $state<NativeHostPlanView | null>(null);
-  let pendingAction = $state<"install" | "uninstall" | null>(null);
-  let pendingBrowsers = $state<string[] | undefined>(undefined);
+  let active = $state<SectionId>("general");
+  // A section stays in the document once it was open, so that nothing typed there is lost.
+  let opened = $state<SectionId[]>([]);
+  let query = $state("");
+  let body = $state<HTMLElement | null>(null);
+  let settings = $state.raw<SettingsViewDto | null>(null);
 
-  async function refreshBrowserStatus() {
-    if (!onNativeHostStatus) return;
-    browserBusy = true;
-    browserError = null;
-    try {
-      browserRows = await onNativeHostStatus();
-    } catch (err) {
-      browserError =
-        (err as { message?: string } | null)?.message ??
-        "Could not inspect browser integration status.";
-    } finally {
-      browserBusy = false;
+  const matches = $derived(searchSettings(query));
+  const loading = new Task();
+  const loaded = loading.run("The settings could not be read.", async () => {
+    settings = await api.getSettings();
+  });
+
+  async function save(patch: SettingsPatchDto) {
+    settings = await api.updateSettings(patch);
+    onChanged();
+    return settings;
+  }
+
+  /** Opens a section, or the section of one setting, and goes to that setting. */
+  async function show(to: SettingsTarget) {
+    active = sectionOf(to);
+    if (!opened.includes(active)) opened.push(active);
+    query = "";
+    await loaded;
+    await tick();
+    body?.querySelector("[data-found]")?.removeAttribute("data-found");
+    const found = to === active ? null : document.getElementById(anchor(to as never));
+    if (!found) {
+      body?.scrollTo?.(0, 0);
+      return;
     }
+    for (let at = found.closest("details"); at; at = at.parentElement?.closest("details") ?? null) {
+      at.open = true;
+    }
+    found.setAttribute("data-found", "");
+    found.scrollIntoView?.({ block: "center" });
+    const control = "input, select, textarea, button, summary";
+    const field = found.matches(control) ? found : found.querySelector<HTMLElement>(control);
+    if (!field) found.tabIndex = -1;
+    (field ?? found).focus();
   }
 
   $effect(() => {
-    if (open) {
-      updateError = null;
-      downloadingUpdate = false;
-      updateDownloaded = false;
-      browserError = null;
-      pendingPlan = null;
-      pendingAction = null;
-      pendingBrowsers = undefined;
-      activeTab = initialTab;
-      if (initialTab === "browsers" && onNativeHostStatus) {
-        void refreshBrowserStatus();
-      }
-      destDir = settings.defaultDestDir;
-      overflowDir = settings.overflowDir ?? "";
-      maxConcurrent = settings.maxConcurrentDownloads;
-      maxConns = settings.defaultMaxConnsPerDownload;
-      writeBufferMb = settings.writeBufferMb;
-      globalMaxMb =
-        settings.globalMaxBps !== null ? String(settings.globalMaxBps / 1_000_000) : "";
-      http3Mode = settings.http3Mode;
-      overwriteExisting = settings.overwriteExisting;
-      sqliteFull = settings.sqliteSynchronousFull;
-      pauseOnMetered = settings.pauseOnMetered;
-      savedMsg = null;
-      saveError = null;
-    }
+    const to = target;
+    untrack(() => void show(to));
   });
 
-  async function submitGeneral(e: SubmitEvent) {
+  function onSearchKey(e: KeyboardEvent) {
+    const first = matches[0];
+    if (e.key !== "Enter" || !first) return;
     e.preventDefault();
-    saving = true;
-    savedMsg = null;
-    saveError = null;
-    try {
-      const capMb = globalMaxMb.trim() ? Number.parseFloat(globalMaxMb.trim()) : null;
-      const globalMaxBps =
-        capMb !== null && Number.isFinite(capMb) && capMb > 0
-          ? Math.round(capMb * 1_000_000)
-          : null;
-      await onSaveSettings({
-        defaultDestDir: destDir.trim(),
-        maxConcurrentDownloads: Math.max(1, Math.min(16, maxConcurrent)),
-        defaultMaxConnsPerDownload: Math.max(1, Math.min(16, maxConns)),
-        writeBufferMb: Math.max(4, Math.min(32, writeBufferMb)),
-        globalMaxBps,
-        http3Mode,
-        overwriteExisting,
-        sqliteSynchronousFull: sqliteFull,
-        // Newer settings are sent only when they change, so an older daemon gets no field that it
-        // does not know.
-        ...((overflowDir.trim() || null) !== (settings?.overflowDir ?? null) && {
-          overflowDir: overflowDir.trim() || null,
-        }),
-        ...(pauseOnMetered !== (settings?.pauseOnMetered ?? false) && { pauseOnMetered }),
-      });
-      savedMsg = "Settings saved.";
-    } catch (err) {
-      saveError =
-        (err as { message?: string } | null)?.message ?? "Could not save the settings.";
-    } finally {
-      saving = false;
-    }
+    void show(first.id);
+  }
+
+  function onEscape() {
+    if (query) query = "";
+    else onClose();
   }
 </script>
 
-{#if open}
-  <Dialog title="Settings" width={860} flush {onClose}>
-    <div class="tabs" role="tablist" aria-label="Settings sections">
-      {#each [
-        { id: "general", label: "General & Network" },
-        { id: "network", label: "DoH, VPN & Protocols" },
-        { id: "rules", label: "Routing Rules" },
-        { id: "schedule", label: "Scheduler & Throttling" },
-        { id: "sidecars", label: "Media & Sidecars" },
-        { id: "automation", label: "Automation" },
-        { id: "remotes", label: "Saved Remotes" },
-        { id: "signing-keys", label: "Signing Keys" },
-        { id: "browsers", label: "Browser Integration" },
-        { id: "about", label: "Portable & About" },
-      ] as tab (tab.id)}
-        <button
-          type="button"
-          role="tab"
-          class="tab"
-          class:active={activeTab === tab.id}
-          aria-selected={activeTab === tab.id}
-          onclick={() => {
-            activeTab = tab.id as SettingsTab;
-            if (tab.id === "browsers" && onNativeHostStatus) {
-              void refreshBrowserStatus();
-            }
-          }}
-        >
-          {tab.label}
-        </button>
+<Dialog title="Settings" width={920} flush {onClose} {onEscape}>
+  <div class="layout">
+    <nav aria-label="Settings sections">
+      <div class="search">
+        <Icon name="search" size={16} />
+        <input
+          type="search"
+          class="input"
+          aria-label="Search settings"
+          placeholder="Search settings"
+          bind:value={query}
+          onkeydown={onSearchKey}
+        />
+      </div>
+      {#if query.trim()}
+        <p class="hint" role="status">
+          {matches.length === 0 ? "No setting found." : `${matches.length} found`}
+        </p>
+        {#each matches as match (match.id)}
+          <button type="button" class="entry" onclick={() => void show(match.id)}>
+            <span>
+              {match.label}
+              <small>{match.section}</small>
+            </span>
+          </button>
+        {/each}
+      {:else}
+        {#each SECTIONS as section (section.id)}
+          <button
+            type="button"
+            class="entry"
+            aria-current={active === section.id ? "page" : undefined}
+            onclick={() => void show(section.id)}
+          >
+            <Icon name={section.icon} size={16} />
+            <span>{section.label}</span>
+          </button>
+        {/each}
+      {/if}
+    </nav>
+
+    <div class="body" bind:this={body}>
+      {#each SECTIONS as { id, label } (id)}
+        {#if opened.includes(id)}
+          <section class="stack" aria-label={label} hidden={active !== id}>
+            {#if id === "general" || id === "network"}
+              <TaskMessage task={loading} />
+              {#if settings && id === "general"}
+                <GeneralSettings {settings} {prefs} onSave={save} />
+              {:else if settings}
+                <NetworkSettings {settings} onSave={save} {onChanged} />
+              {/if}
+            {:else if id === "routing"}
+              <RoutingSettings {powerAction} {onPowerAction} />
+            {:else if id === "browser"}
+              <BrowserSettings {prefs} />
+            {:else if id === "security"}
+              <SecuritySettings />
+            {:else if id === "remotes"}
+              <div class="panel" id={anchor("remote-list")}><RemotesTab /></div>
+            {:else}
+              <AboutSettings {portable} {onOpenShortcuts} />
+            {/if}
+          </section>
+        {/if}
       {/each}
     </div>
-
-    <div class="body" role="tabpanel">
-      {#if activeTab === "general"}
-        <form class="stack" onsubmit={submitGeneral}>
-          <div class="field">
-            <span>Default download directory</span>
-            <div class="inline">
-              <input type="text" bind:value={destDir} required />
-              <button
-                type="button"
-                class="btn"
-                onclick={async () => {
-                  const p = await onPickDirectory();
-                  if (p) destDir = p;
-                }}
-              >
-                Browse…
-              </button>
-            </div>
-          </div>
-
-          <div class="field">
-            <label for="overflow-dir">
-              Overflow folder, used when a download does not fit in its normal folder (optional)
-            </label>
-            <div class="inline">
-              <input id="overflow-dir" type="text" bind:value={overflowDir} placeholder="None" />
-              <button
-                type="button"
-                class="btn"
-                aria-label="Browse for the overflow folder"
-                onclick={async () => {
-                  const p = await onPickDirectory();
-                  if (p) overflowDir = p;
-                }}
-              >
-                Browse…
-              </button>
-            </div>
-          </div>
-
-          <div class="grid2">
-            <label class="field">
-              <span>Max concurrent downloads (1–16)</span>
-              <input type="number" min="1" max="16" bind:value={maxConcurrent} />
-            </label>
-            <label class="field">
-              <span>Default connections per download (1–16)</span>
-              <input type="number" min="1" max="16" bind:value={maxConns} />
-            </label>
-            <label class="field">
-              <span>Write buffer (4–32 MiB)</span>
-              <input type="number" min="4" max="32" bind:value={writeBufferMb} />
-            </label>
-            <label class="field">
-              <span>Global speed limit (MB/s, blank = unlimited)</span>
-              <input type="number" min="0" step="0.5" bind:value={globalMaxMb} placeholder="Unlimited" />
-            </label>
-            <label class="field">
-              <span>HTTP/3 mode</span>
-              <select bind:value={http3Mode}>
-                <option value="auto">Auto (H3 → H2 → H1.1 fallback)</option>
-                <option value="prefer">Prefer HTTP/3</option>
-                <option value="disabled">Disabled</option>
-              </select>
-            </label>
-          </div>
-
-          <label class="check">
-            <input type="checkbox" bind:checked={pauseOnMetered} />
-            <span>Pause downloads on metered connections, such as a mobile hotspot, and resume them afterwards</span>
-          </label>
-          <label class="check">
-            <input type="checkbox" bind:checked={overwriteExisting} />
-            <span>Overwrite existing files instead of auto-renaming</span>
-          </label>
-          <label class="check">
-            <input type="checkbox" bind:checked={sqliteFull} />
-            <span>SQLite synchronous = FULL (extra power-loss safety)</span>
-          </label>
-          <label class="check">
-            <input
-              type="checkbox"
-              checked={silentMode}
-              onchange={(e) => onToggleSilentMode((e.currentTarget as HTMLInputElement).checked)}
-            />
-            <span>Silent toast-only mode (synced with tray)</span>
-          </label>
-
-          <div class="actions">
-            {#if saveError}<span class="message err" role="alert">{saveError}</span>{/if}
-            {#if savedMsg}<span class="hint" role="status">{savedMsg}</span>{/if}
-            <button type="submit" class="btn primary" disabled={saving}>
-              {saving ? "Saving…" : "Save settings"}
-            </button>
-          </div>
-        </form>
-      {:else if activeTab === "network"}
-        <NetworkProtocolsTab />
-      {:else if activeTab === "signing-keys"}
-        <SigningKeysTab />
-      {:else if activeTab === "rules"}
-        <RulesEditor
-          {rules}
-          onCreate={onCreateRule}
-          onUpdate={onUpdateRule}
-          onDelete={onDeleteRule}
-          onTest={onTestRule}
-          {onPickDirectory}
-        />
-      {:else if activeTab === "schedule"}
-        <ScheduleEditor {schedule} onSave={onSaveSchedule} />
-      {:else if activeTab === "browsers"}
-        <div class="stack">
-          <p class="caveat" style="margin-top: 0">
-            Native Messaging host registration is strictly opt-in and per-user (HKCU / XDG /
-            ~/Library). Nothing is modified until you review the plan and confirm below.
-          </p>
-          <div class="inline">
-            <button
-              type="button"
-              class="btn"
-              disabled={browserBusy || !onNativeHostStatus}
-              onclick={() => void refreshBrowserStatus()}
-            >
-              {browserBusy ? "Checking…" : "Refresh status"}
-            </button>
-            <button
-              type="button"
-              class="btn primary"
-              disabled={browserBusy || !onNativeHostInstallPlan}
-              onclick={async () => {
-                if (!onNativeHostInstallPlan) return;
-                browserBusy = true;
-                browserError = null;
-                try {
-                  pendingPlan = await onNativeHostInstallPlan();
-                  pendingAction = "install";
-                  pendingBrowsers = undefined;
-                } catch (err) {
-                  browserError =
-                    (err as { message?: string } | null)?.message ??
-                    "Could not build install plan.";
-                } finally {
-                  browserBusy = false;
-                }
-              }}
-            >
-              Preview install plan (all)
-            </button>
-          </div>
-          {#if browserError}
-            <p class="message err" role="alert">{browserError}</p>
-          {/if}
-          {#if pendingPlan && pendingAction === "install"}
-            <div class="plan-box" role="region" aria-label="Pending browser integration plan">
-              <strong>Confirm install ({pendingPlan.mode} mode)</strong>
-              <div class="mono">Host target: {pendingPlan.hostTargetPath}</div>
-              <ul class="plan-list">
-                {#each pendingPlan.actions as act (act)}
-                  <li class="mono">{act}</li>
-                {/each}
-              </ul>
-              {#if pendingPlan.skippedForeign.length > 0}
-                <div class="caveat">
-                  Preserved foreign entries: {pendingPlan.skippedForeign.join(", ")}
-                </div>
-              {/if}
-              <div class="actions">
-                <button
-                  type="button"
-                  class="btn"
-                  onclick={() => {
-                    pendingPlan = null;
-                    pendingAction = null;
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  class="btn primary"
-                  disabled={browserBusy || !onNativeHostInstall}
-                  onclick={async () => {
-                    if (!onNativeHostInstall) return;
-                    browserBusy = true;
-                    browserError = null;
-                    try {
-                      await onNativeHostInstall({
-                        ...(pendingBrowsers ? { browsers: pendingBrowsers } : {}),
-                        confirmed: true,
-                      });
-                      pendingPlan = null;
-                      pendingAction = null;
-                      await refreshBrowserStatus();
-                    } catch (err) {
-                      browserError =
-                        (err as { message?: string } | null)?.message ??
-                        "Could not register native host.";
-                    } finally {
-                      browserBusy = false;
-                    }
-                  }}
-                >
-                  Confirm &amp; install
-                </button>
-              </div>
-            </div>
-          {/if}
-          <div class="browser-list">
-            {#each browserRows as row (row.browser)}
-              <div class="browser-row">
-                <div class="browser-meta">
-                  <strong style="text-transform: capitalize">{row.browser}</strong>
-                  <span class="badge" data-state={row.state}>{row.state}</span>
-                  <span class="muted">{row.detail}</span>
-                </div>
-                <div class="inline">
-                  {#if row.state === "stale" && onNativeHostInstallPlan}
-                    <button
-                      type="button"
-                      class="btn"
-                      disabled={browserBusy}
-                      onclick={async () => {
-                        browserBusy = true;
-                        browserError = null;
-                        try {
-                          pendingPlan = await onNativeHostInstallPlan([row.browser]);
-                          pendingAction = "install";
-                          pendingBrowsers = [row.browser];
-                        } catch (err) {
-                          browserError =
-                            (err as { message?: string } | null)?.message ??
-                            "Could not build repair plan.";
-                        } finally {
-                          browserBusy = false;
-                        }
-                      }}
-                    >
-                      Repair
-                    </button>
-                  {/if}
-                  {#if (row.state === "installed" || row.state === "stale") && onNativeHostUninstall}
-                    <button
-                      type="button"
-                      class="btn"
-                      disabled={browserBusy}
-                      onclick={async () => {
-                        browserBusy = true;
-                        browserError = null;
-                        try {
-                          await onNativeHostUninstall({
-                            browsers: [row.browser],
-                            confirmed: true,
-                          });
-                          await refreshBrowserStatus();
-                        } catch (err) {
-                          browserError =
-                            (err as { message?: string } | null)?.message ??
-                            "Could not remove native host registration.";
-                        } finally {
-                          browserBusy = false;
-                        }
-                      }}
-                    >
-                      Uninstall
-                    </button>
-                  {/if}
-                </div>
-              </div>
-            {/each}
-          </div>
-        </div>
-      {:else if activeTab === "sidecars"}
-        <SidecarsTab />
-      {:else if activeTab === "remotes"}
-        <RemotesTab />
-      {:else if activeTab === "automation"}
-        <AutomationTab
-          {mediaPlayerPath}
-          {clipboardMonitor}
-          onUpdatePrefs={onUpdatePrefs ?? (async () => {})}
-        />
-      {:else}
-        <dl class="kv">
-          <dt>Mode</dt>
-          <dd>{portable?.portable ? "Portable" : "Standard"}</dd>
-          {#if portable?.dataDir}
-            <dt>Data directory</dt>
-            <dd class="mono">{portable.dataDir}</dd>
-          {/if}
-          <dt>Platform</dt>
-          <dd>{portable?.platform ?? "unknown"}</dd>
-          <dt>License</dt>
-          <dd>MIT OR Apache-2.0</dd>
-        </dl>
-        {#if portable?.caveat}
-          <p class="caveat">{portable.caveat}</p>
-        {/if}
-        <p class="caveat">
-          Zero telemetry: Downdeck never phones home, never injects into browsers, and never
-          probes external servers when idle.
-        </p>
-        {#if onCheckUpdates}
-          <div class="update-box">
-            <div class="inline">
-              <button
-                type="button"
-                class="btn"
-                disabled={checkingUpdates}
-                onclick={async () => {
-                  checkingUpdates = true;
-                  updateError = null;
-                  updateDownloaded = false;
-                  updateStatus = null;
-                  try {
-                    updateStatus = await onCheckUpdates();
-                  } catch (err) {
-                    updateError =
-                      (err as { message?: string } | null)?.message ??
-                      "Could not check for updates.";
-                  } finally {
-                    checkingUpdates = false;
-                  }
-                }}
-              >
-                {checkingUpdates ? "Checking…" : "Check for updates"}
-              </button>
-              {#if updateStatus?.updateAvailable && onDownloadUpdate}
-                <button
-                  type="button"
-                  class="btn primary"
-                  disabled={downloadingUpdate}
-                  onclick={async () => {
-                    downloadingUpdate = true;
-                    updateError = null;
-                    try {
-                      await onDownloadUpdate();
-                      updateDownloaded = true;
-                    } catch (err) {
-                      updateError =
-                        (err as { message?: string } | null)?.message ??
-                        "Could not download the update.";
-                    } finally {
-                      downloadingUpdate = false;
-                    }
-                  }}
-                >
-                  {downloadingUpdate ? "Downloading…" : "Download update"}
-                </button>
-              {/if}
-              {#if updateStatus?.updateAvailable && updateDownloaded && onOpenUpdate}
-                <button
-                  type="button"
-                  class="btn"
-                  onclick={async () => {
-                    updateError = null;
-                    try {
-                      await onOpenUpdate();
-                    } catch (err) {
-                      updateError =
-                        (err as { message?: string } | null)?.message ??
-                        "Could not open the update installer.";
-                    }
-                  }}
-                >
-                  Open installer
-                </button>
-              {/if}
-            </div>
-            {#if updateError}
-              <p class="message err" role="alert">{updateError}</p>
-            {/if}
-            {#if updateStatus}
-              <p class="caveat">{updateStatus.message} (key: {updateStatus.keyStatus})</p>
-            {/if}
-          </div>
-        {/if}
-      {/if}
-    </div>
-  </Dialog>
-{/if}
+  </div>
+</Dialog>
 
 <style>
-  .tabs {
-    display: flex;
-    gap: 2px;
-    padding: 0 var(--sp-3);
-    border-bottom: var(--hairline) solid var(--line-hairline);
-    background: var(--bg-app);
+  .layout {
+    display: grid;
+    grid-template-columns: 216px minmax(0, 1fr);
+    height: min(620px, 78vh);
   }
-  .tab {
-    padding: 6px var(--sp-2);
+  nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--sp-3) var(--sp-2);
+    border-right: var(--hairline) solid var(--line-hairline);
+    background: var(--bg-app);
+    overflow-y: auto;
+  }
+  .search {
+    position: relative;
+    margin-bottom: var(--sp-2);
+  }
+  .search > :global(svg) {
+    position: absolute;
+    top: 6px;
+    left: var(--sp-2);
+    color: var(--text-secondary);
+    pointer-events: none;
+  }
+  .search .input {
+    width: 100%;
+    padding-left: 28px;
+  }
+  nav .hint {
+    padding: 0 var(--sp-2) var(--sp-1);
+  }
+  .entry {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 32px;
+    padding: var(--sp-1) var(--sp-2);
     border: 0;
-    border-bottom: 2px solid transparent;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--text-secondary);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
+    font-size: var(--fs-sm);
+    text-align: left;
     cursor: pointer;
   }
-  .tab.active {
+  .entry:hover {
+    background: var(--bg-hover);
+  }
+  .entry[aria-current] {
+    background: var(--bg-selected);
     color: var(--text-primary);
-    border-bottom-color: var(--accent);
     font-weight: var(--fw-semibold);
   }
+  small {
+    display: block;
+    color: var(--text-secondary);
+    font-size: var(--fs-xs);
+  }
   .body {
-    flex: 1;
-    overflow: auto;
-    padding: var(--sp-3);
+    padding: var(--sp-4);
+    overflow-y: auto;
   }
-  .kv {
-    margin: 0;
-    display: grid;
-    grid-template-columns: 120px minmax(0, 1fr);
-    gap: 6px var(--sp-2);
-    font-size: var(--fs-xs);
+  .body > section[hidden] {
+    display: none;
   }
-  .kv dt {
-    color: var(--text-secondary);
-  }
-  .kv dd {
-    margin: 0;
-  }
-  .caveat {
-    margin: var(--sp-3) 0 0;
-    padding: var(--sp-2);
+  .body :global([data-found]) {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 4px;
     border-radius: var(--radius-sm);
-    background: var(--bg-app);
-    border: var(--hairline) solid var(--line-hairline);
-    font-size: var(--fs-xs);
-    color: var(--text-secondary);
   }
-  .browser-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .browser-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    padding: 6px var(--sp-2);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    background: var(--bg-app);
-  }
-  .browser-meta {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  .muted {
-    color: var(--text-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .badge[data-state="installed"] {
-    border-color: var(--status-success);
-    color: var(--status-success);
-  }
-  .badge[data-state="stale"] {
-    border-color: var(--status-warning);
-    color: var(--status-warning);
-  }
-  .badge[data-state="foreign"],
-  .badge[data-state="unsupported_sandbox"] {
-    border-color: var(--status-danger);
-    color: var(--status-danger);
-  }
-  .plan-box {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: var(--sp-2);
-    border: var(--hairline) solid var(--accent);
-    border-radius: var(--radius-sm);
-    background: var(--bg-app);
-  }
-  .plan-list {
-    margin: 0;
-    padding-left: 18px;
-    font-size: 11px;
+  @media (max-width: 800px) {
+    .layout {
+      grid-template-columns: 176px minmax(0, 1fr);
+    }
   }
 </style>

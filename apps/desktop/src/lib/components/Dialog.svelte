@@ -12,6 +12,7 @@
     flush = false,
     closeOnScrim = true,
     onClose,
+    onEscape = onClose,
     children,
   }: {
     title: string;
@@ -24,6 +25,8 @@
     closeOnScrim?: boolean;
     /** `Escape`, the close button and the area around the dialog. */
     onClose: () => void;
+    /** For a dialog with something to close first, such as a search. */
+    onEscape?: () => void;
     children: Snippet;
   } = $props();
 
@@ -51,7 +54,7 @@
     aria-describedby={describedBy}
     tabindex="-1"
     style:width={`min(${width}px, 94vw)`}
-    use:focusTrap={{ onEscape: onClose }}
+    use:focusTrap={{ onEscape }}
   >
     <div class="head">
       <div class="titles">

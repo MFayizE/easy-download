@@ -1,6 +1,6 @@
 import { api } from "./ipc";
 import type { PaletteCommand } from "./components/CommandPalette.svelte";
-import type { SettingsTab } from "./components/SettingsModal.svelte";
+import type { SettingsTarget } from "./settingsIndex";
 import type { Deck } from "./deck.svelte";
 import type { Notices } from "./notices.svelte";
 import type { Preferences } from "./preferences.svelte";
@@ -12,7 +12,7 @@ export interface PaletteContext {
   prefs: Preferences;
   notices: Notices;
   openAdd: () => void;
-  openSettings: (tab: SettingsTab) => void;
+  openSettings: (at: SettingsTarget) => void;
   openShortcuts: () => void;
   toggleBasket: () => void;
   toggleInspector: () => void;

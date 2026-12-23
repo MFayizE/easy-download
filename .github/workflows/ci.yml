@@ -1020,7 +1020,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/web/e2e/package-lock.json
       - name: Install (lockfile-exact, no lifecycle scripts)
         run: npm ci --ignore-scripts
       - name: Type check (svelte-check / tsc)
@@ -1037,6 +1039,14 @@ jobs:
         run: npm audit --audit-level=high
       - name: Tauri config security assertions
         run: npm run security:tauri
+      # Playwright is the pinned copy of the Web UI suite, so this package gets no new dependency.
+      - name: Install Playwright (lockfile-exact, no lifecycle scripts) and Chromium
+        working-directory: apps/web/e2e
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+      - name: Smoke test of the built interface (Phase 8, M8.2)
+        run: npm run smoke
 
   desktop-rust:
     name: Desktop Rust (${{ matrix.os }})

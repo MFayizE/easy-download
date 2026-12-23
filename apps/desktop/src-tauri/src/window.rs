@@ -13,7 +13,7 @@ use tauri::{
 use url::Url;
 
 use crate::state::AppState;
-use crate::ui_state::{MonitorRect, validate_geometry};
+use crate::ui_state::{BASKET_SIZE, MonitorRect, validate_basket_position, validate_geometry};
 use crate::validate::validate_url;
 
 /// Label of the single main window (`tauri.conf.json` sets `"create": false`).
@@ -259,7 +259,7 @@ pub fn is_wayland_session() -> bool {
             || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland")))
 }
 
-/// Creates the on-demand floating Drop Basket window (`~280 × 120`, undecorated, `alwaysOnTop`,
+/// Creates the on-demand floating Drop Basket window (280 × 184, undecorated, `alwaysOnTop`,
 /// `skipTaskbar`, non-resizable) with identical navigation hardening (`on_navigation` +
 /// `on_new_window` deny) and no `data_directory` override.
 pub fn create_drop_basket_window<R: Runtime>(
@@ -276,7 +276,7 @@ pub fn create_drop_basket_window<R: Runtime>(
         WebviewUrl::App("drop-basket.html".into()),
     )
     .title("Downdeck Drop Basket")
-    .inner_size(280.0, 120.0)
+    .inner_size(BASKET_SIZE.0, BASKET_SIZE.1)
     .decorations(false)
     .always_on_top(true)
     .skip_taskbar(true)
@@ -289,8 +289,7 @@ pub fn create_drop_basket_window<R: Runtime>(
     let saved_pos = app
         .try_state::<AppState>()
         .and_then(|s| s.ui.drop_basket_pos());
-    if let Some((x, y)) = crate::ui_state::validate_basket_position(saved_pos, &monitor_rects(app))
-    {
+    if let Some((x, y)) = validate_basket_position(saved_pos, &monitor_rects(app)) {
         builder = builder.position(f64::from(x), f64::from(y));
     }
 

@@ -14,15 +14,50 @@
     DownloadDiagnostics,
     DownloadPeersView,
     DownloadRow,
+    FilePresence,
     InspectedSegmentsPayload,
     SlowAction,
     VerifyView,
   } from "../types";
+  import { isTorrent } from "../fileKind";
+  import {
+    canCancel,
+    canHandOff,
+    canOpen,
+    canPause,
+    canRefresh,
+    canRelink,
+    canResume,
+  } from "../rowState";
+  import type { SettingsTarget } from "../settingsIndex";
   import Icon from "../brand/Icon.svelte";
+  import Menu, { type MenuItem } from "./Menu.svelte";
+  import ReceiptCheck from "./settings/ReceiptCheck.svelte";
   import SegmentMap from "./SegmentMap.svelte";
   import WhySlow from "./WhySlow.svelte";
 
-  export type InspectorTab = "overview" | "segments" | "peers" | "log" | "rules";
+  type InspectorTab = "overview" | "segments" | "peers" | "log";
+  interface Action extends MenuItem {
+    primary?: boolean;
+    expanded?: boolean;
+  }
+
+  const TABS: readonly { id: InspectorTab; label: string }[] = [
+    { id: "overview", label: "Overview" },
+    { id: "segments", label: "Segments" },
+    { id: "peers", label: "Peers" },
+    { id: "log", label: "Log" },
+  ];
+  const PRESENCE: Record<FilePresence, string> = {
+    NotFinalized: "Not complete yet",
+    Present: "In its folder",
+    Relocated: "Moved, but found again",
+    Missing: "Not found. It was moved or deleted.",
+  };
+  const MAX_IN_HEADER = 4;
+  const ARCHIVE_FILE = /\.(zip|7z|tar|tgz|tbz2|tzst|txz|gz|bz2|zst|xz|rar)$/i;
+  const MEDIA_FILE = /\.(mp4|mkv|webm|mov|avi|mp3|flac|ogg|wav|m4a|aac|opus)$/i;
+  const uid = $props.id();
 
   let {
     open,
@@ -86,7 +121,7 @@
     loadPeers?: (id: string) => Promise<DownloadPeersView>;
     /** Explains the speed; polled while the Overview tab of a transfer is open. */
     loadDiagnostics?: (id: string) => Promise<DownloadDiagnostics>;
-    onOpenSettings?: (tab: "general" | "schedule") => void;
+    onOpenSettings?: (at: SettingsTarget) => void;
     onOpenHandoff?: (row: DownloadRow) => void;
     onExportReceipt?: (id: string) => void;
   } = $props();
@@ -106,7 +141,7 @@
 
   // Poll the swarm view only while the Peers tab is the visible one.
   $effect(() => {
-    const id = open && activeTab === "peers" ? (detail?.summary ?? row)?.id : undefined;
+    const id = open && shownTab === "peers" ? (detail?.summary ?? row)?.id : undefined;
     const load = loadPeers;
     if (!id || !load) {
       return;
@@ -163,55 +198,123 @@
   function handleSlowAction(action: SlowAction) {
     if (action === "resume_anyway" && effectiveRow) onResume(effectiveRow);
     else if (action === "change_schedule") onOpenSettings?.("schedule");
-    else if (action === "change_speed_limit") onOpenSettings?.("general");
+    else if (action === "change_speed_limit") onOpenSettings?.("limit");
   }
 
-  // Conditional action-visibility matrix based on state + filePresence.
-  let canOpen = $derived(
-    effectiveRow?.state === "Completed" &&
-      (effectiveRow.filePresence === "Present" || effectiveRow.filePresence === "Relocated"),
-  );
-  let canReveal = $derived(canOpen);
-  let signatureFailed = $derived(detail?.signature?.status === "failed");
-  // A file whose signature failed after the download can be checked again.
-  let canVerify = $derived(
-    canOpen || (signatureFailed && effectiveRow?.filePresence === "Present"),
-  );
-  let canExtract = $derived(
-    canOpen &&
-      effectiveRow !== null &&
-      /\.(zip|7z|tar|tgz|tbz2|tzst|txz|gz|bz2|zst|xz|rar)$/i.test(effectiveRow.filename),
-  );
-  let canPreviewMedia = $derived(
-    effectiveRow !== null &&
-      (effectiveRow.state === "Completed" || effectiveRow.state === "Running" || effectiveRow.state === "Paused") &&
-      /\.(mp4|mkv|webm|mov|avi|mp3|flac|ogg|wav|m4a|aac|opus)$/i.test(effectiveRow.filename),
-  );
-  let canRelink = $derived(
-    effectiveRow?.state === "Completed" &&
-      (effectiveRow.filePresence === "Missing" || effectiveRow.filePresence === "Relocated"),
-  );
-  let canRefresh = $derived(effectiveRow?.state === "AwaitingRefresh");
-  let canPause = $derived(
-    effectiveRow !== null &&
-      (effectiveRow.state === "Running" ||
-        effectiveRow.state === "Probing" ||
-        effectiveRow.state === "Verifying" ||
-        effectiveRow.state === "Finalizing" ||
-        effectiveRow.state === "Queued"),
-  );
-  let canResume = $derived(
-    effectiveRow !== null && (effectiveRow.state === "Paused" || effectiveRow.state === "Failed"),
-  );
-  let canRestartFromZero = $derived(effectiveRow?.state === "Failed");
-  let canCancel = $derived(
-    effectiveRow !== null &&
-      effectiveRow.state !== "Completed" &&
-      effectiveRow.state !== "Cancelled",
+  const torrent = $derived(!!effectiveRow && isTorrent(effectiveRow));
+  const tabs = $derived(TABS.filter((t) => t.id !== "peers" || torrent));
+  const shownTab = $derived(activeTab === "peers" && !torrent ? "overview" : activeTab);
+
+  const signatureFailed = $derived(detail?.signature?.status === "failed");
+  /** A file whose signature failed after the download can be checked again. */
+  const verifiable = $derived(
+    !!effectiveRow &&
+      (canOpen(effectiveRow) || (signatureFailed && effectiveRow.filePresence === "Present")),
   );
 
-  /** The daemon decides; this only hides the button where a hand-off makes no sense. */
-  let canHandOff = $derived(canCancel && /^https?:/i.test(effectiveRow?.url ?? ""));
+  /** What can be done now, the most useful first. */
+  const actions = $derived.by((): Action[] => {
+    const r = effectiveRow;
+    if (!r) return [];
+    const usable = canOpen(r);
+    const playable =
+      ["Completed", "Running", "Paused"].includes(r.state) && MEDIA_FILE.test(r.filename);
+    const list: (Action | false | undefined)[] = [
+      canRefresh(r) && {
+        label: "Smart Refresh",
+        icon: "refresh",
+        primary: true,
+        run: () => onOpenRefresh(r),
+      },
+      canResume(r) && {
+        label: pausedByMetered ? "Resume anyway" : "Resume",
+        icon: "play",
+        primary: true,
+        run: () => onResume(r),
+      },
+      canPause(r) && { label: "Pause", icon: "pause", run: () => onPause(r) },
+      usable && { label: "Open", icon: "external", primary: true, run: () => onOpenFile(r.id) },
+      canRelink(r) && {
+        label: "Relink",
+        icon: "link",
+        primary: !usable,
+        run: () => onOpenRelink(r),
+      },
+      usable && { label: "Show in folder", icon: "folder", run: () => onRevealInFolder(r.id) },
+      verifiable && {
+        label: "Verify",
+        icon: "shield-check",
+        expanded: verifyOpen,
+        run: () => {
+          verifyOpen = !verifyOpen;
+          activeTab = "overview";
+        },
+      },
+      r.state === "Failed" && {
+        label: "Restart from 0",
+        icon: "history",
+        run: () => onRestartFromZero(r),
+      },
+      canHandOff(r) &&
+        !!onOpenHandoff && { label: "Hand off…", icon: "server", run: () => onOpenHandoff(r) },
+      playable &&
+        !!onPreviewMedia && {
+          label: "Preview in player",
+          icon: "video",
+          run: () => onPreviewMedia(r.id),
+        },
+      usable &&
+        ARCHIVE_FILE.test(r.filename) &&
+        !!onExtract && { label: "Extract", icon: "extract", run: () => onExtract(r.id) },
+      canCancel(r) && {
+        label: "Cancel",
+        icon: "ban",
+        danger: true,
+        first: true,
+        run: () => onCancel(r),
+      },
+      usable && {
+        label: "Delete file…",
+        icon: "trash",
+        danger: true,
+        first: true,
+        run: () => onDelete([r.id], true),
+      },
+      canRelink(r) &&
+        !usable && {
+          label: "Remove from list",
+          icon: "trash",
+          danger: true,
+          first: true,
+          run: () => onDelete([r.id], false),
+        },
+    ];
+    return list.filter((item): item is Action => !!item);
+  });
+  const inHeader = $derived(actions.slice(0, MAX_IN_HEADER));
+  const inMenu = $derived(actions.slice(MAX_IN_HEADER));
+
+  let menuAt = $state<{ x: number; y: number } | null>(null);
+  let menuWasOpen = false;
+
+  function openMenu(e: MouseEvent & { currentTarget: HTMLElement }) {
+    const box = e.currentTarget.getBoundingClientRect();
+    menuAt = menuWasOpen ? null : { x: box.left, y: box.bottom + 4 };
+    menuWasOpen = false;
+    // The click is not one outside of the menu.
+    e.stopPropagation();
+  }
+
+  function onTabKey(e: KeyboardEvent) {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const at = tabs.findIndex((t) => t.id === shownTab);
+    const next = tabs.at((at + step) % tabs.length);
+    if (!next) return;
+    activeTab = next.id;
+    document.getElementById(`${uid}-${next.id}`)?.focus();
+  }
 
   $effect(() => {
     // Clear stale verify banner when switching selected download.
@@ -299,115 +402,50 @@
           <span class="badge info">Handed off to {detail.handoff.remoteLabel}</span>
         {/if}
         {#if detail?.motwMechanism}
-          <span class="badge info" title="Mark-of-the-Web applied">
+          <span
+            class="badge info"
+            title={`The system knows that this file comes from the internet (${detail.motwMechanism}).`}
+          >
             <Icon name="shield" size={16} />
-            <span>{detail.motwMechanism}</span>
+            <span>From the internet</span>
           </span>
         {/if}
       </div>
 
       <div class="header-actions">
-        {#if canOpen}
-          <button type="button" class="btn secondary small" onclick={() => onOpenFile(effectiveRow.id)}>
-            <Icon name="external" size={16} />
-            <span>Open</span>
-          </button>
-        {/if}
-        {#if canPreviewMedia && onPreviewMedia}
-          <button type="button" class="btn secondary small" onclick={() => onPreviewMedia(effectiveRow.id)}>
-            <Icon name="play" size={16} />
-            <span>Preview in player</span>
-          </button>
-        {/if}
-        {#if canExtract && onExtract}
-          <button type="button" class="btn secondary small" onclick={() => onExtract(effectiveRow.id)}>
-            <Icon name="folder" size={16} />
-            <span>Extract</span>
-          </button>
-        {/if}
-        {#if canReveal}
-          <button type="button" class="btn secondary small" onclick={() => onRevealInFolder(effectiveRow.id)}>
-            <Icon name="folder" size={16} />
-            <span>Reveal</span>
-          </button>
-        {/if}
-        {#if canVerify}
+        {#each inHeader as action (action.label)}
           <button
             type="button"
-            class="btn secondary small"
-            aria-expanded={verifyOpen}
-            onclick={() => (verifyOpen = !verifyOpen)}
+            class="btn small"
+            class:primary={action.primary}
+            class:ghost={action.danger}
+            class:danger={action.danger}
+            aria-expanded={action.expanded}
+            onclick={action.run}
           >
-            <Icon name="check" size={16} />
-            <span>{verifying ? "Verifying…" : "Verify"}</span>
+            <Icon name={action.icon} size={16} />
+            <span>{action.label}</span>
           </button>
-        {/if}
-        {#if canRefresh}
-          <button type="button" class="btn primary small" onclick={() => onOpenRefresh(effectiveRow)}>
-            <Icon name="refresh" size={16} />
-            <span>Smart Refresh</span>
-          </button>
-        {/if}
-        {#if canRelink}
-          <button type="button" class="btn primary small" onclick={() => onOpenRelink(effectiveRow)}>
-            <Icon name="folder" size={16} />
-            <span>Relink</span>
-          </button>
-        {/if}
-        {#if canPause}
-          <button type="button" class="btn secondary small" onclick={() => onPause(effectiveRow)}>
-            <Icon name="pause" size={16} />
-            <span>Pause</span>
-          </button>
-        {/if}
-        {#if canResume}
-          <button type="button" class="btn primary small" onclick={() => onResume(effectiveRow)}>
-            <Icon name="play" size={16} />
-            <span>{pausedByMetered ? "Resume anyway" : "Resume"}</span>
-          </button>
-        {/if}
-        {#if canRestartFromZero}
-          <button type="button" class="btn danger small" onclick={() => onRestartFromZero(effectiveRow)}>
-            Restart from 0
-          </button>
-        {/if}
-        {#if canHandOff && onOpenHandoff}
+        {/each}
+        {#if inMenu.length > 0}
           <button
             type="button"
-            class="btn secondary small"
-            onclick={() => onOpenHandoff(effectiveRow)}
+            class="btn small"
+            aria-haspopup="menu"
+            aria-expanded={menuAt !== null}
+            onpointerdown={() => (menuWasOpen = menuAt !== null)}
+            onclick={openMenu}
           >
-            <Icon name="external" size={16} />
-            <span>Hand off…</span>
+            <Icon name="more" size={16} />
+            <span>More</span>
           </button>
         {/if}
-        {#if canCancel}
-          <button type="button" class="btn secondary small" onclick={() => onCancel(effectiveRow)}>
-            <Icon name="ban" size={16} />
-            <span>Cancel</span>
-          </button>
-        {/if}
-        {#if canOpen}
-          <button
-            type="button"
-            class="btn danger small"
-            onclick={() => onDelete([effectiveRow.id], true)}
-          >
-            Delete…
-          </button>
-        {:else if canRelink}
-          <button
-            type="button"
-            class="btn secondary small"
-            onclick={() => onDelete([effectiveRow.id], false)}
-          >
-            Delete record
-          </button>
-        {/if}
+      </div>
 
+      <div class="window-actions">
         <button
           type="button"
-          class="icon-btn"
+          class="btn ghost icon-only small"
           aria-label={dock === "bottom" ? "Dock inspector right" : "Dock inspector bottom"}
           title={dock === "bottom" ? "Dock right" : "Dock bottom"}
           onclick={onDockToggle}
@@ -416,7 +454,7 @@
         </button>
         <button
           type="button"
-          class="icon-btn"
+          class="btn ghost icon-only small"
           aria-label="Close inspector"
           title="Close (Ctrl+I)"
           onclick={onClose}
@@ -427,28 +465,31 @@
     </div>
 
     <div class="tabs" role="tablist" aria-label="Inspector sections">
-      {#each [
-        { id: "overview", label: "Overview" },
-        { id: "segments", label: "Segments" },
-        { id: "peers", label: "Peers" },
-        { id: "log", label: "Log" },
-        { id: "rules", label: "Rules" },
-      ] as tab (tab.id)}
+      {#each tabs as tab (tab.id)}
         <button
           type="button"
           role="tab"
+          id={`${uid}-${tab.id}`}
           class="tab"
-          class:active={activeTab === tab.id}
-          aria-selected={activeTab === tab.id}
-          onclick={() => (activeTab = tab.id as InspectorTab)}
+          class:active={shownTab === tab.id}
+          aria-selected={shownTab === tab.id}
+          aria-controls={`${uid}-panel`}
+          tabindex={shownTab === tab.id ? 0 : -1}
+          onclick={() => (activeTab = tab.id)}
+          onkeydown={onTabKey}
         >
           {tab.label}
         </button>
       {/each}
     </div>
 
-    <div class="drawer-body" role="tabpanel">
-      {#if verifyOpen && canVerify}
+    <div
+      class="drawer-body"
+      role="tabpanel"
+      id={`${uid}-panel`}
+      aria-labelledby={`${uid}-${shownTab}`}
+    >
+      {#if verifyOpen && verifiable}
         <form
           class="verify-form"
           onsubmit={(e) => {
@@ -491,7 +532,7 @@
           {/if}
           <button
             type="button"
-            class="mini-btn"
+            class="btn small"
             onclick={() => onCopy(verifyResult!.computedHex, "checksum")}
           >
             Copy
@@ -499,18 +540,18 @@
         </div>
       {/if}
 
-      {#if activeTab === "overview"}
+      {#if shownTab === "overview"}
         {#if explainsSpeed && loadDiagnostics}
           <WhySlow id={effectiveRow.id} load={loadDiagnostics} onAction={handleSlowAction} />
         {/if}
         <dl class="kv-grid">
-          <dt>URL</dt>
+          <dt>Address</dt>
           <dd class="copyable">
             <span class="mono ellipsis" title={effectiveRow.url}>{effectiveRow.url}</span>
-            <button type="button" class="mini-btn" onclick={() => onCopy(effectiveRow.url, "URL")}>Copy</button>
+            <button type="button" class="btn small" onclick={() => onCopy(effectiveRow.url, "URL")}>Copy</button>
           </dd>
 
-          <dt>Destination</dt>
+          <dt>{detail?.finalPath ? "Saved as" : "Folder"}</dt>
           <dd class="mono ellipsis" title={detail?.finalPath ?? effectiveRow.destDir}>
             {detail?.finalPath ?? effectiveRow.destDir}
           </dd>
@@ -525,21 +566,27 @@
           <dt>Category</dt>
           <dd>{effectiveRow.category}</dd>
 
-          <dt>File Presence</dt>
-          <dd>{effectiveRow.filePresence}</dd>
+          <dt>File</dt>
+          <dd class:err-text={effectiveRow.filePresence === "Missing"}>
+            {PRESENCE[effectiveRow.filePresence]}
+          </dd>
 
-          {#if detail?.etag}
-            <dt>ETag</dt>
-            <dd class="mono ellipsis">{detail.etag}</dd>
+          {#if detail && canCancel(effectiveRow) && !torrent}
+            <dt>After a break</dt>
+            <dd>
+              {detail.acceptRanges
+                ? "Continues where it stopped"
+                : "The server cannot continue a download, so it starts again"}
+            </dd>
           {/if}
 
           {#if detail?.computedBlake3}
-            <dt>BLAKE3</dt>
+            <dt>Checksum (BLAKE3)</dt>
             <dd class="copyable">
               <span class="mono ellipsis" title={detail.computedBlake3}>{detail.computedBlake3}</span>
               <button
                 type="button"
-                class="mini-btn"
+                class="btn small"
                 onclick={() => onCopy(detail.computedBlake3!, "BLAKE3")}
               >
                 Copy
@@ -548,12 +595,12 @@
           {/if}
 
           {#if detail?.computedSha256}
-            <dt>SHA-256</dt>
+            <dt>Checksum (SHA-256)</dt>
             <dd class="copyable">
               <span class="mono ellipsis" title={detail.computedSha256}>{detail.computedSha256}</span>
               <button
                 type="button"
-                class="mini-btn"
+                class="btn small"
                 onclick={() => onCopy(detail.computedSha256!, "SHA-256")}
               >
                 Copy
@@ -574,11 +621,11 @@
           {/if}
 
           {#if effectiveRow.state === "Completed" && onExportReceipt}
-            <dt>Receipt</dt>
-            <dd>
+            <dt class="top">Receipt</dt>
+            <dd class="receipt">
               <button
                 type="button"
-                class="mini-btn"
+                class="btn small"
                 onclick={() => onExportReceipt(effectiveRow.id)}
               >
                 Export receipt…
@@ -587,6 +634,7 @@
                 Signed by this installation — detects later changes; does not prove origin to third
                 parties
               </span>
+              <ReceiptCheck />
             </dd>
           {/if}
 
@@ -595,7 +643,22 @@
             <dd class="err-text">{detail.errorMessage}</dd>
           {/if}
         </dl>
-      {:else if activeTab === "segments"}
+        {#if detail?.etag || detail?.lastModified}
+          <details class="advanced">
+            <summary>Technical details</summary>
+            <dl class="kv-grid">
+              {#if detail.etag}
+                <dt>File version (ETag)</dt>
+                <dd class="mono ellipsis" title={detail.etag}>{detail.etag}</dd>
+              {/if}
+              {#if detail.lastModified}
+                <dt>Changed on server</dt>
+                <dd class="mono ellipsis">{detail.lastModified}</dd>
+              {/if}
+            </dl>
+          </details>
+        {/if}
+      {:else if shownTab === "segments"}
         <SegmentMap
           segments={segmentsToRender}
           totalBytes={effectiveRow.totalBytes}
@@ -604,13 +667,11 @@
           onSelectSegment={(id) => (selectedSegId = id)}
           onCopyRange={(range) => onCopy(range, "segment range")}
         />
-      {:else if activeTab === "peers"}
+      {:else if shownTab === "peers"}
         {#if peersError}
           <div class="muted">{peersError}</div>
         {:else if !peersView || peersView.id !== effectiveRow.id}
           <div class="muted">Loading peers…</div>
-        {:else if !peersView.isTorrent}
-          <div class="muted">Peers are only shown for BitTorrent downloads.</div>
         {:else}
           <p class="hint">
             {peersView.peerCount} peers · {formatBytes(peersView.bytesFromPeers)} from peers ·
@@ -635,7 +696,7 @@
             </ul>
           {/if}
         {/if}
-      {:else if activeTab === "log"}
+      {:else if shownTab === "log"}
         {#if logs.length === 0}
           <div class="muted">No events recorded for this download in this session.</div>
         {:else}
@@ -645,15 +706,19 @@
             {/each}
           </ul>
         {/if}
-      {:else}
-        <div class="muted">
-          Category: <strong>{effectiveRow.category}</strong> · Destination:
-          <code class="mono">{effectiveRow.destDir}</code>
-          <p class="hint">Smart routing rule editor opens in Milestone 2.5 Settings &amp; Rules.</p>
-        </div>
       {/if}
     </div>
   </aside>
+
+  {#if menuAt}
+    <Menu
+      x={menuAt.x}
+      y={menuAt.y}
+      label="More actions"
+      items={inMenu}
+      onClose={() => (menuAt = null)}
+    />
+  {/if}
 {/if}
 
 <style>
@@ -710,7 +775,7 @@
     align-items: center;
     gap: var(--sp-2);
     min-width: 0;
-    flex: 1;
+    flex: 1 1 240px;
   }
   .drawer-title {
     font-size: var(--fs-sm);
@@ -719,21 +784,33 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 1px 6px;
-    font-size: var(--fs-xs);
-    border-radius: var(--radius-sm);
-    background: var(--bg-subtle);
-    border: var(--hairline) solid var(--line-hairline);
-    color: var(--text-secondary);
-    white-space: nowrap;
+  .window-actions {
+    display: flex;
   }
-  .badge.info {
-    color: var(--status-info);
-    border-color: var(--status-info);
+  /* In a narrow drawer the actions get a line of their own. */
+  .dock-right .title-wrap {
+    flex: 1 1 calc(100% - 64px);
+    flex-wrap: wrap;
+  }
+  .dock-right .header-actions {
+    order: 1;
+    width: 100%;
+  }
+  .top {
+    align-self: start;
+    line-height: 24px;
+  }
+  details {
+    margin-top: var(--sp-3);
+  }
+  .dock-right .kv-grid {
+    grid-template-columns: 104px minmax(0, 1fr);
+  }
+  .receipt {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-1);
   }
   .header-actions {
     display: flex;
@@ -810,7 +887,7 @@
   .kv-grid {
     margin: 0;
     display: grid;
-    grid-template-columns: 110px minmax(0, 1fr);
+    grid-template-columns: 140px minmax(0, 1fr);
     gap: 4px var(--sp-2);
     align-items: center;
   }
@@ -827,16 +904,8 @@
     align-items: center;
     gap: var(--sp-2);
   }
-  .ellipsis {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .mono {
-    font-family: var(--font-mono);
-  }
-  .num {
-    font-variant-numeric: tabular-nums;
+  dd.num {
+    text-align: left;
   }
   .err-text {
     color: var(--status-danger);
@@ -850,60 +919,5 @@
   }
   .muted {
     color: var(--text-muted);
-  }
-  .hint {
-    margin: var(--sp-2) 0 0;
-    color: var(--text-secondary);
-  }
-  .btn {
-    height: 24px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--radius-sm);
-    border: var(--hairline) solid transparent;
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .btn.primary {
-    background: var(--accent);
-    color: var(--on-accent);
-  }
-  .btn.secondary {
-    background: var(--bg-subtle);
-    border-color: var(--line-strong);
-    color: var(--text-primary);
-  }
-  .btn.danger {
-    background: var(--status-danger);
-    color: var(--on-danger);
-  }
-  .mini-btn {
-    padding: 1px 6px;
-    border-radius: var(--radius-sm);
-    border: var(--hairline) solid var(--line-strong);
-    background: var(--bg-subtle);
-    color: var(--text-primary);
-    font-size: var(--fs-xs);
-    cursor: pointer;
-  }
-  .icon-btn {
-    width: 24px;
-    height: 24px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-secondary);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-  }
-  .icon-btn:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
   }
 </style>

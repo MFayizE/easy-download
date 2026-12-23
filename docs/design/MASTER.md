@@ -166,8 +166,8 @@ This is the Downdeck palette. `check-tokens.test.mjs` computes 24 pairs in both 
 │  Active  4 │ ☐ …                                                                         │
 │  Queued 12 │                                                                              │
 │  Paused  2 ├──────────────────────────────────────────────────────────────────────────────┤
-│  Awaiting  │ INSPECTOR DRAWER  ▾   ubuntu.iso   [H2] [MOTW] [Verify] [Smart Refresh] [Relink]│
-│   Refresh 1│ Segment map: ▕▇▇▇▇▇▇▒▒▒░░░░▏  [0,178M) cur 140M 21 MB/s │ …                    │
+│  Needs     │ INSPECTOR DRAWER  ▾   ubuntu.iso   [H2]  [⏸ Pause] [Hand off…] [⋯ More]     │
+│  attention1│ Segment map: ▕▇▇▇▇▇▇▒▒▒░░░░▏  [0,178M) cur 140M 21 MB/s │ …                    │
 │  Completed │                                                                              │
 │  Failed  1 │                                                                              │
 │ Categories │                                                                              │
@@ -179,7 +179,7 @@ This is the Downdeck palette. `check-tokens.test.mjs` computes 24 pairs in both 
 
 ### 5.1 Collapsible Left Sidebar
 - Width `--sidebar-w` (224 px) expanded, 48 px icon rail collapsed (`Ctrl/Cmd+B` toggles; persisted).
-- **Queue filters (single-select, with live counts):** `All`, `Active`, `Queued`, `Paused`, `Awaiting Refresh`, `Completed`, `Failed`. Counts come from daemon aggregates, never from counting rows client-side. `Awaiting Refresh` uses `--status-warning` + a refresh glyph.
+- **Queue filters (single-select, with live counts):** `All`, `Active`, `Queued`, `Paused`, `Completed`, `Failed`, and only when they are not empty `Needs attention` (expired links) and `Cancelled`. Counts come from daemon aggregates, never from counting rows client-side. `Needs attention` uses `--status-warning` + a refresh glyph.
 - **Categories:** daemon-defined categories from `/v1/rules` and `/v1/settings` (Documents, Video, Compressed, Programs, Music, Images, Other) with counts; each is a filter chip, multi-select with `Ctrl/Cmd+click`.
 - **Footer cluster (pinned to bottom):** *Daemon status pill* — `● Connected` (`--status-success`), `◐ Starting…` (`--status-info`), `○ Disconnected — Retry` (`--status-danger`), showing daemon version on hover; *Portable Mode badge* — shown only when the daemon reports `portable: true` (`GET /v1/health`), tooltip: data directory path.
 - Active filter indicated by `--bg-selected` + a 2 px `--accent` leading bar (not color-only: label is `font-weight: 600`).
@@ -200,7 +200,7 @@ This is the Downdeck palette. `check-tokens.test.mjs` computes 24 pairs in both 
 
 ### 5.3 Inspector Drawer (bottom by default; right-side when window width ≥ 1400 px)
 - Toggle: `Enter` on a row, `Ctrl/Cmd+I`, or double-click; resizable via a 1 px hairline splitter with a 6 px hit area; remembered.
-- **Header strip:** file name · protocol badge (`H1` / `H2` / `H3`) · `MOTW` badge (shown when MOTW was applied; tooltip names the mechanism: `Zone.Identifier` / `com.apple.quarantine` / `user.xdg.origin.url`) · state badge · **actions:** `Verify` (BLAKE3 instant from stored root; `SHA-256…` opens algo dialog → `POST /v1/downloads/{id}/verify`), `Smart Refresh` (only when `AwaitingRefresh`), `Relink` (only when file presence is `Missing`/`Relocated`), `Open folder`.
+- **Header strip:** file name · protocol badge (`H1` / `H2` / `H3`) · `MOTW` badge (shown when MOTW was applied; tooltip names the mechanism: `Zone.Identifier` / `com.apple.quarantine` / `user.xdg.origin.url`) · state badge · dock toggle · close. **Actions:** the first four that apply to the state, one of them primary; the rest are under `More`. The order is `Smart Refresh` (only when `AwaitingRefresh`), `Resume` or `Pause`, `Open`, `Relink` (only when the file is missing or moved), `Show in folder`, `Verify` (BLAKE3 instantly from the stored root, or SHA-256 / SHA-512 / MD5 → `POST /v1/downloads/{id}/verify`), `Restart from 0`, `Hand off…`, `Preview in player`, `Extract`, `Cancel`, `Delete file…`.
 - **Live Multi-Segment Map Visualizer:** one horizontal track (height 20 px, `--line-strong` 1 px outline, `--bg-subtle` fill) spanning `[0, total_bytes)`:
   - Each segment `[start, end)` is a block positioned by percentage; fill = verified portion up to `cursor` in `--accent`, in-flight unverified span in `--accent` at 45 % tint (a **pattern** — diagonal hatch — *not* just opacity, for color-independence), remaining in `--bg-subtle`.
   - A 2 px solid marker shows the **verified cursor** (strictly at 1 MiB block boundaries, as persisted) distinct from the in-flight write head.
@@ -208,7 +208,7 @@ This is the Downdeck palette. `check-tokens.test.mjs` computes 24 pairs in both 
   - Below the track, a dense mono list: `#id  [start, end)  cursor  speed  conns`. Hover on a block ↔ highlights the list row and vice-versa; keyboard: `←/→` moves between segments, `Enter` copies the `[start,end)` range.
   - Redraw ≤ 10 Hz via `<canvas>` for > 64 segments (SVG/DOM otherwise); respects `prefers-reduced-motion` by disabling the head-pulse only (data still updates).
   - Accessible equivalent: the mono list *is* the text alternative (`role="table"`); the canvas is `aria-hidden`.
-- **Tabs:** `Overview` (URL (redacted headers), referrer, final path, size, ETag/Last-Modified, hashes BLAKE3/SHA-256, timings), `Segments` (map + list), `Log` (last 200 events), `Rules` (which routing rule matched, from `RuleApplied`).
+- **Tabs:** `Overview` (why it is slow, address, folder, size, hashes, signature, *Export receipt* and *Verify receipt*, with ETag and Last-Modified under *Technical details*), `Segments` (map + list), `Peers` (BitTorrent only), `Log` (last 200 events).
 
 ### 5.4 `Ctrl+K` / `Cmd+K` Command Palette
 - Centered popover (`--radius-md`, width `min(640px, 90vw)`, top offset 12 vh), flat `--bg-overlay` scrim, **no blur**.
@@ -223,12 +223,12 @@ This is the Downdeck palette. `check-tokens.test.mjs` computes 24 pairs in both 
 - Never steals focus; never plays sound unless the user enables sounds.
 
 ### 5.6 Optional Always-on-Top Floating Drop Basket
-- Separate tiny undecorated window (`~280 × 120`, `alwaysOnTop`, `skipTaskbar`, resizable off), created on demand via `WebviewWindowBuilder` and **destroyed** when disabled or when the app minimizes to tray without the basket enabled (RAM SLO).
+- Separate tiny undecorated window (`280 × 184`, so that five items fit, `alwaysOnTop`, `skipTaskbar`, resizable off), created on demand via `WebviewWindowBuilder` and **destroyed** when disabled or when the app minimizes to tray without the basket enabled (RAM SLO).
 - Accepts dropped URLs/text and `.txt`/`.metalink`-style link lists (Phase 2: URLs & text only; file parsing happens in Rust, not the WebView). Shows a drop target outline in `--accent` (dashed), tray of the last 5 enqueued items with state badge, and global speed. `Esc` or the close control hides it. Position remembered (§5.9). The window can be dragged by its header; this needs exactly one extra permission, `core:window:allow-start-dragging`.
 - Wayland note: `alwaysOnTop` is compositor-dependent; the setting shows an inline caveat when running under Wayland (feature degrades gracefully to a normal window).
 
 ### 5.7 Visual Smart Routing Rule Editor
-- Dedicated view (`Settings → Routing Rules`), master-detail: ordered rule list (drag handle + `Alt+↑/↓` to reorder; rows show name · match summary · target dir · enabled switch) and a form for the selected rule bound to `RoutingRuleSpec` (priority, enabled, name, `match_domain_glob`, `match_mime_glob`, `match_ext_glob`, `match_url_regex`, `min/max_size_bytes`, `target_dir`, `filename_template`, `category`).
+- Part of `Settings → Routing & Automation`, master-detail: ordered rule list (drag handle + `Alt+↑/↓` to reorder; rows show name · match summary · target dir · enabled switch) and a form for the selected rule bound to `RoutingRuleSpec` (priority, enabled, name, `match_domain_glob`, `match_mime_glob`, `match_ext_glob`, `match_url_regex`, `min/max_size_bytes`, `target_dir`, `filename_template`, `category`).
 - **Live preview:** typing a sample URL/filename (or choosing a recent download) evaluates rules *in the daemon* (dry-run) and highlights the winning rule plus the rendered destination path and sanitized filename; invalid regex/globs show inline errors from the daemon's validation (never a client-side regex engine that could diverge).
 - CRUD over `GET/POST/DELETE /v1/rules`; edits are staged and applied with an explicit **Save** (no auto-save of destructive changes). `target_dir` picked through a Rust-side native dialog command (path validated by the daemon, never trusted from the WebView).
 
@@ -241,7 +241,12 @@ This is the Downdeck palette. `check-tokens.test.mjs` computes 24 pairs in both 
 - Persist `{x, y, width, height, maximized, monitorId, scaleFactor, sidebarCollapsed, sidebarWidth, drawerHeight, drawerDock, columns[], sort, theme, density}` as `ui-state.json` in the app's local data dir (portable-aware: under `./data/` in portable mode). Saved debounced (500 ms) on move/resize and synchronously **before** `window.destroy()` on tray-minimize.
 - Restore via `WebviewWindowBuilder` using saved geometry after validating it intersects a currently attached monitor (≥ 64 × 64 px visible); otherwise center on primary at default size. Scale-factor changes recompute logical size. Never restore a window larger than the monitor work-area.
 
-### 5.10 Other Components
+### 5.10 Settings
+- One dialog with a search field and seven sections: *General & Appearance*, *Network & Speed*, *Routing & Automation*, *Browser & Media*, *Security & Trust*, *Saved Remotes*, *About Downdeck*. `Enter` in the search goes to the first match and focuses it; `Esc` clears the search first, then closes.
+- Expert options (`synchronous=FULL`, write buffer, `argv` hook, SFTP host keys) are inside a closed *Advanced* disclosure. The search opens it.
+- A form sends only the fields that changed. A saved secret is never shown again.
+
+### 5.11 Other Components
 - **Buttons:** 28 px height (toolbar), 24 px (dense), `--radius-sm`, label + optional icon; primary = `--accent` fill (one primary per surface), secondary = `--bg-subtle` + `--line-strong`, danger = `--status-danger` text/outline (filled only inside confirm dialogs).
 - **Inputs:** 28 px, `--line-strong` border, `--focus-ring` on focus, inline error text under the field (`--status-danger` + icon).
 - **Toast / Banner:** banners (Disconnected, Update available, Read-only mode) sit between toolbar and table, full width, 32 px, one action max.

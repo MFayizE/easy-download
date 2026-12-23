@@ -370,7 +370,7 @@
       {/if}
     </div>
 
-    <details bind:open={advancedOpen}>
+    <details class="advanced" bind:open={advancedOpen}>
       <summary>
         Advanced
         {#if sentHeaders.length > 0}
@@ -474,18 +474,5 @@
   ul {
     margin: var(--sp-1) 0 0;
     padding-left: var(--sp-4);
-  }
-  details {
-    border-top: var(--hairline) solid var(--line-hairline);
-    padding-top: var(--sp-2);
-  }
-  details .stack {
-    padding-top: var(--sp-3);
-  }
-  summary {
-    min-height: 24px;
-    color: var(--text-secondary);
-    font-weight: var(--fw-medium);
-    cursor: pointer;
   }
 </style>

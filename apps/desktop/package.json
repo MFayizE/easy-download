@@ -16,6 +16,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run",
+    "smoke": "node e2e/smoke.mjs",
     "size": "node scripts/check-bundle-size.mjs",
     "security:tauri": "node scripts/check-tauri-security.mjs",
     "tauri": "tauri"

@@ -5,9 +5,9 @@
   import type { Notices } from "../notices.svelte";
   import type { Preferences } from "../preferences.svelte";
   import type { RowActions } from "../rowActions";
+  import type { SettingsTarget } from "../settingsIndex";
   import type { ChecksumAlgo } from "../types";
   import InspectorDrawer from "./InspectorDrawer.svelte";
-  import type { SettingsTab } from "./SettingsModal.svelte";
 
   let {
     deck,
@@ -26,7 +26,7 @@
     dock: "bottom" | "right";
     actions: RowActions;
     onClose: () => void;
-    onOpenSettings: (tab: SettingsTab) => void;
+    onOpenSettings: (at: SettingsTarget) => void;
   } = $props();
 
   async function verify(

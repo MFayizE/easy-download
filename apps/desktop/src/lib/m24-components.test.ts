@@ -27,7 +27,7 @@ afterEach(() => cleanup());
 describe("InspectorDrawer conditional action-visibility matrix", () => {
   const noop = () => {};
 
-  it("shows Open/Reveal/Verify/Delete… for Completed + Present", () => {
+  it("shows Open, Show in folder, Verify and Delete for Completed + Present", () => {
     render(InspectorDrawer, {
       open: true,
       dock: "bottom",
@@ -52,13 +52,13 @@ describe("InspectorDrawer conditional action-visibility matrix", () => {
       onCopy: noop,
     });
     expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Reveal" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show in folder" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Verify" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Relink" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Smart Refresh" })).toBeNull();
   });
 
-  it("shows Relink + Delete record for Completed + Missing", () => {
+  it("shows Relink and Remove from list for Completed + Missing", () => {
     render(InspectorDrawer, {
       open: true,
       dock: "bottom",
@@ -83,7 +83,7 @@ describe("InspectorDrawer conditional action-visibility matrix", () => {
       onCopy: noop,
     });
     expect(screen.getByRole("button", { name: "Relink" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Delete record" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove from list" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
   });
 

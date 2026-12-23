@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AddUrlDialog from "./components/AddUrlDialog.svelte";
 import InspectorDrawer from "./components/InspectorDrawer.svelte";
-import SettingsModal from "./components/SettingsModal.svelte";
 import { headersToSend, isSensitiveHeader } from "./requestHeaders";
 import { ACTIONS, describeEvidence, explainCause } from "./slowness";
 import type {
@@ -11,7 +10,6 @@ import type {
   CurlImportView,
   DownloadDiagnostics,
   DownloadRow,
-  SettingsPatchDto,
   SlowCause,
 } from "./types";
 
@@ -86,6 +84,7 @@ const field = (name: string | RegExp) => screen.getByLabelText<HTMLInputElement>
 const input = () => field("Links, a magnet link or a curl command");
 const type = (text: string) => fireEvent.input(input(), { target: { value: text } });
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const tab = (name: string) => screen.getByRole("tab", { name });
 const add = () => fireEvent.click(button("Add download"));
 
 async function importCommand() {
@@ -439,7 +438,7 @@ describe("Why is this slow?", () => {
     await within(region).findByText("Your speed limit of 2.0 MB/s holds it back.");
     expect(region.textContent).toContain("97% waiting for the speed limit");
     await fireEvent.click(within(region).getByRole("button", { name: "Change speed limit" }));
-    expect(props.onOpenSettings).toHaveBeenCalledWith("general");
+    expect(props.onOpenSettings).toHaveBeenCalledWith("limit");
   });
 
   it("says unknown when it is unknown, and offers nothing", async () => {
@@ -478,7 +477,7 @@ describe("Why is this slow?", () => {
     const { props, unmount } = inspect({});
     await vi.advanceTimersByTimeAsync(4100);
     expect(props.loadDiagnostics).toHaveBeenCalledTimes(3);
-    await fireEvent.click(button2("Segments"));
+    await fireEvent.click(tab("Segments"));
     await vi.advanceTimersByTimeAsync(6000);
     expect(props.loadDiagnostics).toHaveBeenCalledTimes(3);
     unmount();
@@ -506,46 +505,5 @@ describe("Why is this slow?", () => {
     inspect({ row: { ...row, state: "Finalizing" } });
     const badge = screen.getByText(/^Finalizing/);
     expect(badge.textContent?.replace(/\s+/g, " ").trim()).toBe("Finalizing 37%");
-  });
-});
-
-const button2 = (name: string) => screen.getByRole("tab", { name });
-
-describe("metered setting", () => {
-  it("is off by default and is saved", async () => {
-    const save = vi.fn(async (patch: SettingsPatchDto) => void patch);
-    const props = {
-      open: true,
-      settings: {
-        defaultDestDir: "D:/Downloads",
-        maxConcurrentDownloads: 4,
-        defaultMaxConnsPerDownload: 8,
-        writeBufferMb: 16,
-        globalMaxBps: null,
-        http3Mode: "auto",
-        overwriteExisting: false,
-        sqliteSynchronousFull: false,
-        pauseOnMetered: false,
-      },
-      silentMode: false,
-      portable: null,
-      rules: [],
-      schedule: { enabled: false, slots: [], adaptive: {} },
-      onClose: () => {},
-      onSaveSettings: save,
-    };
-    render(SettingsModal, props as never);
-    const box = screen.getByRole<HTMLInputElement>("checkbox", { name: /metered connections/ });
-    expect(box.checked).toBe(false);
-    // An older daemon gets no field that it does not know, as long as the user leaves them alone.
-    await fireEvent.click(button("Save settings"));
-    const unchanged = save.mock.calls[0]?.[0] ?? {};
-    expect(unchanged).toMatchObject({ globalMaxBps: null });
-    expect(unchanged).not.toHaveProperty("pauseOnMetered");
-    expect(unchanged).not.toHaveProperty("overflowDir");
-    await waitFor(() => expect(button("Save settings").hasAttribute("disabled")).toBe(false));
-    await fireEvent.click(box);
-    await fireEvent.click(button("Save settings"));
-    expect(save.mock.calls[1]?.[0]).toMatchObject({ pauseOnMetered: true, globalMaxBps: null });
   });
 });

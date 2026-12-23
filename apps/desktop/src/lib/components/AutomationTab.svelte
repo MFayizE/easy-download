@@ -1,266 +1,205 @@
 <script lang="ts">
   import { api } from "../ipc";
-  import type { PostProcSettingsDto, VaultConfiguredView } from "../types";
+  import { anchor } from "../settingsIndex";
+  import { Task } from "../task.svelte";
+  import type { PostProcSettingsDto } from "../types";
+  import TaskMessage from "./settings/TaskMessage.svelte";
 
-  let {
-    mediaPlayerPath,
-    clipboardMonitor,
-    onUpdatePrefs,
-  }: {
-    mediaPlayerPath: string | null;
-    clipboardMonitor: boolean;
-    onUpdatePrefs: (patch: { mediaPlayerPath?: string | null; clipboardMonitor?: boolean }) => Promise<void>;
-  } = $props();
+  let settings = $state<PostProcSettingsDto | null>(null);
+  let hookArgs = $state("");
+  let name = $state("");
+  let template = $state("generic_json");
+  let secretUrl = $state("");
+  const form = new Task();
+  const hooks = new Task();
 
-  let settings = $state<PostProcSettingsDto>({
-    sibling_checksum_autofetch: false,
-    auto_extract: false,
-    delete_archive_after_extract: false,
-    av: { enabled: false, engine: "defender", executable: null },
-    virustotal_enabled: false,
-    hook: { enabled: false, executable: "", args_template: [], timeout_secs: 60 },
-    webhooks: [],
-  });
-  let vault = $state<VaultConfiguredView>({
-    virustotal_api_key: false,
-    webhooks: [],
-    archive_passwords: [],
-    s3_access_key: false,
-    s3_secret_key: false,
-    hf_token: false,
-    github_token: false,
-    ssh_private_key: false,
-    ssh_passphrase: false,
-    sftp_password: false,
-    ftp_password: false,
-    memory_only: false,
-  });
-  let vtKeyInput = $state("");
-  let hookArgsText = $state("");
-  let whName = $state("");
-  let whTemplate = $state("generic_json");
-  let whSecretUrl = $state("");
-  let busy = $state(false);
-  let msg = $state<string | null>(null);
-  let err = $state<string | null>(null);
-
-  async function loadAll() {
-    try {
-      const view = await api.getPostprocSettings();
-      settings = view.settings;
-      vault = view.vault_configured;
-      hookArgsText = view.settings.hook.args_template.join("\n");
-    } catch (e) {
-      err = (e as { message?: string } | null)?.message ?? "Could not load automation settings.";
-    }
+  function show(next: PostProcSettingsDto) {
+    settings = next;
+    hookArgs = next.hook.args_template.join("\n");
   }
-
-  $effect(() => {
-    void loadAll();
+  void form.run("Could not load the automation settings.", async () => {
+    show((await api.getPostprocSettings()).settings);
   });
 
-  async function saveSettings() {
-    busy = true;
-    err = null;
-    msg = null;
-    try {
-      const payload: PostProcSettingsDto = {
-        ...settings,
-        hook: {
-          ...settings.hook,
-          args_template: hookArgsText
-            .split(/\r?\n/)
-            .map((s) => s.trim())
-            .filter(Boolean),
-        },
-      };
-      const view = await api.updatePostprocSettings(payload);
-      settings = view.settings;
-      vault = view.vault_configured;
-      msg = "Automation settings saved.";
-    } catch (e) {
-      err = (e as { message?: string } | null)?.message ?? "Failed saving automation settings.";
-    } finally {
-      busy = false;
-    }
+  /** The daemon takes all of these settings at once; other sections may have changed theirs. */
+  async function update(change: (now: PostProcSettingsDto) => Partial<PostProcSettingsDto>) {
+    const { settings: now } = await api.getPostprocSettings();
+    return (await api.updatePostprocSettings({ ...now, ...change(now) })).settings;
   }
 
-  async function saveVtKey() {
-    if (!vtKeyInput.trim()) return;
-    busy = true;
-    err = null;
-    msg = null;
-    try {
-      await api.vaultSetSecret({ kind: "virustotal_api_key", secret: vtKeyInput.trim() });
-      vtKeyInput = "";
-      await loadAll();
-      msg = vault.memory_only
-        ? "VirusTotal key stored in session RAM only (Portable Mode)."
-        : "VirusTotal key saved in OS credential vault.";
-    } catch (e) {
-      err = (e as { message?: string } | null)?.message ?? "Could not save API key.";
-    } finally {
-      busy = false;
-    }
+  function save() {
+    const edited = $state.snapshot(settings);
+    if (!edited) return;
+    void form.run("Could not save the automation settings.", async () => {
+      show(
+        await update(() => ({
+          sibling_checksum_autofetch: edited.sibling_checksum_autofetch,
+          auto_extract: edited.auto_extract,
+          delete_archive_after_extract: edited.delete_archive_after_extract,
+          hook: {
+            ...edited.hook,
+            args_template: hookArgs
+              .split(/\r?\n/)
+              .map((arg) => arg.trim())
+              .filter(Boolean),
+          },
+        })),
+      );
+      return "Automation settings saved.";
+    });
   }
 
-  async function clearVtKey() {
-    busy = true;
-    try {
-      await api.vaultDeleteSecret({ kind: "virustotal_api_key" });
-      await loadAll();
-      msg = "VirusTotal key removed.";
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function pickHookExe() {
-    const res = await api.pickFile();
-    if (res.path) settings = { ...settings, hook: { ...settings.hook, executable: res.path } };
-  }
-
-  async function pickPlayer() {
-    const res = await api.pickFile();
-    if (res.path) await onUpdatePrefs({ mediaPlayerPath: res.path });
-  }
-
-  async function addWebhook() {
-    if (!whName.trim() || !whSecretUrl.trim()) return;
-    busy = true;
-    err = null;
-    try {
-      await api.vaultSetSecret({
-        kind: "webhook",
-        label: whName.trim(),
-        secret: whSecretUrl.trim(),
-      });
-      settings = {
-        ...settings,
+  function addWebhook(e: SubmitEvent) {
+    e.preventDefault();
+    const label = name.trim();
+    const secret = secretUrl.trim();
+    // The field is emptied before the request, so the address is not kept after a failure either.
+    secretUrl = "";
+    void hooks.run("Could not save the webhook.", async () => {
+      await api.vaultSetSecret({ kind: "webhook", label, secret });
+      const { webhooks } = await update((now) => ({
         webhooks: [
-          ...settings.webhooks.filter((w) => w.name !== whName.trim()),
-          { name: whName.trim(), enabled: true, template: whTemplate },
+          ...now.webhooks.filter((w) => w.name !== label),
+          { name: label, enabled: true, template },
         ],
-      };
-      whName = "";
-      whSecretUrl = "";
-      await saveSettings();
-    } catch (e) {
-      err = (e as { message?: string } | null)?.message ?? "Could not save webhook.";
-    } finally {
-      busy = false;
-    }
+      }));
+      if (settings) settings.webhooks = webhooks;
+      name = "";
+      return `Saved ${label}.`;
+    });
   }
+
+  const removeWebhook = (label: string) =>
+    hooks.run("Could not remove the webhook.", async () => {
+      const { webhooks } = await update((now) => ({
+        webhooks: now.webhooks.filter((w) => w.name !== label),
+      }));
+      if (settings) settings.webhooks = webhooks;
+      await api.vaultDeleteSecret({ kind: "webhook", label });
+      return `Removed ${label}.`;
+    });
 </script>
 
-<div class="stack">
-  {#if err}<p class="message err" role="alert">{err}</p>{/if}
-  {#if msg}<p class="message ok" role="status">{msg}</p>{/if}
-
-  <section class="panel">
-    <h3>Checks & Extraction</h3>
+<form
+  class="panel"
+  id={anchor("extract")}
+  onsubmit={(e) => {
+    e.preventDefault();
+    save();
+  }}
+>
+  <h3>After a download</h3>
+  {#if settings}
     <label class="check">
       <input type="checkbox" bind:checked={settings.sibling_checksum_autofetch} />
-      <span>Auto-fetch same-origin sibling checksums (`.sha256` / `.sha512`, zero auth)</span>
+      <span>
+        Look for a checksum file (<code>.sha256</code>, <code>.sha512</code>) beside the download on
+        the same site
+      </span>
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.auto_extract} />
-      <span>Auto-extract safe archives after completion</span>
+      <span>Extract archives</span>
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.delete_archive_after_extract} />
-      <span>Delete archive after extract (blocked if external checksum fails)</span>
+      <span>Delete the archive after extraction, but never when a checksum did not match</span>
     </label>
-  </section>
-
-  <section class="panel">
-    <h3>Antivirus & Hash-Only VirusTotal</h3>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.av.enabled} />
-      <span>Scan completed downloads with local AV CLI</span>
-    </label>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.virustotal_enabled} />
-      <span>VirusTotal v3 hash-only lookup (SHA-256 GET only — zero file uploads)</span>
-    </label>
-    <div class="inline">
-      <input
-        type="password"
-        bind:value={vtKeyInput}
-        placeholder={vault.virustotal_api_key ? "Configured (enter to replace)" : "VirusTotal API key"}
-        autocomplete="off"
-      />
-      <button type="button" class="btn" disabled={busy || !vtKeyInput.trim()} onclick={() => void saveVtKey()}>
-        Save key
-      </button>
-      {#if vault.virustotal_api_key}
-        <button type="button" class="btn" disabled={busy} onclick={() => void clearVtKey()}>Clear</button>
-      {/if}
-    </div>
-    <p class="hint">
-      Status: {vault.virustotal_api_key ? "Configured" : "Not set"} ·
-      {vault.memory_only ? "Session RAM only (Portable Mode)" : "OS credential vault (write-only)"}
-    </p>
-  </section>
-
-  <section class="panel">
-    <h3>User Hook (`argv`-only, zero shell)</h3>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.hook.enabled} />
-      <span>Run executable after completion</span>
-    </label>
-    <div class="inline">
-      <input type="text" readonly value={settings.hook.executable} placeholder="No executable chosen" />
-      <button type="button" class="btn" onclick={() => void pickHookExe()}>Browse…</button>
-    </div>
-    <label class="field">
-      <span>Discrete args (one per line: {`{file}`}, {`{dir}`}, {`{filename}`}, {`{sha256}`}, {`{blake3}`})</span>
-      <textarea rows="3" bind:value={hookArgsText}></textarea>
-    </label>
-  </section>
-
-  <section class="panel">
-    <h3>Webhooks (SSRF-safe, secret URLs in vault)</h3>
-    <div class="inline">
-      <input type="text" bind:value={whName} placeholder="Label (e.g. discord)" />
-      <select bind:value={whTemplate}>
-        <option value="generic_json">Generic JSON</option>
-        <option value="discord">Discord</option>
-        <option value="telegram">Telegram</option>
-        <option value="ntfy">Ntfy</option>
-      </select>
-      <input type="password" bind:value={whSecretUrl} placeholder="https:// webhook URL" autocomplete="off" />
-      <button type="button" class="btn" disabled={busy || !whName.trim() || !whSecretUrl.trim()} onclick={() => void addWebhook()}>
-        Add
+    <details class="advanced" id={anchor("hook")}>
+      <summary>Advanced: run a program</summary>
+      <div class="stack">
+        <label class="check">
+          <input type="checkbox" bind:checked={settings.hook.enabled} />
+          <span>Run this program after each download</span>
+        </label>
+        <div class="inline">
+          <input
+            type="text"
+            readonly
+            aria-label="Program"
+            value={settings.hook.executable}
+            placeholder="No program chosen"
+          />
+          <button
+            type="button"
+            class="btn"
+            aria-label="Browse: Program"
+            onclick={() =>
+              void form.run("No program was chosen.", async () => {
+                const { path } = await api.pickFile();
+                if (path && settings) settings.hook.executable = path;
+              })}
+          >
+            Browse…
+          </button>
+        </div>
+        <label class="field">
+          <span>
+            Arguments, one in each line: {"{file}"}, {"{dir}"}, {"{filename}"}, {"{sha256}"},
+            {"{blake3}"}
+          </span>
+          <textarea class="mono" rows="3" bind:value={hookArgs}></textarea>
+        </label>
+        <p class="hint">
+          The program gets the arguments as they are (<code>argv</code> only). No shell reads them.
+        </p>
+      </div>
+    </details>
+  {/if}
+  <TaskMessage task={form} />
+  {#if settings}
+    <div class="actions">
+      <button type="submit" class="btn primary" disabled={form.busy}>
+        Save automation settings
       </button>
     </div>
-  </section>
+  {/if}
+</form>
 
-  <section class="panel">
-    <h3>Media Player & Clipboard Monitor</h3>
+<form class="panel" id={anchor("webhooks")} onsubmit={addWebhook}>
+  <h3>Webhooks</h3>
+  <p class="hint">
+    Called after each download. The addresses are secrets: they are kept in the credential store and
+    never shown again. Addresses in your own network are refused.
+  </p>
+  {#each settings?.webhooks ?? [] as hook (hook.name)}
     <div class="inline">
-      <input type="text" readonly value={mediaPlayerPath ?? ""} placeholder="System default player" />
-      <button type="button" class="btn" onclick={() => void pickPlayer()}>Browse…</button>
-      {#if mediaPlayerPath}
-        <button type="button" class="btn" onclick={() => void onUpdatePrefs({ mediaPlayerPath: null })}>Clear</button>
-      {/if}
+      <strong>{hook.name}</strong>
+      <span class="badge">{hook.template.replace("_", " ")}</span>
+      <button
+        type="button"
+        class="btn small"
+        aria-label={`Remove: ${hook.name}`}
+        disabled={hooks.busy}
+        onclick={() => void removeWebhook(hook.name)}
+      >
+        Remove
+      </button>
     </div>
-    <label class="check">
-      <input
-        type="checkbox"
-        checked={clipboardMonitor}
-        onchange={(e) =>
-          void onUpdatePrefs({
-            clipboardMonitor: (e.currentTarget as HTMLInputElement).checked,
-          })}
-      />
-      <span>Monitor clipboard for copied HTTP/HTTPS URLs (Rust-only, prompts before adding)</span>
-    </label>
-  </section>
-
-  <div class="actions">
-    <button type="button" class="btn primary" disabled={busy} onclick={() => void saveSettings()}>
-      Save automation settings
-    </button>
+  {/each}
+  <div class="inline">
+    <input
+      type="text"
+      aria-label="Name of the webhook"
+      required
+      bind:value={name}
+      placeholder="Name"
+    />
+    <select aria-label="Format" bind:value={template}>
+      <option value="generic_json">JSON</option>
+      <option value="discord">Discord</option>
+      <option value="telegram">Telegram</option>
+      <option value="ntfy">ntfy</option>
+    </select>
+    <input
+      type="password"
+      aria-label="Address of the webhook"
+      required
+      autocomplete="off"
+      bind:value={secretUrl}
+      placeholder="https://…"
+    />
+    <button type="submit" class="btn" disabled={hooks.busy || !settings}>Add</button>
   </div>
-</div>
+  <TaskMessage task={hooks} />
+</form>

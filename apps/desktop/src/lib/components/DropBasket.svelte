@@ -1,6 +1,7 @@
 <script lang="ts">
+  import BrandMark from "../brand/BrandMark.svelte";
   import Icon from "../brand/Icon.svelte";
-  import { formatSpeed, formatStateLabel } from "../format";
+  import { formatSpeed, formatStateLabel, stateTone } from "../format";
   import type { BasketItemView, CommandError } from "../types";
 
   let {
@@ -54,12 +55,17 @@
   }
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === "Escape") onClose();
+  }}
+/>
+
 <div
   class="basket"
   class:drag={dragActive}
   role="region"
   aria-label="Floating drop basket"
-  data-tauri-drag-region
   ondragover={(e) => {
     e.preventDefault();
     dragActive = true;
@@ -68,26 +74,30 @@
   ondrop={handleDrop}
   onpaste={handlePaste}
 >
-  <div class="top" data-tauri-drag-region>
-    <span class="speed num">↓ {formatSpeed(globalBps)}</span>
+  <!-- The header moves the window. -->
+  <header data-tauri-drag-region>
+    <BrandMark size={16} />
+    <span class="speed" data-tauri-drag-region>↓ {formatSpeed(globalBps)}</span>
     {#if isWayland}
-      <span class="wayland" title="Wayland compositors may restrict always-on-top windows">Wayland</span>
+      <span class="hint" title="On Wayland, other windows may cover this one">Wayland</span>
     {/if}
-    <button type="button" class="close" aria-label="Close drop basket" onclick={onClose}><Icon name="close" size={16} /></button>
-  </div>
+    <button type="button" aria-label="Close drop basket" title="Close (Esc)" onclick={onClose}>
+      <Icon name="close" size={16} />
+    </button>
+  </header>
 
   {#if statusMsg}
-    <div class="msg" class:err={isError} role={isError ? "alert" : "status"}>{statusMsg}</div>
+    <p class:err={isError} role={isError ? "alert" : "status"} title={statusMsg}>{statusMsg}</p>
   {:else}
-    <div class="drop-hint">Drop or paste an http(s) URL</div>
+    <p>Drop or paste a web link</p>
   {/if}
 
   {#if items.length > 0}
-    <ul class="recent">
+    <ul>
       {#each items.slice(0, 5) as item (item.id)}
         <li>
-          <span class="label" title={item.label}>{item.label}</span>
-          <span class="st">{formatStateLabel(item.state)}</span>
+          <span class="name" title={item.label}>{item.label}</span>
+          <span class="state" data-tone={stateTone(item.state)}>{formatStateLabel(item.state)}</span>
         </li>
       {/each}
     </ul>
@@ -96,80 +106,106 @@
 
 <style>
   .basket {
-    width: 100%;
-    height: 100%;
-    padding: 6px 8px;
-    background: var(--bg-surface);
-    border: var(--hairline) solid var(--line-strong);
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: var(--fs-xs);
+    width: 100%;
+    height: 100%;
+    border: var(--hairline) solid var(--line-strong);
+    background: var(--bg-surface);
     color: var(--text-primary);
-    box-sizing: border-box;
+    font-size: var(--fs-xs);
+    line-height: 16px;
     overflow: hidden;
   }
   .basket.drag {
-    border-color: var(--accent);
+    border: 2px dashed var(--accent);
     background: var(--bg-selected);
   }
-  .top {
+  header {
     display: flex;
+    flex: none;
     align-items: center;
-    justify-content: space-between;
-    gap: 6px;
+    gap: var(--sp-2);
+    height: 30px;
+    padding: 0 3px 0 var(--sp-2);
+    border-bottom: var(--hairline) solid var(--line-hairline);
+    cursor: move;
+    user-select: none;
+  }
+  /* A press on the symbol moves the window, too. */
+  header :global(svg) {
+    pointer-events: none;
   }
   .speed {
+    flex: 1;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     font-weight: var(--fw-semibold);
   }
-  .wayland {
-    font-size: 10px;
-    color: var(--text-muted);
+  .hint {
+    color: var(--text-secondary);
   }
-  .close {
-    width: 20px;
-    height: 20px;
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
     border: 0;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--text-secondary);
     cursor: pointer;
-    font-size: 14px;
-    line-height: 1;
   }
-  .drop-hint,
-  .msg {
+  button:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  p {
+    flex: none;
+    margin: 0;
+    padding: 6px var(--sp-2) var(--sp-1);
     color: var(--text-secondary);
-    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .msg.err {
+  p.err {
     color: var(--status-danger);
   }
-  .recent {
+  ul {
     margin: 0;
-    padding: 0;
+    padding: 0 var(--sp-2);
     list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    overflow: hidden;
   }
-  .recent li {
+  li {
     display: flex;
+    align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: var(--sp-2);
+    height: 24px;
+    border-top: var(--hairline) solid var(--line-hairline);
   }
-  .label {
+  .name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .st {
-    color: var(--text-muted);
-    white-space: nowrap;
+  .state {
+    flex: none;
+    color: var(--text-secondary);
   }
-  .num {
-    font-variant-numeric: tabular-nums;
+  .state[data-tone="success"] {
+    color: var(--status-success);
+  }
+  .state[data-tone="warning"] {
+    color: var(--status-warning);
+  }
+  .state[data-tone="danger"] {
+    color: var(--status-danger);
+  }
+  .state[data-tone="info"] {
+    color: var(--status-info);
   }
 </style>

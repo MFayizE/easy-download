@@ -360,10 +360,9 @@ fn overlap(a_start: i64, a_end: i64, b_start: i64, b_end: i64) -> i64 {
     (a_end.min(b_end) - a_start.max(b_start)).max(0)
 }
 
-/// Validates saved geometry against the currently attached monitors (`monitors[0]` should be the
-/// primary). Falls back to a centered default when nothing was saved, the saved rectangle does not
-/// show at least [`MIN_VISIBLE_PX`] x [`MIN_VISIBLE_PX`] on any monitor (monitor removed,
-/// resolution changed, corrupt values), and always clamps the size to the target work area.
+/// Width and height of the Drop Basket in logical pixels: a header, a hint and five downloads.
+pub const BASKET_SIZE: (f64, f64) = (280.0, 184.0);
+
 /// Validates a saved floating Drop Basket position against attached monitors.
 #[must_use]
 pub fn validate_basket_position(
@@ -374,14 +373,18 @@ pub fn validate_basket_position(
     let rect = WindowGeometry {
         x,
         y,
-        width: 280.0,
-        height: 120.0,
+        width: BASKET_SIZE.0,
+        height: BASKET_SIZE.1,
         maximized: false,
         scale_factor: 1.0,
     };
     validate_geometry(Some(&rect), monitors).position
 }
 
+/// Validates saved geometry against the currently attached monitors (`monitors[0]` should be the
+/// primary). Falls back to a centered default when nothing was saved, the saved rectangle does not
+/// show at least [`MIN_VISIBLE_PX`] x [`MIN_VISIBLE_PX`] on any monitor (monitor removed,
+/// resolution changed, corrupt values), and always clamps the size to the target work area.
 #[must_use]
 pub fn validate_geometry(saved: Option<&WindowGeometry>, monitors: &[MonitorRect]) -> Placement {
     let Some(geometry) = saved.filter(|g| g.is_sane()) else {
@@ -751,6 +754,17 @@ mod tests {
             maximized: false,
             scale_factor: scale,
         }
+    }
+
+    #[test]
+    fn drop_basket_position_uses_its_real_size() {
+        assert_eq!(BASKET_SIZE, (280.0, 184.0));
+        let monitors = [monitor(0, 0, 1920, 1080, 1.0)];
+        let keep = |x, y| validate_basket_position(Some((x, y)), &monitors).is_some();
+        // At least 64 pixels must stay visible: 184 - 64 above, 280 - 64 to the left.
+        assert!(keep(100, -120) && keep(-216, 100));
+        assert!(!keep(100, -121) && !keep(-217, 100));
+        assert!(validate_basket_position(None, &monitors).is_none());
     }
 
     #[test]

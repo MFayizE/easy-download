@@ -1,4 +1,4 @@
-import "./styles/tokens.css";
+import "./app.css";
 import { mount } from "svelte";
 import DropBasketHost from "./DropBasketHost.svelte";
 

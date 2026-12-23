@@ -8,7 +8,8 @@
 
 html,
 body,
-#app {
+#app,
+#basket-root {
   margin: 0;
   padding: 0;
   height: 100%;
@@ -36,6 +37,7 @@ textarea {
 
 .btn {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   gap: var(--sp-1);
@@ -158,6 +160,19 @@ textarea.input,
   flex-direction: column;
   gap: var(--sp-3);
 }
+details.advanced {
+  padding-top: var(--sp-2);
+  border-top: var(--hairline) solid var(--line-hairline);
+}
+details.advanced > :not(summary) {
+  margin-top: var(--sp-3);
+}
+details.advanced > summary {
+  min-height: 24px;
+  color: var(--text-secondary);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -204,6 +219,15 @@ textarea.input,
   border: var(--hairline) solid var(--line-hairline);
   border-radius: var(--radius-md);
   background: var(--bg-app);
+}
+.panel > .btn.primary {
+  align-self: flex-end;
+}
+/* A form in a panel gets a line above it, not a frame in the frame. */
+.panel .panel {
+  padding: var(--sp-3) 0 0;
+  border-width: var(--hairline) 0 0;
+  border-radius: 0;
 }
 .panel > h3 {
   margin: 0;

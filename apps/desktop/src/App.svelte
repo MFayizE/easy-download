@@ -10,8 +10,7 @@
   import PowerCountdownModal from "./lib/components/PowerCountdownModal.svelte";
   import RefreshDialog from "./lib/components/RefreshDialog.svelte";
   import RelinkDialog from "./lib/components/RelinkDialog.svelte";
-  import SettingsHost from "./lib/components/SettingsHost.svelte";
-  import type { SettingsTab } from "./lib/components/SettingsModal.svelte";
+  import SettingsModal from "./lib/components/SettingsModal.svelte";
   import ShortcutSheetModal from "./lib/components/ShortcutSheetModal.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
   import StatusBar from "./lib/components/StatusBar.svelte";
@@ -25,6 +24,7 @@
   import { paletteCommands } from "./lib/paletteCommands";
   import { Preferences } from "./lib/preferences.svelte";
   import type { RowActions } from "./lib/rowActions";
+  import type { SettingsTarget } from "./lib/settingsIndex";
   import { shortcutOf, type ShortcutId } from "./lib/shortcuts";
   import { isAddable } from "./lib/smartAdd";
   import type {
@@ -55,7 +55,7 @@
 
   // Open dialogs. A value is what the dialog is about.
   let addText = $state<string | null>(null);
-  let settingsTab = $state<SettingsTab | null>(null);
+  let settingsAt = $state<SettingsTarget | null>(null);
   let refreshRow = $state<DownloadRow | null>(null);
   let relinkRow = $state<DownloadRow | null>(null);
   let handoffRows = $state.raw<DownloadRow[]>([]);
@@ -194,7 +194,7 @@
     palette: () => (paletteOpen = !paletteOpen),
     inspector: toggleInspector,
     sidebar: () => prefs.update({ sidebarCollapsed: !prefs.sidebarCollapsed }),
-    settings: () => (settingsTab = "general"),
+    settings: () => (settingsAt = "general"),
     "pause-all": () => deck.pauseAll(),
     "resume-all": () => deck.resumeAll(),
   };
@@ -215,7 +215,7 @@
       prefs,
       notices,
       openAdd: () => openAdd(),
-      openSettings: (tab) => (settingsTab = tab),
+      openSettings: (at) => (settingsAt = at),
       openShortcuts: () => (shortcutsOpen = true),
       toggleBasket,
       toggleInspector,
@@ -286,7 +286,7 @@
     {prefs}
     portable={isPortable ? portable : null}
     onRetry={() => void retryConnection()}
-    onOpenSettings={() => (settingsTab = "general")}
+    onOpenSettings={() => (settingsAt = "general")}
   />
 
   <div class="content">
@@ -314,7 +314,7 @@
         <EmptyDeck
           firstRun={!prefs.firstRunDismissed}
           onAdd={() => openAdd()}
-          onConnectBrowser={() => (settingsTab = "browsers")}
+          onConnectBrowser={() => (settingsAt = "extension")}
           onChooseFolder={() => void chooseDefaultFolder()}
           onDismiss={() => prefs.update({ firstRunDismissed: true })}
         />
@@ -348,7 +348,7 @@
         {dock}
         {actions}
         onClose={() => showInspector(null)}
-        onOpenSettings={(tab) => (settingsTab = tab)}
+        onOpenSettings={(at) => (settingsAt = at)}
       />
 
       <ToastStack
@@ -399,7 +399,7 @@
     onDone={handedOff}
     onManageRemotes={() => {
       handoffRows = [];
-      settingsTab = "remotes";
+      settingsAt = "remotes";
     }}
   />
 {/if}
@@ -413,14 +413,16 @@
     reloadAfter(id, api.relinkDownload({ id, newPath, verifyBlake3 }))}
 />
 
-{#if settingsTab !== null}
-  <SettingsHost
-    tab={settingsTab}
-    {deck}
+{#if settingsAt !== null}
+  <SettingsModal
+    target={settingsAt}
     {prefs}
-    {notices}
     {portable}
-    onClose={() => (settingsTab = null)}
+    {powerAction}
+    onPowerAction={setPowerAction}
+    onChanged={() => void deck.loadStats()}
+    onOpenShortcuts={() => (shortcutsOpen = true)}
+    onClose={() => (settingsAt = null)}
   />
 {/if}
 
