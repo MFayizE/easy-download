@@ -113,10 +113,15 @@ export const NATIVE_HOST_COMMANDS = [
   "native_host_uninstall",
 ];
 
-/** Exact least-privilege permission allow-list for the secondary on-demand drop-basket window. */
+/**
+ * Exact least-privilege permission allow-list for the secondary on-demand drop-basket window.
+ * The window has no title bar, so it may start a move of itself. No other `core:window:*`
+ * permission is allowed, here or in the main window.
+ */
 export const DROP_BASKET_PERMISSIONS = [
   "core:event:allow-listen",
   "core:event:allow-unlisten",
+  "core:window:allow-start-dragging",
   "allow-add-url",
   "allow-get-stats",
   "allow-get-connection-state",

@@ -391,6 +391,8 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
                         start_paused: None,
                         filename: None,
                         headers: Vec::new(),
+                        expected_checksum: None,
+                        allowed_hosts: None,
                     },
                 )
                 .await
@@ -1033,4 +1035,367 @@ async fn keys_and_receipts_belong_to_the_main_window() {
         assert!(!basket.contains(permission), "{permission}");
     }
     assert!(!basket.contains("signing") && !basket.contains("receipt"));
+}
+
+const M82_COMMANDS: [&str; 6] = [
+    "get_app_info",
+    "enqueue_torrent_file",
+    "enqueue_metalink_file",
+    "inspect_stream",
+    "enqueue_stream",
+    "verify_receipt_file",
+];
+
+/// M8.2: the web view cannot name a file or a folder to the new commands. It names a folder only by
+/// its place among the folders that Rust gave it.
+#[test]
+fn the_new_commands_accept_no_path_from_the_web_view() {
+    use downdeck_desktop_lib::commands::{
+        EnqueueFileArgs, EnqueueStreamArgs, FolderChoice, InspectStreamArgs, VerifyReceiptArgs,
+    };
+    use serde_json::{from_value, json};
+
+    for field in [
+        "path",
+        "file",
+        "filePath",
+        "receipt",
+        "receiptPath",
+        "destDir",
+        "dest_dir",
+        "folderPath",
+        "xmlOrUrl",
+        "magnetOrTorrentB64",
+        "signer",
+    ] {
+        let only = json!({ field: "C:/SENTINEL/a.torrent" });
+        assert!(
+            from_value::<EnqueueFileArgs>(only.clone()).is_err(),
+            "{field}"
+        );
+        assert!(from_value::<VerifyReceiptArgs>(only).is_err(), "{field}");
+        let with_url = json!({ "url": "https://a.test/a.m3u8", field: "C:/SENTINEL" });
+        assert!(
+            from_value::<EnqueueStreamArgs>(with_url.clone()).is_err(),
+            "{field}"
+        );
+        assert!(
+            from_value::<InspectStreamArgs>(with_url).is_err(),
+            "{field}"
+        );
+    }
+    for refused in [
+        json!("C:/SENTINEL"),
+        json!({ "recent": "C:/SENTINEL" }),
+        json!({ "recent": -1 }),
+        json!({ "path": "C:/SENTINEL" }),
+    ] {
+        assert!(from_value::<EnqueueFileArgs>(json!({ "folder": refused })).is_err());
+    }
+    let args: EnqueueFileArgs = from_value(json!({ "folder": { "recent": 2 } })).unwrap();
+    assert_eq!(args.folder, Some(FolderChoice::Recent(2)));
+    let args: EnqueueFileArgs = from_value(json!({ "folder": "picked" })).unwrap();
+    assert_eq!(args.folder, Some(FolderChoice::Picked));
+    let args: VerifyReceiptArgs = from_value(json!({ "checkFile": true })).unwrap();
+    assert_eq!(args.check_file, Some(true));
+
+    let main = include_str!("../capabilities/default.json");
+    let basket = include_str!("../capabilities/drop-basket.json");
+    for command in M82_COMMANDS {
+        let permission = format!("\"allow-{}\"", command.replace('_', "-"));
+        assert!(main.contains(&permission), "{permission}");
+        assert!(!basket.contains(&permission), "{permission}");
+    }
+    // The basket may move its own window, and gets nothing else of the window interface.
+    let windows: Vec<&str> = basket
+        .lines()
+        .filter(|l| l.contains("core:window"))
+        .collect();
+    assert_eq!(windows.len(), 1);
+    assert!(windows[0].contains("\"core:window:allow-start-dragging\""));
+    assert!(!main.contains("core:window"));
+}
+
+/// M8.2: only a folder that Rust offered has a place, and an old place is not taken over by
+/// another folder without a new answer from Rust.
+#[test]
+fn a_folder_choice_resolves_only_to_a_folder_that_rust_offered() {
+    use downdeck_desktop_lib::commands::FolderChoice::{Picked, Recent};
+    use downdeck_desktop_lib::state::AppState;
+    use downdeck_desktop_lib::ui_state::UiStore;
+
+    let (dir, dirs) = common::fresh_dirs();
+    let sup = Supervisor::new(
+        dirs.clone(),
+        Arc::new(NeverSpawn),
+        Duration::from_secs(2),
+        Box::new(|_| {}),
+    );
+    let state = AppState::new(
+        Arc::new(sup),
+        PortableInfo::from_dirs(&dirs),
+        UiStore::load(dir.path().join("ui-state.json")),
+        Vec::new(),
+    );
+    assert_eq!(state.offered_folder(Picked), None);
+    assert_eq!(state.offered_folder(Recent(0)), None);
+    state.offer_recent_folders(&["D:/A".to_owned(), "D:/B".to_owned()]);
+    state.offer_picked_folder("D:/C");
+    assert_eq!(state.offered_folder(Recent(1)).as_deref(), Some("D:/B"));
+    assert_eq!(state.offered_folder(Recent(2)), None);
+    assert_eq!(state.offered_folder(Recent(usize::MAX)), None);
+    assert_eq!(state.offered_folder(Picked).as_deref(), Some("D:/C"));
+    state.offer_recent_folders(&[]);
+    assert_eq!(state.offered_folder(Recent(0)), None);
+}
+
+/// M8.2: header values of a stream go to the daemon and nowhere else, and bad input never reaches
+/// the daemon.
+#[tokio::test]
+async fn stream_commands_send_headers_one_way_and_check_their_input() {
+    use downdeck_desktop_lib::commands::{
+        EnqueueStreamArgs, InspectStreamArgs, enqueue_stream_impl, inspect_stream_impl,
+    };
+    use serde_json::{from_value, json};
+
+    let mock = start_mock(true, 1).await;
+    let sup = Supervisor::new(
+        mock.dirs.clone(),
+        Arc::new(NeverSpawn),
+        Duration::from_secs(2),
+        Box::new(|_| {}),
+    );
+    sup.connect().await;
+    let request = json!({
+        "url": "https://media.example/live.m3u8",
+        "headers": [{ "name": "Cookie", "value": "SENTINEL-1" }],
+    });
+
+    let args: InspectStreamArgs = from_value(request.clone()).unwrap();
+    assert!(!format!("{args:?}").contains("SENTINEL"));
+    let found = inspect_stream_impl(&sup, args).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&found).unwrap(),
+        json!({
+            "supported": true, "reason": null, "drmProtected": false, "kind": "hls",
+            "variants": [{ "id": 3, "width": 1280, "height": 720, "bandwidth": 2_000_000,
+                "codecs": null, "supported": true }],
+            "audio": [{ "id": 1, "name": "English", "language": "en", "default": true }],
+            "durationMs": 60_000, "estimatedBytes": null,
+        })
+    );
+    let sent = mock.daemon.last_inspected.lock().unwrap().take().unwrap();
+    assert_eq!(sent.headers["Cookie"].expose_secret(), "SENTINEL-1");
+    assert!(!sent.allow_private_network);
+
+    let mut choice = request.clone();
+    choice["variantId"] = json!(3);
+    choice["audioId"] = json!(1);
+    choice["filename"] = json!("live.mp4");
+    let args: EnqueueStreamArgs = from_value(choice).unwrap();
+    assert!(!format!("{args:?}").contains("SENTINEL"));
+    let added = enqueue_stream_impl(&sup, args, Some("D:/Video".to_owned()))
+        .await
+        .unwrap();
+    assert!(!serde_json::to_string(&added).unwrap().contains("SENTINEL"));
+    let sent = mock.daemon.last_stream.lock().unwrap().take().unwrap();
+    assert_eq!((sent.variant_id, sent.audio_id), (Some(3), Some(1)));
+    assert_eq!(sent.dest_dir.as_deref(), Some("D:/Video"));
+    assert_eq!(sent.headers["Cookie"].expose_secret(), "SENTINEL-1");
+    assert!(!sent.start_paused && !sent.allow_private_network);
+
+    for (field, value) in [
+        ("url", json!("file:///etc/passwd")),
+        ("url", json!("https://media.example/ a")),
+        ("url", json!("")),
+        ("headers", json!([{ "name": "Host", "value": "SENTINEL" }])),
+        (
+            "headers",
+            json!([{ "name": "X-A", "value": "SENTINEL\r\nHost: b.test" }]),
+        ),
+    ] {
+        let mut wrong = request.clone();
+        wrong[field] = value;
+        let inspect = inspect_stream_impl(&sup, from_value(wrong.clone()).unwrap())
+            .await
+            .unwrap_err();
+        let enqueue = enqueue_stream_impl(&sup, from_value(wrong.clone()).unwrap(), None)
+            .await
+            .unwrap_err();
+        for error in [inspect, enqueue] {
+            assert!(matches!(error, CommandError::Validation { .. }), "{wrong}");
+            assert!(!format!("{error:?}").contains("SENTINEL"), "{error:?}");
+        }
+    }
+    let mut wrong = request;
+    wrong["filename"] = json!("../a.mp4");
+    let refused = enqueue_stream_impl(&sup, from_value(wrong).unwrap(), None).await;
+    assert!(matches!(refused, Err(CommandError::Validation { .. })));
+    assert!(mock.daemon.last_inspected.lock().unwrap().is_none());
+    assert!(mock.daemon.last_stream.lock().unwrap().is_none());
+}
+
+/// M8.2: a chosen file is sent as its content, never as its path, and a refusal names no path.
+#[tokio::test]
+async fn chosen_torrent_and_metalink_files_are_sent_as_content() {
+    use downdeck_desktop_lib::commands::{enqueue_metalink_file_impl, enqueue_torrent_file_impl};
+
+    let mock = start_mock(true, 1).await;
+    let sup = Supervisor::new(
+        mock.dirs.clone(),
+        Arc::new(NeverSpawn),
+        Duration::from_secs(2),
+        Box::new(|_| {}),
+    );
+    sup.connect().await;
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, content: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    };
+
+    let torrent = write("SENTINEL.torrent", b"d4:infod4:name1:aee");
+    enqueue_torrent_file_impl(&sup, torrent, Some("D:/T".to_owned()))
+        .await
+        .unwrap();
+    let sent = mock.daemon.last_torrent.lock().unwrap().take().unwrap();
+    assert_eq!(sent.magnet_or_torrent_b64, "ZDQ6aW5mb2Q0Om5hbWUxOmFlZQ==");
+    assert_eq!(sent.dest_dir.as_deref(), Some("D:/T"));
+    assert!(!sent.allow_lan_peers && !sent.allow_private_network);
+
+    let metalink = write("SENTINEL.meta4", "\u{feff}<metalink/>".as_bytes());
+    enqueue_metalink_file_impl(&sup, metalink, None)
+        .await
+        .unwrap();
+    let sent = mock.daemon.last_metalink.lock().unwrap().take().unwrap();
+    assert_eq!(sent.xml_or_url, "<metalink/>");
+
+    let mut errors = Vec::new();
+    let big = write("SENTINEL-big.torrent", &vec![b'a'; 18 * 1024 * 1024 + 1]);
+    errors.push(
+        enqueue_torrent_file_impl(&sup, big, None)
+            .await
+            .unwrap_err(),
+    );
+    let named = write("SENTINEL.exe", b"MZ");
+    errors.push(
+        enqueue_torrent_file_impl(&sup, named, None)
+            .await
+            .unwrap_err(),
+    );
+    let mut big = b"<metalink>".to_vec();
+    big.resize(1_048_577, b' ');
+    for (name, content) in [
+        ("SENTINEL-big.metalink", big),
+        (
+            "SENTINEL-url.metalink",
+            b"http://127.0.0.1/a.metalink".to_vec(),
+        ),
+        ("SENTINEL-bytes.metalink", vec![b'<', 0xff]),
+        ("SENTINEL-empty.metalink", Vec::new()),
+    ] {
+        let path = write(name, &content);
+        errors.push(
+            enqueue_metalink_file_impl(&sup, path, None)
+                .await
+                .unwrap_err(),
+        );
+    }
+    for error in errors {
+        assert!(
+            matches!(error, CommandError::Validation { .. }),
+            "{error:?}"
+        );
+        assert!(!format!("{error:?}").contains("SENTINEL"), "{error:?}");
+    }
+    assert!(mock.daemon.last_torrent.lock().unwrap().is_none());
+    assert!(mock.daemon.last_metalink.lock().unwrap().is_none());
+}
+
+/// M8.2: a checksum and a host list are checked here and forwarded unchanged in meaning.
+#[tokio::test]
+async fn checksum_and_hosts_reach_the_daemon_only_when_valid() {
+    use serde_json::{from_value, json};
+
+    let mock = start_mock(true, 1).await;
+    let sup = Supervisor::new(
+        mock.dirs.clone(),
+        Arc::new(NeverSpawn),
+        Duration::from_secs(2),
+        Box::new(|_| {}),
+    );
+    sup.connect().await;
+    let with = |field: &str, value: serde_json::Value| -> AddUrlArgs {
+        let mut args = json!({ "url": "https://example.com/a" });
+        args[field] = value;
+        from_value(args).unwrap()
+    };
+
+    let sum = json!({ "algo": "sha256", "hex": format!(" {} ", "AB".repeat(32)) });
+    add_url_impl(&sup, with("expectedChecksum", sum))
+        .await
+        .unwrap();
+    let sent = mock.daemon.last_enqueued.lock().unwrap().take().unwrap();
+    assert_eq!(sent.expected_checksum.unwrap().hex, "ab".repeat(32));
+    assert_eq!(sent.allowed_hosts, None);
+    let hosts = json!(["CDN.Example.com", "example.com"]);
+    add_url_impl(&sup, with("allowedHosts", hosts))
+        .await
+        .unwrap();
+    let sent = mock.daemon.last_enqueued.lock().unwrap().take().unwrap();
+    assert_eq!(
+        sent.allowed_hosts.unwrap(),
+        ["cdn.example.com", "example.com"]
+    );
+
+    for (field, value) in [
+        ("expectedChecksum", json!({ "algo": "sha256", "hex": "ab" })),
+        (
+            "expectedChecksum",
+            json!({ "algo": "md5", "hex": "z".repeat(32) }),
+        ),
+        ("allowedHosts", json!([])),
+        ("allowedHosts", json!(["https://example.com"])),
+        ("allowedHosts", json!(["*.example.com"])),
+        ("allowedHosts", json!(vec!["example.com"; 17])),
+    ] {
+        let refused = add_url_impl(&sup, with(field, value.clone())).await;
+        assert!(
+            matches!(refused, Err(CommandError::Validation { .. })),
+            "{value}"
+        );
+    }
+    assert!(mock.daemon.last_enqueued.lock().unwrap().is_none());
+    let unknown =
+        json!({ "url": "https://a.test", "expectedChecksum": { "algo": "crc32", "hex": "" } });
+    assert!(from_value::<AddUrlArgs>(unknown).is_err());
+}
+
+/// M8.2: versions and platform only, also without a daemon.
+#[tokio::test]
+async fn app_info_holds_versions_and_no_location() {
+    use downdeck_desktop_lib::commands::app_info_impl;
+
+    let mock = start_mock(true, 1).await;
+    let sup = Supervisor::new(
+        mock.dirs.clone(),
+        Arc::new(NeverSpawn),
+        Duration::from_secs(2),
+        Box::new(|_| {}),
+    );
+    let info = serde_json::to_value(app_info_impl(&sup, true).await).unwrap();
+    assert_eq!(info["daemonVersion"], serde_json::Value::Null);
+    sup.connect().await;
+    let info = serde_json::to_value(app_info_impl(&sup, true).await).unwrap();
+    assert_eq!(
+        info,
+        serde_json::json!({
+            "desktopVersion": env!("CARGO_PKG_VERSION"),
+            "daemonVersion": "0.1.0-mock",
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "portable": true,
+        })
+    );
 }

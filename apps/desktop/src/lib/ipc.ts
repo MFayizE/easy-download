@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AddUrlArgs,
   AddUrlResult,
+  AppInfoView,
   BasketRecentView,
   ChecksumAlgo,
   ConnectionState,
@@ -13,9 +14,13 @@ import type {
   DownloadPeersView,
   DownloadListView,
   DownloadState,
+  EnqueueFileResult,
+  EnqueueStreamArgs,
   ExtractDownloadResponse,
   FilePresence,
+  FolderChoice,
   HandoffResult,
+  HeaderDto,
   HealthView,
   InspectedSegmentsPayload,
   NativeHostPlanView,
@@ -27,6 +32,7 @@ import type {
   PostProcSettingsView,
   PowerCountdownPayload,
   ProgressPayload,
+  ReceiptCheckView,
   RefreshView,
   RelinkView,
   ResyncPayload,
@@ -43,6 +49,7 @@ import type {
   SidecarStatusDto,
   SidecarUpdateDto,
   StatsView,
+  StreamInspectView,
   UiPreferencesPatch,
   UiPreferencesView,
   UpdateCheckView,
@@ -216,6 +223,18 @@ export const api = {
   deleteSigningKey: (id: string) => invoke<void>("delete_signing_key", { args: { id } }),
   /** Rust asks for the file name. `false`: the user closed the dialog. */
   exportReceipt: (id: string) => invoke<boolean>("export_receipt", { args: { id } }),
+
+  // Phase 8 M8.2 commands (main window only; never drop-basket). Rust opens every file picker.
+  getAppInfo: () => invoke<AppInfoView>("get_app_info"),
+  enqueueTorrentFile: (folder?: FolderChoice) =>
+    invoke<EnqueueFileResult>("enqueue_torrent_file", { args: folder ? { folder } : {} }),
+  enqueueMetalinkFile: (folder?: FolderChoice) =>
+    invoke<EnqueueFileResult>("enqueue_metalink_file", { args: folder ? { folder } : {} }),
+  inspectStream: (args: { url: string; headers?: HeaderDto[] }) =>
+    invoke<StreamInspectView>("inspect_stream", { args }),
+  enqueueStream: (args: EnqueueStreamArgs) => invoke<AddUrlResult>("enqueue_stream", { args }),
+  verifyReceiptFile: (checkFile = false) =>
+    invoke<ReceiptCheckView>("verify_receipt_file", { args: { checkFile } }),
 
   onProgress: (cb: (payload: ProgressPayload) => void): Promise<UnlistenFn> =>
     listen<ProgressPayload>("progress", (e) => cb(e.payload)),

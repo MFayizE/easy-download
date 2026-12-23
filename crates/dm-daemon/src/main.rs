@@ -85,16 +85,32 @@ struct DaemonCli {
     #[arg(long, value_name = "ID")]
     cookie_suffix: Option<String>,
 
-    #[cfg(feature = "remote")]
     #[command(subcommand)]
     command: Option<DaemonCommand>,
 }
 
-#[cfg(feature = "remote")]
 #[derive(Debug, clap::Subcommand)]
 enum DaemonCommand {
+    /// Check a download receipt and exit. Starts no daemon, opens no socket and no database.
+    ///
+    /// Prints one JSON object. Exit code 0 means: the receipt is unchanged, its signer is this
+    /// installation or the one named with `--signer`, and the file, if given, matches.
+    VerifyReceipt {
+        /// Print JSON. This is the only format.
+        #[arg(long)]
+        json: bool,
+        /// The `.downdeck-receipt.json` file.
+        receipt: PathBuf,
+        /// The downloaded file to compare with the receipt.
+        #[arg(long, value_name = "PATH")]
+        file: Option<PathBuf>,
+        /// Public key (Base64) of the installation that made the receipt, if not this one.
+        #[arg(long, value_name = "PUBKEY_B64")]
+        signer: Option<String>,
+    },
     /// Create a remote API key directly in the local database (bootstrap before the first
     /// `--listen-remote` start, e.g. `docker run --rm ... downdeck-daemon remote-key create`).
+    #[cfg(feature = "remote")]
     RemoteKey {
         #[command(subcommand)]
         action: RemoteKeyAction,
@@ -114,6 +130,27 @@ enum RemoteKeyAction {
 }
 
 fn main() {
+    let args = DaemonCli::parse();
+    // Before the runtime, the log and the application folders: this command only reads.
+    if let Some(DaemonCommand::VerifyReceipt {
+        json: _,
+        receipt,
+        file,
+        signer,
+    }) = &args.command
+    {
+        let own_key = resolve_app_dirs(
+            args.portable.as_deref(),
+            std::env::current_exe().ok().as_deref(),
+        )
+        .ok()
+        .and_then(|dirs| dm_protocol::receipt::installation_key(&dirs.root_dir));
+        let (report, valid) =
+            dm_daemon::verify_receipt::check(receipt, file.as_deref(), signer.as_deref(), own_key);
+        println!("{report}");
+        std::process::exit(i32::from(!valid));
+    }
+
     let worker_threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads)
@@ -127,12 +164,10 @@ fn main() {
             std::process::exit(1);
         }
     };
-    runtime.block_on(async_main());
+    runtime.block_on(async_main(args));
 }
 
-async fn async_main() {
-    let args = DaemonCli::parse();
-
+async fn async_main(args: DaemonCli) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)

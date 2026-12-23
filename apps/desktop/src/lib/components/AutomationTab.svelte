@@ -153,11 +153,11 @@
   }
 </script>
 
-<div class="auto-panel">
-  {#if err}<p class="banner danger" role="alert">{err}</p>{/if}
-  {#if msg}<p class="banner ok" role="status">{msg}</p>{/if}
+<div class="stack">
+  {#if err}<p class="message err" role="alert">{err}</p>{/if}
+  {#if msg}<p class="message ok" role="status">{msg}</p>{/if}
 
-  <section class="group">
+  <section class="panel">
     <h3>Checks & Extraction</h3>
     <label class="check">
       <input type="checkbox" bind:checked={settings.sibling_checksum_autofetch} />
@@ -173,7 +173,7 @@
     </label>
   </section>
 
-  <section class="group">
+  <section class="panel">
     <h3>Antivirus & Hash-Only VirusTotal</h3>
     <label class="check">
       <input type="checkbox" bind:checked={settings.av.enabled} />
@@ -183,7 +183,7 @@
       <input type="checkbox" bind:checked={settings.virustotal_enabled} />
       <span>VirusTotal v3 hash-only lookup (SHA-256 GET only — zero file uploads)</span>
     </label>
-    <div class="inline-row">
+    <div class="inline">
       <input
         type="password"
         bind:value={vtKeyInput}
@@ -203,25 +203,25 @@
     </p>
   </section>
 
-  <section class="group">
+  <section class="panel">
     <h3>User Hook (`argv`-only, zero shell)</h3>
     <label class="check">
       <input type="checkbox" bind:checked={settings.hook.enabled} />
       <span>Run executable after completion</span>
     </label>
-    <div class="inline-row">
+    <div class="inline">
       <input type="text" readonly value={settings.hook.executable} placeholder="No executable chosen" />
       <button type="button" class="btn" onclick={() => void pickHookExe()}>Browse…</button>
     </div>
-    <label class="stack">
+    <label class="field">
       <span>Discrete args (one per line: {`{file}`}, {`{dir}`}, {`{filename}`}, {`{sha256}`}, {`{blake3}`})</span>
       <textarea rows="3" bind:value={hookArgsText}></textarea>
     </label>
   </section>
 
-  <section class="group">
+  <section class="panel">
     <h3>Webhooks (SSRF-safe, secret URLs in vault)</h3>
-    <div class="inline-row">
+    <div class="inline">
       <input type="text" bind:value={whName} placeholder="Label (e.g. discord)" />
       <select bind:value={whTemplate}>
         <option value="generic_json">Generic JSON</option>
@@ -236,9 +236,9 @@
     </div>
   </section>
 
-  <section class="group">
+  <section class="panel">
     <h3>Media Player & Clipboard Monitor</h3>
-    <div class="inline-row">
+    <div class="inline">
       <input type="text" readonly value={mediaPlayerPath ?? ""} placeholder="System default player" />
       <button type="button" class="btn" onclick={() => void pickPlayer()}>Browse…</button>
       {#if mediaPlayerPath}
@@ -258,102 +258,9 @@
     </label>
   </section>
 
-  <div class="save-row">
+  <div class="actions">
     <button type="button" class="btn primary" disabled={busy} onclick={() => void saveSettings()}>
       Save automation settings
     </button>
   </div>
 </div>
-
-<style>
-  .auto-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .group {
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    padding: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    background: var(--bg-app);
-  }
-  h3 {
-    margin: 0;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-  .check {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--text-primary);
-  }
-  .inline-row {
-    display: flex;
-    gap: 6px;
-    align-items: center;
-  }
-  .inline-row input,
-  .inline-row select,
-  textarea {
-    flex: 1;
-    min-width: 0;
-    padding: 5px 8px;
-    font-size: 12px;
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-  }
-  .stack {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
-  .hint {
-    margin: 0;
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
-  .btn {
-    padding: 5px 10px;
-    font-size: 12px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .btn.primary {
-    background: var(--accent);
-    color: var(--on-accent);
-    border-color: var(--accent);
-  }
-  .save-row {
-    display: flex;
-    justify-content: flex-end;
-  }
-  .banner {
-    margin: 0;
-    padding: 6px 10px;
-    font-size: 12px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-  }
-  .banner.danger {
-    color: var(--status-danger);
-    border-color: var(--status-danger);
-  }
-  .banner.ok {
-    color: var(--status-ok);
-    border-color: var(--status-ok);
-  }
-</style>

@@ -82,6 +82,12 @@ const APP_COMMANDS: &[&str] = &[
     "add_signing_key",
     "delete_signing_key",
     "export_receipt",
+    "get_app_info",
+    "enqueue_torrent_file",
+    "enqueue_metalink_file",
+    "inspect_stream",
+    "enqueue_stream",
+    "verify_receipt_file",
     "quit_app",
     "quit_and_stop_daemon",
 ];

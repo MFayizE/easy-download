@@ -133,13 +133,13 @@
   }
 </script>
 
-<div class="sidecars-panel">
+<div class="stack">
   <p class="hint">
     Optional external tools are never bundled in Downdeck. Every binary is SHA-256 pinned and
     verified before execution.
   </p>
 
-  <div class="setup">
+  <div class="head">
     <div>
       <strong>Saving from video sites</strong>
       <p class="hint">
@@ -152,24 +152,24 @@
         Set up…
       </button>
     {:else if rows.length > 0}
-      <span class="badge installed">Ready</span>
+      <span class="badge ok">Ready</span>
     {/if}
   </div>
 
   {#if errorMsg}
-    <p class="banner danger" role="alert">{errorMsg}</p>
+    <p class="message err" role="alert">{errorMsg}</p>
   {/if}
   {#if notice}
-    <p class="banner ok" role="status">{notice}</p>
+    <p class="message ok" role="status">{notice}</p>
   {/if}
 
-  <div class="cards">
+  <div class="stack">
     {#each rows as row (row.name)}
-      <div class="card">
+      <div class="panel">
         <div class="head">
           <div>
             <strong>{row.name}</strong>
-            <span class="badge" class:installed={row.installed}>
+            <span class="badge" class:ok={row.installed}>
               {row.installed ? "Pinned" : "Not installed"}
             </span>
             {#if row.version}<span class="version mono">{row.version}</span>{/if}
@@ -227,22 +227,22 @@
             {/if}
           </div>
         </div>
-        <p class="disclosure">{row.license_disclosure}</p>
+        <p class="hint">{row.license_disclosure}</p>
         {#if row.below_minimum}
-          <p class="disclosure warn">
+          <p class="hint warn">
             Not used: version {row.minimum_version} or newer is needed.
           </p>
         {/if}
         {#if row.name === "ffmpeg"}
           <div class="variant-row">
-            <label>
+            <label class="inline">
               <span>Variant</span>
               <select bind:value={ffmpegVariant}>
                 <option value="lgpl">LGPLv2.1+ (default)</option>
                 <option value="gpl">GPLv3 (opt-in)</option>
               </select>
             </label>
-            <label class="consent">
+            <label class="check">
               <input
                 type="checkbox"
                 checked={Boolean(acceptedByName[row.name])}
@@ -272,67 +272,19 @@
 />
 
 <style>
-  .setup {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    font-size: 13px;
-  }
   .version {
     margin-left: 6px;
     font-size: 11px;
     color: var(--text-secondary);
   }
-  .disclosure.warn {
+  .warn {
     color: var(--status-danger);
-  }
-  .sidecars-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .hint {
-    margin: 0;
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
-  .cards {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .card {
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    padding: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    background: var(--bg-app);
   }
   .head {
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 8px;
-  }
-  .badge {
-    margin-left: 6px;
-    font-size: 11px;
-    padding: 1px 6px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-    color: var(--text-secondary);
-  }
-  .badge.installed {
-    color: var(--status-ok);
-    border-color: var(--status-ok);
-  }
-  .disclosure {
-    margin: 0;
-    font-size: 12px;
-    color: var(--text-secondary);
   }
   .variant-row {
     display: flex;
@@ -341,48 +293,10 @@
     align-items: center;
     font-size: 12px;
   }
-  .consent {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 6px;
-  }
   .meta {
     font-size: 11px;
     color: var(--text-secondary);
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .btn {
-    padding: 4px 10px;
-    font-size: 12px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    cursor: pointer;
-  }
-  .banner {
-    margin: 0;
-    padding: 6px 10px;
-    font-size: 12px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-  }
-  .banner.danger {
-    color: var(--status-danger);
-    border-color: var(--status-danger);
-  }
-  .banner.ok {
-    color: var(--status-ok);
-    border-color: var(--status-ok);
-  }
-  .mono {
-    font-family: var(--font-mono);
   }
 </style>

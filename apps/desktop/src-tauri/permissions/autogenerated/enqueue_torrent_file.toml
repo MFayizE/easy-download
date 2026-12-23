@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-enqueue-torrent-file"
+description = "Enables the enqueue_torrent_file command without any pre-configured scope."
+commands.allow = ["enqueue_torrent_file"]
+
+[[permission]]
+identifier = "deny-enqueue-torrent-file"
+description = "Denies the enqueue_torrent_file command without any pre-configured scope."
+commands.deny = ["enqueue_torrent_file"]

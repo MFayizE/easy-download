@@ -131,6 +131,46 @@ describe("capability negative fixtures", () => {
     failsWith((i) => { basketCap(i).permissions.push("opener:allow-open-path"); }, "banned permission");
     failsWith((i) => { i.capabilities["extra.json"] = { windows: ["main"], permissions: [] }; }, "unexpected capability file");
   });
+  it("lets the drop basket start a drag and use no other window permission", () => {
+    expect(basketCap(base()).permissions.filter((p) => p.startsWith("core:window:"))).toEqual([
+      "core:window:allow-start-dragging",
+    ]);
+    for (const other of [
+      "core:window:default",
+      "core:window:allow-close",
+      "core:window:allow-create",
+      "core:window:allow-hide",
+      "core:window:allow-internal-toggle-maximize",
+      "core:window:allow-set-always-on-top",
+      "core:window:allow-set-position",
+      "core:window:allow-set-size",
+      "core:window:allow-show",
+      "core:window:allow-start-resize-dragging",
+      "core:webview:allow-create-webview-window",
+    ]) {
+      failsWith((i) => { basketCap(i).permissions.push(other); }, `permission ${other} is not on the allow-list`);
+      failsWith((i) => { cap(i).permissions.push(other); }, `permission ${other} is not on the allow-list`);
+    }
+    failsWith((i) => { cap(i).permissions.push("core:window:allow-start-dragging"); }, "not on the allow-list");
+    failsWith((i) => {
+      basketCap(i).permissions.push({ identifier: "core:window:allow-start-dragging", allow: [{}] });
+    }, "scoped permission objects");
+    failsWith((i) => {
+      basketCap(i).permissions = basketCap(i).permissions.filter((p) => p !== "core:window:allow-start-dragging");
+    }, "missing required minimal permission core:window:allow-start-dragging");
+  });
+  it("keeps the M8.2 commands out of the drop basket", () => {
+    for (const command of [
+      "allow-get-app-info",
+      "allow-enqueue-torrent-file",
+      "allow-enqueue-metalink-file",
+      "allow-inspect-stream",
+      "allow-enqueue-stream",
+      "allow-verify-receipt-file",
+    ]) {
+      failsWith((i) => { basketCap(i).permissions.push(command); }, `permission ${command} is not on the allow-list`);
+    }
+  });
   it("rejects a handler/build.rs command mismatch or missing P7c native_host command", () => {
     failsWith((i) => { i.sources["src/lib.rs"] = i.sources["src/lib.rs"].replace("commands::quit_app,", ""); }, "differ from build.rs");
     failsWith((i) => { i.buildRs = i.buildRs.replace('"native_host_install",', ""); }, "P7c command native_host_install");

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-verify-receipt-file"
+description = "Enables the verify_receipt_file command without any pre-configured scope."
+commands.allow = ["verify_receipt_file"]
+
+[[permission]]
+identifier = "deny-verify-receipt-file"
+description = "Denies the verify_receipt_file command without any pre-configured scope."
+commands.deny = ["verify_receipt_file"]

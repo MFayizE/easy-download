@@ -336,6 +336,7 @@
   aria-activedescendant={activeRowId}
   data-cache-size={rowMap.size}
   tabindex="0"
+  data-focus-fallback
   onkeydown={handleGridKeydown}
   onpointermove={onResizeMove}
   onpointerup={stopResize}

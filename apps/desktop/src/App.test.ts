@@ -305,6 +305,104 @@ describe("App shell (M2.3)", () => {
     });
   });
 
+  describe("shell (M8.2)", () => {
+    const empty = {
+      get_stats: { countsByState: {}, countsByCategory: {}, globalBps: 0, active: 0, queued: 0 },
+      list_downloads: { items: [], nextCursor: null },
+    };
+
+    function answer(overrides: Record<string, unknown>) {
+      const base = invokeMock.getMockImplementation();
+      invokeMock.mockImplementation(async (cmd: string, ...rest: unknown[]) =>
+        cmd in overrides ? overrides[cmd] : base?.(cmd, ...rest),
+      );
+    }
+
+    it("shows the first steps on an empty deck until they are dismissed", async () => {
+      answer({
+        ...empty,
+        pick_directory: { path: "D:/Files" },
+        update_settings: { defaultDestDir: "D:/Files" },
+      });
+      render(App);
+      const card = await screen.findByRole("region", { name: "First steps" });
+      expect(screen.queryByRole("grid")).toBeNull();
+
+      await fireEvent.click(within(card).getByRole("button", { name: /Choose default folder/ }));
+      await screen.findByText("New downloads go to D:/Files");
+      expect(invokeMock).toHaveBeenCalledWith("update_settings", {
+        patch: { defaultDestDir: "D:/Files" },
+      });
+
+      await fireEvent.click(within(card).getByRole("button", { name: "Dismiss first steps" }));
+      expect(screen.queryByRole("region", { name: "First steps" })).toBeNull();
+      expect(invokeMock).toHaveBeenCalledWith("update_ui_preferences", {
+        patch: { firstRunDismissed: true },
+      });
+      expect(screen.getByRole("button", { name: "Add download" })).toBeTruthy();
+    });
+
+    it("does not show the first steps again", async () => {
+      const base = await invokeMock.getMockImplementation()?.("get_ui_preferences");
+      answer({ ...empty, get_ui_preferences: { ...base, firstRunDismissed: true } });
+      render(App);
+      await screen.findByText("Your deck is empty");
+      expect(screen.queryByRole("region", { name: "First steps" })).toBeNull();
+    });
+
+    it.each([{ key: "F1" }, { key: "?", shiftKey: true }])(
+      "opens the shortcut sheet with %o and gives the focus back",
+      async (press) => {
+        render(App);
+        await screen.findByText("ubuntu-24.04.iso");
+        const search = screen.getByLabelText("Search history");
+        const grid = screen.getByRole("grid");
+        await fireEvent.keyDown(search, { key: "?", shiftKey: true });
+        expect(screen.queryByRole("dialog")).toBeNull();
+
+        grid.focus();
+        await fireEvent.keyDown(grid, press);
+        const sheet = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
+        expect(sheet.contains(document.activeElement)).toBe(true);
+        // The rest of the window does not react meanwhile.
+        await fireEvent.keyDown(sheet, { key: "n", ctrlKey: true });
+        expect(screen.getAllByRole("dialog")).toHaveLength(1);
+
+        await fireEvent.keyDown(sheet, { key: "Escape" });
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(document.activeElement).toBe(grid);
+      },
+    );
+
+    it("puts all messages into one column", async () => {
+      const handlers = new Map<string, (event: { payload: unknown }) => void>();
+      listenMock.mockImplementation(async (name: string, handler: (e: { payload: unknown }) => void) => {
+        handlers.set(name, handler);
+        return () => {};
+      });
+      const stats = await invokeMock.getMockImplementation()?.("get_stats");
+      answer({
+        get_stats: { ...stats, meteredStatus: "metered" },
+        get_settings: { pauseOnMetered: false },
+      });
+      render(App);
+      await screen.findByText(/This connection is metered/);
+      await waitFor(() => expect(handlers.has("clipboard-url")).toBe(true));
+      handlers.get("clipboard-url")?.({ payload: { url: "https://example.com/a.zip" } });
+      const grid = screen.getByRole("grid");
+      await fireEvent.keyDown(grid, { key: "ArrowDown" });
+      await fireEvent.keyDown(grid, { key: "Delete" });
+
+      const undo = await screen.findByRole("button", { name: "Undo" });
+      const column = undo.closest('[role="status"]')!;
+      expect(column.textContent).toContain("https://example.com/a.zip");
+      expect(column.textContent).toContain("This connection is metered");
+
+      await fireEvent.click(within(column as HTMLElement).getByRole("button", { name: "Add" }));
+      expect(await screen.findByDisplayValue("https://example.com/a.zip")).toBeTruthy();
+    });
+  });
+
   it("shows Disconnected banner with Retry when daemon is unavailable", async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "get_connection_state") {

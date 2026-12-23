@@ -11,11 +11,13 @@ use dm_protocol::receipt::{RECEIPT_SCHEMA, Receipt};
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
     DownloadSummary, EnqueueRequest, EnqueueResponse, FilePresence, HandoffRequest,
-    HandoffResponse, HandoffView, HealthResponse, ListDownloadsResponse, PriorityMode,
-    RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
-    SavedRemoteCreateRequest, SavedRemoteListResponse, SavedRemoteView, SearchResponse,
-    SettingsPatch, SettingsView, ShutdownRequest, SignatureStatus, SigningKeyCreateRequest,
-    SigningKeyListResponse, SigningKeyView, VerifyRequest, VerifyResponse,
+    HandoffResponse, HandoffView, HealthResponse, ListDownloadsResponse, MetalinkEnqueueRequest,
+    PriorityMode, RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest,
+    RoutingRuleSpec, SavedRemoteCreateRequest, SavedRemoteListResponse, SavedRemoteView,
+    SearchResponse, SettingsPatch, SettingsView, ShutdownRequest, SignatureStatus,
+    SigningKeyCreateRequest, SigningKeyListResponse, SigningKeyView, StreamAudioDto,
+    StreamEnqueueRequest, StreamInspectRequest, StreamInspectResponse, StreamKind,
+    StreamVariantDto, TorrentEnqueueRequest, VerifyRequest, VerifyResponse,
 };
 use tempfile::TempDir;
 use tokio::sync::broadcast;
@@ -34,6 +36,10 @@ pub struct MockDaemon {
     pub last_enqueued: std::sync::Mutex<Option<EnqueueRequest>>,
     pub last_remote: std::sync::Mutex<Option<SavedRemoteCreateRequest>>,
     pub last_handoff: std::sync::Mutex<Option<(String, HandoffRequest)>>,
+    pub last_inspected: std::sync::Mutex<Option<StreamInspectRequest>>,
+    pub last_stream: std::sync::Mutex<Option<StreamEnqueueRequest>>,
+    pub last_torrent: std::sync::Mutex<Option<TorrentEnqueueRequest>>,
+    pub last_metalink: std::sync::Mutex<Option<MetalinkEnqueueRequest>>,
 }
 
 impl MockDaemon {
@@ -50,7 +56,19 @@ impl MockDaemon {
             last_enqueued: std::sync::Mutex::new(None),
             last_remote: std::sync::Mutex::new(None),
             last_handoff: std::sync::Mutex::new(None),
+            last_inspected: std::sync::Mutex::new(None),
+            last_stream: std::sync::Mutex::new(None),
+            last_torrent: std::sync::Mutex::new(None),
+            last_metalink: std::sync::Mutex::new(None),
         })
+    }
+}
+
+fn queued() -> EnqueueResponse {
+    EnqueueResponse {
+        id: SAMPLE_ID.to_owned(),
+        state: DownloadState::Queued,
+        dedup_warning: None,
     }
 }
 
@@ -156,13 +174,56 @@ impl DaemonService for MockDaemon {
         self.enqueue_calls.fetch_add(1, Ordering::SeqCst);
         *self.last_enqueued_url.lock().unwrap() = Some(req.url.clone());
         *self.last_enqueued.lock().unwrap() = Some(req);
+        Box::pin(async { Ok(queued()) })
+    }
+    fn inspect_stream(
+        &self,
+        req: StreamInspectRequest,
+    ) -> BoxFuture<'_, Result<StreamInspectResponse, ApiError>> {
+        *self.last_inspected.lock().unwrap() = Some(req);
         Box::pin(async {
-            Ok(EnqueueResponse {
-                id: SAMPLE_ID.to_owned(),
-                state: DownloadState::Queued,
-                dedup_warning: None,
+            Ok(StreamInspectResponse {
+                supported: true,
+                kind: Some(StreamKind::Hls),
+                variants: vec![StreamVariantDto {
+                    id: 3,
+                    width: Some(1280),
+                    height: Some(720),
+                    bandwidth: Some(2_000_000),
+                    codecs: None,
+                    supported: true,
+                }],
+                audio: vec![StreamAudioDto {
+                    id: 1,
+                    name: "English\u{202e}".to_owned(),
+                    language: Some("en".to_owned()),
+                    default: true,
+                }],
+                duration_ms: Some(60_000),
+                ..StreamInspectResponse::default()
             })
         })
+    }
+    fn enqueue_stream(
+        &self,
+        req: StreamEnqueueRequest,
+    ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
+        *self.last_stream.lock().unwrap() = Some(req);
+        Box::pin(async { Ok(queued()) })
+    }
+    fn enqueue_torrent(
+        &self,
+        req: TorrentEnqueueRequest,
+    ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
+        *self.last_torrent.lock().unwrap() = Some(req);
+        Box::pin(async { Ok(queued()) })
+    }
+    fn enqueue_metalink(
+        &self,
+        req: MetalinkEnqueueRequest,
+    ) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
+        *self.last_metalink.lock().unwrap() = Some(req);
+        Box::pin(async { Ok(queued()) })
     }
     fn list_downloads(
         &self,

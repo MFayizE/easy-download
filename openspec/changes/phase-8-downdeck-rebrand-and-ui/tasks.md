@@ -32,9 +32,9 @@
 
 ## 3. Milestone 8.2 — Desktop
 
-- [ ] 3.1 (8.2a) Rust commands of `design.md` §5, `expectedChecksum` and `allowedHosts` in the add command, `firstRunDismissed`, and `downdeck-daemon verify-receipt`. Verify: `secret_leak.rs` and `npm run security:tauri`.
-- [ ] 3.2 (8.2a) Add `core:window:allow-start-dragging` for the Drop Basket only. Verify: negative test in `check-tauri-security.test.mjs`.
-- [ ] 3.3 (8.2a) Split `App.svelte` into shell components with shared controls and one focus trap. Verify: focus is trapped and returned in every dialog.
+- [x] 3.1 (8.2a) Rust commands of `design.md` §5, `expectedChecksum` and `allowedHosts` in the add command, `firstRunDismissed`, and `downdeck-daemon verify-receipt`. Verify: `secret_leak.rs` and `npm run security:tauri`.
+- [x] 3.2 (8.2a) Add `core:window:allow-start-dragging` for the Drop Basket only. Verify: negative test in `check-tauri-security.test.mjs`.
+- [x] 3.3 (8.2a) Split `App.svelte` into shell components with shared controls and one focus trap. Verify: focus is trapped and returned in every dialog.
 - [ ] 3.4 (8.2b) New sidebar, toolbar, table, context menu, empty state and first-run card. Verify: component tests.
 - [ ] 3.5 (8.2b) One smart add dialog for links, batches, magnets, torrent and Metalink files, `curl` commands and streams. Verify: one test for each kind of input.
 - [ ] 3.6 (8.2c) New inspector and seven searchable settings sections. Verify: component tests.
@@ -68,7 +68,7 @@
 
 - [ ] 5.1 Accessibility audit: focus, `F1`, reduced motion, forced colours and contrast on every surface.
 - [ ] 5.2 Six-target `release.yml` dry run. Verify: growth of every installer at most `320,000 B`.
-- [ ] 5.3 Image limits: `amd64` at most `60,000,000 B`, `arm64` at most `48,504,871 B`.
+- [ ] 5.3 Image limits: `amd64` at most `60,000,000 B`, `arm64` at most `49,000,000 B`.
 - [ ] 5.4 Run `openspec-verify-change`. Verify: no critical issue.
 - **Exit 8.4:** the Architect signs off Phase 8.
 

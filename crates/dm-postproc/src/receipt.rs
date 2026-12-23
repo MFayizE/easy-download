@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
+use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair as _, UnparsedPublicKey};
 use dm_protocol::base64;
 use dm_protocol::receipt::Receipt;
 
@@ -67,6 +67,13 @@ impl ReceiptSigner {
         receipt.ed25519_signature_b64 = base64::encode(self.key.sign(&bytes).as_ref());
         Ok(receipt)
     }
+}
+
+/// Whether the key made the signature. Fits [`dm_protocol::receipt::read_verified`].
+pub fn verify_ed25519(key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(message, signature)
+        .is_ok()
 }
 
 fn write_owner_only(path: &Path, content: &[u8]) -> Result<(), ReceiptError> {

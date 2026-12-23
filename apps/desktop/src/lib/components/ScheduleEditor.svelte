@@ -146,14 +146,14 @@
       <span>Enable 7×24 Time-of-Day Speed Curve (local time)</span>
     </label>
     <div class="presets">
-      <button type="button" class="mini" onclick={() => applyPreset("unlimited")}>Always Unlimited</button>
-      <button type="button" class="mini" onclick={() => applyPreset("work")}>Work Hours 2 MB/s</button>
-      <button type="button" class="mini" onclick={() => applyPreset("night")}>Night Full / Day 5 MB/s</button>
+      <button type="button" class="btn small" onclick={() => applyPreset("unlimited")}>Always Unlimited</button>
+      <button type="button" class="btn small" onclick={() => applyPreset("work")}>Work Hours 2 MB/s</button>
+      <button type="button" class="btn small" onclick={() => applyPreset("night")}>Night Full / Day 5 MB/s</button>
     </div>
   </div>
 
   <div class="brush-row" role="radiogroup" aria-label="Schedule brush">
-    <span class="muted">Brush:</span>
+    <span class="hint">Brush:</span>
     {#each [
       { id: "unlimited", label: "Unlimited" },
       { id: "cap_5mb", label: "5 MB/s" },
@@ -164,14 +164,14 @@
         type="button"
         role="radio"
         aria-checked={paintMode === b.id}
-        class="mini"
-        class:active={paintMode === b.id}
+        class="btn small"
+        class:primary={paintMode === b.id}
         onclick={() => (paintMode = b.id as typeof paintMode)}
       >
         {b.label}
       </button>
     {/each}
-    <span class="muted legend">Click/drag or Space/Enter to cycle</span>
+    <span class="hint legend">Click/drag or Space/Enter to cycle</span>
   </div>
 
   <div class="sched-grid" role="grid" aria-label="Weekly speed schedule">
@@ -204,12 +204,12 @@
     {/each}
   </div>
 
-  <div class="rtt-box">
+  <div class="panel">
     <label class="check">
       <input type="checkbox" bind:checked={rttEnabled} />
       <span>Adaptive RTT / Bufferbloat Throttling (zero probes when idle)</span>
     </label>
-    <p class="muted note">
+    <p class="hint">
       Uses only active download connection RTT EWMA vs baseline. Emits zero background network packets when no downloads are running.
     </p>
     <div class="grid2">
@@ -229,7 +229,7 @@
   </div>
 
   <div class="actions">
-    {#if savedNote}<span class="saved">{savedNote}</span>{/if}
+    {#if savedNote}<span class="hint" role="status">{savedNote}</span>{/if}
     <button type="button" class="btn primary" disabled={saving} onclick={() => void save()}>
       {saving ? "Saving…" : "Save schedule"}
     </button>
@@ -301,82 +301,5 @@
   .cell:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
-  }
-  .rtt-box {
-    padding: var(--sp-2);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    background: var(--bg-app);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .note {
-    margin: 0;
-  }
-  .grid2 {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--sp-2);
-  }
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    color: var(--text-secondary);
-  }
-  .field input {
-    height: 26px;
-    padding: 0 6px;
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    font-size: var(--fs-xs);
-  }
-  .check {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .actions {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--sp-2);
-  }
-  .saved {
-    color: var(--status-success);
-  }
-  .muted {
-    color: var(--text-muted);
-  }
-  .mini {
-    padding: 2px 6px;
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    background: var(--bg-subtle);
-    color: var(--text-primary);
-    font-size: 11px;
-    cursor: pointer;
-  }
-  .mini.active {
-    background: var(--bg-selected);
-    border-color: var(--accent);
-    font-weight: var(--fw-semibold);
-  }
-  .btn.primary {
-    height: 26px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--radius-sm);
-    border: 0;
-    background: var(--accent);
-    color: var(--on-accent);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
-    cursor: pointer;
-  }
-  .num {
-    font-variant-numeric: tabular-nums;
   }
 </style>

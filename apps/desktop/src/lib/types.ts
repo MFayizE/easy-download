@@ -60,6 +60,7 @@ export interface UiPreferencesView {
   clipboardMonitor?: boolean;
   mediaPlayerPath?: string | null;
   meteredOfferSeen?: boolean;
+  firstRunDismissed?: boolean;
 }
 
 export interface UiPreferencesPatch {
@@ -78,6 +79,7 @@ export interface UiPreferencesPatch {
   clipboardMonitor?: boolean;
   mediaPlayerPath?: string | null;
   meteredOfferSeen?: boolean;
+  firstRunDismissed?: boolean;
 }
 
 export interface HealthView {
@@ -146,6 +148,83 @@ export interface AddUrlArgs {
   startPaused?: boolean;
   filename?: string;
   headers?: HeaderDto[];
+  expectedChecksum?: { algo: ChecksumAlgo; hex: string };
+  /** The only hosts that the download may contact. Absent: every host. */
+  allowedHosts?: string[];
+}
+
+/** A folder that Rust offered before. A path is never sent with a file or a stream. */
+export type FolderChoice = "picked" | { recent: number };
+
+export interface EnqueueFileResult {
+  /** The user closed the file picker. */
+  cancelled: boolean;
+  added: AddUrlResult | null;
+}
+
+export interface StreamVariantView {
+  id: number;
+  width: number | null;
+  height: number | null;
+  bandwidth: number | null;
+  codecs: string | null;
+  supported: boolean;
+}
+
+export interface StreamAudioView {
+  id: number;
+  name: string;
+  language: string | null;
+  default: boolean;
+}
+
+export interface StreamInspectView {
+  supported: boolean;
+  reason: string | null;
+  drmProtected: boolean;
+  kind: string | null;
+  variants: StreamVariantView[];
+  audio: StreamAudioView[];
+  durationMs: number | null;
+  estimatedBytes: number | null;
+}
+
+export interface EnqueueStreamArgs {
+  url: string;
+  headers?: HeaderDto[];
+  /** From `inspectStream`; absent: the best video and the default audio. */
+  variantId?: number;
+  audioId?: number;
+  folder?: FolderChoice;
+  filename?: string;
+  startPaused?: boolean;
+}
+
+/** `valid`: unchanged, signed by this installation, and the file matches if one was chosen. */
+export interface ReceiptCheckView {
+  cancelled: boolean;
+  valid: boolean;
+  problem: { code: string; message: string } | null;
+  signerFingerprint: string | null;
+  fileMatches: boolean | null;
+  contents: {
+    filename: string;
+    sourceUrl: string;
+    totalBytes: number;
+    blake3: string;
+    sha256: string | null;
+    issuedAt: number;
+    completedAt: number | null;
+    signatureStatus: SignatureStatus;
+  } | null;
+}
+
+export interface AppInfoView {
+  desktopVersion: string;
+  daemonVersion: string | null;
+  os: string;
+  arch: string;
+  portable: boolean;
 }
 
 export interface CurlImportView {

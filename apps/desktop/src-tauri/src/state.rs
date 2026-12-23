@@ -11,6 +11,7 @@ use dm_platform::{AppDirs, AppMode};
 
 use crate::bridge::EventBridge;
 use crate::clipboard::ClipboardMonitor;
+use crate::commands::FolderChoice;
 use crate::daemon::Supervisor;
 use crate::notifications::NotificationCoalescer;
 use crate::ui_state::UiStore;
@@ -78,6 +79,8 @@ pub struct AppState {
     /// Armed session-only power action set ONLY when the daemon emits
     /// `DownloadEvent::QueueDrainedPowerAction`. Cleared on `set_power_action("none")` or consume.
     pub armed_power_countdown: Mutex<Option<dm_protocol::v1::SessionPowerActionDto>>,
+    /// Folders that were shown to the web view: the last one picked, and the recent ones.
+    offered_folders: Mutex<(Option<String>, Vec<String>)>,
 }
 
 impl AppState {
@@ -105,6 +108,29 @@ impl AppState {
             verified_update: Mutex::new(None),
             clipboard: ClipboardMonitor::new(initial_clipboard),
             armed_power_countdown: Mutex::new(None),
+            offered_folders: Mutex::default(),
+        }
+    }
+
+    pub fn offer_picked_folder(&self, folder: &str) {
+        if let Ok(mut offered) = self.offered_folders.lock() {
+            offered.0 = Some(folder.to_owned());
+        }
+    }
+
+    pub fn offer_recent_folders(&self, folders: &[String]) {
+        if let Ok(mut offered) = self.offered_folders.lock() {
+            offered.1 = folders.to_vec();
+        }
+    }
+
+    /// The path behind a choice of the web view, which itself sends no path.
+    #[must_use]
+    pub fn offered_folder(&self, choice: FolderChoice) -> Option<String> {
+        let offered = self.offered_folders.lock().ok()?;
+        match choice {
+            FolderChoice::Picked => offered.0.clone(),
+            FolderChoice::Recent(place) => offered.1.get(place).cloned(),
         }
     }
 

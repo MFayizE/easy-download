@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { focusTrap, openDialogs } from "../focusTrap";
   import { formatStateLabel } from "../format";
   import type { DownloadRow, SearchHistoryView } from "../types";
 
@@ -30,14 +31,10 @@
     onSelectRow: (row: DownloadRow) => void;
   } = $props();
 
-  let inputEl = $state<HTMLInputElement | null>(null);
-  let dialogEl = $state<HTMLDivElement | null>(null);
   let query = $state("");
   let activeIndex = $state(0);
   let searchResults = $state<DownloadRow[]>([]);
-  let searchElapsedMs = $state<number | null>(null);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
-  let previouslyFocused: HTMLElement | null = null;
 
   let trimmed = $derived(query.trim());
   let mode = $derived<"url" | "search" | "command" | "default">(
@@ -70,15 +67,9 @@
 
   $effect(() => {
     if (open) {
-      previouslyFocused = document.activeElement as HTMLElement | null;
       query = "";
       activeIndex = 0;
       searchResults = [];
-      searchElapsedMs = null;
-      queueMicrotask(() => inputEl?.focus());
-    } else if (previouslyFocused) {
-      previouslyFocused.focus();
-      previouslyFocused = null;
     }
   });
 
@@ -96,12 +87,10 @@
       void onSearchHistory(raw)
         .then((res) => {
           searchResults = res.items;
-          searchElapsedMs = res.elapsedMs;
           activeIndex = 0;
         })
         .catch(() => {
           searchResults = [];
-          searchElapsedMs = null;
         });
     }, 120);
   });
@@ -121,29 +110,6 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      closeAndRestore();
-      return;
-    }
-    if (e.key === "Tab" && dialogEl) {
-      const focusables = dialogEl.querySelectorAll<HTMLElement>(
-        'input, button, [tabindex]:not([tabindex="-1"])',
-      );
-      if (focusables.length > 0) {
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last?.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first?.focus();
-        }
-      }
-      return;
-    }
-
     const total = mode === "search" ? searchResults.length : filteredCommands.length;
     if (e.key === "ArrowDown" && total > 0) {
       e.preventDefault();
@@ -174,9 +140,13 @@
 </script>
 
 {#if open}
-  <div class="scrim" role="presentation" onclick={closeAndRestore}>
+  <div
+    class="scrim"
+    role="presentation"
+    style:z-index={60 + openDialogs()}
+    onclick={closeAndRestore}
+  >
     <div
-      bind:this={dialogEl}
       class="palette"
       role="dialog"
       aria-modal="true"
@@ -184,25 +154,22 @@
       tabindex="-1"
       onclick={(e) => e.stopPropagation()}
       onkeydown={handleKeydown}
+      use:focusTrap={{ onEscape: closeAndRestore }}
     >
       <div class="input-row">
-        <span class="mode-tag">
-          {#if mode === "url"}URL
-          {:else if mode === "search"}FTS5
-          {:else if mode === "command"}CMD
-          {:else}⌘K
+        <span class="badge">
+          {#if mode === "url"}Link
+          {:else if mode === "search"}Search
+          {:else}Command
           {/if}
         </span>
         <input
-          bind:this={inputEl}
+          data-autofocus
           type="text"
           bind:value={query}
-          placeholder="Type a command, >commands, /history, or paste https:// URL…"
+          placeholder="Type a command, /history, or paste a link…"
           aria-label="Command palette input"
         />
-        {#if mode === "search" && searchElapsedMs !== null}
-          <span class="elapsed num">{searchElapsedMs} ms</span>
-        {/if}
       </div>
 
       <div class="results" role="listbox" aria-label="Palette results">
@@ -265,7 +232,7 @@
                 {cmd.label}
               </span>
               {#if cmd.shortcut}
-                <kbd class="kbd">{cmd.shortcut}</kbd>
+                <kbd>{cmd.shortcut}</kbd>
               {/if}
             </button>
           {/each}
@@ -280,7 +247,6 @@
     position: fixed;
     inset: 0;
     background: var(--bg-overlay);
-    z-index: 80;
     display: flex;
     justify-content: center;
     align-items: flex-start;
@@ -303,15 +269,6 @@
     padding: var(--sp-2) var(--sp-3);
     border-bottom: var(--hairline) solid var(--line-hairline);
   }
-  .mode-tag {
-    font-family: var(--font-mono);
-    font-size: var(--fs-xs);
-    padding: 2px 5px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-subtle);
-    color: var(--text-secondary);
-    border: var(--hairline) solid var(--line-hairline);
-  }
   .input-row input {
     flex: 1;
     border: 0;
@@ -319,11 +276,6 @@
     color: var(--text-primary);
     font-size: var(--fs-md);
     outline: none;
-  }
-  .elapsed {
-    font-size: var(--fs-xs);
-    color: var(--text-muted);
-    white-space: nowrap;
   }
   .results {
     max-height: 360px;
@@ -356,34 +308,9 @@
     margin-right: 4px;
     font-size: var(--fs-xs);
   }
-  .hint {
-    color: var(--text-secondary);
-    font-size: var(--fs-xs);
-    white-space: nowrap;
-  }
-  .kbd {
-    font-family: var(--font-mono);
-    font-size: var(--fs-xs);
-    padding: 1px 5px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-subtle);
-    border: var(--hairline) solid var(--line-hairline);
-    color: var(--text-secondary);
-  }
   .empty {
     padding: var(--sp-3);
     font-size: var(--fs-xs);
     color: var(--text-muted);
-  }
-  .ellipsis {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .mono {
-    font-family: var(--font-mono);
-  }
-  .num {
-    font-variant-numeric: tabular-nums;
   }
 </style>

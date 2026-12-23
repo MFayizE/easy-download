@@ -31,6 +31,7 @@ pub enum ValidationError {
     },
     InvalidUrl,
     UnsupportedScheme,
+    UnsupportedDownloadScheme,
     InvalidDownloadId,
     InvalidFilename,
     OutOfRange {
@@ -52,6 +53,9 @@ impl fmt::Display for ValidationError {
             }
             Self::InvalidUrl => f.write_str("not a valid absolute URL"),
             Self::UnsupportedScheme => f.write_str("only http and https URLs are supported"),
+            Self::UnsupportedDownloadScheme => {
+                f.write_str("only http, https, sftp, ftps, ftp, s3, hf and gh links are supported")
+            }
             Self::InvalidDownloadId => f.write_str("not a valid download id"),
             Self::InvalidFilename => {
                 f.write_str("the file name must not contain a folder or a reserved character")
@@ -69,6 +73,26 @@ impl std::error::Error for ValidationError {}
 /// control characters (the `url` crate would silently strip tabs/newlines, so reject them first),
 /// and a non-empty host. Returns the normalized URL string.
 pub fn validate_url(raw: &str) -> Result<String, ValidationError> {
+    parse_link(raw, &["http", "https"], ValidationError::UnsupportedScheme)
+}
+
+/// Schemes of the links that the daemon can download from.
+const DOWNLOAD_SCHEMES: [&str; 8] = ["http", "https", "sftp", "ftps", "ftp", "s3", "hf", "gh"];
+
+/// Validates a link that the user wants to download.
+pub fn validate_download_link(raw: &str) -> Result<String, ValidationError> {
+    parse_link(
+        raw,
+        &DOWNLOAD_SCHEMES,
+        ValidationError::UnsupportedDownloadScheme,
+    )
+}
+
+fn parse_link(
+    raw: &str,
+    schemes: &[&str],
+    other_scheme: ValidationError,
+) -> Result<String, ValidationError> {
     if raw.is_empty() {
         return Err(ValidationError::Empty { field: "url" });
     }
@@ -82,9 +106,8 @@ pub fn validate_url(raw: &str) -> Result<String, ValidationError> {
         return Err(ValidationError::ControlCharacters { field: "url" });
     }
     let parsed = Url::parse(raw).map_err(|_| ValidationError::InvalidUrl)?;
-    match parsed.scheme() {
-        "http" | "https" => {}
-        _ => return Err(ValidationError::UnsupportedScheme),
+    if !schemes.contains(&parsed.scheme()) {
+        return Err(other_scheme);
     }
     if parsed.host_str().is_none_or(str::is_empty) {
         return Err(ValidationError::InvalidUrl);
@@ -170,6 +193,34 @@ pub fn validate_limit(limit: u32) -> Result<u32, ValidationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_links_take_every_scheme_of_the_daemon_and_no_other() {
+        for good in [
+            "https://example.com/x",
+            "sftp://user@example.com/x",
+            "ftps://example.com/x",
+            "ftp://example.com/x",
+            "s3://bucket/key",
+            "hf://org/repo/file",
+            "gh://org/repo/tag/asset",
+        ] {
+            assert_eq!(validate_download_link(good).as_deref(), Ok(good));
+        }
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,1",
+            "magnet:?xt=urn:btih:00",
+        ] {
+            assert_eq!(
+                validate_download_link(bad),
+                Err(ValidationError::UnsupportedDownloadScheme),
+                "{bad}"
+            );
+        }
+        assert!(validate_download_link("sftp://exa mple.com/x").is_err());
+    }
 
     #[test]
     fn accepts_http_and_https_and_normalizes() {

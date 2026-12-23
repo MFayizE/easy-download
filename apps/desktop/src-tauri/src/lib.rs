@@ -194,6 +194,12 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::add_signing_key,
             commands::delete_signing_key,
             commands::export_receipt,
+            commands::get_app_info,
+            commands::enqueue_torrent_file,
+            commands::enqueue_metalink_file,
+            commands::inspect_stream,
+            commands::enqueue_stream,
+            commands::verify_receipt_file,
             commands::quit_app,
             commands::quit_and_stop_daemon,
         ])

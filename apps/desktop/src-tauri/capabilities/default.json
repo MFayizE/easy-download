@@ -87,6 +87,12 @@
     "allow-add-signing-key",
     "allow-delete-signing-key",
     "allow-export-receipt",
+    "allow-get-app-info",
+    "allow-enqueue-torrent-file",
+    "allow-enqueue-metalink-file",
+    "allow-inspect-stream",
+    "allow-enqueue-stream",
+    "allow-verify-receipt-file",
     "allow-quit-app",
     "allow-quit-and-stop-daemon"
   ]

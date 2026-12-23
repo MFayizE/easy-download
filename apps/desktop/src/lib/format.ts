@@ -108,3 +108,6 @@ export function stateTone(state: string): "success" | "warning" | "danger" | "in
       return "muted";
   }
 }
+
+/** The time of day, now. */
+export const clockTime = (): string => new Date().toLocaleTimeString();

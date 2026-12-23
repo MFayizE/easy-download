@@ -785,9 +785,9 @@ jobs:
           echo "S6.8 image size: ${size} bytes (uncompressed, sum of file sizes)"
           [ "$size" -ge 20000000 ] || { echo "::error::implausible image size ${size} B"; exit 1; }
           [ "$size" -le 60000000 ] || { echo "::error::image is ${size} B, over the 60,000,000 B budget"; exit 1; }
-          # Limit of Phase 7 for the growth of this image (design.md, section 8).
-          if [ "$EXPECTED_ARCH" = arm64 ] && [ "$size" -gt 48504871 ]; then
-            echo "::error::arm64 image is ${size} B, over the 48,504,871 B limit of Phase 7"; exit 1
+          # Limit of Phase 8 for this image (design.md, section 6).
+          if [ "$EXPECTED_ARCH" = arm64 ] && [ "$size" -gt 49000000 ]; then
+            echo "::error::arm64 image is ${size} B, over the 49,000,000 B limit of Phase 8"; exit 1
           fi
           user="$(docker image inspect downdeck:ci --format '{{.Config.User}}')"
           echo "S6.8 Config.User: ${user}"

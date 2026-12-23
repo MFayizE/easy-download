@@ -2,7 +2,7 @@
 //! export. It does not show who made the file.
 
 use std::fmt::Write as _;
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::digest::{SHA256, digest};
@@ -11,8 +11,7 @@ use clap::Subcommand;
 use dm_cli::tui::sanitize::sanitize_terminal_text as clean;
 use dm_ipc::IpcClient;
 use dm_platform::AppDirs;
-use dm_protocol::base64;
-use dm_protocol::receipt::{MAX_RECEIPT_BYTES, RECEIPT_SCHEMA, Receipt};
+use dm_protocol::receipt::{Receipt, file_matches, installation_key, read_verified};
 use serde_json::json;
 
 use crate::print_json;
@@ -88,51 +87,6 @@ fn fingerprint(receipt: &Receipt) -> String {
         })
 }
 
-/// Reads a receipt and checks its signature against the key it names.
-fn read_receipt(path: &Path) -> Result<Receipt, String> {
-    let mut raw = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX_RECEIPT_BYTES as u64 + 1).read_to_end(&mut raw))
-        .map_err(|e| format!("cannot read the receipt: {e}"))?;
-    if raw.len() > MAX_RECEIPT_BYTES {
-        return Err("the receipt is not valid: the file is too large".to_owned());
-    }
-    let receipt: Receipt = serde_json::from_slice(&raw)
-        .map_err(|_| "the receipt is not valid: it cannot be read as a receipt".to_owned())?;
-    if receipt.schema != RECEIPT_SCHEMA {
-        return Err("the receipt is not valid: its format is not known".to_owned());
-    }
-    let signed = receipt.signed_bytes().map_err(|e| e.to_string())?;
-    let intact = receipt
-        .signer_key()
-        .zip(receipt.signature())
-        .is_some_and(|(key, signature)| {
-            UnparsedPublicKey::new(&ED25519, key)
-                .verify(&signed, &signature)
-                .is_ok()
-        });
-    if !intact {
-        return Err("the receipt is not valid: it was changed after the export".to_owned());
-    }
-    Ok(receipt)
-}
-
-/// Whether the file has the size and the BLAKE3 hash of the receipt.
-fn file_matches(receipt: &Receipt, path: &Path) -> Result<bool, String> {
-    let failed = |e: std::io::Error| format!("cannot read the downloaded file: {e}");
-    let file = std::fs::File::open(path).map_err(failed)?;
-    if file.metadata().map_err(failed)?.len() != receipt.total_bytes {
-        return Ok(false);
-    }
-    let mut hasher = blake3::Hasher::new();
-    hasher.update_reader(file).map_err(failed)?;
-    Ok(hasher
-        .finalize()
-        .to_hex()
-        .as_str()
-        .eq_ignore_ascii_case(&receipt.blake3))
-}
-
 pub fn verify(
     dirs: &AppDirs,
     path: &Path,
@@ -140,13 +94,14 @@ pub fn verify(
     signer: Option<&str>,
     json: bool,
 ) -> Result<(), String> {
-    let receipt = read_receipt(path)?;
+    let receipt = read_verified(path, |key, message, signature| {
+        UnparsedPublicKey::new(&ED25519, key)
+            .verify(message, signature)
+            .is_ok()
+    })
+    .map_err(|e| e.to_string())?;
     let fingerprint = fingerprint(&receipt);
-    let own_key = dirs.root_dir.join("keys").join("receipt-ed25519.pub");
-    let own = std::fs::read_to_string(own_key)
-        .ok()
-        .and_then(|text| base64::decode::<32>(text.trim()))
-        .is_some_and(|key| Some(key) == receipt.signer_key());
+    let own = installation_key(&dirs.root_dir).is_some_and(|k| Some(k) == receipt.signer_key());
     let named = signer.map(|wanted| {
         wanted
             .replace(':', "")
@@ -154,7 +109,16 @@ pub fn verify(
             .eq_ignore_ascii_case(&fingerprint)
     });
     let known = named.unwrap_or(own);
-    let matches = file.map(|f| file_matches(&receipt, f)).transpose()?;
+    let matches = file
+        .map(|path| {
+            file_matches(&receipt, path, |reader| {
+                let mut hasher = blake3::Hasher::new();
+                hasher.update_reader(reader)?;
+                Ok(hasher.finalize().to_hex().to_string())
+            })
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
 
     if json {
         print_json(&json!({

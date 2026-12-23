@@ -47,15 +47,15 @@
     });
 </script>
 
-<div class="panel">
+<div class="stack">
   <p class="hint">
     Some publishers sign their files with minisign. When a download has a .minisig file beside it, it
     is checked with the keys you approve here. A signature by any other key is shown as “present, not
     verified”. No key is ever approved for you.
   </p>
 
-  {#if errorMsg}<p class="banner danger" role="alert">{errorMsg}</p>{/if}
-  {#if notice}<p class="banner ok" role="status">{notice}</p>{/if}
+  {#if errorMsg}<p class="message err" role="alert">{errorMsg}</p>{/if}
+  {#if notice}<p class="message ok" role="status">{notice}</p>{/if}
 
   <ul>
     {#each keys as key (key.id)}
@@ -80,17 +80,17 @@
     {/each}
   </ul>
 
-  <form onsubmit={onAdd}>
-    <label>
+  <form class="panel" onsubmit={onAdd}>
+    <label class="field">
       <span>Name</span>
       <input type="text" bind:value={name} maxlength="64" required placeholder="Publisher" />
     </label>
-    <label>
+    <label class="field">
       <span>minisign public key</span>
       <textarea class="mono" rows="3" bind:value={publicKey} required placeholder="RW…"></textarea>
     </label>
     <p class="hint">Compare the key with a source you trust, such as the publisher’s own site.</p>
-    <button type="submit" class="btn" disabled={busy}>Approve key</button>
+    <button type="submit" class="btn primary" disabled={busy}>Approve key</button>
   </form>
 </div>
 
@@ -109,12 +109,6 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  label,
-  .hint {
-    margin: 0;
-    font-size: var(--fs-xs);
-    color: var(--text-secondary);
-  }
   ul {
     margin: 0;
     padding: 0;
@@ -126,37 +120,6 @@
     justify-content: space-between;
     gap: var(--sp-2);
     padding: var(--sp-2) 0;
-    border-bottom: var(--hairline) solid var(--border-subtle);
-  }
-  input,
-  textarea {
-    padding: var(--sp-1) var(--sp-2);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    background: var(--bg-app);
-    color: var(--text-primary);
-  }
-  .btn {
-    align-self: flex-start;
-    padding: 4px 10px;
-    font-size: var(--fs-xs);
-    border-radius: var(--radius-sm);
-    border: var(--hairline) solid var(--line-strong);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    cursor: pointer;
-  }
-  .banner {
-    margin: 0;
-    font-size: var(--fs-xs);
-  }
-  .danger {
-    color: var(--status-danger);
-  }
-  .ok {
-    color: var(--status-ok);
-  }
-  .mono {
-    font-family: var(--font-mono);
+    border-bottom: var(--hairline) solid var(--line-hairline);
   }
 </style>

@@ -267,6 +267,8 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
             start_paused: None,
             filename: None,
             headers: Vec::new(),
+            expected_checksum: None,
+            allowed_hosts: None,
         },
     )
     .await
@@ -331,7 +333,7 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
     for bad in [
         "file:///etc/passwd".to_owned(),
         "javascript:alert(1)".to_owned(),
-        "ftp://example.com/x".to_owned(),
+        "ws://example.com/x".to_owned(),
         format!("https://example.com/{}", "a".repeat(9000)),
         String::new(),
     ] {
@@ -343,6 +345,8 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
                 start_paused: None,
                 filename: None,
                 headers: Vec::new(),
+                expected_checksum: None,
+                allowed_hosts: None,
             },
         )
         .await

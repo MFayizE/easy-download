@@ -181,10 +181,10 @@
   }
 </script>
 
-<div class="rules-root">
+<div class="stack">
   <div class="rule-list-wrap">
     {#if sortedRules.length === 0}
-      <div class="muted">No routing rules yet. Downloads go to your default folder.</div>
+      <div class="hint">No routing rules yet. Downloads go to your default folder.</div>
     {:else}
       <table class="rules-table" aria-label="Smart routing rules">
         <thead>
@@ -210,28 +210,28 @@
               <td class="row-actions">
                 <button
                   type="button"
-                  class="mini"
+                  class="btn small"
                   aria-label={`Move ${r.name} up`}
                   disabled={idx === 0}
                   onclick={() => void moveRule(idx, -1)}
                 ><Icon name="arrow-up" size={16} /></button>
                 <button
                   type="button"
-                  class="mini"
+                  class="btn small"
                   aria-label={`Move ${r.name} down`}
                   disabled={idx === sortedRules.length - 1}
                   onclick={() => void moveRule(idx, 1)}
                 ><Icon name="arrow-down" size={16} /></button>
                 <button
                   type="button"
-                  class="mini"
+                  class="btn small"
                   aria-label={`Toggle ${r.name}`}
                   onclick={() => void toggleRule(r)}
                 >{r.enabled ? "On" : "Off"}</button>
-                <button type="button" class="mini" onclick={() => loadForEdit(r)}>Edit</button>
+                <button type="button" class="btn small" onclick={() => loadForEdit(r)}>Edit</button>
                 <button
                   type="button"
-                  class="mini danger"
+                  class="btn small danger ghost"
                   aria-label={`Delete ${r.name}`}
                   onclick={() => {
                     if (r.id) void onDelete(r.id);
@@ -245,11 +245,11 @@
     {/if}
   </div>
 
-  <form class="rule-form" onsubmit={saveRule}>
+  <form class="panel" onsubmit={saveRule}>
     <div class="form-head">
       <strong>{editingId ? "Edit Rule" : "New Routing Rule"}</strong>
       {#if editingId}
-        <button type="button" class="mini" onclick={clearForm}>Cancel edit</button>
+        <button type="button" class="btn small" onclick={clearForm}>Cancel edit</button>
       {/if}
     </div>
 
@@ -292,7 +292,7 @@
       <span>Destination directory</span>
       <div class="inline">
         <input type="text" bind:value={targetDir} required placeholder="Select folder…" />
-        <button type="button" class="btn secondary" onclick={browseDir}>Browse…</button>
+        <button type="button" class="btn" onclick={browseDir}>Browse…</button>
       </div>
     </div>
 
@@ -322,7 +322,7 @@
     </label>
 
     {#if formError}
-      <div class="status err" role="alert">{formError}</div>
+      <div class="message err" role="alert">{formError}</div>
     {/if}
 
     <div class="actions">
@@ -332,7 +332,7 @@
     </div>
   </form>
 
-  <div class="dry-run">
+  <div class="panel">
     <div class="form-head"><strong>Live Dry-Run Tester</strong></div>
     <div class="grid2">
       <label class="field">
@@ -345,14 +345,14 @@
       </label>
     </div>
     <div class="inline">
-      <input type="text" bind:value={testMime} placeholder="MIME (optional, e.g. video/mp4)" class="mime-in" />
-      <button type="button" class="btn secondary" disabled={testing || !testUrl.trim()} onclick={runDryTest}>
+      <input type="text" bind:value={testMime} placeholder="MIME (optional, e.g. video/mp4)" />
+      <button type="button" class="btn" disabled={testing || !testUrl.trim()} onclick={runDryTest}>
         {testing ? "Testing…" : "Test rule"}
       </button>
     </div>
 
     {#if testResult}
-      <div class="status" class:err={Boolean(testResult.validationError)} class:ok={!testResult.validationError && testResult.matched} role="status">
+      <div class="message" class:err={Boolean(testResult.validationError)} class:ok={!testResult.validationError && testResult.matched} role="status">
         {#if testResult.validationError}
           Validation error: {testResult.validationError}
         {:else}
@@ -366,12 +366,6 @@
 </div>
 
 <style>
-  .rules-root {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-3);
-    font-size: var(--fs-xs);
-  }
   .rules-table {
     width: 100%;
     border-collapse: collapse;
@@ -402,108 +396,9 @@
     gap: 3px;
     white-space: nowrap;
   }
-  .rule-form,
-  .dry-run {
-    padding: var(--sp-2);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    background: var(--bg-app);
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-  }
   .form-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-  }
-  .grid2 {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--sp-2);
-  }
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    color: var(--text-secondary);
-  }
-  .field input,
-  .field select,
-  .mime-in {
-    height: 26px;
-    padding: 0 6px;
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    font-size: var(--fs-xs);
-  }
-  .inline {
-    display: flex;
-    gap: var(--sp-2);
-  }
-  .inline input {
-    flex: 1;
-  }
-  .check {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-  }
-  .status {
-    padding: 6px 8px;
-    border-radius: var(--radius-sm);
-    border: var(--hairline) solid var(--line-hairline);
-    background: var(--bg-surface);
-  }
-  .status.ok {
-    color: var(--status-success);
-  }
-  .status.err {
-    color: var(--status-danger);
-  }
-  .btn {
-    height: 26px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--radius-sm);
-    border: var(--hairline) solid transparent;
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
-    cursor: pointer;
-  }
-  .btn.primary {
-    background: var(--accent);
-    color: var(--on-accent);
-  }
-  .btn.secondary {
-    background: var(--bg-subtle);
-    border-color: var(--line-strong);
-    color: var(--text-primary);
-  }
-  .mini {
-    padding: 2px 5px;
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    background: var(--bg-subtle);
-    color: var(--text-primary);
-    font-size: 11px;
-    cursor: pointer;
-  }
-  .mini.danger {
-    color: var(--status-danger);
-  }
-  .muted {
-    color: var(--text-muted);
-  }
-  .mono {
-    font-family: var(--font-mono);
-  }
-  .num {
-    font-variant-numeric: tabular-nums;
   }
 </style>

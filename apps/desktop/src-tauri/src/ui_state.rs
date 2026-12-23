@@ -175,6 +175,8 @@ pub struct UiPreferencesView {
     pub media_player_path: Option<String>,
     /// The offer to pause on metered connections was made; it is made only once.
     pub metered_offer_seen: bool,
+    /// The user closed the welcome card of the empty list.
+    pub first_run_dismissed: bool,
 }
 
 /// Partial update patch for `update_ui_preferences`.
@@ -196,6 +198,7 @@ pub struct UiPreferencesPatch {
     pub clipboard_monitor: Option<bool>,
     pub media_player_path: Option<Option<String>>,
     pub metered_offer_seen: Option<bool>,
+    pub first_run_dismissed: Option<bool>,
 }
 
 fn default_sidebar_width() -> f64 {
@@ -239,6 +242,8 @@ pub struct UiState {
     pub media_player_path: Option<String>,
     #[serde(default)]
     pub metered_offer_seen: bool,
+    #[serde(default)]
+    pub first_run_dismissed: bool,
 }
 
 impl Default for UiState {
@@ -262,6 +267,7 @@ impl Default for UiState {
             clipboard_monitor: false,
             media_player_path: None,
             metered_offer_seen: false,
+            first_run_dismissed: false,
         }
     }
 }
@@ -492,6 +498,33 @@ pub struct UiStore {
     write_lock: Mutex<()>,
 }
 
+impl From<UiState> for UiPreferencesView {
+    fn from(state: UiState) -> Self {
+        Self {
+            theme: state.theme,
+            density: state.density,
+            sidebar_collapsed: state.sidebar_collapsed,
+            sidebar_width: state.sidebar_width,
+            drawer_open: state.drawer_open,
+            drawer_height: state.drawer_height,
+            drawer_dock: state.drawer_dock,
+            drop_basket_enabled: state.drop_basket_enabled,
+            recent_commands: state.recent_commands,
+            columns: if state.columns.is_empty() {
+                default_columns()
+            } else {
+                state.columns
+            },
+            sort: state.sort,
+            silent_mode: state.silent_mode,
+            clipboard_monitor: state.clipboard_monitor,
+            media_player_path: state.media_player_path,
+            metered_offer_seen: state.metered_offer_seen,
+            first_run_dismissed: state.first_run_dismissed,
+        }
+    }
+}
+
 impl UiStore {
     /// Loads (or defaults) the state stored at `path`.
     #[must_use]
@@ -571,31 +604,10 @@ impl UiStore {
 
     #[must_use]
     pub fn preferences(&self) -> UiPreferencesView {
-        let state = self
-            .inner
+        self.inner
             .lock()
-            .map_or_else(|_| UiState::default(), |g| g.state.clone());
-        UiPreferencesView {
-            theme: state.theme,
-            density: state.density,
-            sidebar_collapsed: state.sidebar_collapsed,
-            sidebar_width: state.sidebar_width,
-            drawer_open: state.drawer_open,
-            drawer_height: state.drawer_height,
-            drawer_dock: state.drawer_dock,
-            drop_basket_enabled: state.drop_basket_enabled,
-            recent_commands: state.recent_commands,
-            columns: if state.columns.is_empty() {
-                default_columns()
-            } else {
-                state.columns
-            },
-            sort: state.sort,
-            silent_mode: state.silent_mode,
-            clipboard_monitor: state.clipboard_monitor,
-            media_player_path: state.media_player_path,
-            metered_offer_seen: state.metered_offer_seen,
-        }
+            .map_or_else(|_| UiState::default(), |g| g.state.clone())
+            .into()
     }
 
     /// Applies a validated partial preference update and persists atomically.
@@ -677,27 +689,10 @@ impl UiStore {
             if let Some(seen) = patch.metered_offer_seen {
                 g.state.metered_offer_seen = seen;
             }
-            UiPreferencesView {
-                theme: g.state.theme,
-                density: g.state.density,
-                sidebar_collapsed: g.state.sidebar_collapsed,
-                sidebar_width: g.state.sidebar_width,
-                drawer_open: g.state.drawer_open,
-                drawer_height: g.state.drawer_height,
-                drawer_dock: g.state.drawer_dock.clone(),
-                drop_basket_enabled: g.state.drop_basket_enabled,
-                recent_commands: g.state.recent_commands.clone(),
-                columns: if g.state.columns.is_empty() {
-                    default_columns()
-                } else {
-                    g.state.columns.clone()
-                },
-                sort: g.state.sort.clone(),
-                silent_mode: g.state.silent_mode,
-                clipboard_monitor: g.state.clipboard_monitor,
-                media_player_path: g.state.media_player_path.clone(),
-                metered_offer_seen: g.state.metered_offer_seen,
+            if let Some(dismissed) = patch.first_run_dismissed {
+                g.state.first_run_dismissed = dismissed;
             }
+            g.state.clone().into()
         };
         self.persist()?;
         Ok(view)
@@ -759,21 +754,33 @@ mod tests {
     }
 
     #[test]
-    fn the_metered_offer_is_remembered_and_absent_in_older_files() {
+    fn one_time_notices_are_remembered_and_absent_in_older_files() {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join(FILE_NAME);
         let mut old = serde_json::to_value(UiState::default()).expect("json");
-        old.as_object_mut()
-            .expect("object")
-            .remove("metered_offer_seen")
-            .expect("saved under this name");
+        for name in ["metered_offer_seen", "first_run_dismissed"] {
+            old.as_object_mut()
+                .expect("object")
+                .remove(name)
+                .expect("saved under this name");
+        }
         std::fs::write(&path, old.to_string()).expect("write");
 
         let store = UiStore::load(path.clone());
-        assert!(!store.preferences().metered_offer_seen);
-        let seen = serde_json::from_str(r#"{"meteredOfferSeen":true}"#).expect("patch");
-        store.apply_preferences_patch(seen).expect("apply");
-        assert!(UiStore::load(path).preferences().metered_offer_seen);
+        let shown = store.preferences();
+        assert!(!shown.metered_offer_seen && !shown.first_run_dismissed);
+        for (change, expected) in [
+            (r#"{"meteredOfferSeen":true}"#, (true, false)),
+            (r#"{"firstRunDismissed":true}"#, (true, true)),
+        ] {
+            let change = serde_json::from_str(change).expect("change");
+            store.apply_preferences_patch(change).expect("apply");
+            let saved = UiStore::load(path.clone()).preferences();
+            assert_eq!(
+                (saved.metered_offer_seen, saved.first_run_dismissed),
+                expected
+            );
+        }
     }
 
     #[test]

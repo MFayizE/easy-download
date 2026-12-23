@@ -38,6 +38,14 @@ export class WindowedRowCache {
     this.nextCursor = nextCursor;
   }
 
+  /** Takes downloads out of the list, also those whose row is not in memory. */
+  remove(ids: readonly string[]): void {
+    const gone = new Set(ids);
+    this.order = this.order.filter((id) => !gone.has(id));
+    this.indexById = new Map(this.order.map((id, i) => [id, i]));
+    for (const id of ids) this.rows.delete(id);
+  }
+
   getAt(index: number): DownloadRow | undefined {
     const id = this.order[index];
     return id ? this.rows.get(id) : undefined;
@@ -71,14 +79,15 @@ export class WindowedRowCache {
     visibleStart: number,
     visibleEnd: number,
     viewportRows: number,
-    pinnedIds: ReadonlySet<string>,
+    pinnedIds: Iterable<string>,
   ): number {
     const margin = Math.max(20, Math.ceil(viewportRows * VIEWPORT_EVICT_MULTIPLIER));
     const keepStart = Math.max(0, visibleStart - margin);
     const keepEnd = Math.min(this.order.length - 1, visibleEnd + margin);
+    const pinned = new Set(pinnedIds);
     let evicted = 0;
     for (const id of this.rows.keys()) {
-      if (pinnedIds.has(id)) continue;
+      if (pinned.has(id)) continue;
       const idx = this.indexById.get(id);
       if (idx === undefined || idx < keepStart || idx > keepEnd) {
         this.rows.delete(id);

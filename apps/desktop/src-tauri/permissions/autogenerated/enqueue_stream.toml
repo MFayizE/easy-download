@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-enqueue-stream"
+description = "Enables the enqueue_stream command without any pre-configured scope."
+commands.allow = ["enqueue_stream"]
+
+[[permission]]
+identifier = "deny-enqueue-stream"
+description = "Denies the enqueue_stream command without any pre-configured scope."
+commands.deny = ["enqueue_stream"]

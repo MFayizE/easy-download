@@ -1,0 +1,538 @@
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { clockTime } from "./format";
+import { api } from "./ipc";
+import type { Notices } from "./notices.svelte";
+import type { Preferences } from "./preferences.svelte";
+import type {
+  AddUrlArgs,
+  AddUrlResult,
+  ConnectionState,
+  DiscreteEventView,
+  DownloadRow,
+  DownloadState,
+  ProgressPayload,
+  QueueFilter,
+  ResyncPayload,
+  SortPref,
+  StatsView,
+} from "./types";
+import {
+  createSelection,
+  FrameProgressCoalescer,
+  PAGE_SIZE,
+  sortLoadedRows,
+  WindowedRowCache,
+  type SelectionState,
+} from "./windowCache";
+
+const ACTIVE_STATES: readonly DownloadState[] = ["Running", "Probing", "Verifying", "Finalizing"];
+const SEARCH_LIMIT = 200;
+const SEARCH_DELAY_MS = 120;
+const UNDO_MS = 8000;
+const LOG_LINES = 40;
+
+interface BenchWindow {
+  __downdeckBenchFlushSamples?: number[];
+  __downdeckBenchRunFlush50?: () => number;
+}
+
+/** The list of downloads: its loaded window, filters, selection, live progress and actions. */
+export class Deck {
+  readonly cache = new WindowedRowCache();
+  readonly rowMap = new SvelteMap<string, DownloadRow>();
+  readonly logs = new SvelteMap<string, string[]>();
+  readonly #coalescer = new FrameProgressCoalescer();
+
+  connection = $state<ConnectionState>({ state: "starting" });
+  stats = $state<StatsView>({
+    countsByState: {},
+    countsByCategory: {},
+    globalBps: 0,
+    active: 0,
+    queued: 0,
+  });
+  rowOrder = $state.raw<string[]>([]);
+  /** The first answer of the daemon has arrived. */
+  loaded = $state(false);
+  filter = $state<QueueFilter>("All");
+  categories = $state.raw<ReadonlySet<string>>(new SvelteSet());
+  /** What stands in the search field. */
+  query = $state("");
+  /** What the list shows; follows `query` after a short pause. */
+  search = $state("");
+  selection = $state<SelectionState>(createSelection());
+  focusedIndex = $state(0);
+  /** Removed from the list; the daemon hears of it when the time for "Undo" is over. */
+  undo = $state<{ message: string; ids: string[] } | null>(null);
+  meteredOffer = $state(false);
+  #searchTotal = $state(0);
+
+  /** Never drops these rows from memory. */
+  pinnedId: string | null = null;
+  /** Something happened to this download. */
+  onChanged: (id: string) => void = () => {};
+
+  readonly searching = $derived(this.search.trim() !== "");
+  readonly total = $derived(this.searching ? this.#searchTotal : this.count(this.filter));
+  /** Nothing was ever downloaded, so there is nothing to filter or search either. */
+  readonly isEmpty = $derived(this.loaded && this.count("All") === 0 && this.rowOrder.length === 0);
+
+  readonly #prefs: Preferences;
+  readonly #notices: Notices;
+  #frame: number | null = null;
+  #searchTimer: ReturnType<typeof setTimeout> | undefined;
+  #undoTimer: ReturnType<typeof setTimeout> | undefined;
+  #loadingMore = false;
+  #refetching = false;
+
+  constructor(prefs: Preferences, notices: Notices) {
+    this.#prefs = prefs;
+    this.#notices = notices;
+  }
+
+  count(filter: QueueFilter): number {
+    const by = this.stats.countsByState;
+    if (filter === "All") return Object.values(by).reduce((a, b) => a + b, 0);
+    if (filter === "Active") return ACTIVE_STATES.reduce((sum, s) => sum + (by[s] ?? 0), 0);
+    return by[filter] ?? 0;
+  }
+
+  // --- Loading -------------------------------------------------------------------------------
+
+  /** Reads the counts and the list again. */
+  async refresh(): Promise<void> {
+    await Promise.all([this.loadStats(), this.load()]);
+  }
+
+  async loadStats(): Promise<void> {
+    try {
+      this.stats = await api.getStats();
+    } catch {
+      // The banner about the connection says what is wrong.
+      return;
+    }
+    await this.#offerMeteredPause();
+  }
+
+  async load(): Promise<void> {
+    try {
+      if (this.searching) {
+        const found = await api.searchHistory({
+          query: this.search,
+          limit: SEARCH_LIMIT,
+          offset: 0,
+        });
+        this.#searchTotal = found.totalEstimate;
+        this.#show(found.items, null);
+      } else {
+        const page = await api.listDownloads(this.#listArgs());
+        this.#show(page.items.filter(this.#matches), page.nextCursor);
+      }
+      this.loaded = true;
+    } catch {
+      // What is shown stays when the daemon does not answer.
+    }
+  }
+
+  async loadMore(): Promise<void> {
+    const cursor = this.cache.nextCursor;
+    if (this.#loadingMore || this.searching || !cursor) return;
+    this.#loadingMore = true;
+    try {
+      const page = await api.listDownloads({ ...this.#listArgs(), cursor });
+      this.cache.appendPage(page.items.filter(this.#matches), page.nextCursor);
+      this.#sync();
+    } catch {
+      // Tried again when the user scrolls on.
+    } finally {
+      this.#loadingMore = false;
+    }
+  }
+
+  resync(payload: ResyncPayload): void {
+    this.#coalescer.clear();
+    this.stats = payload.stats;
+    if (this.searching || this.filter !== "All" || this.categories.size > 0) {
+      void this.load();
+      return;
+    }
+    this.#show(payload.items, payload.nextCursor);
+    this.loaded = true;
+  }
+
+  #listArgs() {
+    const [category] = this.categories;
+    return {
+      limit: PAGE_SIZE,
+      // The daemon filters by one state and one category; `#matches` does the rest.
+      ...(this.filter !== "All" && this.filter !== "Active" && { state: this.filter }),
+      ...(this.categories.size === 1 && category !== undefined && { category }),
+    };
+  }
+
+  readonly #matches = (row: DownloadRow): boolean =>
+    (this.filter !== "Active" || ACTIVE_STATES.includes(row.state)) &&
+    (this.categories.size < 2 || this.categories.has(row.category));
+
+  #show(items: DownloadRow[], cursor: string | null): void {
+    this.cache.reset(sortLoadedRows(items, this.#prefs.sort), cursor);
+    this.#sync();
+  }
+
+  /** Copies the cache to the view. Rows that did not change keep their object. */
+  #sync(): void {
+    this.rowOrder = [...this.cache.order];
+    this.#dropEvicted();
+    for (const [id, row] of this.cache.rows) {
+      if (this.rowMap.get(id) !== row) this.rowMap.set(id, row);
+    }
+  }
+
+  #dropEvicted(): void {
+    for (const id of [...this.rowMap.keys()]) {
+      if (!this.cache.rows.has(id)) this.rowMap.delete(id);
+    }
+  }
+
+  /** Forgets rows far outside the visible part, and loads them again when they are needed. */
+  visibleRange(start: number, end: number, viewportRows: number): void {
+    const pinned = [...this.selection.ids];
+    for (const id of [this.rowOrder[this.focusedIndex], this.pinnedId]) if (id) pinned.push(id);
+    if (this.cache.evictOutside(start, end, viewportRows, pinned) > 0) this.#dropEvicted();
+
+    if (this.#refetching || this.searching) return;
+    const missing = this.rowOrder.slice(start, end + 1).some((id) => !this.cache.rows.has(id));
+    if (missing) {
+      this.#refetching = true;
+      void this.load().finally(() => (this.#refetching = false));
+    }
+  }
+
+  // --- Filters, search, order and selection ----------------------------------------------------
+
+  setFilter(filter: QueueFilter): void {
+    this.filter = filter;
+    this.query = this.search = "";
+    this.selection = createSelection();
+    this.focusedIndex = 0;
+    void this.load();
+  }
+
+  /** Shows one category, or adds it to the shown ones. A second click takes it back. */
+  toggleCategory(category: string, several: boolean): void {
+    const chosen = [...this.categories];
+    const others = several ? chosen.filter((c) => c !== category) : [];
+    const alreadyOn = this.categories.has(category) && (several || chosen.length === 1);
+    this.categories = new SvelteSet(alreadyOn ? others : [...others, category]);
+    void this.load();
+  }
+
+  setQuery(text: string): void {
+    this.query = text;
+    clearTimeout(this.#searchTimer);
+    this.#searchTimer = setTimeout(() => {
+      this.search = text;
+      void this.load();
+    }, SEARCH_DELAY_MS);
+  }
+
+  setSort(sort: SortPref): void {
+    this.#prefs.update({ sort });
+    const rows = this.cache.order.flatMap((id) => this.cache.rows.get(id) ?? []);
+    if (this.cache.order.length <= PAGE_SIZE && rows.length === this.cache.order.length) {
+      this.#show(rows, this.cache.nextCursor);
+    } else {
+      void this.load();
+    }
+  }
+
+  readonly selectedIds = $derived(
+    this.selection.allMatching
+      ? this.rowOrder.filter((id) => !this.selection.excludedIds.has(id))
+      : [...this.selection.ids],
+  );
+
+  /** The selected downloads, or the one under the keyboard cursor. */
+  targets(): string[] {
+    if (this.selectedIds.length > 0) return this.selectedIds;
+    const id = this.rowOrder[this.focusedIndex];
+    return id ? [id] : [];
+  }
+
+  // --- Actions ---------------------------------------------------------------------------------
+
+  async add(args: AddUrlArgs): Promise<AddUrlResult> {
+    const added = await api.addUrl(args);
+    if (added.duplicateOf) {
+      this.#notices.show("Already in history — added with duplicate warning.");
+    }
+    await this.refresh();
+    return added;
+  }
+
+  async togglePause(row: DownloadRow): Promise<void> {
+    try {
+      if (["Paused", "Failed", "AwaitingRefresh"].includes(row.state)) {
+        await api.resumeDownload(row.id);
+      } else if (row.state !== "Completed" && row.state !== "Cancelled") {
+        await api.pauseDownload(row.id);
+      }
+      await this.loadStats();
+    } catch {
+      this.#notices.show("Action failed.", "err");
+    }
+  }
+
+  async resume(ids: readonly string[]): Promise<void> {
+    for (const id of ids) await api.resumeDownload(id).catch(() => {});
+    await this.loadStats();
+  }
+
+  async pause(ids: readonly string[]): Promise<void> {
+    for (const id of ids) await api.pauseDownload(id).catch(() => {});
+    await this.loadStats();
+  }
+
+  async cancel(ids: readonly string[]): Promise<void> {
+    for (const id of ids) await api.cancelDownload(id, true).catch(() => {});
+    await this.refresh();
+  }
+
+  async restartFromZero(id: string): Promise<void> {
+    await api.resumeDownload(id, true);
+    await this.refresh();
+  }
+
+  async pauseAll(): Promise<void> {
+    await this.#everything("Paused", "Pause all failed.", api.pauseAll);
+  }
+
+  async resumeAll(): Promise<void> {
+    await this.#everything("Resumed", "Resume all failed.", api.resumeAll);
+  }
+
+  async #everything(
+    done: string,
+    failed: string,
+    run: () => Promise<{ affected: number }>,
+  ): Promise<void> {
+    try {
+      const { affected } = await run();
+      this.#notices.announce(`${done} ${affected} downloads`);
+      await this.refresh();
+    } catch {
+      this.#notices.show(failed, "err");
+    }
+  }
+
+  /** Takes downloads out of the list at once. The daemon hears of it after 8 s without "Undo". */
+  remove(ids: string[]): void {
+    this.#commitRemoval();
+    this.cache.remove(ids);
+    this.#sync();
+    this.selection = createSelection();
+    const what = ids.length === 1 ? "1 item" : `${ids.length} items`;
+    this.undo = { message: `Removed ${what} from list`, ids };
+    this.#undoTimer = setTimeout(() => {
+      this.#commitRemoval();
+      void this.loadStats();
+    }, UNDO_MS);
+  }
+
+  #commitRemoval(): void {
+    clearTimeout(this.#undoTimer);
+    for (const id of this.undo?.ids ?? []) void api.deleteDownload(id).catch(() => {});
+    this.undo = null;
+  }
+
+  undoRemoval(): void {
+    clearTimeout(this.#undoTimer);
+    this.undo = null;
+    void this.load();
+  }
+
+  /** Removes downloads together with their files. The caller has asked the user. */
+  async deleteFiles(ids: readonly string[]): Promise<void> {
+    for (const id of ids) {
+      await api.cancelDownload(id, true).catch(() => {});
+      await api.deleteDownload(id, true).catch(() => {});
+    }
+    this.selection = createSelection();
+    await this.refresh();
+  }
+
+  // --- Metered connections -----------------------------------------------------------------------
+
+  /** The first metered connection during a download: suggests the setting, once and never again. */
+  async #offerMeteredPause(): Promise<void> {
+    const prefs = this.#prefs;
+    if (prefs.meteredOfferSeen || this.stats.meteredStatus !== "metered") return;
+    if (this.stats.active === 0 || document.visibilityState !== "visible") return;
+    prefs.meteredOfferSeen = true;
+    const alreadyOn = await api.getSettings().then(
+      (s) => s.pauseOnMetered,
+      () => true,
+    );
+    if (alreadyOn) {
+      prefs.meteredOfferSeen = false;
+      return;
+    }
+    // Remembered when it is shown, so that a restart does not repeat it either.
+    prefs.update({ meteredOfferSeen: true });
+    this.meteredOffer = true;
+  }
+
+  async acceptMeteredPause(): Promise<void> {
+    this.meteredOffer = false;
+    try {
+      await api.updateSettings({ pauseOnMetered: true });
+      this.#notices.show("Downloads pause on metered connections.", "ok");
+    } catch {
+      this.#notices.show("The setting could not be saved.", "err");
+    }
+  }
+
+  // --- Live data -----------------------------------------------------------------------------------
+
+  /** Collects progress and draws it once per frame. */
+  progress(payload: ProgressPayload): void {
+    this.#coalescer.push(payload);
+    this.#frame ??= requestAnimationFrame(() => {
+      this.#frame = null;
+      this.#flush();
+    });
+  }
+
+  #flush(): void {
+    const measured = document.documentElement.dataset.benchUi === "1";
+    const start = measured ? performance.now() : 0;
+    const updates = this.#coalescer.drain();
+    if (updates.length === 0) return;
+    this.stats = { ...this.stats, globalBps: this.#coalescer.lastGlobalBps };
+    // Only the rows that changed, never the whole map: this runs ten times per second.
+    this.cache.applyProgress(updates).forEach(this.#redraw);
+    if (measured) this.#benchmark(start);
+  }
+
+  /** Hooks of the interface benchmark; they exist only when it asks for them. */
+  #benchmark(start: number): void {
+    const bench = window as unknown as BenchWindow;
+    bench.__downdeckBenchRunFlush50 ??= () => {
+      const synthetic = this.cache.order.slice(0, 50).map((id, i) => ({
+        id,
+        downloadedBytes: 1024 * (i + 1),
+        totalBytes: 1_048_576,
+        speedBps: 2_000_000 + i * 1000,
+        etaSecs: 5,
+        activeWorkers: 4,
+        protocol: "H2",
+      }));
+      const from = performance.now();
+      this.cache.applyProgress(synthetic).forEach(this.#redraw);
+      return performance.now() - from;
+    };
+    bench.__downdeckBenchFlushSamples?.push(performance.now() - start);
+  }
+
+  readonly #redraw = (id: string): void => {
+    const row = this.cache.rows.get(id);
+    if (row) this.rowMap.set(id, { ...row });
+  };
+
+  /** Changes a loaded row and returns its file name. */
+  #patch(id: string, change: Partial<DownloadRow>): string | null {
+    const row = this.cache.rows.get(id);
+    if (!row) return null;
+    Object.assign(row, change);
+    this.#redraw(id);
+    return row.filename;
+  }
+
+  #log(id: string, entry: string): void {
+    const line = `${clockTime()} ${entry}`;
+    this.logs.set(id, [...(this.logs.get(id) ?? []), line].slice(-LOG_LINES));
+  }
+
+  event(evt: DiscreteEventView): void {
+    const notices = this.#notices;
+    switch (evt.type) {
+      case "state_changed":
+        this.#patch(evt.id, { state: evt.to, pauseReason: null });
+        if (evt.to === "Paused") void this.#readPauseReason(evt.id);
+        this.#log(evt.id, `${evt.from} → ${evt.to}`);
+        this.#changed(evt.id);
+        break;
+      case "completed": {
+        const { totalBytes } = evt;
+        const change = { state: "Completed", downloadedBytes: totalBytes, totalBytes } as const;
+        const name = this.#patch(evt.id, change);
+        if (name) {
+          notices.announce(`${name} completed`);
+          notices.notify(`Completed: ${name}`, "ok");
+        }
+        this.#log(evt.id, `Completed (${totalBytes} bytes)`);
+        this.#changed(evt.id);
+        break;
+      }
+      case "download_failed": {
+        const name = this.#patch(evt.id, { state: "Failed", errorCode: evt.code });
+        if (name) {
+          notices.announce(`${name} failed`);
+          notices.notify(`Failed: ${name}`, "err");
+        }
+        this.#log(evt.id, `Failed (${evt.code}): ${evt.message}`);
+        this.#changed(evt.id);
+        break;
+      }
+      case "smart_refresh_required":
+        this.#patch(evt.downloadId, { state: "AwaitingRefresh" });
+        this.#log(evt.downloadId, "Smart Refresh required (link expired)");
+        notices.announce(`${evt.filename} needs refresh`);
+        notices.notify(`Refresh needed: ${evt.filename}`);
+        this.#changed(evt.downloadId);
+        break;
+      case "rule_applied":
+        this.#log(evt.id, `Routed to ${evt.category}${evt.ruleName ? ` (${evt.ruleName})` : ""}`);
+        if (evt.ruleId === null) {
+          const text = "Not enough space in the usual folder. Saving to the overflow folder.";
+          notices.announce(text);
+          notices.notify(text);
+        }
+        void this.#readFolder(evt.id);
+        break;
+    }
+  }
+
+  #changed(id: string): void {
+    this.onChanged(id);
+    void this.loadStats();
+  }
+
+  /** The event does not say whether the user or the metered connection paused the download. */
+  async #readPauseReason(id: string): Promise<void> {
+    try {
+      const { summary } = await api.getDownloadDetail(id);
+      if (this.cache.rows.get(id)?.state !== "Paused" || summary.pauseReason !== "metered") return;
+      const name = this.#patch(id, { pauseReason: "metered" });
+      this.#notices.announce(`${name} paused: metered connection`);
+    } catch {
+      // The row says "Paused", which is true as well.
+    }
+  }
+
+  /** Events carry no path, so a new folder is read from the download. */
+  async #readFolder(id: string): Promise<void> {
+    try {
+      const { summary } = await api.getDownloadDetail(id);
+      this.#patch(id, { destDir: summary.destDir });
+    } catch {
+      // The next resync brings the folder.
+    }
+  }
+
+  destroy(): void {
+    if (this.#frame !== null) cancelAnimationFrame(this.#frame);
+    clearTimeout(this.#searchTimer);
+    clearTimeout(this.#undoTimer);
+  }
+}

@@ -12,15 +12,16 @@ use std::collections::BTreeMap;
 
 use dm_ipc::IpcError;
 use dm_protocol::Redacted;
+use dm_protocol::allowed_hosts::{HostListProblem, normalize_allowed_hosts};
 use dm_protocol::curl::parse_curl_command as read_curl_command;
 use dm_protocol::request_headers::{HeaderProblem, check_request_headers};
 use dm_protocol::v1::{
-    AdaptiveThrottleConfig, CancelRequest, ChecksumAlgo, DownloadDetail, DownloadState,
-    DownloadStatsResponse, DownloadSummary, EnqueueRequest, FilePresence, HealthResponse,
-    Http3Mode, PriorityMode, RefreshRequest, RefreshVerificationMethod, RelinkRequest,
-    ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse, ScheduleConfig,
-    ScheduleSlot, SearchResponse, SegmentState, SettingsPatch, SettingsView, SignatureStatus,
-    ThrottleReason, VerifyRequest,
+    AdaptiveThrottleConfig, CancelRequest, ChecksumAlgo, ChecksumSpec, DownloadDetail,
+    DownloadState, DownloadStatsResponse, DownloadSummary, EnqueueRequest, FilePresence,
+    HealthResponse, Http3Mode, PriorityMode, RefreshRequest, RefreshVerificationMethod,
+    RelinkRequest, ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse,
+    ScheduleConfig, ScheduleSlot, SearchResponse, SegmentState, SettingsPatch, SettingsView,
+    SignatureStatus, ThrottleReason, VerifyRequest,
 };
 use dm_protocol::v1::{DownloadDiagnostics, MeteredStatus, PauseReason};
 use serde::{Deserialize, Serialize};
@@ -32,8 +33,8 @@ use crate::daemon::{ConnectionState, Supervisor, public_reason};
 use crate::state::{AppState, BasketItemView, PortableInfo};
 use crate::ui_state::{UiPreferencesPatch, UiPreferencesView};
 use crate::validate::{
-    ValidationError, validate_display_path, validate_download_id, validate_filename,
-    validate_limit, validate_small_string, validate_url,
+    ValidationError, validate_display_path, validate_download_id, validate_download_link,
+    validate_filename, validate_limit, validate_small_string, validate_url,
 };
 
 /// Error returned to the WebView. Messages are sanitized: never a path, pipe, or token.
@@ -733,6 +734,16 @@ pub struct AddUrlArgs {
     /// A list, so that a name given twice is noticed.
     #[serde(default)]
     pub headers: Vec<HeaderDto>,
+    pub expected_checksum: Option<ExpectedChecksumDto>,
+    /// The only hosts that this download may contact. Absent: every host.
+    pub allowed_hosts: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ExpectedChecksumDto {
+    pub algo: ChecksumAlgo,
+    pub hex: String,
 }
 
 /// One request header on its way between the add dialog and this process.
@@ -767,6 +778,16 @@ pub struct AddUrlResult {
     pub id: String,
     pub state: DownloadState,
     pub duplicate_of: Option<String>,
+}
+
+impl From<dm_protocol::v1::EnqueueResponse> for AddUrlResult {
+    fn from(response: dm_protocol::v1::EnqueueResponse) -> Self {
+        Self {
+            id: response.id,
+            state: response.state,
+            duplicate_of: response.dedup_warning.map(|w| w.existing_id),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1162,7 +1183,7 @@ pub async fn add_url_impl(
     sup: &Supervisor,
     args: AddUrlArgs,
 ) -> Result<AddUrlResult, CommandError> {
-    let url = validate_url(&args.url)?;
+    let url = validate_download_link(&args.url)?;
     let dest_dir = args
         .dest_dir
         .as_deref()
@@ -1174,6 +1195,28 @@ pub async fn add_url_impl(
         .map(validate_filename)
         .transpose()?;
     let headers = request_headers(args.headers)?;
+    let expected_checksum = args.expected_checksum.map(checksum_spec).transpose()?;
+    let allowed_hosts = args
+        .allowed_hosts
+        .as_deref()
+        .map(normalize_allowed_hosts)
+        .transpose()
+        .map_err(|problem| CommandError::Validation {
+            message: match problem {
+                HostListProblem::Empty => "Enter at least one host, or none to allow all.",
+                HostListProblem::TooMany => "A download can be limited to 16 hosts at most.",
+                HostListProblem::InvalidHost => {
+                    "Enter exact host names, without a scheme, port, path or wildcard."
+                }
+            }
+            .to_owned(),
+        })?;
+    if allowed_hosts.is_some() && !health_supports_allowed_hosts(sup).await? {
+        // An older daemon ignores the list, which would lift the user's limit without a word.
+        return Err(CommandError::Validation {
+            message: "The running daemon is too old to limit the hosts of a download.".to_owned(),
+        });
+    }
     let request = EnqueueRequest {
         url,
         referrer_url: None,
@@ -1182,7 +1225,7 @@ pub async fn add_url_impl(
         dest_dir,
         filename,
         priority_mode: dm_protocol::v1::PriorityMode::default(),
-        expected_checksum: None,
+        expected_checksum,
         proxy: None,
         max_conns: None,
         max_bps: None,
@@ -1190,14 +1233,35 @@ pub async fn add_url_impl(
         start_paused: args.start_paused.unwrap_or(false),
         tags: Vec::new(),
         notes: None,
-        allowed_hosts: None,
+        allowed_hosts,
         idempotency_key: None,
     };
-    let response = with_client(sup, |c| async move { c.enqueue(&request).await }).await?;
-    Ok(AddUrlResult {
-        id: response.id,
-        state: response.state,
-        duplicate_of: response.dedup_warning.map(|w| w.existing_id),
+    with_client(sup, |c| async move { c.enqueue(&request).await })
+        .await
+        .map(AddUrlResult::from)
+}
+
+async fn health_supports_allowed_hosts(sup: &Supervisor) -> Result<bool, CommandError> {
+    with_client(sup, |c| async move { c.health().await })
+        .await
+        .map(|health| health.supports_allowed_hosts)
+}
+
+fn checksum_spec(wanted: ExpectedChecksumDto) -> Result<ChecksumSpec, CommandError> {
+    let hex = wanted.hex.trim().to_ascii_lowercase();
+    let digits = match wanted.algo {
+        ChecksumAlgo::Md5 => 32,
+        ChecksumAlgo::Blake3 | ChecksumAlgo::Sha256 => 64,
+        ChecksumAlgo::Sha512 => 128,
+    };
+    if hex.len() != digits || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CommandError::Validation {
+            message: format!("This checksum needs exactly {digits} hexadecimal digits."),
+        });
+    }
+    Ok(ChecksumSpec {
+        algo: wanted.algo,
+        hex,
     })
 }
 
@@ -1374,7 +1438,9 @@ pub async fn get_download_diagnostics(
 
 #[tauri::command]
 pub async fn get_recent_folders(state: State<'_, AppState>) -> Result<Vec<String>, CommandError> {
-    recent_folders_impl(&state.supervisor).await
+    let folders = recent_folders_impl(&state.supervisor).await?;
+    state.offer_recent_folders(&folders);
+    Ok(folders)
 }
 
 #[tauri::command]
@@ -1683,6 +1749,7 @@ pub async fn resume_all(state: State<'_, AppState>) -> Result<BulkResult, Comman
 #[tauri::command]
 pub async fn pick_directory<R: Runtime>(
     app: AppHandle<R>,
+    state: State<'_, AppState>,
 ) -> Result<PickDirectoryResult, CommandError> {
     let picked =
         tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
@@ -1693,6 +1760,9 @@ pub async fn pick_directory<R: Runtime>(
     let path = picked
         .and_then(|p| p.into_path().ok())
         .map(|p| p.to_string_lossy().into_owned());
+    if let Some(folder) = &path {
+        state.offer_picked_folder(folder);
+    }
     Ok(PickDirectoryResult { path })
 }
 
@@ -3410,6 +3480,611 @@ pub async fn export_receipt<R: Runtime>(
     Ok(true)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Phase 8 M8.2: files chosen in Rust, streams, receipt check and versions (main window only).
+//
+// No argument below holds a path. Rust opens every file picker itself, and a folder is named by
+// its place among the folders that Rust itself gave to the web view.
+// ---------------------------------------------------------------------------------------------
+
+/// Largest `.torrent` file: its Base64 text stays within [`MAX_TORRENT_INPUT_BYTES`].
+const MAX_TORRENT_FILE_BYTES: usize = 18 * 1024 * 1024;
+/// Largest report of `downdeck-daemon verify-receipt`: a receipt has 64 KiB at most.
+const MAX_REPORT_BYTES: usize = 128 * 1024;
+/// Time for a receipt check, without the time to read the downloaded file.
+const RECEIPT_CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A folder that Rust showed to the web view earlier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderChoice {
+    /// The last answer of `pick_directory`.
+    Picked,
+    /// An entry of the last answer of `get_recent_folders`.
+    Recent(usize),
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct EnqueueFileArgs {
+    /// Absent: the default folder.
+    pub folder: Option<FolderChoice>,
+}
+
+/// The new download, or `cancelled` when the user closed the file picker.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueueFileResult {
+    pub cancelled: bool,
+    pub added: Option<AddUrlResult>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct InspectStreamArgs {
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct EnqueueStreamArgs {
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<HeaderDto>,
+    /// `id` of a variant from `inspect_stream`; absent: the best one.
+    pub variant_id: Option<u32>,
+    /// `id` of an audio track from `inspect_stream`; absent: the default one.
+    pub audio_id: Option<u32>,
+    pub folder: Option<FolderChoice>,
+    pub filename: Option<String>,
+    pub start_paused: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamVariantView {
+    pub id: u32,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub bandwidth: Option<u64>,
+    pub codecs: Option<String>,
+    pub supported: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamAudioView {
+    pub id: u32,
+    pub name: String,
+    pub language: Option<String>,
+    pub default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamInspectView {
+    pub supported: bool,
+    pub reason: Option<String>,
+    pub drm_protected: bool,
+    pub kind: Option<dm_protocol::v1::StreamKind>,
+    pub variants: Vec<StreamVariantView>,
+    pub audio: Vec<StreamAudioView>,
+    pub duration_ms: Option<u64>,
+    pub estimated_bytes: Option<u64>,
+}
+
+impl From<dm_protocol::v1::StreamInspectResponse> for StreamInspectView {
+    fn from(found: dm_protocol::v1::StreamInspectResponse) -> Self {
+        Self {
+            supported: found.supported,
+            reason: found.reason.as_deref().map(display_text),
+            drm_protected: found.drm_protected,
+            kind: found.kind,
+            variants: found
+                .variants
+                .into_iter()
+                .map(|v| StreamVariantView {
+                    id: v.id,
+                    width: v.width,
+                    height: v.height,
+                    bandwidth: v.bandwidth,
+                    codecs: v.codecs.as_deref().map(display_text),
+                    supported: v.supported,
+                })
+                .collect(),
+            audio: found
+                .audio
+                .into_iter()
+                .map(|a| StreamAudioView {
+                    id: a.id,
+                    name: display_text(&a.name),
+                    language: a.language.as_deref().map(display_text),
+                    default: a.default,
+                })
+                .collect(),
+            duration_ms: found.duration_ms,
+            estimated_bytes: found.estimated_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct VerifyReceiptArgs {
+    /// Ask for the downloaded file too, and compare it with the receipt.
+    pub check_file: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptProblemDto {
+    pub code: String,
+    pub message: String,
+}
+
+/// The signed facts of a receipt, ready to be shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptContentsDto {
+    pub filename: String,
+    pub source_url: String,
+    pub total_bytes: u64,
+    pub blake3: String,
+    pub sha256: Option<String>,
+    pub issued_at: i64,
+    pub completed_at: Option<i64>,
+    pub signature_status: SignatureStatus,
+}
+
+/// `valid` means: unchanged, signed by this installation, and the file, if chosen, matches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptCheckView {
+    pub cancelled: bool,
+    pub valid: bool,
+    pub problem: Option<ReceiptProblemDto>,
+    pub signer_fingerprint: Option<String>,
+    pub file_matches: Option<bool>,
+    pub contents: Option<ReceiptContentsDto>,
+}
+
+/// What `downdeck-daemon verify-receipt --json` prints.
+#[derive(Debug, Deserialize)]
+struct ReceiptReport {
+    ok: bool,
+    error: Option<ReceiptProblemDto>,
+    signer_fingerprint: Option<String>,
+    file_matches: Option<bool>,
+    contents: Option<dm_protocol::receipt::Receipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfoView {
+    pub desktop_version: &'static str,
+    /// `None` while no daemon answers.
+    pub daemon_version: Option<String>,
+    pub os: &'static str,
+    pub arch: &'static str,
+    pub portable: bool,
+}
+
+/// Text from a file or a server: no control characters, no characters that turn the reading
+/// direction, and a bounded length.
+fn display_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(2048)
+        .collect()
+}
+
+/// Reads a chosen file of at most `max` bytes with one of the given endings.
+fn read_chosen(
+    path: &std::path::Path,
+    endings: &[&str],
+    max: usize,
+) -> Result<Vec<u8>, CommandError> {
+    use std::io::Read as _;
+
+    let refused = |message: String| CommandError::Validation { message };
+    let known = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| endings.iter().any(|known| e.eq_ignore_ascii_case(known)));
+    if !known {
+        return Err(refused(format!(
+            "Choose a file that ends in .{}.",
+            endings.join(" or .")
+        )));
+    }
+    let unreadable = |_| refused("The file could not be read.".to_owned());
+    // Before the open, which would wait on a pipe.
+    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err(refused("The choice is not a file.".to_owned()));
+    }
+    let mut content = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(max as u64 + 1).read_to_end(&mut content))
+        .map_err(unreadable)?;
+    if content.len() > max {
+        return Err(refused(format!(
+            "The file is larger than {} MiB.",
+            max / (1024 * 1024)
+        )));
+    }
+    Ok(content)
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|_| CommandError::Internal {
+            message: "The file could not be processed.".to_owned(),
+        })?
+}
+
+/// Opens the file picker in this process. `None` means that the user closed it.
+async fn pick_existing<R: Runtime>(
+    app: &AppHandle<R>,
+    title: &'static str,
+    filter: Option<(&'static str, &'static [&'static str])>,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    let app = app.clone();
+    blocking(move || {
+        let mut dialog = app.dialog().file().set_title(title);
+        if let Some((name, endings)) = filter {
+            dialog = dialog.add_filter(name, endings);
+        }
+        Ok(dialog.blocking_pick_file().and_then(|p| p.into_path().ok()))
+    })
+    .await
+}
+
+fn folder_path(
+    state: &AppState,
+    choice: Option<FolderChoice>,
+) -> Result<Option<String>, CommandError> {
+    choice
+        .map(|choice| {
+            let folder = state
+                .offered_folder(choice)
+                .ok_or_else(|| CommandError::Validation {
+                    message: "This folder is no longer offered. Choose it again.".to_owned(),
+                })?;
+            validate_display_path(&folder).map_err(CommandError::from)
+        })
+        .transpose()
+}
+
+pub async fn app_info_impl(sup: &Supervisor, portable: bool) -> AppInfoView {
+    AppInfoView {
+        desktop_version: env!("CARGO_PKG_VERSION"),
+        daemon_version: health_impl(sup).await.ok().map(|h| h.daemon_version),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        portable,
+    }
+}
+
+pub async fn enqueue_torrent_file_impl(
+    sup: &Supervisor,
+    path: std::path::PathBuf,
+    dest_dir: Option<String>,
+) -> Result<AddUrlResult, CommandError> {
+    let text = blocking(move || {
+        read_chosen(&path, &["torrent"], MAX_TORRENT_FILE_BYTES)
+            .map(|raw| dm_protocol::base64::encode(&raw))
+    })
+    .await?;
+    let request = validate_torrent_args(EnqueueTorrentArgs {
+        magnet_or_torrent_b64: text,
+        dest_dir,
+        selected_files: None,
+        seed_ratio: None,
+        allow_lan_peers: None,
+        allow_private_network: None,
+    })?;
+    with_client(sup, |c| async move { c.enqueue_torrent(&request).await })
+        .await
+        .map(AddUrlResult::from)
+}
+
+pub async fn enqueue_metalink_file_impl(
+    sup: &Supervisor,
+    path: std::path::PathBuf,
+    dest_dir: Option<String>,
+) -> Result<AddUrlResult, CommandError> {
+    let xml = blocking(move || {
+        let raw = read_chosen(&path, &["metalink", "meta4"], MAX_METALINK_INPUT_BYTES)?;
+        String::from_utf8(raw).map_err(|_| CommandError::Validation {
+            message: "The file is not a Metalink document.".to_owned(),
+        })
+    })
+    .await?;
+    // The daemon takes a document or an address in one field. A file never stands for an address.
+    if !xml
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .starts_with('<')
+    {
+        return Err(CommandError::Validation {
+            message: "The file is not a Metalink document.".to_owned(),
+        });
+    }
+    let request = validate_metalink_args(EnqueueMetalinkArgs {
+        xml_or_url: xml.trim_start_matches('\u{feff}').to_owned(),
+        dest_dir,
+        allow_private_network: None,
+    })?;
+    with_client(sup, |c| async move { c.enqueue_metalink(&request).await })
+        .await
+        .map(AddUrlResult::from)
+}
+
+pub async fn inspect_stream_impl(
+    sup: &Supervisor,
+    args: InspectStreamArgs,
+) -> Result<StreamInspectView, CommandError> {
+    let request = dm_protocol::v1::StreamInspectRequest {
+        url: validate_url(&args.url)?,
+        headers: request_headers(args.headers)?,
+        ..Default::default()
+    };
+    with_client(sup, |c| async move { c.inspect_stream(&request).await })
+        .await
+        .map(StreamInspectView::from)
+}
+
+pub async fn enqueue_stream_impl(
+    sup: &Supervisor,
+    args: EnqueueStreamArgs,
+    dest_dir: Option<String>,
+) -> Result<AddUrlResult, CommandError> {
+    let request = dm_protocol::v1::StreamEnqueueRequest {
+        url: validate_url(&args.url)?,
+        headers: request_headers(args.headers)?,
+        variant_id: args.variant_id,
+        audio_id: args.audio_id,
+        dest_dir,
+        filename: args
+            .filename
+            .as_deref()
+            .map(validate_filename)
+            .transpose()?,
+        start_paused: args.start_paused.unwrap_or(false),
+        ..Default::default()
+    };
+    with_client(sup, |c| async move { c.enqueue_stream(&request).await })
+        .await
+        .map(AddUrlResult::from)
+}
+
+/// Runs a program without input and without this process's environment. `None` means that it could
+/// not start or did not end in time; it is stopped then. Blocking.
+fn run_bounded(
+    mut command: std::process::Command,
+    limit: std::time::Duration,
+) -> Option<(bool, Vec<u8>)> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+
+    command
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+        // Windows cannot load its own system libraries without it.
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+    }
+    let mut child = command.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    // Closing the pipe after the limit makes a program that writes more fail.
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let read = stdout
+            .take(MAX_REPORT_BYTES as u64 + 1)
+            .read_to_end(&mut text);
+        read.ok().filter(|n| *n <= MAX_REPORT_BYTES).map(|_| text)
+    });
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    Some((status.success(), reader.join().ok()??))
+}
+
+/// Reads the report of the daemon program. Its `ok` and its exit code must agree.
+fn receipt_view(success: bool, report: &[u8]) -> Option<ReceiptCheckView> {
+    let report: ReceiptReport = serde_json::from_slice(report).ok()?;
+    if report.ok != success || report.ok == report.error.is_some() {
+        return None;
+    }
+    Some(ReceiptCheckView {
+        cancelled: false,
+        valid: report.ok,
+        problem: report.error.map(|e| ReceiptProblemDto {
+            code: display_text(&e.code),
+            message: display_text(&e.message),
+        }),
+        signer_fingerprint: report.signer_fingerprint.as_deref().map(display_text),
+        file_matches: report.file_matches,
+        contents: report.contents.map(|r| ReceiptContentsDto {
+            filename: display_text(&r.filename),
+            source_url: display_text(&r.source_url),
+            total_bytes: r.total_bytes,
+            blake3: display_text(&r.blake3),
+            sha256: r.sha256.as_deref().map(display_text),
+            issued_at: r.issued_at,
+            completed_at: r.completed_at,
+            signature_status: r.signature_status,
+        }),
+    })
+}
+
+/// Checks a receipt with the bundled daemon program, because the shell links no cryptography. The
+/// program only reads the two files; it starts no daemon. Blocking.
+fn check_receipt(
+    program: &std::path::Path,
+    receipt: &std::path::Path,
+    file: Option<&std::path::Path>,
+    own_key: Option<[u8; 32]>,
+) -> Result<ReceiptCheckView, CommandError> {
+    let mut command = std::process::Command::new(program);
+    command.args(["verify-receipt", "--json"]);
+    let mut limit = RECEIPT_CHECK_LIMIT;
+    if let Some(file) = file {
+        let mut option = std::ffi::OsString::from("--file=");
+        option.push(file);
+        command.arg(option);
+        // At least 10 MiB/s, and an hour at most.
+        let size = std::fs::metadata(file).map_or(0, |m| m.len());
+        let reading = std::time::Duration::from_secs((size / (10 * 1024 * 1024)).min(3600));
+        limit += reading;
+    }
+    if let Some(key) = own_key {
+        command.arg(format!("--signer={}", dm_protocol::base64::encode(&key)));
+    }
+    command.arg("--").arg(receipt);
+    run_bounded(command, limit)
+        .and_then(|(success, report)| receipt_view(success, &report))
+        .ok_or_else(|| CommandError::Internal {
+            message: "The receipt check could not be completed.".to_owned(),
+        })
+}
+
+/// Versions and platform for the About page.
+#[tauri::command]
+pub async fn get_app_info(state: State<'_, AppState>) -> Result<AppInfoView, CommandError> {
+    Ok(app_info_impl(&state.supervisor, state.portable.portable).await)
+}
+
+/// Asks for a `.torrent` file **from Rust** and adds it. The web view sends no path.
+#[tauri::command]
+pub async fn enqueue_torrent_file<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: EnqueueFileArgs,
+) -> Result<EnqueueFileResult, CommandError> {
+    let dest_dir = folder_path(&state, args.folder)?;
+    let filter = Some(("Torrent", &["torrent"][..]));
+    let Some(path) = pick_existing(&app, "Choose a .torrent file", filter).await? else {
+        return Ok(EnqueueFileResult::cancelled());
+    };
+    enqueue_torrent_file_impl(&state.supervisor, path, dest_dir)
+        .await
+        .map(EnqueueFileResult::added)
+}
+
+/// Asks for a Metalink file **from Rust** and adds it. The web view sends no path.
+#[tauri::command]
+pub async fn enqueue_metalink_file<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: EnqueueFileArgs,
+) -> Result<EnqueueFileResult, CommandError> {
+    let dest_dir = folder_path(&state, args.folder)?;
+    let filter = Some(("Metalink", &["metalink", "meta4"][..]));
+    let Some(path) = pick_existing(&app, "Choose a Metalink file", filter).await? else {
+        return Ok(EnqueueFileResult::cancelled());
+    };
+    enqueue_metalink_file_impl(&state.supervisor, path, dest_dir)
+        .await
+        .map(EnqueueFileResult::added)
+}
+
+impl EnqueueFileResult {
+    fn cancelled() -> Self {
+        Self {
+            cancelled: true,
+            added: None,
+        }
+    }
+
+    fn added(added: AddUrlResult) -> Self {
+        Self {
+            cancelled: false,
+            added: Some(added),
+        }
+    }
+}
+
+/// Lists the qualities of an HLS or DASH stream. Nothing is added.
+#[tauri::command]
+pub async fn inspect_stream(
+    state: State<'_, AppState>,
+    args: InspectStreamArgs,
+) -> Result<StreamInspectView, CommandError> {
+    inspect_stream_impl(&state.supervisor, args).await
+}
+
+#[tauri::command]
+pub async fn enqueue_stream(
+    state: State<'_, AppState>,
+    args: EnqueueStreamArgs,
+) -> Result<AddUrlResult, CommandError> {
+    let dest_dir = folder_path(&state, args.folder)?;
+    enqueue_stream_impl(&state.supervisor, args, dest_dir).await
+}
+
+/// Asks for a receipt, and for the downloaded file if wanted, **from Rust** and checks them. The
+/// web view sends no path.
+#[tauri::command]
+pub async fn verify_receipt_file<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: VerifyReceiptArgs,
+) -> Result<ReceiptCheckView, CommandError> {
+    let cancelled = || ReceiptCheckView {
+        cancelled: true,
+        ..ReceiptCheckView::default()
+    };
+    let filter = Some(("Receipt", &["json"][..]));
+    let Some(receipt) = pick_existing(&app, "Choose a receipt", filter).await? else {
+        return Ok(cancelled());
+    };
+    let file = if args.check_file.unwrap_or(false) {
+        match pick_existing(&app, "Choose the downloaded file", None).await? {
+            Some(file) => Some(file),
+            None => return Ok(cancelled()),
+        }
+    } else {
+        None
+    };
+    let program = crate::daemon::daemon_binary().ok_or_else(|| CommandError::Internal {
+        message: "The daemon program was not found.".to_owned(),
+    })?;
+    let root = state.supervisor.data_root().to_path_buf();
+    blocking(move || {
+        let own_key = dm_protocol::receipt::installation_key(&root);
+        check_receipt(&program, &receipt, file.as_deref(), own_key)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod phase5_validation_tests {
     use super::*;
@@ -3524,5 +4199,129 @@ mod phase5_validation_tests {
             })
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod phase8_receipt_and_file_tests {
+    use super::*;
+    use std::process::Command;
+    use std::time::Duration;
+
+    #[test]
+    fn a_report_needs_an_exit_code_that_agrees_with_it() {
+        let valid = br#"{"ok":true,"receipt":"unchanged","signer":"named","signer_fingerprint":"ab","file_matches":true}"#;
+        let view = receipt_view(true, valid).expect("view");
+        assert!(view.valid && view.problem.is_none());
+        assert_eq!(view.file_matches, Some(true));
+        assert!(receipt_view(false, valid).is_none());
+
+        let refused =
+            br#"{"ok":false,"error":{"code":"unknown_signer","message":"a\u202eb\u0007c"}}"#;
+        let view = receipt_view(false, refused).expect("view");
+        assert!(!view.valid);
+        assert_eq!(view.problem.expect("problem").message, "abc");
+        assert!(receipt_view(true, refused).is_none());
+        for broken in [
+            &b""[..],
+            b"{}",
+            br#"{"ok":false}"#,
+            br#"{"ok":true,"error":{"code":"a","message":"b"}}"#,
+        ] {
+            assert!(receipt_view(false, broken).is_none());
+            assert!(receipt_view(true, broken).is_none());
+        }
+    }
+
+    /// Not a test of its own: the child process of the two tests below.
+    #[test]
+    #[ignore = "started by the other tests of this module"]
+    fn child() {
+        assert!(
+            std::env::var_os("PATH").is_none(),
+            "the environment is not cleared"
+        );
+        if std::env::args().any(|a| a == "slow") {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    fn child_command(extra: Option<&str>) -> Command {
+        let mut command = Command::new(std::env::current_exe().expect("exe"));
+        command.args([
+            "--ignored",
+            "--exact",
+            "commands::phase8_receipt_and_file_tests::child",
+        ]);
+        command.args(extra);
+        command
+    }
+
+    #[test]
+    fn the_program_gets_no_environment_and_is_stopped_in_time() {
+        let (success, text) =
+            run_bounded(child_command(None), Duration::from_secs(30)).expect("ended");
+        assert!(success, "{}", String::from_utf8_lossy(&text));
+        assert!(String::from_utf8_lossy(&text).contains("1 passed"));
+
+        let started = std::time::Instant::now();
+        assert!(run_bounded(child_command(Some("slow")), Duration::from_millis(300)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(
+            run_bounded(Command::new("no-such-program-here"), Duration::from_secs(1)).is_none()
+        );
+    }
+
+    #[test]
+    fn a_chosen_file_is_bounded_and_has_the_right_ending() {
+        let dir = tempfile::tempdir().expect("dir");
+        let at = |name: &str, content: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).expect("write");
+            path
+        };
+        let read = |path: &std::path::Path| read_chosen(path, &["torrent"], 4);
+        assert_eq!(read(&at("a.TORRENT", b"1234")).expect("read"), b"1234");
+        for refused in [
+            at("b.torrent", b"12345"),
+            at("c.txt", b"1"),
+            at("torrent", b"1"),
+            dir.path().join("missing.torrent"),
+            dir.path().to_path_buf(),
+        ] {
+            let error = read(&refused).expect_err("refused");
+            let text = serde_json::to_string(&error).expect("json");
+            assert!(!text.contains(&*dir.path().to_string_lossy()), "{text}");
+        }
+        let folder = dir.path().join("d.torrent");
+        std::fs::create_dir(&folder).expect("folder");
+        assert!(read(&folder).is_err());
+        // The Base64 text of the largest file still passes the check of the request.
+        assert!(MAX_TORRENT_FILE_BYTES.div_ceil(3) * 4 <= MAX_TORRENT_INPUT_BYTES);
+    }
+
+    #[test]
+    fn a_checksum_needs_the_length_of_its_algorithm() {
+        let spec = |algo, digits: usize| {
+            checksum_spec(ExpectedChecksumDto {
+                algo,
+                hex: "A".repeat(digits),
+            })
+        };
+        for (algo, digits) in [
+            (ChecksumAlgo::Md5, 32),
+            (ChecksumAlgo::Sha256, 64),
+            (ChecksumAlgo::Blake3, 64),
+            (ChecksumAlgo::Sha512, 128),
+        ] {
+            assert_eq!(spec(algo, digits).expect("ok").hex, "a".repeat(digits));
+            assert!(spec(algo, digits - 1).is_err());
+            assert!(spec(algo, 0).is_err());
+        }
+        let odd = ExpectedChecksumDto {
+            algo: ChecksumAlgo::Md5,
+            hex: "g".repeat(32),
+        };
+        assert!(checksum_spec(odd).is_err());
     }
 }

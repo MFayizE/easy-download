@@ -108,6 +108,14 @@ pub fn locate_daemon_binary(
     None
 }
 
+/// The bundled daemon program of the running shell.
+#[must_use]
+pub fn daemon_binary() -> Option<PathBuf> {
+    let current = std::env::current_exe().ok()?;
+    let env_override = std::env::var_os("DOWNDECK_DAEMON_BIN");
+    locate_daemon_binary(&current, env_override.as_deref(), cfg!(debug_assertions))
+}
+
 /// Production spawner: launches the bundled sidecar detached, passing `--portable <root>`
 /// whenever portable mode is active so the daemon and the shell always agree on the mode.
 #[derive(Debug, Default)]
@@ -115,10 +123,7 @@ pub struct SidecarSpawner;
 
 impl DaemonSpawner for SidecarSpawner {
     fn spawn(&self, dirs: &AppDirs) -> Result<(), SpawnError> {
-        let current = std::env::current_exe().map_err(|_| SpawnError::BinaryNotFound)?;
-        let env_override = std::env::var_os("DOWNDECK_DAEMON_BIN");
-        let exe = locate_daemon_binary(&current, env_override.as_deref(), cfg!(debug_assertions))
-            .ok_or(SpawnError::BinaryNotFound)?;
+        let exe = daemon_binary().ok_or(SpawnError::BinaryNotFound)?;
         let mut args: Vec<OsString> = Vec::new();
         if let AppMode::Portable(root) = &dirs.mode {
             args.push(OsString::from("--portable"));
@@ -239,6 +244,11 @@ impl Supervisor {
 
     /// Returns the resolved operating mode (Standard or Portable root).
     #[must_use]
+    /// The data folder of this installation. Never shown or sent to the web view.
+    pub fn data_root(&self) -> &Path {
+        &self.dirs.root_dir
+    }
+
     pub fn app_mode(&self) -> &dm_platform::AppMode {
         &self.dirs.mode
     }

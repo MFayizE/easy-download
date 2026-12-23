@@ -29,6 +29,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // `src/lib/styles.test.ts` reads the style sheets.
+    css: { include: /\.css/ },
     include: ["src/**/*.test.ts", "scripts/**/*.test.mjs"],
   },
 });

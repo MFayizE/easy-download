@@ -66,6 +66,8 @@ Phases 0 to 7 are complete and no release was ever tagged. The rename is therefo
 | Font and icons raise installer or image size | Font limit in the size gate, growth limit in `release.yml`, image limits in `container-ci` |
 | Dark or light values drift | Parity and contrast tests |
 
+Image limits of this phase: `60,000,000 B` for both platforms, and `49,000,000 B` for `linux/arm64`. The second one replaces the `48,504,871 B` of Phase 7. It was raised after `M8.1`, whose image had `48,452,388 B`, so that new functions fit without a removal elsewhere. The limits of the programs stay as they are.
+
 ## 7. Dependencies
 
 Feature flags stay as they are: `quinn` (`default-features = false`, `runtime-tokio`, `rustls-aws-lc-rs`, `platform-verifier`, `bloom`), `hyper-rustls` (`default-features = false`, `aws-lc-rs`, `http1`, `http2`, `rustls-platform-verifier`, `tls12`, `logging`) and `rusqlite` (`bundled`). The root and `fuzz` lock files do not change. In the desktop lock file only the package name changes. `computed_blake3` is still stored in the `Verifying` to `Finalizing` transaction before the atomic rename.

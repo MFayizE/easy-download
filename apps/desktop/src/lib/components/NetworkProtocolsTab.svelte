@@ -162,18 +162,18 @@
   }
 </script>
 
-<div class="net-tab">
+<div class="stack">
   {#if loading}
     <p class="hint">Loading network settings…</p>
   {:else}
     {#if error}
-      <p class="err" role="alert">{error}</p>
+      <p class="message err" role="alert">{error}</p>
     {/if}
     {#if notice}
-      <p class="ok" role="status">{notice}</p>
+      <p class="message ok" role="status">{notice}</p>
     {/if}
 
-    <form class="section" onsubmit={saveNetwork}>
+    <form class="panel" onsubmit={saveNetwork}>
       <h3>DNS-over-HTTPS (DoH)</h3>
       <label class="field">
         <span>Resolver mode</span>
@@ -226,7 +226,7 @@
       </div>
     </form>
 
-    <section class="section">
+    <section class="panel">
       <h3>Protocol Credentials (Write-Only Vault)</h3>
       {#if vault?.memory_only}
         <p class="hint">Portable Mode active: credentials stay strictly in RAM for this session only.</p>
@@ -239,9 +239,10 @@
         <div class="secret-row">
           <span class="label">
             {item.label}
-            <em class={configured ? "badge-ok" : "badge-off"}>{configured ? "Configured" : "Not set"}</em>
+            <span class="badge" class:ok={configured}>{configured ? "Configured" : "Not set"}</span>
           </span>
           <input
+            class="input"
             type={item.secret ? "password" : "text"}
             placeholder={configured ? "Replace secret…" : "Enter value…"}
             value={secretDrafts[item.kind] ?? ""}
@@ -257,7 +258,7 @@
       {/each}
     </section>
 
-    <section class="section">
+    <section class="panel">
       <h3>SFTP Host-Key Approval (TOFU)</h3>
       <p class="hint">
         Pins are written exclusively to app-owned <code>known_hosts</code> (never host <code>~/.ssh</code>).
@@ -281,28 +282,13 @@
         <button type="button" class="btn primary" onclick={approveTofu}>Pin host key</button>
       </div>
       {#if tofuResult}
-        <p class="ok">{tofuResult}</p>
+        <p class="message ok">{tofuResult}</p>
       {/if}
     </section>
   {/if}
 </div>
 
 <style>
-  .net-tab { display: flex; flex-direction: column; gap: var(--sp-3); }
-  .section { display: flex; flex-direction: column; gap: var(--sp-2); padding-bottom: var(--sp-3); border-bottom: 1px solid var(--border-subtle); }
-  h3 { margin: 0; font-size: 13px; font-weight: 600; }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); }
-  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
-  .check { display: flex; align-items: center; gap: var(--sp-2); font-size: 12px; }
   .secret-row { display: grid; grid-template-columns: 1.4fr 1.6fr auto auto; gap: var(--sp-2); align-items: center; font-size: 12px; }
   .label { display: flex; align-items: center; gap: var(--sp-2); }
-  .badge-ok { font-style: normal; font-size: 11px; color: var(--status-ok); }
-  .badge-off { font-style: normal; font-size: 11px; color: var(--text-muted); }
-  .hint { margin: 0; font-size: 11px; color: var(--text-muted); }
-  .err { margin: 0; font-size: 12px; color: var(--status-danger); }
-  .ok { margin: 0; font-size: 12px; color: var(--status-ok); }
-  .actions { display: flex; justify-content: flex-end; gap: var(--sp-2); }
-  input, select { height: 28px; padding: 0 8px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-surface); color: var(--text-primary); font-size: 12px; }
-  .btn { height: 28px; padding: 0 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-surface); color: var(--text-primary); cursor: pointer; font-size: 12px; }
-  .btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 </style>

@@ -15,6 +15,7 @@ pub mod recovery;
 #[cfg(feature = "remote")]
 pub mod remote_boot;
 pub mod resume;
+pub mod verify_receipt;
 
 use std::path::PathBuf;
 use std::sync::Arc;
