@@ -1,7 +1,7 @@
 import { parseHttpUrl } from "./classify";
 
 /** Non-secret session storage key for tab-scoped detected streams (`<= 20`/tab, `<= 100` global). */
-export const STREAM_CACHE_KEY = "ezdl_streams_v1";
+export const STREAM_CACHE_KEY = "downdeck_streams_v1";
 export const MAX_STREAMS_PER_TAB = 20;
 export const MAX_STREAMS_GLOBAL = 100;
 /** Minimum progressive video/audio size before surfacing in the stream sniffer (`512 KiB`). */

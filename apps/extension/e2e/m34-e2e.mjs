@@ -1,11 +1,11 @@
 // Live Native Messaging E2E test for Milestone 3.4 (Windows Edge/Brave, Linux/macOS Chromium).
-// Uses a temporary portable root, registers via `ezdl native-host install --yes` for the target
-// browser ONLY, exercises real `chrome.runtime.connectNative("dev.easydownload.native_host")`,
+// Uses a temporary portable root, registers via `downdeck native-host install --yes` for the target
+// browser ONLY, exercises real `chrome.runtime.connectNative("io.github.mfayize.downdeck.native_host")`,
 // and ALWAYS uninstalls inside `finally` leaving zero HKCU/manifest residue.
 //
 // Prerequisites:
 //   - `cargo build -p dm-daemon -p dm-cli -p dm-native-host` (debug binaries in repo target/debug)
-//     (or release/dist with `--features dev-extension-ids` via EZDL_BIN_DIR)
+//     (or release/dist with `--features dev-extension-ids` via DOWNDECK_BIN_DIR)
 //   - `npm run build:chrome:dev` in apps/extension
 //
 // Run from apps/extension:
@@ -31,8 +31,8 @@ const IS_WIN = process.platform === "win32";
 const BROWSER_ARG = (process.argv[2] ?? (IS_WIN ? "edge" : "chromium")).toLowerCase();
 
 function resolveBrowserExe() {
-  if (process.env.EZDL_E2E_BROWSER && existsSync(process.env.EZDL_E2E_BROWSER)) {
-    return process.env.EZDL_E2E_BROWSER;
+  if (process.env.DOWNDECK_E2E_BROWSER && existsSync(process.env.DOWNDECK_E2E_BROWSER)) {
+    return process.env.DOWNDECK_E2E_BROWSER;
   }
   if (IS_WIN) {
     const winMap = {
@@ -52,43 +52,43 @@ function resolveBrowserExe() {
 const BROWSER_EXE = resolveBrowserExe();
 const EXT_DIR = resolve(".output/chrome-mv3-dev");
 const REPO_ROOT = resolve("../..");
-const BIN_DIR = process.env.EZDL_BIN_DIR ? resolve(process.env.EZDL_BIN_DIR) : join(REPO_ROOT, "target", "debug");
+const BIN_DIR = process.env.DOWNDECK_BIN_DIR ? resolve(process.env.DOWNDECK_BIN_DIR) : join(REPO_ROOT, "target", "debug");
 const EXT = IS_WIN ? ".exe" : "";
-for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
+for (const bin of ["downdeck", "downdeck-daemon", "downdeck-native-host"]) {
   assert.ok(existsSync(join(BIN_DIR, `${bin}${EXT}`)), `Missing ${bin}${EXT} in ${BIN_DIR}`);
 }
 assert.ok(existsSync(join(EXT_DIR, "manifest.json")), "Run `npm run build:chrome:dev` first");
 
-const tmp = mkdtempSync(join(tmpdir(), `ezdl-m34-${BROWSER_ARG}-`));
+const tmp = mkdtempSync(join(tmpdir(), `downdeck-m34-${BROWSER_ARG}-`));
 const portableDir = join(tmp, "portable");
 const profileDir = join(tmp, "profile");
 mkdirSync(portableDir, { recursive: true });
 mkdirSync(profileDir, { recursive: true });
 writeFileSync(join(portableDir, ".portable"), "");
-for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
+for (const bin of ["downdeck", "downdeck-daemon", "downdeck-native-host"]) {
   copyFileSync(join(BIN_DIR, `${bin}${EXT}`), join(portableDir, `${bin}${EXT}`));
 }
-const ezdlBin = join(portableDir, `ezdl${EXT}`);
-const daemonBin = join(portableDir, `ezdl-daemon${EXT}`);
+const downdeckBin = join(portableDir, `downdeck${EXT}`);
+const daemonBin = join(portableDir, `downdeck-daemon${EXT}`);
 
 const regKey = IS_WIN
   ? BROWSER_ARG === "edge"
-    ? "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\dev.easydownload.native_host"
+    ? "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\io.github.mfayize.downdeck.native_host"
     : BROWSER_ARG === "chromium"
-      ? "HKCU\\Software\\Chromium\\NativeMessagingHosts\\dev.easydownload.native_host"
-      : "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\dev.easydownload.native_host"
+      ? "HKCU\\Software\\Chromium\\NativeMessagingHosts\\io.github.mfayize.downdeck.native_host"
+      : "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\io.github.mfayize.downdeck.native_host"
   : "";
 
 const manifestDirOverride =
-  process.env.EZDL_NATIVE_MANIFEST_DIR ||
+  process.env.DOWNDECK_NATIVE_MANIFEST_DIR ||
   (!IS_WIN ? join(profileDir, "NativeMessagingHosts") : "");
 const unixManifestPath = IS_WIN
   ? ""
   : manifestDirOverride
-    ? join(manifestDirOverride, "dev.easydownload.native_host.json")
+    ? join(manifestDirOverride, "io.github.mfayize.downdeck.native_host.json")
     : process.platform === "darwin"
-      ? join(homedir(), "Library/Application Support/Chromium/NativeMessagingHosts/dev.easydownload.native_host.json")
-      : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "chromium/NativeMessagingHosts/dev.easydownload.native_host.json");
+      ? join(homedir(), "Library/Application Support/Chromium/NativeMessagingHosts/io.github.mfayize.downdeck.native_host.json")
+      : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "chromium/NativeMessagingHosts/io.github.mfayize.downdeck.native_host.json");
 
 function installExists() {
   if (IS_WIN) {
@@ -142,13 +142,13 @@ let exitCode = 0;
 
 try {
   // 1. Register explicitly in portable mode (zero implicit writes).
-  const installOut = execFileSync(ezdlBin, installArgs, { encoding: "utf8" });
+  const installOut = execFileSync(downdeckBin, installArgs, { encoding: "utf8" });
   installedByUs = true;
   const plan = JSON.parse(installOut);
   assert.equal(plan.mode.mode, "portable");
   assert.ok(installExists(), `Expected native host registration after install`);
 
-  const statusJson = execFileSync(ezdlBin, statusArgs, { encoding: "utf8" });
+  const statusJson = execFileSync(downdeckBin, statusArgs, { encoding: "utf8" });
   const rows = JSON.parse(statusJson);
   assert.equal(rows[0].status.state, "installed");
   assert.equal(rows[0].status.mode, "portable");
@@ -175,7 +175,7 @@ try {
   const offlineHello = await sw.evaluate(async () => {
     const t0 = performance.now();
     const reply = await new Promise((res, rej) => {
-      const port = globalThis.chrome.runtime.connectNative("dev.easydownload.native_host");
+      const port = globalThis.chrome.runtime.connectNative("io.github.mfayize.downdeck.native_host");
       const timer = setTimeout(() => rej(new Error("native hello timeout")), 5000);
       port.onMessage.addListener((msg) => {
         clearTimeout(timer);
@@ -201,7 +201,7 @@ try {
   const online = await sw.evaluate(async () => {
     const call = (rid, op, extra = {}) =>
       new Promise((res, rej) => {
-        const port = globalThis.chrome.runtime.connectNative("dev.easydownload.native_host");
+        const port = globalThis.chrome.runtime.connectNative("io.github.mfayize.downdeck.native_host");
         const timer = setTimeout(() => rej(new Error(`${op} timeout`)), 5000);
         port.onMessage.addListener((msg) => {
           clearTimeout(timer);
@@ -250,7 +250,7 @@ try {
   await new Promise((r) => setTimeout(r, 350));
   const afterKill = await sw.evaluate(async () =>
     new Promise((res, rej) => {
-      const port = globalThis.chrome.runtime.connectNative("dev.easydownload.native_host");
+      const port = globalThis.chrome.runtime.connectNative("io.github.mfayize.downdeck.native_host");
       const timer = setTimeout(() => rej(new Error("timeout")), 5000);
       port.onMessage.addListener((msg) => {
         clearTimeout(timer);
@@ -293,7 +293,7 @@ try {
     }
   }
   if (installedByUs) {
-    execFileSync(ezdlBin, uninstallArgs, { stdio: "ignore" });
+    execFileSync(downdeckBin, uninstallArgs, { stdio: "ignore" });
     assert.equal(installExists(), hadStateBefore, "uninstall must restore prior native host state");
   }
   rmSync(tmp, { recursive: true, force: true });

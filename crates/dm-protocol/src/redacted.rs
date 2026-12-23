@@ -76,7 +76,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Redacted<T> {
 }
 
 /// Explicit opt-in serde helpers for authenticated IPC request payloads that
-/// intentionally transmit a required secret from a trusted local client to `ezdl-daemon`.
+/// intentionally transmit a required secret from a trusted local client to `downdeck-daemon`.
 pub mod wire_secret {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -100,7 +100,7 @@ pub mod wire_secret {
 }
 
 /// Explicit opt-in serde helpers for authenticated IPC request payloads that
-/// intentionally transmit secrets from a trusted local client to `ezdl-daemon`.
+/// intentionally transmit secrets from a trusted local client to `downdeck-daemon`.
 pub mod wire_secret_opt {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

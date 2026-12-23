@@ -557,7 +557,7 @@
             <p class="caveat">{portable.caveat}</p>
           {/if}
           <p class="caveat">
-            Zero telemetry: EASY DOWNLOAD never phones home, never injects into browsers, and never
+            Zero telemetry: Downdeck never phones home, never injects into browsers, and never
             probes external servers when idle.
           </p>
           {#if onCheckUpdates}

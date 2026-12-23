@@ -171,7 +171,7 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         Link::Reconnecting => ("reconnecting", Style::new().fg(Color::Red)),
     };
     let first = Line::from(vec![
-        Span::styled("EASY DOWNLOAD", Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled("Downdeck", Style::new().add_modifier(Modifier::BOLD)),
         Span::raw("  "),
         Span::styled(origin, origin_style),
         Span::raw(" \u{b7} "),

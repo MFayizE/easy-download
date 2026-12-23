@@ -13,7 +13,7 @@ use std::sync::{Arc, RwLock};
 use dm_protocol::Redacted;
 
 /// Service namespace used inside OS credential stores.
-pub const VAULT_SERVICE_NAME: &str = "dev.easydownload.vault";
+pub const VAULT_SERVICE_NAME: &str = "io.github.mfayize.downdeck.vault";
 
 /// Typed vault secret identifiers (never logged as plaintext values).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -314,7 +314,7 @@ mod platform_impl {
             let attrs = attrs_for(&account);
             collection
                 .create_item(
-                    &format!("EASY DOWNLOAD ({account})"),
+                    &format!("Downdeck ({account})"),
                     attrs,
                     &bytes,
                     true,
@@ -439,11 +439,11 @@ mod default_vault_tests {
     fn the_key_of_a_saved_remote_survives_in_the_system_store() {
         use super::SecretKind;
         use dm_protocol::Redacted;
-        if std::env::var_os("EZDL_TEST_OS_KEYRING").is_none() {
-            eprintln!("SKIPPED: set EZDL_TEST_OS_KEYRING=1 to use the real credential store");
+        if std::env::var_os("DOWNDECK_TEST_OS_KEYRING").is_none() {
+            eprintln!("SKIPPED: set DOWNDECK_TEST_OS_KEYRING=1 to use the real credential store");
             return;
         }
-        let kind = SecretKind::RemoteApiKey(format!("ezdl-test-{}", std::process::id()));
+        let kind = SecretKind::RemoteApiKey(format!("downdeck-test-{}", std::process::id()));
         let first = build_default_vault(false);
         first
             .set(&kind, &Redacted::new("SENTINEL-KEY".to_owned()))

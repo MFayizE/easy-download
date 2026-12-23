@@ -55,7 +55,7 @@ use self::policy::{POLICY_ROWS, RouteClass, classify};
 use self::sessions::{SessionStore, parse_cookie, tokens_equal};
 
 /// CSRF header required on state-changing cookie-authenticated requests.
-pub const CSRF_HEADER: &str = "x-ezdl-csrf";
+pub const CSRF_HEADER: &str = "x-downdeck-csrf";
 /// Concurrent Argon2id verifications.
 pub const ARGON2_CONCURRENCY: usize = 4;
 /// How long a verification waits for an Argon2 permit before answering `503`.
@@ -215,7 +215,7 @@ impl RemoteState {
         self.sessions.clear();
     }
 
-    /// P1 verification pipeline for a raw `ezdl_<id8>_<secret43>` key.
+    /// P1 verification pipeline for a raw `ddk_<id8>_<secret43>` key.
     pub async fn verify_raw_key(
         &self,
         raw: &str,

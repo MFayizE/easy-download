@@ -4,7 +4,7 @@ use dm_platform::AppDirs;
 
 use crate::error::IpcError;
 
-/// Resolved local OS-secured IPC endpoint for `ezdl-daemon` and local clients.
+/// Resolved local OS-secured IPC endpoint for `downdeck-daemon` and local clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcEndpoint {
     #[cfg(unix)]

@@ -674,7 +674,7 @@ async fn hybrid_peer_http_udp_tracker_and_partial_selection_pad_isolation() {
     );
     let pad_path = dir
         .path()
-        .join(format!(".ezdl-bt-pad-{}.edpart", meta.info_hash_hex()));
+        .join(format!(".downdeck-bt-pad-{}.ddpart", meta.info_hash_hex()));
     assert!(
         !pad_path.exists(),
         "hidden pad file MUST be deleted on completion"

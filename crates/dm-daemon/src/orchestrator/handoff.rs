@@ -500,9 +500,9 @@ mod tests {
 
     #[test]
     fn what_a_remote_says_is_cleaned_and_never_repeats_the_key() {
-        let key = Redacted::new("ezdl_abcdefgh_secret".to_owned());
+        let key = Redacted::new("ddk_abcdefgh_secret".to_owned());
         let hostile = format!(
-            "bad \u{1b}[31m\u{202e}key ezdl_abcdefgh_secret {}",
+            "bad \u{1b}[31m\u{202e}key ddk_abcdefgh_secret {}",
             "x".repeat(9_000)
         );
         let err = handoff_error(
@@ -515,7 +515,7 @@ mod tests {
             &key,
         );
         let text = err.envelope.error.message;
-        assert!(!text.contains("ezdl_abcdefgh_secret") && text.contains("[REDACTED]"));
+        assert!(!text.contains("ddk_abcdefgh_secret") && text.contains("[REDACTED]"));
         assert!(!text.contains(is_deceptive));
         assert!(text.chars().count() < 400);
 

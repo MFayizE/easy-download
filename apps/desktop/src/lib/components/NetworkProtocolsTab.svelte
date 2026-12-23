@@ -214,7 +214,7 @@
       </label>
       <p class="hint">
         Linux note: device binding via <code>SO_BINDTODEVICE</code> fails closed on <code>EPERM</code> — grant
-        <code>CAP_NET_RAW</code> to <code>ezdl-daemon</code> or pick one of the adapter's local IP addresses
+        <code>CAP_NET_RAW</code> to <code>downdeck-daemon</code> or pick one of the adapter's local IP addresses
         listed above instead. A saved target whose adapter is currently down stays listed as
         <em>[OFFLINE / NOT FOUND]</em> so the armed kill-switch is never silently reset.
       </p>

@@ -1,4 +1,4 @@
-//! Remote HTTPS / WSS transport of [`crate::IpcClient`] (Phase 6, `ezdl --remote`).
+//! Remote HTTPS / WSS transport of [`crate::IpcClient`] (Phase 6, `downdeck --remote`).
 //!
 //! Everything here is validated **before** a socket is opened: the base URL must be a plain
 //! `https://host[:port]` origin, with a base path if the daemon has one, and the bearer token a short run of visible ASCII. The TLS session
@@ -23,7 +23,7 @@ use crate::remote_tls::{TlsPolicy, build_client_config};
 
 /// Longest accepted `--remote` URL.
 const MAX_URL_BYTES: usize = 2048;
-/// Longest accepted bearer token (`ezdl_<id8>_<secret43>` is 57 bytes).
+/// Longest accepted bearer token (`ddk_<id8>_<secret43>` is 56 bytes).
 const MAX_TOKEN_BYTES: usize = 256;
 /// TCP connect budget.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -44,7 +44,7 @@ pub(crate) struct RemoteTarget {
     port: u16,
     /// `host[:port]` exactly as sent in the `Host` header and the WSS authority.
     authority: String,
-    /// Precedes every request path: empty, or a valid base path such as `/ezdl`.
+    /// Precedes every request path: empty, or a valid base path such as `/downdeck`.
     base_path: String,
     server_name: ServerName<'static>,
     tls: Arc<ClientConfig>,
@@ -304,22 +304,22 @@ mod tests {
             "https://nas.example.com/v1",
             "https://nas.example.com/v1/health",
             "https://nas.example.com//",
-            "https://nas.example.com/ezdl//",
-            "https://nas.example.com//ezdl",
+            "https://nas.example.com/downdeck//",
+            "https://nas.example.com//downdeck",
             "https://nas.example.com/a//b",
-            "https://nas.example.com/a/../ezdl",
-            "https://nas.example.com/ezdl/..",
-            "https://nas.example.com/./ezdl",
-            "https://nas.example.com/%65zdl",
+            "https://nas.example.com/a/../downdeck",
+            "https://nas.example.com/downdeck/..",
+            "https://nas.example.com/./downdeck",
+            "https://nas.example.com/%64owndeck",
             "https://nas.example.com/ez%2fdl",
-            "https://nas.example.com/ezdl?x=1",
-            "https://nas.example.com/ezdl?",
-            "https://nas.example.com/ezdl#f",
-            "https://nas.example.com\\ezdl",
+            "https://nas.example.com/downdeck?x=1",
+            "https://nas.example.com/downdeck?",
+            "https://nas.example.com/downdeck#f",
+            "https://nas.example.com\\downdeck",
             "https://nas.example.com/a\\..\\b",
-            "https://user@nas.example.com/ezdl",
-            "https:///nas.example.com/ezdl",
-            "http://nas.example.com/ezdl",
+            "https://user@nas.example.com/downdeck",
+            "https:///nas.example.com/downdeck",
+            "http://nas.example.com/downdeck",
             "https://nas.example.com?x=1",
             "https://nas.example.com/?",
             "https://nas.example.com/#",
@@ -347,9 +347,9 @@ mod tests {
         for (raw, base) in [
             ("https://nas.example.com", ""),
             ("https://nas.example.com/", ""),
-            ("https://nas.example.com/ezdl", "/ezdl"),
-            ("https://nas.example.com:8443/ezdl/", "/ezdl"),
-            ("https://[::1]:8443/apps/ezdl", "/apps/ezdl"),
+            ("https://nas.example.com/downdeck", "/downdeck"),
+            ("https://nas.example.com:8443/downdeck/", "/downdeck"),
+            ("https://[::1]:8443/apps/downdeck", "/apps/downdeck"),
         ] {
             assert_eq!(ok(raw).base_path, base, "{raw}");
         }
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn token_shape_is_validated_without_echoing_it() {
         let tok = |s: &str| Redacted::new(s.to_owned());
-        assert!(validate_token(&tok("ezdl_abcd1234_Zm9vYmFyYmF6")).is_ok());
+        assert!(validate_token(&tok("ddk_abcd1234_Zm9vYmFyYmF6")).is_ok());
         for bad in [
             "",
             "has space",

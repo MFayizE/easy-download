@@ -31,7 +31,7 @@ use crate::remote_client::{RemoteTarget, validate_token};
 use crate::remote_tls::TlsPolicy;
 
 /// Budget for one remote HTTP request/response exchange after the TLS session is up. A server that
-/// stalls after the handshake fails cleanly instead of hanging `ezdl`. The WSS event stream is
+/// stalls after the handshake fails cleanly instead of hanging `downdeck`. The WSS event stream is
 /// long-lived by design and is never bounded by this.
 #[cfg(feature = "remote-client")]
 const REMOTE_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -87,7 +87,7 @@ const ERROR_PIPE_BUSY: i32 = 231;
 
 /// Zero-`reqwest`, zero-`axum` HTTP + WebSocket client for the daemon API: local OS-secured
 /// IPC (Unix Domain Sockets / Windows Named Pipes), or - with the `remote-client` feature -
-/// HTTPS + WSS to a remote `ezdl-daemon --listen-remote` ([`IpcClient::connect_remote`]).
+/// HTTPS + WSS to a remote `downdeck-daemon --listen-remote` ([`IpcClient::connect_remote`]).
 #[derive(Clone)]
 pub struct IpcClient {
     transport: Transport,
@@ -176,7 +176,7 @@ impl IpcClient {
         crate::remote_client::parse_base_url(base_url).map(|_| ())
     }
 
-    /// Creates a client for a remote `ezdl-daemon --listen-remote` over HTTPS + WSS.
+    /// Creates a client for a remote `downdeck-daemon --listen-remote` over HTTPS + WSS.
     ///
     /// Everything is validated here, **before any socket is opened**: `base_url` must be
     /// `https://host[:port]`, optionally with the daemon's base path (plaintext `http://`,

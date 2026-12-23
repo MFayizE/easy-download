@@ -142,7 +142,7 @@ pub trait ProtocolDriver: Send + Sync {
     ) -> BoxFuture<'a, Result<CompletionReport, CoreError>>;
 }
 
-/// Specification for preparing an `.edpart` file on disk.
+/// Specification for preparing a `.ddpart` file on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileAllocationSpec {
     pub download_id: String,
@@ -152,7 +152,7 @@ pub struct FileAllocationSpec {
     pub overwrite_existing: bool,
 }
 
-/// Opaque handle representing an active prepared `.edpart` writer session.
+/// Opaque handle representing an active prepared `.ddpart` writer session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedFileHandle {
     pub download_id: String,

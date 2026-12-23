@@ -1,4 +1,4 @@
-//! Shared harness: the real `ezdl` binary and a real remote-capable `ezdl-daemon`.
+//! Shared harness: the real `downdeck` binary and a real remote-capable `downdeck-daemon`.
 
 #![allow(
     dead_code,
@@ -12,19 +12,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-pub const EZDL: &str = env!("CARGO_BIN_EXE_ezdl");
-pub const SENTINEL_KEY: &str = "ezdl_SENTINEL1_c2VudGluZWxzZW50aW5lbHNlbnRpbmVsc2VudGluZWw";
+pub const DOWNDECK: &str = env!("CARGO_BIN_EXE_downdeck");
+pub const SENTINEL_KEY: &str = "ddk_SENTINEL1_c2VudGluZWxzZW50aW5lbHNlbnRpbmVsc2VudGluZWw";
 
-pub fn ezdl(args: &[&str]) -> Command {
-    let mut c = Command::new(EZDL);
+pub fn downdeck(args: &[&str]) -> Command {
+    let mut c = Command::new(DOWNDECK);
     c.args(args)
-        .env_remove("EZDL_REMOTE_TOKEN")
+        .env_remove("DOWNDECK_REMOTE_TOKEN")
         .stdin(Stdio::null());
     c
 }
 
 pub fn run(mut c: Command) -> (Output, String) {
-    let out = c.output().expect("run ezdl");
+    let out = c.output().expect("run downdeck");
     let all = format!(
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
@@ -60,11 +60,11 @@ impl Probe {
 // ---------------------------------------------------------------------------------------------
 
 pub fn daemon_bin() -> PathBuf {
-    if let Some(p) = std::env::var_os("EZDL_DAEMON_BIN") {
+    if let Some(p) = std::env::var_os("DOWNDECK_DAEMON_BIN") {
         return PathBuf::from(p);
     }
-    let exe = Path::new(EZDL);
-    exe.with_file_name(format!("ezdl-daemon{}", std::env::consts::EXE_SUFFIX))
+    let exe = Path::new(DOWNDECK);
+    exe.with_file_name(format!("downdeck-daemon{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// `Some(path)` when a daemon with `--listen-remote` is available.
@@ -79,13 +79,13 @@ pub fn remote_daemon() -> Option<PathBuf> {
         return Some(bin);
     }
     assert!(
-        std::env::var("EZDL_REQUIRE_REMOTE_E2E").as_deref() != Ok("1"),
-        "EZDL_REQUIRE_REMOTE_E2E=1 but no remote-capable ezdl-daemon at {} \
+        std::env::var("DOWNDECK_REQUIRE_REMOTE_E2E").as_deref() != Ok("1"),
+        "DOWNDECK_REQUIRE_REMOTE_E2E=1 but no remote-capable downdeck-daemon at {} \
          (build: cargo build -p dm-daemon --features remote)",
         bin.display()
     );
     eprintln!(
-        "SKIPPED live remote tests: no remote-capable ezdl-daemon at {}",
+        "SKIPPED live remote tests: no remote-capable downdeck-daemon at {}",
         bin.display()
     );
     None
@@ -122,8 +122,8 @@ pub fn start_live(daemon: &Path, scope: &str) -> Live {
     let cert = dir.path().join("cert.pem");
     let key_file = dir.path().join("key.pem");
 
-    // The fingerprint comes straight out of `ezdl remote cert generate` (colon-separated upper case).
-    let (out, all) = run(ezdl(&[
+    // The fingerprint comes straight out of `downdeck remote cert generate` (colon-separated upper case).
+    let (out, all) = run(downdeck(&[
         "remote",
         "cert",
         "generate",
@@ -205,8 +205,8 @@ impl Live {
             full.extend(["--pin-sha256", &self.pin]);
         }
         full.extend(args);
-        let mut c = ezdl(&full);
-        c.env("EZDL_REMOTE_TOKEN", &self.key);
+        let mut c = downdeck(&full);
+        c.env("DOWNDECK_REMOTE_TOKEN", &self.key);
         c
     }
 }

@@ -56,7 +56,7 @@
 
 <div class="panel">
   <p class="hint">
-    Other computers that run EASY DOWNLOAD with remote access. Downloads can be handed off to them
+    Other computers that run Downdeck with remote access. Downloads can be handed off to them
     from the inspector. Keys are kept in the credential store of this computer.
   </p>
 

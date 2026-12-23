@@ -1,6 +1,6 @@
 //! Consolidated Phase 4 Milestone 4.5 security exit suite (`tasks.md` item `5.1`).
 //!
-//! Proves all 8 Phase 4 security invariants end-to-end against a real `ezdl-daemon`
+//! Proves all 8 Phase 4 security invariants end-to-end against a real `downdeck-daemon`
 //! process (portable mode) and controllable local mock HTTP server:
 //! 1. `CVE-2026-58052` ADS + zip-slip + symlink + decompression bomb (`< 2 s`) +
 //!    OS MOTW propagation + manual `POST /v1/downloads/{id}/extract { delete_archive: true }`
@@ -62,7 +62,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 fn spawn_daemon_proc(portable_dir: &Path) -> Child {
-    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon"));
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_downdeck-daemon"));
     Command::new(daemon_bin)
         .arg("--portable")
         .arg(portable_dir)
@@ -70,7 +70,7 @@ fn spawn_daemon_proc(portable_dir: &Path) -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn ezdl-daemon subprocess")
+        .expect("spawn downdeck-daemon subprocess")
 }
 
 async fn wait_for_daemon_client(portable_dir: &Path) -> IpcClient {
@@ -84,7 +84,7 @@ async fn wait_for_daemon_client(portable_dir: &Path) -> IpcClient {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("ezdl-daemon did not become healthy");
+    panic!("downdeck-daemon did not become healthy");
 }
 
 async fn wait_for_completed(client: &IpcClient, id: &str) -> dm_protocol::v1::DownloadDetail {
@@ -368,7 +368,7 @@ async fn m45_1_archive_security_motw_and_manual_extract_delete_semantics() {
         );
     }
 
-    // Spawn real portable ezdl-daemon and test manual extract + delete_archive semantics end-to-end.
+    // Spawn real portable downdeck-daemon and test manual extract + delete_archive semantics end-to-end.
     let portable = tmp.path().join("portable");
     std::fs::create_dir_all(&portable).unwrap();
     let mut daemon = spawn_daemon_proc(&portable);

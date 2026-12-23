@@ -16,7 +16,10 @@ fuzz_target!(|data: &[u8]| {
     };
 
     if let Some(value) = parse_cookie(text, COOKIE_NAME) {
-        assert!(text.contains(value), "cookie value not taken from the header");
+        assert!(
+            text.contains(value),
+            "cookie value not taken from the header"
+        );
         assert!(!value.contains(';'), "cookie value spans a separator");
         assert!(text.len() <= 4096, "oversized Cookie header accepted");
         let _ = is_token_shape(value);
@@ -29,11 +32,23 @@ fuzz_target!(|data: &[u8]| {
 
     let peer: IpAddr = "203.0.113.7".parse().expect("literal");
     let untrusted_peer = resolve_client(peer, &[xff_line], true, &Cidr::loopback_defaults());
-    assert_eq!(untrusted_peer.ip, peer, "forwarded headers honoured for an untrusted peer");
+    assert_eq!(
+        untrusted_peer.ip, peer,
+        "forwarded headers honoured for an untrusted peer"
+    );
     assert!(!untrusted_peer.via_trusted_proxy);
 
     let off = resolve_client(IpAddr::from([127, 0, 0, 1]), &[xff_line], false, &trusted);
-    assert_eq!(off.ip, IpAddr::from([127, 0, 0, 1]), "trust_proxy=false must ignore headers");
+    assert_eq!(
+        off.ip,
+        IpAddr::from([127, 0, 0, 1]),
+        "trust_proxy=false must ignore headers"
+    );
 
-    let _ = resolve_client(IpAddr::from([127, 0, 0, 1]), &[xff_line, cidr_line], true, &trusted);
+    let _ = resolve_client(
+        IpAddr::from([127, 0, 0, 1]),
+        &[xff_line, cidr_line],
+        true,
+        &trusted,
+    );
 });

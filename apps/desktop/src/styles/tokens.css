@@ -1,4 +1,4 @@
-/* EASY DOWNLOAD Semantic Design Tokens (docs/design/MASTER.md §2–4, §6–7)
+/* Downdeck Semantic Design Tokens (docs/design/MASTER.md §2–4, §6–7)
  * Zero backdrop-filter, blur, gradients, glows, or remote fonts/CDNs.
  * Light defaults + dark emitted twice (`[data-theme="dark"]` and `prefers-color-scheme: dark`).
  */

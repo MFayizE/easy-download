@@ -1207,7 +1207,7 @@ fn request_headers(
     let refused = |problem: &HeaderProblem| CommandError::Validation {
         message: match problem {
             HeaderProblem::Disallowed(name) => {
-                format!("The header `{name}` cannot be set: EASY DOWNLOAD controls it itself.")
+                format!("The header `{name}` cannot be set: Downdeck controls it itself.")
             }
             HeaderProblem::InvalidName => {
                 "A header name is empty or contains a character that is not allowed.".to_owned()
@@ -1766,7 +1766,7 @@ async fn fetch_update_bytes_via_daemon(
     let req = EnqueueRequest {
         url,
         referrer_url: None,
-        source_title: Some("EASY DOWNLOAD Update Check".to_owned()),
+        source_title: Some("Downdeck Update Check".to_owned()),
         headers: BTreeMap::new(),
         dest_dir: Some(dest_dir.to_string_lossy().into_owned()),
         filename: None,
@@ -1850,9 +1850,9 @@ async fn fetch_update_bytes_via_daemon(
     }))
 }
 
-/// Checks for a signed release update **strictly through `ezdl-daemon`** (zero WebView HTTP,
+/// Checks for a signed release update **strictly through `downdeck-daemon`** (zero WebView HTTP,
 /// zero background auto-checks on startup). Fails closed with zero network traffic when no
-/// production minisign public key (`EZDL_MINISIGN_PUBKEY`) is compiled in.
+/// production minisign public key (`DOWNDECK_MINISIGN_PUBKEY`) is compiled in.
 pub async fn check_for_updates_impl(
     sup: &Supervisor,
     dest_dir: &std::path::Path,
@@ -1993,7 +1993,7 @@ pub async fn download_update(state: State<'_, AppState>) -> Result<AddUrlResult,
     let req = EnqueueRequest {
         url,
         referrer_url: None,
-        source_title: Some("EASY DOWNLOAD Update Installer".to_owned()),
+        source_title: Some("Downdeck Update Installer".to_owned()),
         headers: BTreeMap::new(),
         dest_dir: None,
         filename: None,
@@ -3395,7 +3395,7 @@ pub async fn export_receipt<R: Runtime>(
         c.get_download(&wanted).await
     })
     .await?;
-    let name = format!("{}.ezdl-receipt.json", detail.summary.filename);
+    let name = format!("{}.downdeck-receipt.json", detail.summary.filename);
     let picked = tauri::async_runtime::spawn_blocking(move || {
         app.dialog().file().set_file_name(name).blocking_save_file()
     })

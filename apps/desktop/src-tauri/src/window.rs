@@ -173,9 +173,9 @@ pub fn create_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Webvi
         }
     }
 
-    if std::env::var_os("EZDL_TRACE_TIMINGS").is_some() {
+    if std::env::var_os("DOWNDECK_TRACE_TIMINGS").is_some() {
         eprintln!(
-            "[ezdl-desktop] main_window_built_and_shown_ms={}",
+            "[downdeck-desktop] main_window_built_and_shown_ms={}",
             started.elapsed().as_millis()
         );
     }
@@ -275,7 +275,7 @@ pub fn create_drop_basket_window<R: Runtime>(
         BASKET_LABEL,
         WebviewUrl::App("drop-basket.html".into()),
     )
-    .title("EASY DOWNLOAD Drop Basket")
+    .title("Downdeck Drop Basket")
     .inner_size(280.0, 120.0)
     .decorations(false)
     .always_on_top(true)
@@ -426,7 +426,7 @@ mod tests {
     #[test]
     fn forwarded_args_keep_only_valid_http_urls() {
         let argv = [
-            "C:\\Program Files\\ezdl-desktop.exe",
+            "C:\\Program Files\\downdeck-desktop.exe",
             "--portable",
             "https://example.com/a.iso",
             "-h",

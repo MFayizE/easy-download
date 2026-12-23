@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dm_ipc::IpcEndpoint;
-use ezdl_desktop_lib::commands::{
+use downdeck_desktop_lib::commands::{
     AdaptiveThrottleDto, AddUrlArgs, CancelArgs, CommandError, DeleteArgs, IdArgs,
     ListDownloadsArgs, ParseCurlArgs, RefreshArgs, RelinkArgs, RoutingRuleDto, RuleTestArgs,
     ScheduleConfigDto, SearchHistoryArgs, SettingsPatchDto, UpdateRuleArgs, VerifyArgs,
@@ -20,8 +20,8 @@ use ezdl_desktop_lib::commands::{
     stats_impl, test_routing_rule_impl, update_rule_impl, update_schedule_impl,
     update_settings_impl, verify_impl,
 };
-use ezdl_desktop_lib::daemon::{ConnectionState, Supervisor, public_reason};
-use ezdl_desktop_lib::state::PortableInfo;
+use downdeck_desktop_lib::daemon::{ConnectionState, Supervisor, public_reason};
+use downdeck_desktop_lib::state::PortableInfo;
 
 use common::{SAMPLE_ID, start_mock};
 
@@ -364,8 +364,10 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
         (
             "ui_preferences",
             serde_json::to_string(
-                &ezdl_desktop_lib::ui_state::UiStore::load(mock.dir.path().join("ui-state.json"))
-                    .preferences(),
+                &downdeck_desktop_lib::ui_state::UiStore::load(
+                    mock.dir.path().join("ui-state.json"),
+                )
+                .preferences(),
             )
             .unwrap(),
         ),
@@ -418,7 +420,7 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
         ),
         (
             "update_check_view",
-            serde_json::to_string(&ezdl_desktop_lib::updater::UpdateCheckView {
+            serde_json::to_string(&downdeck_desktop_lib::updater::UpdateCheckView {
                 current_version: "0.1.0".into(),
                 latest_version: Some("0.2.0".into()),
                 update_available: true,
@@ -437,7 +439,7 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
     outputs.push((
         "native_host_status",
         serde_json::to_string(
-            &ezdl_desktop_lib::commands::native_host_status_impl(
+            &downdeck_desktop_lib::commands::native_host_status_impl(
                 Some(vec!["chrome".into()]),
                 nh_home.path(),
                 Some(nh_home.path()),
@@ -503,11 +505,11 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
 }
 
 struct NeverSpawn;
-impl ezdl_desktop_lib::daemon::DaemonSpawner for NeverSpawn {
+impl downdeck_desktop_lib::daemon::DaemonSpawner for NeverSpawn {
     fn spawn(
         &self,
         _dirs: &dm_platform::AppDirs,
-    ) -> Result<(), ezdl_desktop_lib::daemon::SpawnError> {
+    ) -> Result<(), downdeck_desktop_lib::daemon::SpawnError> {
         panic!("must adopt the running mock daemon, not spawn");
     }
 }
@@ -548,7 +550,7 @@ fn portable_status_flags_mode_mismatch_and_macos_caveat() {
 
 #[test]
 fn m44_args_redact_secrets_and_responses_stay_clean() {
-    use ezdl_desktop_lib::commands::{ExtractArgs, VaultSetArgs, take_armed_power_action};
+    use downdeck_desktop_lib::commands::{ExtractArgs, VaultSetArgs, take_armed_power_action};
     use std::sync::Mutex;
 
     let secret_sentinel = "vt_super_secret_token_987654321";
@@ -618,7 +620,7 @@ fn m44_args_redact_secrets_and_responses_stay_clean() {
 /// `check_sidecar_update` and `rollback_sidecar`: a closed name, granted to the main window only.
 #[test]
 fn m72_sidecar_update_commands_are_narrow_and_main_window_only() {
-    use ezdl_desktop_lib::commands::{
+    use downdeck_desktop_lib::commands::{
         SidecarNameArgs, validate_managed_sidecar_name, validate_sidecar_name,
     };
 
@@ -680,7 +682,7 @@ fn m72_sidecar_update_commands_are_narrow_and_main_window_only() {
 
 #[test]
 fn m54_all_11_vault_kinds_and_phase5_dtos_never_leak_secrets() {
-    use ezdl_desktop_lib::commands::VaultSetArgs;
+    use downdeck_desktop_lib::commands::VaultSetArgs;
     let sentinel = "p5_super_secret_token_999888777";
     for kind in [
         "virustotal_api_key",
@@ -847,7 +849,7 @@ async fn headers_are_sent_to_the_daemon_and_never_returned() {
 /// arguments, and never return or print the key of a remote.
 #[tokio::test]
 async fn remote_keys_go_one_way_and_a_handoff_never_assumes_consent() {
-    use ezdl_desktop_lib::commands::{
+    use downdeck_desktop_lib::commands::{
         AddRemoteArgs, HandoffArgs, add_remote_impl, delete_remote_impl, handoff_impl,
         list_remotes_impl,
     };
@@ -926,7 +928,7 @@ async fn remote_keys_go_one_way_and_a_handoff_never_assumes_consent() {
 #[test]
 fn a_file_with_a_failed_signature_is_never_opened() {
     use dm_protocol::v1::{DownloadDetail, DownloadState, SignatureStatus};
-    use ezdl_desktop_lib::commands::{CommandError, openable_path};
+    use downdeck_desktop_lib::commands::{CommandError, openable_path};
 
     let file = tempfile::NamedTempFile::new().unwrap();
     let path = file.path().to_string_lossy().into_owned();
@@ -974,7 +976,7 @@ fn a_file_with_a_failed_signature_is_never_opened() {
 /// arguments, and a receipt never replaces a file.
 #[tokio::test]
 async fn keys_and_receipts_belong_to_the_main_window() {
-    use ezdl_desktop_lib::commands::{
+    use downdeck_desktop_lib::commands::{
         AddSigningKeyArgs, CommandError, add_signing_key_impl, delete_signing_key_impl,
         export_receipt_impl, list_signing_keys_impl,
     };
@@ -1009,7 +1011,7 @@ async fn keys_and_receipts_belong_to_the_main_window() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("big.iso.ezdl-receipt.json");
+    let path = dir.path().join("big.iso.downdeck-receipt.json");
     export_receipt_impl(&sup, SAMPLE_ID, &path).await.unwrap();
     let written = std::fs::read_to_string(&path).unwrap();
     let receipt: dm_protocol::receipt::Receipt = serde_json::from_str(&written).unwrap();

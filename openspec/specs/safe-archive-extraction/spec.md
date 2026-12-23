@@ -15,7 +15,7 @@ The `dm-postproc::archive` module MUST extract `.zip`, `.tar`, `.tar.gz`, `.tar.
 
 #### Scenario: Multi-format pure-Rust extraction succeeds cleanly
 - **WHEN** a user triggers extraction on a valid `.zip`, `.tar.gz`, `.tar.bz2`, `.tar.zst`, `.tar.xz`, or `.7z` archive
-- **THEN** files are extracted into a same-volume sibling staging directory (`.ezdl-extract-<uuid>/`), unwrapped by one level when the staging root holds exactly one top-level directory and zero loose files, and exposed atomically only after 100% of entries succeed.
+- **THEN** files are extracted into a same-volume sibling staging directory (`.downdeck-extract-<uuid>/`), unwrapped by one level when the staging root holds exactly one top-level directory and zero loose files, and exposed atomically only after 100% of entries succeed.
 
 #### Scenario: Multi-volume archive waits for sibling parts
 - **WHEN** part `.7z.001` completes while `.7z.002` is still downloading or paused

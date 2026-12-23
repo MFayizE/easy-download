@@ -300,7 +300,7 @@ fn bench_04_10gib_finalization() {
     }
 
     let vol = probe_volume(tmp.path()).expect("probe");
-    let part = tmp.path().join("big-10gib.iso.edpart");
+    let part = tmp.path().join("big-10gib.iso.ddpart");
     let dest = tmp.path().join("big-10gib.iso");
     let file = OpenOptions::new()
         .create(true)
@@ -436,15 +436,15 @@ fn find_release_daemon_bin() -> PathBuf {
         .and_then(Path::parent)
         .expect("workspace root");
     let exe_name = if cfg!(windows) {
-        "ezdl-daemon.exe"
+        "downdeck-daemon.exe"
     } else {
-        "ezdl-daemon"
+        "downdeck-daemon"
     };
     let release = root.join("target").join("release").join(exe_name);
     if release.exists() {
         return release;
     }
-    PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon"))
+    PathBuf::from(env!("CARGO_BIN_EXE_downdeck-daemon"))
 }
 
 fn query_process_rss_bytes(pid: u32) -> Option<u64> {
@@ -547,7 +547,7 @@ fn main() {
         .build()
         .expect("tokio runtime");
 
-    println!("=== EASY DOWNLOAD Phase 1 Empirical Benchmark Suite ===");
+    println!("=== Downdeck Phase 1 Empirical Benchmark Suite ===");
     rt.block_on(async {
         run_transfer_bench(
             "BENCH-01a (256 MiB loopback, max_conns=8)",

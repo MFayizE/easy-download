@@ -1,0 +1,13 @@
+# Installers of the Phase 7 release dry run 51376261919 (commit e04fcfb), in bytes. Phase 8 may add
+# at most 320,000 B to each. `release.yml` compares.
+windows-x86_64 exe 8463804
+windows-x86_64 msi 11702272
+windows-aarch64 exe 7537560
+macos-x86_64 dmg 12086857
+macos-aarch64 dmg 10973040
+linux-x86_64 deb 14129466
+linux-x86_64 rpm 14136979
+linux-x86_64 AppImage 91470328
+linux-aarch64 deb 13520848
+linux-aarch64 rpm 13523849
+linux-aarch64 AppImage 89033224

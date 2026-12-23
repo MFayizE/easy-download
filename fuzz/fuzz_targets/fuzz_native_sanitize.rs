@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use dm_native_host::sanitize::{ConsentFlags, sanitize_filename_hint, sanitize_headers, validate_download_id, validate_url};
+use dm_native_host::sanitize::{
+    ConsentFlags, sanitize_filename_hint, sanitize_headers, validate_download_id, validate_url,
+};
 use libfuzzer_sys::fuzz_target;
 
 fn clean(s: &str) -> bool {
@@ -10,7 +12,9 @@ fn clean(s: &str) -> bool {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let Ok(text) = std::str::from_utf8(data) else { return };
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
 
     if let Ok(url) = validate_url(text) {
         let parsed = url::Url::parse(&url).expect("validated URL re-parses");
@@ -33,8 +37,14 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     for consent in [
-        ConsentFlags { cookies: false, authorization: false },
-        ConsentFlags { cookies: true, authorization: true },
+        ConsentFlags {
+            cookies: false,
+            authorization: false,
+        },
+        ConsentFlags {
+            cookies: true,
+            authorization: true,
+        },
     ] {
         if let Ok(out) = sanitize_headers(&headers, consent) {
             for (name, value) in &out.headers {

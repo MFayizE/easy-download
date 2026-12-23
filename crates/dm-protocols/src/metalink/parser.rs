@@ -26,7 +26,7 @@ pub const MIN_PIECE_LENGTH_BYTES: u64 = 16 * 1024;
 pub const MAX_PIECE_LENGTH_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum allowed mirror URL byte length (`8 KiB`).
 pub const MAX_MIRROR_URL_BYTES: usize = 8 * 1024;
-/// Maximum allowed single-component filename length (`<= 242` bytes for `.edpart` + ` (999)` headroom).
+/// Maximum allowed single-component filename length (`<= 242` bytes for `.ddpart` + ` (999)` headroom).
 pub const MAX_FILENAME_BYTES: usize = 242;
 /// Maximum allowed single segment byte length in a relative Metalink path.
 pub const MAX_COMPONENT_BYTES: usize = 200;

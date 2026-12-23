@@ -9,7 +9,7 @@ use crate::error::PlatformError;
 pub const PORTABLE_MARKER_FILE: &str = ".portable";
 
 /// Maximum safe Unix domain socket path byte length before falling back to
-/// `/tmp/ed-<uid>-<hash>/daemon.sock` (macOS `sun_path` limit is 104 bytes).
+/// `/tmp/dd-<uid>-<hash>/daemon.sock` (macOS `sun_path` limit is 104 bytes).
 pub const MAX_SAFE_UNIX_SOCKET_PATH_BYTES: usize = 96;
 
 /// Resolved application runtime mode.
@@ -36,9 +36,9 @@ impl AppDirs {
         matches!(self.mode, AppMode::Portable(_))
     }
 
-    /// Path to the primary SQLite database file (`easy-download.db`).
+    /// Path to the primary SQLite database file (`downdeck.db`).
     pub fn db_path(&self) -> PathBuf {
-        self.db_dir.join("easy-download.db")
+        self.db_dir.join("downdeck.db")
     }
 
     /// Path to the exclusive single-instance lockfile (`daemon.lock`).
@@ -52,19 +52,19 @@ impl AppDirs {
     }
 }
 
-/// Environment variable that activates portable mode (read by `ezdl`, `ezdl-daemon`, and the
+/// Environment variable that activates portable mode (read by `downdeck`, `downdeck-daemon`, and the
 /// desktop shell through [`resolve_app_dirs`], so all three always agree).
 ///
 /// Value semantics: empty / `0` / `false` / `no` / `off` (ASCII case-insensitive) = ignored;
 /// `1` / `true` / `yes` / `on` = portable rooted at the executable's directory; any other value
 /// is taken as the portable root directory (same meaning as `--portable <dir>`).
-pub const PORTABLE_ENV_VAR: &str = "EZDL_PORTABLE";
+pub const PORTABLE_ENV_VAR: &str = "DOWNDECK_PORTABLE";
 
 /// Resolves standard OS directories vs true portable directories (`<root>/data/...`).
 ///
 /// Activation priority:
 /// 1. Explicit `--portable <dir>` override.
-/// 2. `EZDL_PORTABLE` environment variable (see [`PORTABLE_ENV_VAR`]).
+/// 2. `DOWNDECK_PORTABLE` environment variable (see [`PORTABLE_ENV_VAR`]).
 /// 3. Presence of `.portable` marker file in the executable's parent directory.
 /// 4. Standard OS per-user application directories.
 pub fn resolve_app_dirs(
@@ -137,7 +137,7 @@ fn resolve_standard_os_dirs() -> Result<AppDirs, PlatformError> {
             .ok_or_else(|| {
                 PlatformError::InvalidInput("LOCALAPPDATA environment variable is unset".to_owned())
             })?
-            .join("easy-download");
+            .join("downdeck");
         Ok(AppDirs {
             mode: AppMode::Standard,
             db_dir: base.join("db"),
@@ -156,12 +156,12 @@ fn resolve_standard_os_dirs() -> Result<AppDirs, PlatformError> {
         let base = home
             .join("Library")
             .join("Application Support")
-            .join("easy-download");
+            .join("downdeck");
         Ok(AppDirs {
             mode: AppMode::Standard,
             db_dir: base.join("db"),
             config_dir: base.join("config"),
-            logs_dir: home.join("Library").join("Logs").join("easy-download"),
+            logs_dir: home.join("Library").join("Logs").join("downdeck"),
             run_dir: base.join("run"),
             root_dir: base,
         })
@@ -175,20 +175,20 @@ fn resolve_standard_os_dirs() -> Result<AppDirs, PlatformError> {
         let data_home = std::env::var_os("XDG_DATA_HOME")
             .filter(|v| !v.is_empty())
             .map_or_else(|| home.join(".local").join("share"), PathBuf::from)
-            .join("easy-download");
+            .join("downdeck");
         let config_home = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
             .map_or_else(|| home.join(".config"), PathBuf::from)
-            .join("easy-download");
+            .join("downdeck");
         let cache_home = std::env::var_os("XDG_CACHE_HOME")
             .filter(|v| !v.is_empty())
             .map_or_else(|| home.join(".cache"), PathBuf::from)
-            .join("easy-download");
+            .join("downdeck");
         let run_dir = std::env::var_os("XDG_RUNTIME_DIR")
             .filter(|v| !v.is_empty())
             .map_or_else(
                 || data_home.join("run"),
-                |p| PathBuf::from(p).join("easy-download"),
+                |p| PathBuf::from(p).join("downdeck"),
             );
 
         Ok(AppDirs {
@@ -214,7 +214,7 @@ pub fn sha256_hex_12(bytes: &[u8]) -> String {
 }
 
 /// Computes a safe Unix Domain Socket path obeying the `sun_path` length limit
-/// (`<= 96` bytes; falls back deterministically to `/tmp/ed-<uid>-<hash>/daemon.sock`).
+/// (`<= 96` bytes; falls back deterministically to `/tmp/dd-<uid>-<hash>/daemon.sock`).
 pub fn unix_socket_path(run_dir: &Path, uid: u32) -> PathBuf {
     let candidate = run_dir.join("daemon.sock");
     let candidate_len = candidate.to_string_lossy().len();
@@ -224,7 +224,7 @@ pub fn unix_socket_path(run_dir: &Path, uid: u32) -> PathBuf {
 
     let canonical = std::fs::canonicalize(run_dir).unwrap_or_else(|_| run_dir.to_path_buf());
     let hash = sha256_hex_12(canonical.to_string_lossy().as_bytes());
-    PathBuf::from(format!("/tmp/ed-{uid}-{hash}/daemon.sock"))
+    PathBuf::from(format!("/tmp/dd-{uid}-{hash}/daemon.sock"))
 }
 
 /// Computes the Windows Named Pipe path scoped per OS user SID and runtime mode
@@ -240,7 +240,7 @@ pub fn windows_pipe_name(user_sid: &str, mode: &AppMode) -> String {
             format!("port-{}", sha256_hex_12(normalized.as_bytes()))
         }
     };
-    format!(r"\\.\pipe\easy-download-{sid_hash}-{mode_id}")
+    format!(r"\\.\pipe\downdeck-{sid_hash}-{mode_id}")
 }
 
 #[cfg(test)]
@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(resolved.root_dir, dir.path().join("data"));
         assert_eq!(
             resolved.db_path(),
-            dir.path().join("data").join("db").join("easy-download.db")
+            dir.path().join("data").join("db").join("downdeck.db")
         );
         assert_eq!(resolved.config_dir, dir.path().join("data").join("config"));
         assert_eq!(resolved.logs_dir, dir.path().join("data").join("logs"));
@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn env_var_semantics_match_documented_contract() {
         let dir = TempDir::new().expect("tempdir");
-        let fake_exe = dir.path().join("ezdl.exe");
+        let fake_exe = dir.path().join("downdeck.exe");
         let exe = Some(fake_exe.as_path());
 
         // Explicit directory value.
@@ -304,7 +304,7 @@ mod tests {
         let marker_dir = dir.path().join("exe");
         fs::create_dir_all(&marker_dir).expect("mkdir");
         fs::write(marker_dir.join(PORTABLE_MARKER_FILE), b"").expect("marker");
-        let exe = marker_dir.join("ezdl.exe");
+        let exe = marker_dir.join("downdeck.exe");
 
         let env_root = dir.path().join("env-root");
         let flag_root = dir.path().join("flag-root");
@@ -325,7 +325,7 @@ mod tests {
     fn portable_marker_next_to_exe_activates_portable_mode() {
         let dir = TempDir::new().expect("tempdir");
         fs::write(dir.path().join(PORTABLE_MARKER_FILE), b"").expect("write marker");
-        let fake_exe = dir.path().join("ezdl-daemon.exe");
+        let fake_exe = dir.path().join("downdeck-daemon.exe");
 
         let resolved = resolve_app_dirs(None, Some(&fake_exe)).expect("resolve marker portable");
         assert!(resolved.is_portable());
@@ -335,17 +335,17 @@ mod tests {
     #[test]
     fn standard_mode_activates_when_no_marker_or_override() {
         let dir = TempDir::new().expect("tempdir");
-        let fake_exe = dir.path().join("ezdl-daemon.exe");
+        let fake_exe = dir.path().join("downdeck-daemon.exe");
         let resolved = resolve_app_dirs(None, Some(&fake_exe)).expect("resolve standard");
         assert!(!resolved.is_portable());
     }
 
     #[test]
     fn unix_socket_path_falls_back_when_exceeding_96_bytes() {
-        let short = Path::new("/run/user/1000/easy-download");
+        let short = Path::new("/run/user/1000/downdeck");
         assert_eq!(
             unix_socket_path(short, 1000),
-            PathBuf::from("/run/user/1000/easy-download/daemon.sock")
+            PathBuf::from("/run/user/1000/downdeck/daemon.sock")
         );
 
         let long_path = PathBuf::from(format!("/mnt/{}/data/run", "a".repeat(100)));
@@ -353,7 +353,7 @@ mod tests {
         let fallback2 = unix_socket_path(&long_path, 1000);
         assert_eq!(fallback1, fallback2);
         let s = fallback1.to_string_lossy();
-        assert!(s.starts_with("/tmp/ed-1000-"));
+        assert!(s.starts_with("/tmp/dd-1000-"));
         assert!(s.ends_with("/daemon.sock"));
         assert!(s.len() <= MAX_SAFE_UNIX_SOCKET_PATH_BYTES);
     }
@@ -362,10 +362,12 @@ mod tests {
     fn windows_pipe_name_separates_standard_and_distinct_portable_roots() {
         let sid = "S-1-5-21-123456-789012-345678-1001";
         let std_pipe = windows_pipe_name(sid, &AppMode::Standard);
-        let port_a = windows_pipe_name(sid, &AppMode::Portable(PathBuf::from(r"C:\USB_A\ezdl")));
-        let port_b = windows_pipe_name(sid, &AppMode::Portable(PathBuf::from(r"D:\USB_B\ezdl")));
+        let port_a =
+            windows_pipe_name(sid, &AppMode::Portable(PathBuf::from(r"C:\USB_A\downdeck")));
+        let port_b =
+            windows_pipe_name(sid, &AppMode::Portable(PathBuf::from(r"D:\USB_B\downdeck")));
 
-        assert!(std_pipe.starts_with(r"\\.\pipe\easy-download-"));
+        assert!(std_pipe.starts_with(r"\\.\pipe\downdeck-"));
         assert!(std_pipe.ends_with("-std"));
         assert_ne!(std_pipe, port_a);
         assert_ne!(port_a, port_b);

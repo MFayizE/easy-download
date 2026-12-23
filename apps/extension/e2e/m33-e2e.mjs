@@ -26,7 +26,7 @@ assert.ok(existsSync(join(EXT_DIR, "manifest.json")), "Run `npm run build:chrome
 
 function findBrowser() {
   const candidates = [
-    process.env.EZDL_E2E_BROWSER,
+    process.env.DOWNDECK_E2E_BROWSER,
     "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
     "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
   ].filter(Boolean);
@@ -90,7 +90,7 @@ function startServer() {
 }
 
 const { server, port, hitCounts } = await startServer();
-const tmp = mkdtempSync(join(tmpdir(), "ezdl-m33-e2e-"));
+const tmp = mkdtempSync(join(tmpdir(), "downdeck-m33-e2e-"));
 const dlDir = join(tmp, "dl");
 const profileDir = join(tmp, "profile");
 mkdirSync(dlDir, { recursive: true });
@@ -126,14 +126,14 @@ try {
   await popupPage.goto(`chrome-extension://${extId}/popup.html`);
   await popupPage.waitForSelector("h1");
   const title = await popupPage.textContent("h1");
-  assert.equal(title?.trim(), "EASY DOWNLOAD");
+  assert.equal(title?.trim(), "Downdeck");
   await popupPage.close();
 
   const optPage = await ctx.newPage();
   optPage.on("pageerror", (e) => pageErrors.push(e.message));
   await optPage.goto(`chrome-extension://${extId}/options.html`);
   await optPage.waitForSelector("h1");
-  assert.equal((await optPage.textContent("h1"))?.trim(), "EASY DOWNLOAD Options");
+  assert.equal((await optPage.textContent("h1"))?.trim(), "Downdeck Options");
   await optPage.close();
   assert.deepEqual(pageErrors, [], `Unexpected extension page errors: ${pageErrors}`);
 
@@ -199,6 +199,6 @@ try {
 } finally {
   if (ctx) await ctx.close().catch(() => {});
   server.close();
-  writeFileSync(join(tmpdir(), "ezdl-m33-last-cleanup.txt"), new Date().toISOString());
+  writeFileSync(join(tmpdir(), "downdeck-m33-last-cleanup.txt"), new Date().toISOString());
   rmSync(tmp, { recursive: true, force: true });
 }

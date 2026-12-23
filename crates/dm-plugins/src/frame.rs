@@ -1,4 +1,4 @@
-//! Length-prefixed framing v1 shared by the daemon-side supervisor and `ezdl-plugin-host`.
+//! Length-prefixed framing v1 shared by the daemon-side supervisor and `downdeck-plugin-host`.
 //!
 //! Wire format: a 4-byte **little-endian `u32`** payload length followed by that many bytes of
 //! UTF-8 JSON. The length is validated against [`MAX_FRAME`] **before** any payload buffer is

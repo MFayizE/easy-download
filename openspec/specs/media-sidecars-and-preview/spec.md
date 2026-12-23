@@ -52,7 +52,7 @@ Desktop Instant Media Preview MUST accept only a validated `download_id` from We
 
 #### Scenario: Media preview launches configured player via `argv` without JS path input
 - **WHEN** a `HeadTailPreview` video/audio download emits `MediaPreviewReady` and the user clicks **Preview in player**
-- **THEN** the Tauri Rust command asks the daemon for the owned `.edpart` path by `id` only and launches `[player_exe, "--", part_path]` via `argv`.
+- **THEN** the Tauri Rust command asks the daemon for the owned `.ddpart` path by `id` only and launches `[player_exe, "--", part_path]` via `argv`.
 
 ### Requirement: Managed Deno Installation
 The Sidecar Manager SHALL offer Deno for all six supported targets. It MUST check the downloaded archive against both the release checksum file and the digest published by GitHub, and MUST refuse the install if either is missing or different. It MUST extract only the one expected program file, with a size limit of `160 MiB` that does not rely on the size the archive declares, and MUST pin the SHA-256 of the extracted file.

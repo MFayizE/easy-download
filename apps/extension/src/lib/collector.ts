@@ -1,7 +1,7 @@
 export const COLLECTOR_MAX_LINKS = 5_000;
 export const COLLECTOR_MAX_URL_BYTES = 8_192;
 export const COLLECTOR_MAX_TEXT_CHARS = 256;
-export const CAPTURE_KEY_PREFIX = "ezdl_grab_";
+export const CAPTURE_KEY_PREFIX = "downdeck_grab_";
 
 export type CollectedTag = "a" | "area" | "source" | "video" | "audio" | "img";
 

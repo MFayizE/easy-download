@@ -26,7 +26,7 @@ export function explainCause(found: DownloadDiagnostics): string {
     case "low_peer_count":
       return "Few peers have this torrent now.";
     case "not_slow":
-      return "Nothing in EASY DOWNLOAD holds it back; the network sets its speed.";
+      return "Nothing in Downdeck holds it back; the network sets its speed.";
     default:
       return found.state === "Running"
         ? "Unknown: there is not enough evidence to name a cause."

@@ -19,7 +19,7 @@ The extension SHALL ship Manifest V3 for Chromium (`background.service_worker`) 
 
 #### Scenario: Browser-specific keys are not leaked
 - **WHEN** the Firefox manifest is generated
-- **THEN** it MUST NOT contain `minimum_chrome_version`, and Chromium manifests MUST set `minimum_chrome_version: "120"`; Firefox MUST set `strict_min_version: "140.0"` and gecko ID `ezdl@easy-download.dev`
+- **THEN** it MUST NOT contain `minimum_chrome_version`, and Chromium manifests MUST set `minimum_chrome_version: "120"`; Firefox MUST set `strict_min_version: "140.0"` and gecko ID `downdeck@mfayize.github.io`
 
 #### Scenario: Forbidden manifest keys are absent
 - **WHEN** either manifest is generated
@@ -106,7 +106,7 @@ Whenever the host is unregistered, unreachable, version-mismatched, crashes, or 
 
 #### Scenario: Host missing
 - **WHEN** the native host is not registered
-- **THEN** every download MUST proceed in the browser and the popup MUST explain how to run `ezdl native-host install`
+- **THEN** every download MUST proceed in the browser and the popup MUST explain how to run `downdeck native-host install`
 
 #### Scenario: Protocol skew disables capture
 - **WHEN** `hello` reports an unsupported `native_protocol_version`

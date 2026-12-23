@@ -37,7 +37,7 @@ Cookies SHALL be read with `cookies.getAll({ url, storeId })` for the exact effe
 - **THEN** they MUST NOT be written to `storage.local`, `storage.sync`, `storage.session`, logs, or any DOM, and the reference MUST be dropped immediately after the port message is posted
 
 ### Requirement: Host-Side Header Sanitization
-`ezdl-native-host` SHALL rebuild the header map from scratch, allowing only `Cookie` (when `consent.cookies`), `Authorization` (when `consent.authorization`), `User-Agent`, `Accept`, and `Accept-Language`; every other header MUST be dropped and counted. An item with a control byte, a non-ASCII value, a duplicate name (case-insensitive), or a limit violation MUST be rejected whole. `Referer` MUST be sent only as the validated typed `referrer_url`.
+`downdeck-native-host` SHALL rebuild the header map from scratch, allowing only `Cookie` (when `consent.cookies`), `Authorization` (when `consent.authorization`), `User-Agent`, `Accept`, and `Accept-Language`; every other header MUST be dropped and counted. An item with a control byte, a non-ASCII value, a duplicate name (case-insensitive), or a limit violation MUST be rejected whole. `Referer` MUST be sent only as the validated typed `referrer_url`.
 
 #### Scenario: Framing headers are dropped
 - **WHEN** an item supplies `Range`, `Accept-Encoding`, `Content-Length`, `Host`, `Transfer-Encoding`, `Proxy-Authorization`, or `Origin`

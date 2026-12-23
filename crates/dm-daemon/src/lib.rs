@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-//! Headless download engine daemon (`ezdl-daemon`) composition root for
-//! `EASY DOWNLOAD`.
+//! Headless download engine daemon (`downdeck-daemon`) composition root for
+//! `Downdeck`.
 
 pub mod diagnostics;
 pub mod governor;
@@ -65,7 +65,7 @@ impl DaemonConfig {
     }
 }
 
-/// Running `ezdl-daemon` instance holding its single-instance lock, IPC server
+/// Running `downdeck-daemon` instance holding its single-instance lock, IPC server
 /// handle, bearer token path, and orchestrator reference.
 pub struct DaemonRuntime {
     pub endpoint: IpcEndpoint,

@@ -66,15 +66,15 @@ test("a wrong hash in any file is found", () => {
 
 test("a missing or doubled artifact is named", () => {
   for (const [name, use] of [
-    [`EASY-DOWNLOAD_${VERSION}_arm64-setup.exe`, "winget arm64"],
-    ["easy-download-portable-windows-aarch64.zip", "scoop arm64"],
-    [`EASY-DOWNLOAD_${VERSION}_x64.dmg`, "homebrew intel"],
-    [`EASY-DOWNLOAD_${VERSION}_arm64.deb`, "aur aarch64"],
+    [`Downdeck_${VERSION}_arm64-setup.exe`, "winget arm64"],
+    ["downdeck-portable-windows-aarch64.zip", "scoop arm64"],
+    [`Downdeck_${VERSION}_x64.dmg`, "homebrew intel"],
+    [`Downdeck_${VERSION}_arm64.deb`, "aur aarch64"],
   ]) {
     const rest = names(VERSION).filter((n) => n !== name);
     assert.throws(() => buildManifests(VERSION, parseSums(sumsText(rest))), new RegExp(`no artifact for ${use}`));
   }
-  const two = parseSums(sumsText([...names(VERSION), "EASY-DOWNLOAD_1.4.1_x64.dmg"]));
+  const two = parseSums(sumsText([...names(VERSION), "Downdeck_1.4.1_x64.dmg"]));
   assert.throws(() => buildManifests(VERSION, two), /more than one artifact for homebrew intel/);
 });
 
@@ -146,7 +146,7 @@ test("the YAML reader accepts only what the generator writes", () => {
 });
 
 test("the command line works on a dist folder and stops at a file that does not match", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ezdl-manifests-"));
+  const dir = mkdtempSync(join(tmpdir(), "downdeck-manifests-"));
   writeSampleDist(dir, names(VERSION));
   try {
     const made = run("generate.mjs", VERSION, dir);
@@ -157,7 +157,7 @@ test("the command line works on a dist folder and stops at a file that does not 
     assert.equal(hostile.status, 1);
     assert.match(hostile.stderr, /refused version/);
 
-    writeFileSync(join(dir, `EASY-DOWNLOAD_${VERSION}_x64.dmg`), "changed after hashing");
+    writeFileSync(join(dir, `Downdeck_${VERSION}_x64.dmg`), "changed after hashing");
     const changed = run("generate.mjs", VERSION, dir);
     assert.equal(changed.status, 1);
     assert.match(changed.stderr, /_x64\.dmg \(homebrew intel\) has SHA-256/);

@@ -214,7 +214,7 @@ async fn matching_pin_serves_typed_https_methods_and_a_live_wss_event_stream() {
 async fn a_base_path_in_the_url_reaches_every_request_and_the_event_stream() {
     let pki = valid_pki();
     let tls = load_server_config(pki.cert_pem.as_bytes(), pki.key_pem.as_bytes()).expect("config");
-    let server = start_server_at(tls, "/apps/ezdl").await;
+    let server = start_server_at(tls, "/apps/downdeck").await;
     let bare = format!("https://127.0.0.1:{}", server.addr.port());
     let policy = TlsPolicy::PinnedLeaf(pki.pin);
     let outside = IpcClient::connect_remote(&bare, Redacted::new(server.key.clone()), policy)
@@ -295,7 +295,7 @@ async fn wrong_api_key_is_a_typed_unauthorized_not_a_tls_failure() {
     let server = honest_server(&pki).await;
     let wrong = IpcClient::connect_remote(
         &server.url(),
-        Redacted::new("ezdl_aaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned()),
+        Redacted::new("ddk_aaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned()),
         TlsPolicy::PinnedLeaf(pki.pin),
     )
     .expect("shape is valid");
@@ -594,7 +594,7 @@ async fn invalid_remote_arguments_are_refused_before_any_socket_is_opened() {
     let probe = StdListener::bind("127.0.0.1:0").expect("probe");
     probe.set_nonblocking(true).expect("nonblocking");
     let port = probe.local_addr().unwrap().port();
-    let token = || Redacted::new("ezdl_abcd1234_0123456789".to_owned());
+    let token = || Redacted::new("ddk_abcd1234_0123456789".to_owned());
 
     for bad in [
         format!("http://127.0.0.1:{port}"),
@@ -629,7 +629,7 @@ async fn invalid_remote_arguments_are_refused_before_any_socket_is_opened() {
     // The Debug output of a built client never contains the key.
     let c = IpcClient::connect_remote(
         &format!("https://127.0.0.1:{port}"),
-        Redacted::new("ezdl_SECRETSENTINEL_xyz".to_owned()),
+        Redacted::new("ddk_SECRETSENTINEL_xyz".to_owned()),
         TlsPolicy::PlatformVerifier,
     )
     .expect("client");
@@ -656,7 +656,7 @@ async fn remote_rpc_that_stalls_after_the_handshake_times_out_after_30_seconds()
     });
     let c = IpcClient::connect_remote(
         &format!("https://127.0.0.1:{port}"),
-        Redacted::new("ezdl_abcd1234_0123456789".to_owned()),
+        Redacted::new("ddk_abcd1234_0123456789".to_owned()),
         TlsPolicy::PinnedLeaf(pki.pin),
     )
     .expect("client");

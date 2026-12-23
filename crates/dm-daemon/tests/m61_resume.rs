@@ -1,8 +1,8 @@
 //! Phase 6 Milestone 6.1 task `1.1`: durable, secret-free resume of **non-HTTP** downloads.
 //!
-//! Every test drives a real `ezdl-daemon --portable <tmp>` process over OS-secured IPC:
+//! Every test drives a real `downdeck-daemon --portable <tmp>` process over OS-secured IPC:
 //! * Metalink / BitTorrent (BEP-19 web seed) / SFTP: pause mid-transfer -> resume -> byte-exact
-//!   completion, proving staged data is **re-used** (piece-verified or `.edpart` offset) instead of
+//!   completion, proving staged data is **re-used** (piece-verified or `.ddpart` offset) instead of
 //!   re-downloaded;
 //! * kill-switch pause -> interface recovery -> resume;
 //! * crash (process kill) -> restart reconciliation moves non-HTTP `Running` rows to `Paused`;
@@ -53,14 +53,14 @@ use tokio::net::TcpListener;
 // ---------------------------------------------------------------------------------------------
 
 fn spawn_daemon_proc(portable_dir: &Path) -> Child {
-    Command::new(PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon")))
+    Command::new(PathBuf::from(env!("CARGO_BIN_EXE_downdeck-daemon")))
         .arg("--portable")
         .arg(portable_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn ezdl-daemon subprocess")
+        .expect("spawn downdeck-daemon subprocess")
 }
 
 async fn wait_for_daemon_client(portable_dir: &Path) -> IpcClient {
@@ -74,7 +74,7 @@ async fn wait_for_daemon_client(portable_dir: &Path) -> IpcClient {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("ezdl-daemon did not become healthy");
+    panic!("downdeck-daemon did not become healthy");
 }
 
 struct DaemonGuard {
@@ -375,7 +375,7 @@ async fn enqueue_metalink(c: &IpcClient, xml: String, dl_dir: &Path) -> String {
 }
 
 fn staged_len(dl_dir: &Path, name: &str) -> u64 {
-    std::fs::metadata(dl_dir.join(format!("{name}.edpart"))).map_or(0, |m| m.len())
+    std::fs::metadata(dl_dir.join(format!("{name}.ddpart"))).map_or(0, |m| m.len())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -416,7 +416,7 @@ async fn metalink_pause_resume_complete_reuses_verified_pieces() {
     wait_state(c, &id, DownloadState::Paused, 10).await;
     assert!(
         staged_len(&dl_dir, "ml.bin") > 0,
-        "pause must keep the staged .edpart"
+        "pause must keep the staged .ddpart"
     );
     let before = mirror.sent.load(Ordering::SeqCst);
     assert!(before < total, "pause landed too late for this test");
@@ -509,7 +509,7 @@ async fn torrent_pause_resume_complete_reuses_staged_pieces() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// SFTP (pure-Rust mock server): pause -> resume from `.edpart` offset -> complete
+// SFTP (pure-Rust mock server): pause -> resume from `.ddpart` offset -> complete
 // ---------------------------------------------------------------------------------------------
 
 /// Offset of the first `read` of every SFTP session, in session order.
@@ -698,7 +698,7 @@ fn direct_req(url: &str, dl_dir: &Path) -> EnqueueRequest {
 }
 
 #[tokio::test]
-async fn sftp_pause_resume_continues_from_edpart_offset_and_holds_no_secret() {
+async fn sftp_pause_resume_continues_from_ddpart_offset_and_holds_no_secret() {
     const PASSWORD: &str = "m61_sftp_password_sentinel_5521";
     let dir = TempDir::new().expect("tempdir");
     let dl_dir = dir.path().join("dl");
@@ -774,7 +774,7 @@ async fn sftp_pause_resume_continues_from_edpart_offset_and_holds_no_secret() {
     assert_eq!(first_reads[0], 0, "{first_reads:?}");
     assert!(
         first_reads[1] >= staged && first_reads[1] < payload.len() as u64,
-        "SFTP resume did not continue from the .edpart offset: staged={staged} resumed_at={}",
+        "SFTP resume did not continue from the .ddpart offset: staged={staged} resumed_at={}",
         first_reads[1]
     );
 
@@ -821,7 +821,7 @@ fn net_settings(kill: bool) -> NetworkSettingsDto {
         dns_mode: DnsModeDto::System,
         doh_endpoint: None,
         doh_bootstrap_ips: Vec::new(),
-        bind_interface: kill.then(|| "ezdl-nonexistent-tun99".to_owned()),
+        bind_interface: kill.then(|| "downdeck-nonexistent-tun99".to_owned()),
         vpn_kill_switch: kill,
     }
 }
@@ -1066,7 +1066,7 @@ async fn cancel_and_delete_scrub_descriptors_and_staged_data() {
     assert_eq!(
         staged_len(&dl_dir, "cx.bin"),
         0,
-        "cancel + delete_partial removes .edpart"
+        "cancel + delete_partial removes .ddpart"
     );
 
     let id_del = paused_metalink(&daemon, &dl_dir, &mirror, &payload, "dx.bin").await;
@@ -1146,7 +1146,7 @@ async fn a_pinned_folder_wins_over_the_row_after_a_restart() {
     let portable = dir.path().join("portable");
     let (pinned, other) = (dir.path().join("pinned"), dir.path().join("other"));
     std::fs::create_dir_all(&other).expect("other folder");
-    let stray = other.join("f.bin.edpart");
+    let stray = other.join("f.bin.ddpart");
     std::fs::write(&stray, b"partial of an older run").expect("stray partial");
     let payload = pattern(64 * 1024);
     let mirror = spawn_mirror(Arc::new(payload.clone()), 1).await;

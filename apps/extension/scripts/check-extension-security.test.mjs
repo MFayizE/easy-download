@@ -19,7 +19,7 @@ import { listZipEntries, readZipEntry } from "./zip-read.mjs";
 
 const common = () => ({
   manifest_version: 3,
-  name: "EASY DOWNLOAD",
+  name: "Downdeck",
   version: "0.1.0",
   permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms"],
   optional_permissions: ["webRequest", "cookies"],

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the opt-in, TLS-only authenticated remote listener of `ezdl-daemon` (Docker / NAS / headless): fail-closed startup, scoped Argon2id-verified API keys, bounded verification cost, cookie sessions with CSRF protection, deny-by-default per-route scopes, trusted-proxy handling and a destination jail. The default daemon remains local-only.
+Defines the opt-in, TLS-only authenticated remote listener of `downdeck-daemon` (Docker / NAS / headless): fail-closed startup, scoped Argon2id-verified API keys, bounded verification cost, cookie sessions with CSRF protection, deny-by-default per-route scopes, trusted-proxy handling and a destination jail. The default daemon remains local-only.
 
 ## Requirements
 
@@ -10,7 +10,7 @@ Defines the opt-in, TLS-only authenticated remote listener of `ezdl-daemon` (Doc
 The daemon MUST open no TCP listener unless `--listen-remote` is given. It MUST refuse to start (non-zero exit naming the flag) for a non-loopback bind without TLS, loopback plaintext without `--trust-proxy`, a key file readable by group/other, invalid PEM, or zero non-revoked API keys.
 
 #### Scenario: Default daemon opens no TCP socket
-- **WHEN** `ezdl-daemon` starts without `--listen-remote`
+- **WHEN** `downdeck-daemon` starts without `--listen-remote`
 - **THEN** the process owns no TCP listening socket and only the OS-ACL'd local IPC endpoint is reachable
 
 #### Scenario: Plaintext non-loopback bind refused
@@ -37,7 +37,7 @@ The remote listener MUST use `rustls` with `aws-lc-rs` (no `ring`), TLS 1.2+ wit
 - **THEN** a warning is logged at startup and `GET /v1/health` reports `insecure: true`
 
 ### Requirement: Scoped Argon2id API Keys
-Remote credentials MUST be `ezdl_<id8>_<secret43>` keys (256-bit random, shown once) whose Argon2id PHC verifier is the only stored form; they MUST be scoped `read`, `control` or `admin` (default `read`), revocable, and never equal to the local file token. Key management routes MUST be reachable only over local IPC.
+Remote credentials MUST be `ddk_<id8>_<secret43>` keys (256-bit random, shown once) whose Argon2id PHC verifier is the only stored form; they MUST be scoped `read`, `control` or `admin` (default `read`), revocable, and never equal to the local file token. Key management routes MUST be reachable only over local IPC.
 
 #### Scenario: Plaintext key never stored
 - **WHEN** a key is created and the SQLite DB, WAL and SHM files are scanned
@@ -86,14 +86,14 @@ Every credential failure MUST return the same `401` status and body class, and u
 - **THEN** status, body and latency class are indistinguishable
 
 ### Requirement: Cookie Sessions, CSRF and Login Origin Check
-`POST /v1/auth/session` MUST require an exact `Origin` equal to `--public-origin`, issue `__Host-ezdl_session[_<suffix>]` (`HttpOnly; Secure; SameSite=Strict; Path=/`, no `Domain`) with a server-side 256-bit id (`<= 64` sessions, `30 min` idle, `12 h` absolute, rotated on login), and require `X-EZDL-CSRF` plus exact `Origin` on state-changing cookie requests.
+`POST /v1/auth/session` MUST require an exact `Origin` equal to `--public-origin`, issue `__Host-downdeck_session[_<suffix>]` (`HttpOnly; Secure; SameSite=Strict; Path=/`, no `Domain`) with a server-side 256-bit id (`<= 64` sessions, `30 min` idle, `12 h` absolute, rotated on login), and require `X-Downdeck-CSRF` plus exact `Origin` on state-changing cookie requests.
 
 #### Scenario: Login from a foreign origin refused
 - **WHEN** `POST /v1/auth/session` carries a missing or different `Origin`
 - **THEN** the response is `403` and no cookie is set
 
 #### Scenario: Missing CSRF header refused
-- **WHEN** a cookie-authenticated `POST /v1/downloads` omits `X-EZDL-CSRF`
+- **WHEN** a cookie-authenticated `POST /v1/downloads` omits `X-Downdeck-CSRF`
 - **THEN** the response is `403` and nothing is enqueued
 
 #### Scenario: Plaintext listener disables cookie login
@@ -245,7 +245,7 @@ An operator MAY set an instance suffix of `1` to `16` ASCII letters, digits, `_`
 - **THEN** a browser can stay signed in to both, and each accepts only its own cookie
 
 #### Scenario: Cookie attributes under a base path
-- **WHEN** the daemon runs with `--base-path /ezdl` and a user signs in
+- **WHEN** the daemon runs with `--base-path /downdeck` and a user signs in
 - **THEN** the cookie name starts with `__Host-` and its path is `/`
 
 #### Scenario: Unsafe suffix refused
@@ -280,26 +280,26 @@ For remote callers, `POST /v1/streams/inspect` and `POST /v1/streams` MUST requi
 - **THEN** the response is `403`
 
 ### Requirement: Base Path Removed Before Policy
-With `--base-path`, the daemon SHALL serve the Web UI, API and event socket below that path. It MUST remove the prefix exactly once, before routing, authentication and policy. The value MUST start with `/`, MUST NOT end with `/`, MUST be at most `128` characters, and MUST contain only letters, digits, `.`, `_` and `-` between single separators, without dot segments. `ezdl --remote` and saved remotes SHALL accept an `https` URL whose path is a valid base path, and MUST refuse any other path.
+With `--base-path`, the daemon SHALL serve the Web UI, API and event socket below that path. It MUST remove the prefix exactly once, before routing, authentication and policy. The value MUST start with `/`, MUST NOT end with `/`, MUST be at most `128` characters, and MUST contain only letters, digits, `.`, `_` and `-` between single separators, without dot segments. `downdeck --remote` and saved remotes SHALL accept an `https` URL whose path is a valid base path, and MUST refuse any other path.
 
 #### Scenario: Policy unchanged under a prefix
 - **WHEN** the complete route and scope matrix runs with and without `--base-path`
 - **THEN** every result is the same
 
 #### Scenario: Path confusion refused
-- **WHEN** a request uses `/ezdl/../v1/settings`, `/ezdl%2fv1/settings`, `//ezdl/v1/settings`, `/ezdlx/v1/health` or `/ezdl/ezdl/v1/settings`
+- **WHEN** a request uses `/downdeck/../v1/settings`, `/downdeck%2fv1/settings`, `//downdeck/v1/settings`, `/downdeckx/v1/health` or `/downdeck/downdeck/v1/settings`
 - **THEN** the response is `404` or `400` and no handler runs
 
 #### Scenario: Request without the prefix
-- **WHEN** `--base-path /ezdl` is set and a client requests `/v1/health`
+- **WHEN** `--base-path /downdeck` is set and a client requests `/v1/health`
 - **THEN** the response is `404`
 
 #### Scenario: Credential in the URL outside the prefix
-- **WHEN** `--base-path /ezdl` is set and a client requests `/ezdl?token=x` or `/v1/health?api_key=x`
+- **WHEN** `--base-path /downdeck` is set and a client requests `/downdeck?token=x` or `/v1/health?api_key=x`
 - **THEN** the response is `400` with the security headers, not a redirect or `404`
 
 #### Scenario: Invalid value refused at startup
-- **WHEN** the value is `ezdl`, `/ezdl/`, `/a/../b` or contains `%`, `?` or `#`
+- **WHEN** the value is `downdeck`, `/downdeck/`, `/a/../b` or contains `%`, `?` or `#`
 - **THEN** startup fails with a configuration error
 
 ### Requirement: Access Classes of Phase 7 Routes

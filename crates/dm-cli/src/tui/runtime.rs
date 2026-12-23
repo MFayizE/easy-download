@@ -50,8 +50,8 @@ impl std::fmt::Display for TuiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotATty => f.write_str(
-                "`ezdl tui` needs an interactive terminal (stdin and stdout must both be a TTY); \
-                 use `ezdl list --json` or `ezdl status --watch` in scripts and pipes",
+                "`downdeck tui` needs an interactive terminal (stdin and stdout must both be a TTY); \
+                 use `downdeck list --json` or `downdeck status --watch` in scripts and pipes",
             ),
             Self::Terminal(e) => write!(f, "terminal error: {e}"),
         }

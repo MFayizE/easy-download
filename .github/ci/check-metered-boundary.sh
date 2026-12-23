@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Metered-connection detection belongs to `ezdl-daemon` alone (metered-network-policy,
+# Metered-connection detection belongs to `downdeck-daemon` alone (metered-network-policy,
 # "Daemon-Only Detection Code"). Checks the dependency trees of all six Tier-1 targets, and first
 # proves with deliberate violations that each rule fires.
 set -euo pipefail
@@ -82,9 +82,9 @@ must_fail() {
 self_test() {
   local linux=x86_64-unknown-linux-gnu mac=aarch64-apple-darwin names
   names="$(tree root "$linux" dm-cli --features dm-platform/metered)"
-  must_fail "ezdl with detection on Linux" "$METERED" rule_client "$names" "$linux"
+  must_fail "downdeck with detection on Linux" "$METERED" rule_client "$names" "$linux"
   names="$(tree root "$mac" dm-cli --features dm-platform/metered)"
-  must_fail "ezdl with detection on macOS" "present: block2" rule_client "$names" "$mac"
+  must_fail "downdeck with detection on macOS" "present: block2" rule_client "$names" "$mac"
   names="$(tree root "$mac" dm-native-host --features dm-platform/metered)"
   must_fail "native host with detection on macOS" "present: objc2" rule_client "$names" "$mac"
   names="$(tree root "$linux" dm-daemon)"
@@ -94,10 +94,10 @@ self_test() {
   names="$(tree root "$mac" dm-daemon)"
   must_fail "Apple crates in a Linux daemon" "present: block2" rule_daemon "$names" "$linux"
   # Cargo cannot even resolve this one while the two lock files hold different zbus versions.
-  names="$(tree desktop "$linux" ezdl-desktop)"$'\n'"$METERED"
+  names="$(tree desktop "$linux" downdeck-desktop)"$'\n'"$METERED"
   must_fail "desktop app with detection" "$METERED" rule_desktop "$names" "$linux"
   # The desktop app really has this crate on macOS, through Tauri.
-  names="$(tree desktop "$mac" ezdl-desktop)"$'\n'"$METERED"
+  names="$(tree desktop "$mac" downdeck-desktop)"$'\n'"$METERED"
   must_fail "objc2-exception-helper in the daemon" "present: objc2-exception-helper" rule_daemon "$names" "$mac"
 }
 
@@ -109,14 +109,14 @@ check_target() {
     names="$(tree root "$target" $spec)"
     finding="$(rule_client "$names" "$target")" || fail "$spec"
   done
-  names="$(tree desktop "$target" ezdl-desktop)"
-  finding="$(rule_desktop "$names" "$target")" || fail ezdl-desktop
+  names="$(tree desktop "$target" downdeck-desktop)"
+  finding="$(rule_desktop "$names" "$target")" || fail downdeck-desktop
   for spec in dm-daemon "dm-daemon --features remote,web-ui" "dm-daemon --features plugins"; do
     # shellcheck disable=SC2086 # "<package> [options]"
     names="$(tree root "$target" $spec)"
     finding="$(rule_daemon "$names" "$target")" || fail "$spec"
   done
-  echo "OK: ${target}: detection is in ezdl-daemon only"
+  echo "OK: ${target}: detection is in downdeck-daemon only"
 }
 
 self_test

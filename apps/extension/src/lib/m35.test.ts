@@ -225,7 +225,7 @@ describe("LinkGrabber pure logic (Task 5.2)", () => {
         },
       ],
     };
-    const key = "ezdl_grab_0123456789abcdef01234567";
+    const key = "downdeck_grab_0123456789abcdef01234567";
     window.location.hash = `#${key}`;
     storageSessionGet.mockResolvedValueOnce({ [key]: payload });
     sendMessage.mockResolvedValueOnce({ total: 1, accepted: 1, rejected: [], droppedHeaders: 0 });

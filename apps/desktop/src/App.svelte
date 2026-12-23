@@ -282,11 +282,11 @@
       }
       if (document.documentElement.dataset.benchUi === "1") {
         const bench = window as unknown as {
-          __ezdlBenchFlushSamples?: number[];
-          __ezdlBenchRunFlush50?: () => number;
+          __downdeckBenchFlushSamples?: number[];
+          __downdeckBenchRunFlush50?: () => number;
         };
-        if (!bench.__ezdlBenchRunFlush50) {
-          bench.__ezdlBenchRunFlush50 = () => {
+        if (!bench.__downdeckBenchRunFlush50) {
+          bench.__downdeckBenchRunFlush50 = () => {
             const ids = cache.order.slice(0, 50);
             const synthetic = ids.map((id, i) => ({
               id,
@@ -306,8 +306,8 @@
             return performance.now() - t0;
           };
         }
-        if (bench.__ezdlBenchFlushSamples && updates.length > 0) {
-          bench.__ezdlBenchFlushSamples.push(performance.now() - tFlushStart);
+        if (bench.__downdeckBenchFlushSamples && updates.length > 0) {
+          bench.__downdeckBenchFlushSamples.push(performance.now() - tFlushStart);
         }
       }
     });
@@ -1096,7 +1096,7 @@
   >
     <div class="sidebar-top">
       {#if !sidebarCollapsed}
-        <span class="brand">EASY DOWNLOAD</span>
+        <span class="brand">Downdeck</span>
       {/if}
       <button
         type="button"

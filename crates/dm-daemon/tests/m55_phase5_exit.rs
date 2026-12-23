@@ -1,6 +1,6 @@
 //! Consolidated Phase 5 Milestone 5.5 security & integration exit suite (`tasks.md` item `5.1`).
 //!
-//! Exercises a real `ezdl-daemon` process (`--portable <tmp_dir>`) over OS-secured IPC:
+//! Exercises a real `downdeck-daemon` process (`--portable <tmp_dir>`) over OS-secured IPC:
 //! 1. `GET /v1/network/interfaces` returns live OS interfaces; `PUT /v1/network/settings`
 //!    rejects plaintext `http://` DoH, missing bootstrap IPs, and SSRF loopback bootstrap IPs.
 //! 2. All 11 write-only vault secret kinds (`POST` succeeds, `GET /v1/vault/{kind}` -> `405`,
@@ -49,7 +49,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
 fn spawn_daemon_proc(portable_dir: &Path) -> Child {
-    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon"));
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_downdeck-daemon"));
     Command::new(daemon_bin)
         .arg("--portable")
         .arg(portable_dir)
@@ -57,7 +57,7 @@ fn spawn_daemon_proc(portable_dir: &Path) -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn ezdl-daemon subprocess")
+        .expect("spawn downdeck-daemon subprocess")
 }
 
 async fn wait_for_daemon_client(portable_dir: &Path) -> IpcClient {
@@ -71,7 +71,7 @@ async fn wait_for_daemon_client(portable_dir: &Path) -> IpcClient {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("ezdl-daemon did not become healthy");
+    panic!("downdeck-daemon did not become healthy");
 }
 
 struct DaemonGuard {
@@ -389,7 +389,7 @@ async fn m55_phase5_network_vault_tofu_metalink_torrent_and_kill_switch_e2e() {
         dns_mode: DnsModeDto::System,
         doh_endpoint: None,
         doh_bootstrap_ips: Vec::new(),
-        bind_interface: Some("ezdl-nonexistent-tun99".into()),
+        bind_interface: Some("downdeck-nonexistent-tun99".into()),
         vpn_kill_switch: true,
     })
     .await
@@ -588,7 +588,7 @@ async fn m55_kill_switch_pauses_active_metalink_task() {
         dns_mode: DnsModeDto::System,
         doh_endpoint: None,
         doh_bootstrap_ips: Vec::new(),
-        bind_interface: Some("ezdl-nonexistent-tun99".into()),
+        bind_interface: Some("downdeck-nonexistent-tun99".into()),
         vpn_kill_switch: true,
     })
     .await

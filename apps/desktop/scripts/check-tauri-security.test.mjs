@@ -66,12 +66,12 @@ describe("tauri.conf.json negative fixtures", () => {
     failsWith((i) => { i.conf.app.windows.push({ label: "evil" }); }, "only the \"main\" window");
     failsWith((i) => { i.conf.build.devUrl = "http://0.0.0.0:1420"; }, "devUrl");
     failsWith((i) => { i.conf.bundle.externalBin = ["binaries/other"]; }, "externalBin");
-    failsWith((i) => { i.conf.bundle.externalBin = ["binaries/ezdl-daemon"]; }, "externalBin");
+    failsWith((i) => { i.conf.bundle.externalBin = ["binaries/downdeck-daemon"]; }, "externalBin");
     failsWith(
       (i) => {
         i.conf.bundle.externalBin = [
-          "binaries/ezdl-daemon",
-          "binaries/ezdl-native-host",
+          "binaries/downdeck-daemon",
+          "binaries/downdeck-native-host",
           "binaries/extra",
         ];
       },

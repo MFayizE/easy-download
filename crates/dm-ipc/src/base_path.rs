@@ -1,4 +1,4 @@
-//! The one rule for base paths (`/ezdl`), shared by `ezdl-daemon --base-path` and `ezdl --remote`.
+//! The one rule for base paths (`/downdeck`), shared by `downdeck-daemon --base-path` and `downdeck --remote`.
 
 /// Longest accepted base path.
 pub const MAX_BASE_PATH_BYTES: usize = 128;
@@ -41,8 +41,8 @@ mod tests {
     fn base_paths_have_one_strict_form() {
         let longest = format!("/{}", "a".repeat(MAX_BASE_PATH_BYTES - 1));
         for good in [
-            "/ezdl",
-            "/apps/ezdl",
+            "/downdeck",
+            "/apps/downdeck",
             "/a.b_c-D9",
             "/v10",
             "/v1x",
@@ -57,22 +57,22 @@ mod tests {
             "",
             "/",
             "//",
-            "ezdl",
-            "/ezdl/",
-            "//ezdl",
+            "downdeck",
+            "/downdeck/",
+            "//downdeck",
             "/a//b",
             "/.",
             "/..",
             "/a/../b",
             "/a/./b",
-            "/%65zdl",
+            "/%64owndeck",
             "/ez%2fdl",
-            "/ezdl?x",
-            "/ezdl#x",
+            "/downdeck?x",
+            "/downdeck#x",
             "/ez dl",
-            " /ezdl",
-            "/ezdl\n",
-            "/ezdl\r\nX: y",
+            " /downdeck",
+            "/downdeck\n",
+            "/downdeck\r\nX: y",
             "/ez\0dl",
             "/ez\\dl",
             "/ez;dl",
@@ -81,8 +81,8 @@ mod tests {
             "/\u{e9}zdl",
             "/v1",
             "/v1/",
-            "/v1/ezdl",
-            "https://host/ezdl",
+            "/v1/downdeck",
+            "https://host/downdeck",
             &too_long,
         ] {
             assert!(validate_base_path(bad).is_err(), "{bad:?}");

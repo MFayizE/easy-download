@@ -1,6 +1,6 @@
 [package]
 name = "dm-protocols"
-description = "Multi-protocol download drivers (Metalink v4/v3, BitTorrent, SFTP, FTPS, Cloud/AI) for EASY DOWNLOAD"
+description = "Multi-protocol download drivers (Metalink v4/v3, BitTorrent, SFTP, FTPS, Cloud/AI) for Downdeck"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

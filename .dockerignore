@@ -11,7 +11,7 @@ apps/web/e2e/
 apps/desktop/
 apps/extension/
 audit_*.txt
-*.edpart
+*.ddpart
 data/
 **/data/
 .env

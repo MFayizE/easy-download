@@ -1045,7 +1045,7 @@ mod tests {
             return;
         }
 
-        let target = dir.path().join("installer.exe.edpart");
+        let target = dir.path().join("installer.exe.ddpart");
         fs::write(&target, b"MZ-test").expect("write target");
 
         let meta = OriginMetadata {
@@ -1077,7 +1077,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let subkey = format!(
-            "Software\\Google\\Chrome\\NativeMessagingHosts\\dev.easydownload.native_host.test.{}.{nanos}",
+            "Software\\Google\\Chrome\\NativeMessagingHosts\\io.github.mfayize.downdeck.native_host.test.{}.{nanos}",
             std::process::id()
         );
         let _cleanup = Cleanup(subkey.clone());

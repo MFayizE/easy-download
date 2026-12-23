@@ -255,7 +255,7 @@ Added four exact-pinned **development-only** dependencies (none ship inside `dis
 
 | Package | Version | License | Role |
 | :--- | :--- | :--- | :--- |
-| `@playwright/test` | `1.66.1` | `Apache-2.0` | Chromium E2E test runner against real local unpacked extension + `ezdl-native-host` + `ezdl-daemon` |
+| `@playwright/test` | `1.66.1` | `Apache-2.0` | Chromium E2E test runner against real local unpacked extension + `downdeck-native-host` + `downdeck-daemon` |
 | `@webext-core/fake-browser` | `2.0.2` | `MIT` | In-memory WebExtensions API mock for Vitest unit tests |
 | `jsdom` | `29.1.1` | `MIT` | DOM environment for Svelte 5 popup/options accessibility unit tests |
 | `@testing-library/svelte` | `5.4.2` | `MIT` | Component testing utilities for Svelte 5 |

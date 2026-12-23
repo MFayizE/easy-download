@@ -2,7 +2,7 @@ schema: spec-driven
 skillsScope: project
 
 context: |
-  Project: EASY DOWNLOAD (binaries: `ezdl`, `ezdl-daemon`, Phase 3 `ezdl-native-host`; partial suffix: `.edpart`).
+  Project: Downdeck (binaries: `downdeck`, `downdeck-daemon`, Phase 3 `downdeck-native-host`; partial suffix: `.ddpart`).
   License: MIT OR Apache-2.0 for all core crates; copyleft/proprietary helpers (yt-dlp, FFmpeg, UnRAR) strictly isolated as optional external sidecars.
   Foundational Architecture Reference: `docs/architecture/01..09` (all ADRs 001–009 ACCEPTED).
 
@@ -14,7 +14,7 @@ context: |
   - SQLite via `rusqlite >= 0.44.0` (`bundled`, SQLite `3.55.0`, remediating `RUSTSEC-2026-0459`), single-writer actor (`BEGIN IMMEDIATE`) + read pool.
 
   Locked SLO Budgets:
-  - Headless `ezdl-daemon` idle RSS `< 25 MB`; Desktop minimized-to-tray `< 40 MB` (`window.destroy()`); Desktop active window `< 180 MB`; Desktop installer `< 20 MB`.
+  - Headless `downdeck-daemon` idle RSS `< 25 MB`; Desktop minimized-to-tray `< 40 MB` (`window.destroy()`); Desktop active window `< 180 MB`; Desktop installer `< 20 MB`.
   - Saturate `>= 1 Gbps` (`>= 125 MB/s`) with bounded per-download write buffer `<= 16 MiB` default (`32 MiB` max).
   - 100% completion latency `< 50 ms` (`O(1)` same-volume rename + `< 1 ms` `blake3::hazmat` Merkle fold; zero full-file disk re-read unless SHA-256/512/MD5 explicitly requested).
   - Crash recovery: `0` silent byte corruption; uncheckpointed window `<= 8–16 MiB`; `verified_cursor` advances strictly at completed `1 MiB` block boundaries (plus final EOF block).
@@ -23,8 +23,8 @@ context: |
   Mandatory Security Invariants:
   - Manual per-hop redirect loop (`<= 10` hops, HTTP/HTTPS only, cross-origin stripping of Authorization/Cookie/Proxy-Authorization/sensitive headers per `CVE-2026-64684`, HTTPS->HTTP downgrade blocked by default).
   - Connect-time IP validation against SSRF/DNS rebinding (proxy-mode allows local `127.0.0.1`/LAN proxy endpoint while still blocking literal private/loopback/metadata/`*.localhost` targets unless `--allow-private-network`).
-  - `SafeDestPath` newtype (`str::floor_char_boundary` UTF-8 clamping `<= 255` bytes incl. `.edpart` + collision suffix, Windows reserved device names, BiDi/ADS colon stripping) + OS non-clobbering atomic rename + Windows Defender sharing-violation backoff retry.
-  - OS MOTW applied BEFORE finalize rename: Windows `:Zone.Identifier` (userinfo/query + all `\r`/`\n`/NUL/control chars stripped to prevent INI CRLF injection), macOS `com.apple.quarantine` (`0081;<unix_ts_hex>;EASY DOWNLOAD;`, omitting `0x0040`), Linux `user.xdg.origin.url`.
+  - `SafeDestPath` newtype (`str::floor_char_boundary` UTF-8 clamping `<= 255` bytes incl. `.ddpart` + collision suffix, Windows reserved device names, BiDi/ADS colon stripping) + OS non-clobbering atomic rename + Windows Defender sharing-violation backoff retry.
+  - OS MOTW applied BEFORE finalize rename: Windows `:Zone.Identifier` (userinfo/query + all `\r`/`\n`/NUL/control chars stripped to prevent INI CRLF injection), macOS `com.apple.quarantine` (`0081;<unix_ts_hex>;Downdeck;`, omitting `0x0040`), Linux `user.xdg.origin.url`.
   - `Redacted<T>` for all secrets/headers/tokens; never persist plaintext auth headers in SQLite.
   - Local IPC: Unix UDS (`0700`/`0600`) or Windows `NamedPipeListener` (`axum::serve::Listener`, SDDL `D:(A;;GA;;;<USER_SID>)`, `reject_remote_clients(true)`, RAII `LocalFree` guards, concurrent pipe rotation) + constant-time 256-bit bearer token.
 

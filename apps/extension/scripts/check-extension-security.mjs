@@ -28,7 +28,7 @@ export const REQUIRED_PERMISSIONS = [
 ];
 export const OPTIONAL_PERMISSIONS = ["cookies", "webRequest"];
 export const OPTIONAL_HOST_PERMISSIONS = ["<all_urls>"];
-export const GECKO_ID = "ezdl@easy-download.dev";
+export const GECKO_ID = "downdeck@mfayize.github.io";
 
 export const ZIP_BUDGET_BYTES = 250 * 1024;
 export const POPUP_JS_GZIP_BUDGET_BYTES = 40 * 1024;

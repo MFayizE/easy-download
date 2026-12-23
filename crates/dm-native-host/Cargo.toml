@@ -1,6 +1,6 @@
 [package]
 name = "dm-native-host"
-description = "Native Messaging host (ezdl-native-host) for the EASY DOWNLOAD browser extension: strict framing, typed protocol v1, sanitizer, caller verification."
+description = "Native Messaging host (downdeck-native-host) for the Downdeck browser extension: strict framing, typed protocol v1, sanitizer, caller verification."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,8 +15,8 @@ default = []
 dev-extension-ids = []
 
 [[bin]]
-name = "ezdl-native-host"
-path = "src/bin/ezdl-native-host.rs"
+name = "downdeck-native-host"
+path = "src/bin/downdeck-native-host.rs"
 
 [lints]
 workspace = true

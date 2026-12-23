@@ -6,7 +6,7 @@
 //!   physically absent from release (`dist`) binaries.
 
 /// Firefox add-on ID declared in the extension manifest (`browser_specific_settings.gecko.id`).
-pub const FIREFOX_GECKO_ID: &str = "ezdl@easy-download.dev";
+pub const FIREFOX_GECKO_ID: &str = "downdeck@mfayize.github.io";
 
 /// Production Chromium-family extension IDs (Chrome Web Store, Edge Add-ons). Empty until the
 /// store listings are created; a release host therefore refuses every Chromium caller until then.
@@ -20,7 +20,7 @@ pub const PRODUCTION_CHROMIUM_IDS: &[&str] = &[];
 pub const DEV_EXTENSION_IDS: &[&str] = &["hcmpakifffgclonoljanhkdlilldcknd"];
 
 /// Native Messaging host name registered with the browsers.
-pub const HOST_NAME: &str = "dev.easydownload.native_host";
+pub const HOST_NAME: &str = "io.github.mfayize.downdeck.native_host";
 
 /// `true` iff `id` is a well-formed Chromium extension ID (32 characters, `a`–`p`).
 #[must_use]

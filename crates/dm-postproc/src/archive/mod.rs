@@ -3,7 +3,7 @@
 //! Defenses enforced unconditionally across every supported format (`.zip`, `.7z`,
 //! `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.zst`, `.tar.xz`):
 //! - Free-space check of the declared size, before anything is created
-//! - Same-volume sibling staging directory (`.ezdl-extract-<uuid>/`) with RAII cleanup
+//! - Same-volume sibling staging directory (`.downdeck-extract-<uuid>/`) with RAII cleanup
 //! - Fail-closed member path validation (zip-slip, drive/UNC, BiDi, NUL, reserved names)
 //! - **`CVE-2026-58052`** NTFS ADS rejection (`:` anywhere in member name)
 //! - Fail-closed rejection of symlinks, hardlinks, FIFOs, sockets, device nodes, anti-items
@@ -160,7 +160,7 @@ pub(crate) struct StagingGuard {
 impl StagingGuard {
     pub(crate) fn create_sibling(dest_dir: &Path) -> Result<Self, ArchiveError> {
         fs::create_dir_all(dest_dir)?;
-        let staging = dest_dir.join(format!(".ezdl-extract-{}", Uuid::now_v7()));
+        let staging = dest_dir.join(format!(".downdeck-extract-{}", Uuid::now_v7()));
         fs::create_dir(&staging)?;
         Ok(Self {
             path: staging,

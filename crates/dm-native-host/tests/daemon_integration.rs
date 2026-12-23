@@ -1,8 +1,8 @@
-//! Real-process integration tests pairing the real `ezdl-native-host` binary with a real
-//! `ezdl-daemon` binary inside an isolated portable temp directory.
+//! Real-process integration tests pairing the real `downdeck-native-host` binary with a real
+//! `downdeck-daemon` binary inside an isolated portable temp directory.
 //!
 //! Covers:
-//! - offline `hello` -> `start_daemon` (via verified `ezdl-native-host.json`) -> `online` (portable)
+//! - offline `hello` -> `start_daemon` (via verified `downdeck-native-host.json`) -> `online` (portable)
 //! - `status`, `pause_all`, `resume_all`, `subscribe` -> `daemon_state: online`
 //! - SSRF boundary enforced live across browser host -> daemon (`127.0.0.1` -> `SsrfBlocked`)
 //! - killed daemon -> `daemon_state: offline` event and `daemon_offline` RPC error (no path/token leaks)
@@ -42,12 +42,12 @@ fn read_frame(reader: &mut impl Read) -> serde_json::Value {
 }
 
 fn daemon_binary_path() -> Option<PathBuf> {
-    let host_exe = PathBuf::from(env!("CARGO_BIN_EXE_ezdl-native-host"));
+    let host_exe = PathBuf::from(env!("CARGO_BIN_EXE_downdeck-native-host"));
     let dir = host_exe.parent()?;
     let name = if cfg!(windows) {
-        "ezdl-daemon.exe"
+        "downdeck-daemon.exe"
     } else {
-        "ezdl-daemon"
+        "downdeck-daemon"
     };
     let candidate = dir.join(name);
     candidate.is_file().then_some(candidate)
@@ -87,32 +87,32 @@ fn real_host_and_real_daemon_lifecycle_ssrf_and_kill_recovery() {
     let Some(daemon_src) = daemon_binary_path() else {
         // Ensure `cargo build --locked -p dm-daemon` runs before this integration test when invoked standalone.
         panic!(
-            "missing ezdl-daemon binary next to ezdl-native-host; run `cargo build --locked -p dm-daemon` first"
+            "missing downdeck-daemon binary next to downdeck-native-host; run `cargo build --locked -p dm-daemon` first"
         );
     };
 
     let root = TempDir::new().expect("tempdir");
     // Copy host + daemon into portable root with `.portable` marker and verified side-config.
     let host_name = if cfg!(windows) {
-        "ezdl-native-host.exe"
+        "downdeck-native-host.exe"
     } else {
-        "ezdl-native-host"
+        "downdeck-native-host"
     };
     let daemon_name = if cfg!(windows) {
-        "ezdl-daemon.exe"
+        "downdeck-daemon.exe"
     } else {
-        "ezdl-daemon"
+        "downdeck-daemon"
     };
     let host_dst = root.path().join(host_name);
     let daemon_dst = root.path().join(daemon_name);
-    std::fs::copy(env!("CARGO_BIN_EXE_ezdl-native-host"), &host_dst).expect("copy host");
+    std::fs::copy(env!("CARGO_BIN_EXE_downdeck-native-host"), &host_dst).expect("copy host");
     std::fs::copy(&daemon_src, &daemon_dst).expect("copy daemon");
     std::fs::write(root.path().join(".portable"), b"").expect("portable marker");
     let side_cfg = serde_json::json!({
         "schema": 1,
         "daemon_exe": daemon_dst,
     });
-    let side_cfg_path = root.path().join("ezdl-native-host.json");
+    let side_cfg_path = root.path().join("downdeck-native-host.json");
     std::fs::write(&side_cfg_path, side_cfg.to_string()).expect("write side config");
     #[cfg(unix)]
     {
@@ -147,7 +147,7 @@ fn real_host_and_real_daemon_lifecycle_ssrf_and_kill_recovery() {
     let raw_off = hello_off.to_string();
     assert!(!raw_off.contains("token") && !raw_off.contains("pipe"));
 
-    // 2. `start_daemon` launches real `ezdl-daemon` in portable mode and adopts it.
+    // 2. `start_daemon` launches real `downdeck-daemon` in portable mode and adopts it.
     stdin
         .write_all(&frame(r#"{"v":1,"rid":2,"op":"start_daemon"}"#))
         .unwrap();
@@ -253,13 +253,13 @@ fn real_host_and_real_daemon_lifecycle_ssrf_and_kill_recovery() {
 #[test]
 fn direct_launch_daemon_next_to_portable_marker_activates_portable_mode() {
     let Some(daemon_src) = daemon_binary_path() else {
-        panic!("missing ezdl-daemon binary next to ezdl-native-host");
+        panic!("missing downdeck-daemon binary next to downdeck-native-host");
     };
     let root = TempDir::new().expect("tempdir");
     let daemon_name = if cfg!(windows) {
-        "ezdl-daemon.exe"
+        "downdeck-daemon.exe"
     } else {
-        "ezdl-daemon"
+        "downdeck-daemon"
     };
     let daemon_dst = root.path().join(daemon_name);
     std::fs::copy(&daemon_src, &daemon_dst).expect("copy daemon");
@@ -291,13 +291,13 @@ fn direct_launch_daemon_next_to_portable_marker_activates_portable_mode() {
     let _ = child.wait();
     assert!(
         portable_ok,
-        "ezdl-daemon launched directly next to .portable must enter portable mode"
+        "downdeck-daemon launched directly next to .portable must enter portable mode"
     );
 }
 
 #[test]
 fn oversize_frame_with_open_stdin_exits_4_without_hanging() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ezdl-native-host"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_downdeck-native-host"))
         .arg(dev_origin())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

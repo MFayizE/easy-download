@@ -128,7 +128,7 @@
 
 <main class="options">
   <header>
-    <h1>EASY DOWNLOAD Options</h1>
+    <h1>Downdeck Options</h1>
     <p class="muted">
       All downloads run in your local daemon. No telemetry, remote fonts, or persistent content scripts.
     </p>

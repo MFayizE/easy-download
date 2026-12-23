@@ -17,10 +17,10 @@ describe("Login", () => {
     render(Login, { onSignedIn });
     const input = screen.getByLabelText("API key") as HTMLInputElement;
     expect(input.type).toBe("password");
-    await fireEvent.input(input, { target: { value: "ezdl_aaaaaaaa_secret" } });
+    await fireEvent.input(input, { target: { value: "ddk_aaaaaaaa_secret" } });
     await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() => expect(onSignedIn).toHaveBeenCalledWith("control"));
-    expect(login).toHaveBeenCalledWith("ezdl_aaaaaaaa_secret");
+    expect(login).toHaveBeenCalledWith("ddk_aaaaaaaa_secret");
     expect(input.value).toBe("");
   });
 
@@ -38,10 +38,10 @@ describe("Login", () => {
   it("never renders the typed key in the page", async () => {
     vi.spyOn(api, "login").mockRejectedValue(new ApiError(401, "UNAUTHORIZED", "authentication required"));
     render(Login, { onSignedIn: vi.fn() });
-    await fireEvent.input(screen.getByLabelText("API key"), { target: { value: "ezdl_SENTINEL_key" } });
+    await fireEvent.input(screen.getByLabelText("API key"), { target: { value: "ddk_SENTINEL_key" } });
     await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await screen.findByRole("alert");
-    expect(document.body.innerText ?? document.body.textContent).not.toContain("ezdl_SENTINEL_key");
+    expect(document.body.innerText ?? document.body.textContent).not.toContain("ddk_SENTINEL_key");
   });
 });
 

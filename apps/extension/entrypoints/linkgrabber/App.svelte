@@ -199,7 +199,7 @@
       if (res && typeof res === "object" && "accepted" in res) {
         summary = res;
         sendDone = res.total;
-        liveNotice = `Sent ${res.accepted} of ${res.total} links to EASY DOWNLOAD.`;
+        liveNotice = `Sent ${res.accepted} of ${res.total} links to Downdeck.`;
       } else {
         liveNotice = "Unable to send batch to native host.";
       }

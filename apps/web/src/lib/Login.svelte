@@ -28,13 +28,13 @@
 
 <main class="login">
   <form class="card" onsubmit={submit}>
-    <h1>EASY DOWNLOAD</h1>
+    <h1>Downdeck</h1>
     <p class="muted">Sign in with a remote API key. It is sent once and never stored by this page.</p>
     {#if banner}
       <p class="banner" role="status">{banner}</p>
     {/if}
     <!-- Password managers save an entry under this name. It is not sent. -->
-    <input type="text" name="username" autocomplete="username" value="EASY DOWNLOAD" readonly hidden />
+    <input type="text" name="username" autocomplete="username" value="Downdeck" readonly hidden />
     <label for="api-key">API key</label>
     <input
       id="api-key"
@@ -43,7 +43,7 @@
       bind:value={key}
       autocomplete="current-password"
       spellcheck="false"
-      placeholder="ezdl_xxxxxxxx_…"
+      placeholder="ddk_xxxxxxxx_…"
       aria-describedby={error ? "login-error" : undefined}
     />
     {#if error}

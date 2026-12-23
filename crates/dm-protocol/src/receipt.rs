@@ -9,14 +9,14 @@ use crate::base64;
 use crate::v1::SignatureStatus;
 
 /// The only receipt format.
-pub const RECEIPT_SCHEMA: &str = "ezdl-receipt/1";
+pub const RECEIPT_SCHEMA: &str = "downdeck-receipt/1";
 /// Largest receipt file that is read.
 pub const MAX_RECEIPT_BYTES: usize = 64 * 1024;
 
 /// Text before the signed bytes, so a signature made for a receipt fits nothing else.
-const DOMAIN: &[u8] = b"ezdl-receipt-v1\n";
+const DOMAIN: &[u8] = b"downdeck-receipt-v1\n";
 
-/// Contents of an `.ezdl-receipt.json` file.
+/// Contents of an `.downdeck-receipt.json` file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {

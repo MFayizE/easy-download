@@ -39,7 +39,7 @@ esac
 fail() { echo "::error::$*"; exit 1; }
 
 work="$(mktemp -d)"
-volume="ezdl-s75-$$"
+volume="downdeck-s75-$$"
 cleanup() {
   docker volume rm -f "$volume" >/dev/null 2>&1 || true
   rm -rf "$work"

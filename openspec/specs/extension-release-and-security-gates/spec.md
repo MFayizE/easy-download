@@ -86,7 +86,7 @@ The gate SHALL enforce **R-10** size budgets, **R-11** Firefox `gecko.id`, `stri
 - **THEN** the gate MUST fail naming R-14
 
 ### Requirement: Dev Key and Extension IDs
-A development public `"key"` MAY be injected only for unpacked development/CI builds (its private half MUST NOT be committed or retained), the Firefox gecko ID SHALL be `ezdl@easy-download.dev`, and production Chrome Web Store/Edge IDs SHALL be committed constants in `crates/dm-native-host` updated when listings are created. Dev IDs MUST be compiled only under `cfg(any(debug_assertions, feature = "dev-extension-ids"))`.
+A development public `"key"` MAY be injected only for unpacked development/CI builds (its private half MUST NOT be committed or retained), the Firefox gecko ID SHALL be `downdeck@mfayize.github.io`, and production Chrome Web Store/Edge IDs SHALL be committed constants in `crates/dm-native-host` updated when listings are created. Dev IDs MUST be compiled only under `cfg(any(debug_assertions, feature = "dev-extension-ids"))`.
 
 #### Scenario: Release host contains no dev ID
 - **WHEN** the production host binary is scanned
@@ -126,11 +126,11 @@ CI SHALL build `dist-chrome.zip` and `dist-firefox.zip` twice from clean checkou
 - **THEN** `Format & Clippy`, `MSRV`, and the six-platform `Test Matrix` MUST run its unit and integration tests
 
 #### Scenario: Host release ID gate
-- **WHEN** the release workflow builds `ezdl-native-host`
+- **WHEN** the release workflow builds `downdeck-native-host`
 - **THEN** it MUST build without feature `dev-extension-ids` and assert the dev ID string is absent
 
 ### Requirement: Release Pipeline Integration and Size Gates
-`release.yml` SHALL build `ezdl-native-host` with the `dist` profile for all six Tier-1 targets, bundle it as a Tauri `externalBin` and next to `.portable` in portable archives, publish `dist-chrome.zip`, `dist-firefox.zip`, `sources-firefox.zip`, and `SHA256SUMS`, attach SLSA provenance, and keep the installer size gate (`< 20,000,000 B`; AppImage `< 120,000,000 B`).
+`release.yml` SHALL build `downdeck-native-host` with the `dist` profile for all six Tier-1 targets, bundle it as a Tauri `externalBin` and next to `.portable` in portable archives, publish `dist-chrome.zip`, `dist-firefox.zip`, `sources-firefox.zip`, and `SHA256SUMS`, attach SLSA provenance, and keep the installer size gate (`< 20,000,000 B`; AppImage `< 120,000,000 B`).
 
 #### Scenario: Installers stay within budget
 - **WHEN** the dry-run release completes on all six targets

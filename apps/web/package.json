@@ -1,9 +1,9 @@
 {
-  "name": "ezdl-web-ui",
+  "name": "downdeck-web-ui",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "EASY DOWNLOAD remote Web UI (Svelte 5 + Vite). Same-origin, embedded in ezdl-daemon behind the `web-ui` feature; talks only to /v1/* with a cookie session.",
+  "description": "Downdeck remote Web UI (Svelte 5 + Vite). Same-origin, embedded in downdeck-daemon behind the `web-ui` feature; talks only to /v1/* with a cookie session.",
   "license": "MIT OR Apache-2.0",
   "engines": {
     "node": ">=22.12",

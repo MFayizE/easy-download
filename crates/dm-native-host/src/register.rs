@@ -14,16 +14,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{FIREFOX_GECKO_ID, HOST_NAME, PRODUCTION_CHROMIUM_IDS, is_valid_chromium_id};
 
-/// Fixed manifest `"description"` identifying entries owned by EASY DOWNLOAD.
-pub const MARKER_DESCRIPTION: &str = "EASY DOWNLOAD native messaging host (managed by ezdl; remove with: ezdl native-host uninstall)";
+/// Fixed manifest `"description"` identifying entries owned by Downdeck.
+pub const MARKER_DESCRIPTION: &str = "Downdeck native messaging host (managed by downdeck; remove with: downdeck native-host uninstall)";
 
 /// Canonical host binary filename for the current OS.
 #[must_use]
 pub const fn host_binary_name() -> &'static str {
     if cfg!(windows) {
-        "ezdl-native-host.exe"
+        "downdeck-native-host.exe"
     } else {
-        "ezdl-native-host"
+        "downdeck-native-host"
     }
 }
 
@@ -31,9 +31,9 @@ pub const fn host_binary_name() -> &'static str {
 #[must_use]
 pub const fn daemon_binary_name() -> &'static str {
     if cfg!(windows) {
-        "ezdl-daemon.exe"
+        "downdeck-daemon.exe"
     } else {
-        "ezdl-daemon"
+        "downdeck-daemon"
     }
 }
 
@@ -361,14 +361,12 @@ pub fn standard_host_dir(home_dir: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(local)
-                .join("easy-download")
-                .join("native-host");
+            return PathBuf::from(local).join("downdeck").join("native-host");
         }
         home_dir
             .join("AppData")
             .join("Local")
-            .join("easy-download")
+            .join("downdeck")
             .join("native-host")
     }
     #[cfg(target_os = "macos")]
@@ -376,18 +374,18 @@ pub fn standard_host_dir(home_dir: &Path) -> PathBuf {
         home_dir
             .join("Library")
             .join("Application Support")
-            .join("EasyDownload")
+            .join("downdeck")
             .join("native-host")
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
-            return PathBuf::from(xdg).join("easy-download").join("native-host");
+            return PathBuf::from(xdg).join("downdeck").join("native-host");
         }
         home_dir
             .join(".local")
             .join("share")
-            .join("easy-download")
+            .join("downdeck")
             .join("native-host")
     }
 }
@@ -628,7 +626,7 @@ pub fn plan_install(
     };
     let side_config = host_target
         .parent()
-        .map_or_else(PathBuf::new, |p| p.join("ezdl-native-host.json"));
+        .map_or_else(PathBuf::new, |p| p.join("downdeck-native-host.json"));
 
     let mut actions = Vec::new();
     let mut replaces_existing = Vec::new();
@@ -845,7 +843,7 @@ pub fn plan_uninstall(
     let mut deleted_reg_keys = std::collections::HashSet::new();
     let std_dir = standard_host_dir(home_dir);
     let std_host = std_dir.join(host_binary_name());
-    let std_side = std_dir.join("ezdl-native-host.json");
+    let std_side = std_dir.join("downdeck-native-host.json");
     let (kept_manifests, kept_standard_host) =
         collect_kept_resources(browsers, home_dir, manifest_dir_override, reg, &std_host);
 
@@ -1035,7 +1033,7 @@ mod tests {
 
     #[test]
     fn golden_manifest_schema_split_chromium_vs_firefox() {
-        let host = Path::new("/opt/ezdl/ezdl-native-host");
+        let host = Path::new("/opt/downdeck/downdeck-native-host");
         let id = "hcmpakifffgclonoljanhkdlilldcknd".to_owned();
         let chrom = render_chromium_manifest(host, std::slice::from_ref(&id)).unwrap();
         let c_val: serde_json::Value = serde_json::from_str(&chrom).unwrap();
@@ -1095,7 +1093,7 @@ mod tests {
         };
         let plan = apply_install(&opts, &home, &reg).unwrap();
         assert_eq!(plan.host_target_path, host_exe.to_string_lossy());
-        assert!(portable.join("ezdl-native-host.json").is_file());
+        assert!(portable.join("downdeck-native-host.json").is_file());
         assert!(mdir.join(format!("{HOST_NAME}.json")).is_file());
 
         let rows = inspect_status(&[BrowserKind::Chrome], &home, Some(&mdir), &reg);
@@ -1115,7 +1113,7 @@ mod tests {
         let foreign_mp = mdir.join(format!("{HOST_NAME}.json"));
         std::fs::write(
             &foreign_mp,
-            r#"{"name":"dev.easydownload.native_host","description":"Other app","path":"/bin/other","type":"stdio","allowed_origins":[]}"#,
+            r#"{"name":"io.github.mfayize.downdeck.native_host","description":"Other app","path":"/bin/other","type":"stdio","allowed_origins":[]}"#,
         )
         .unwrap();
         #[cfg(windows)]
@@ -1241,7 +1239,7 @@ mod tests {
         // Standard mode cleanup removes unused host binary + side-config once no browser remains.
         let std_dir = standard_host_dir(&home);
         let std_host = std_dir.join(host_binary_name());
-        let std_side = std_dir.join("ezdl-native-host.json");
+        let std_side = std_dir.join("downdeck-native-host.json");
         let saved_host = std::fs::read(&std_host).ok();
         let saved_side = std::fs::read(&std_side).ok();
         let std_opts = InstallOptions {

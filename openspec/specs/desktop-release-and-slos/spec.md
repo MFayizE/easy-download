@@ -7,7 +7,7 @@ Define the tag-triggered, least-privilege, SHA-pinned release pipeline with prov
 ## Requirements
 
 ### Requirement: Tag-Triggered Least-Privilege Release Workflow
-`.github/workflows/release.yml` SHALL run only on version tags, default to no permissions with per-job minimal grants, pin every third-party action to a full commit SHA, and build MSI and NSIS (Windows), DMG (macOS arm64 and x64), and AppImage, DEB, and RPM (Linux) installers that bundle the `ezdl-daemon` sidecar.
+`.github/workflows/release.yml` SHALL run only on version tags, default to no permissions with per-job minimal grants, pin every third-party action to a full commit SHA, and build MSI and NSIS (Windows), DMG (macOS arm64 and x64), and AppImage, DEB, and RPM (Linux) installers that bundle the `downdeck-daemon` sidecar.
 
 #### Scenario: Workflow policy is machine-checked
 - **WHEN** CI parses `release.yml`

@@ -41,7 +41,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<TrayIcon<R>> {
         .try_state::<AppState>()
         .is_some_and(|s| s.ui.silent_mode());
 
-    let show = MenuItem::with_id(app, ID_SHOW, "Show EASY DOWNLOAD", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, ID_SHOW, "Show Downdeck", true, None::<&str>)?;
     let pause = MenuItem::with_id(app, ID_PAUSE_ALL, "Pause all", true, None::<&str>)?;
     let resume = MenuItem::with_id(app, ID_RESUME_ALL, "Resume all", true, None::<&str>)?;
     let silent = CheckMenuItem::with_id(
@@ -70,7 +70,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<TrayIcon<R>> {
     )?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
-        .tooltip("EASY DOWNLOAD")
+        .tooltip("Downdeck")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| handle_menu_event(app, event.id().as_ref()))

@@ -15,7 +15,7 @@
   (data (i32.const 256) "uncategorized")
   (global $bump (mut i32) (i32.const 1024))
 
-  (func (export "ezdl_alloc") (param $n i32) (result i32)
+  (func (export "downdeck_alloc") (param $n i32) (result i32)
     (local $p i32)
     (local.set $p (global.get $bump))
     (global.set $bump (i32.add (global.get $bump) (local.get $n)))
@@ -27,7 +27,7 @@
               (i32.and (i32.ge_u (local.get $c) (i32.const 48)) (i32.le_u (local.get $c) (i32.const 57))))
       (i32.or (i32.eq (local.get $c) (i32.const 95)) (i32.eq (local.get $c) (i32.const 45)))))
 
-  (func (export "ezdl_post_hook") (param $in_ptr i32) (param $in_len i32) (result i64)
+  (func (export "downdeck_post_hook") (param $in_ptr i32) (param $in_len i32) (result i64)
     (local $i i32) (local $v i32) (local $k i32) (local $len i32) (local $o i32) (local $ok i32)
     (local.set $v (i32.const -1))
     ;; find `"category":"` (12 bytes) in the input

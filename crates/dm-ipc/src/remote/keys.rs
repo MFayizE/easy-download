@@ -29,7 +29,7 @@ pub const CACHE_CAPACITY: usize = 64;
 /// Verified-key cache time-to-live.
 pub const CACHE_TTL: Duration = Duration::from_secs(60);
 
-const KEY_PREFIX: &str = "ezdl_";
+const KEY_PREFIX: &str = "ddk_";
 const ID8_LEN: usize = 8;
 const SECRET_LEN: usize = 43;
 const ID_ALPHABET: &[u8; 32] = b"0123456789abcdefghijklmnopqrstuv";
@@ -49,7 +49,7 @@ pub struct ParsedKey<'a> {
     pub secret: &'a str,
 }
 
-/// Parses `ezdl_<id8>_<secret43>` (`id8` = `[0-9a-v]{8}`, `secret43` = base64url). `None` for any
+/// Parses `ddk_<id8>_<secret43>` (`id8` = `[0-9a-v]{8}`, `secret43` = base64url). `None` for any
 /// other shape. Callers MUST apply [`MAX_CREDENTIAL_BYTES`] first.
 #[must_use]
 pub fn parse_key(raw: &str) -> Option<ParsedKey<'_>> {
@@ -112,7 +112,7 @@ fn b64url(bytes: &[u8]) -> String {
     out
 }
 
-/// Generates `ezdl_<id8>_<secret43>` from 5 + 32 CSPRNG bytes.
+/// Generates `ddk_<id8>_<secret43>` from 5 + 32 CSPRNG bytes.
 pub fn generate_key() -> Result<GeneratedKey, IpcError> {
     let mut idb = [0u8; ID8_LEN];
     fill_random(&mut idb)?;
@@ -274,10 +274,10 @@ mod tests {
         let good = generate_key().unwrap().full;
         for bad in [
             String::new(),
-            "ezdl_".into(),
+            "ddk_".into(),
             good[1..].to_owned(),
             format!("{good}x"),
-            good.replacen("ezdl_", "ezdk_", 1),
+            good.replacen("ddk_", "ddx_", 1),
             good.replacen('_', "-", 2),
             format!("{}!{}", &good[..20], &good[21..]),
             good.to_uppercase(),

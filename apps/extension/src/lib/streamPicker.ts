@@ -3,7 +3,7 @@ import type { StreamAudioInfo, StreamInspectionInfo, StreamVariantInfo } from ".
 
 export const OPEN_PICKER_COMMAND = "open-stream-picker";
 /** Session flag that tells the popup to start in the picker. */
-export const OPEN_PICKER_KEY = "ezdl_open_picker_v1";
+export const OPEN_PICKER_KEY = "downdeck_open_picker_v1";
 export const OPEN_PICKER_MS = 5_000;
 /** Reading a playlist and planning a stream need several requests in the daemon. */
 export const STREAM_REQUEST_TIMEOUT_MS = 30_000;
@@ -158,9 +158,9 @@ export function streamFailure(err: unknown): StreamFailure {
 }
 
 export const STREAM_FAILURE_TEXT: Record<StreamFailure, string> = {
-  update_app: "Update the EASY DOWNLOAD app to save streams from the browser.",
+  update_app: "Update the Downdeck app to save streams from the browser.",
   daemon_offline: "The download engine is not running.",
-  host_missing: "The EASY DOWNLOAD app is not connected.",
+  host_missing: "The Downdeck app is not connected.",
   no_space: "Not enough free disk space for this stream.",
   refused: "This stream cannot be saved.",
   failed: "The stream could not be read.",

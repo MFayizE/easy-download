@@ -1,10 +1,10 @@
-//! `ezdl-plugin-host`: the out-of-process `wasmi` sandbox.
+//! `downdeck-plugin-host`: the out-of-process `wasmi` sandbox.
 //!
 //! Links `wasmi`, `serde`, `serde_json`, `sha2` and `base64` ONLY (no `dm-net`, `dm-db`,
 //! `dm-storage`, `dm-postproc`, `dm-protocols`, `dm-ipc` or vault). It talks to its parent
 //! exclusively through length-prefixed JSON frames on stdin/stdout; only frames ever reach stdout.
 //!
-//! Usage: `ezdl-plugin-host --module <abs .wasm> --sha256 <hex>`
+//! Usage: `downdeck-plugin-host --module <abs .wasm> --sha256 <hex>`
 
 #![forbid(unsafe_code)]
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]

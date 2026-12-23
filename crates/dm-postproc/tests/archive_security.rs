@@ -137,7 +137,7 @@ fn has_leftover_staging(dir: &Path) -> bool {
     entries.flatten().any(|e| {
         e.file_name()
             .to_string_lossy()
-            .starts_with(".ezdl-extract-")
+            .starts_with(".downdeck-extract-")
     })
 }
 

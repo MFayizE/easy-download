@@ -1,7 +1,7 @@
 import type { BypassHostRule, ExtensionSettings, TrustedHostRule } from "./types";
 
-export const SETTINGS_STORAGE_KEY = "ezdl_settings_v1";
-export const BYPASS_NEXT_KEY = "ezdl_bypass_next_until";
+export const SETTINGS_STORAGE_KEY = "downdeck_settings_v1";
+export const BYPASS_NEXT_KEY = "downdeck_bypass_next_until";
 export const ONE_SHOT_BYPASS_MS = 10_000;
 export const DEFAULT_MIN_SIZE_BYTES = 1024 * 1024; // 1 MiB
 export const MAX_MIN_SIZE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB

@@ -1,4 +1,4 @@
-//! `ezdl why <ID>`: the daemon's diagnosis in plain words.
+//! `downdeck why <ID>`: the daemon's diagnosis in plain words.
 
 use std::fmt::Write as _;
 
@@ -43,7 +43,7 @@ fn cause(found: &DownloadDiagnostics) -> String {
         SlowCause::Retries => "The connection fails repeatedly and has to be retried.".to_owned(),
         SlowCause::LowPeerCount => "Few peers have this torrent now.".to_owned(),
         SlowCause::NotSlow => {
-            "Nothing in EASY DOWNLOAD holds it back; the network sets its speed.".to_owned()
+            "Nothing in Downdeck holds it back; the network sets its speed.".to_owned()
         }
         SlowCause::Unknown if found.state == DownloadState::Running => {
             "Unknown: no cause stands out. Try again in a few seconds.".to_owned()
@@ -56,7 +56,9 @@ fn advice(action: SlowAction, id: &str) -> String {
     match action {
         SlowAction::ChangeSpeedLimit => "change the speed limit in the settings.".to_owned(),
         SlowAction::ChangeSchedule => "change the schedule in the settings.".to_owned(),
-        SlowAction::ResumeAnyway => format!("run `ezdl resume {}` to download anyway.", clean(id)),
+        SlowAction::ResumeAnyway => {
+            format!("run `downdeck resume {}` to download anyway.", clean(id))
+        }
         SlowAction::WaitForServer => "wait; it continues by itself.".to_owned(),
         SlowAction::UseFasterDisk => "choose a folder on a faster disk.".to_owned(),
     }

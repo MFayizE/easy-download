@@ -65,17 +65,17 @@ import type {
   StatusSummary,
 } from "../src/lib/types";
 
-const ALARM_NAME = "ezdl_status_tick";
+const ALARM_NAME = "downdeck_status_tick";
 const MAX_LOG_ENTRIES = 50;
 const MAX_RECENT_ITEMS = 5;
-const HANDOFF_LOG_KEY = "ezdl_handoff_log_v1";
-const RECENT_KEY = "ezdl_recent_v1";
-const PENDING_TRUST_KEY = "ezdl_pending_trust_host";
-const MENU_DOWNLOAD = "ezdl_menu_download";
-const MENU_DOWNLOAD_CREDS = "ezdl_menu_download_creds";
-const MENU_CAPTURE_PAGE = "ezdl_menu_capture_page";
-const MENU_CAPTURE_SEL = "ezdl_menu_capture_selection";
-const MENU_REFRESH = "ezdl_menu_refresh";
+const HANDOFF_LOG_KEY = "downdeck_handoff_log_v1";
+const RECENT_KEY = "downdeck_recent_v1";
+const PENDING_TRUST_KEY = "downdeck_pending_trust_host";
+const MENU_DOWNLOAD = "downdeck_menu_download";
+const MENU_DOWNLOAD_CREDS = "downdeck_menu_download_creds";
+const MENU_CAPTURE_PAGE = "downdeck_menu_capture_page";
+const MENU_CAPTURE_SEL = "downdeck_menu_capture_selection";
+const MENU_REFRESH = "downdeck_menu_refresh";
 
 let inFlightHandoffs = 0;
 const openPopupPorts = new Set<{ postMessage(msg: unknown): void; disconnect(): void }>();
@@ -656,12 +656,12 @@ async function registerContextMenus(): Promise<void> {
     await browser.contextMenus.removeAll();
     browser.contextMenus.create({
       id: MENU_DOWNLOAD,
-      title: "Download with EASY DOWNLOAD",
+      title: "Download with Downdeck",
       contexts: ["link", "video", "audio", "image"],
     });
     browser.contextMenus.create({
       id: MENU_DOWNLOAD_CREDS,
-      title: "Download with EASY DOWNLOAD — including login cookies",
+      title: "Download with Downdeck — including login cookies",
       contexts: ["link"],
     });
     browser.contextMenus.create({

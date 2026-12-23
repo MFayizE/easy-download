@@ -16,13 +16,17 @@ fuzz_target!(|data: &[u8]| {
     }
     // Every rejection serializes to a bounded, well-formed error frame.
     if let Err(err) = &parsed {
-        let bytes = to_frame_bytes(&ErrorFrame::new(err.rid, err.code)).expect("error frame serializes");
+        let bytes =
+            to_frame_bytes(&ErrorFrame::new(err.rid, err.code)).expect("error frame serializes");
         assert!(bytes.len() <= frame::MAX_OUT);
         serde_json::from_slice::<serde_json::Value>(&bytes).expect("error frame is JSON");
     }
 
     // 2. Treat the same bytes as a raw inbound stream: length-prefix handling must be total.
-    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("runtime");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
     rt.block_on(async {
         let mut reader = data;
         loop {
@@ -32,7 +36,12 @@ fuzz_target!(|data: &[u8]| {
                     let _ = parse_request(&payload);
                 }
                 Ok(None) => break,
-                Err(FrameError::TooLarge | FrameError::Empty | FrameError::NotUtf8 | FrameError::Truncated) => break,
+                Err(
+                    FrameError::TooLarge
+                    | FrameError::Empty
+                    | FrameError::NotUtf8
+                    | FrameError::Truncated,
+                ) => break,
                 Err(other) => panic!("unexpected framing error: {other:?}"),
             }
         }

@@ -29,7 +29,7 @@ pub const MAX_WRITE_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 /// Coalescing flush threshold per segment (`512 KiB`).
 pub const COALESCE_FLUSH_THRESHOLD_BYTES: usize = 512 * 1024;
 
-/// Summary returned when the dedicated writer thread closes and hands off `.edpart`
+/// Summary returned when the dedicated writer thread closes and hands off `.ddpart`
 /// for atomic finalization.
 #[derive(Debug, Clone)]
 pub struct CompletedWriterSummary {
@@ -68,7 +68,7 @@ enum WriterCmd {
     },
 }
 
-/// Handle to a single-owner dedicated OS writer thread for one active `.edpart`.
+/// Handle to a single-owner dedicated OS writer thread for one active `.ddpart`.
 pub struct DownloadWriterHandle {
     tx: mpsc::Sender<WriterCmd>,
     budget_sem: Arc<Semaphore>,
@@ -123,7 +123,7 @@ impl DownloadWriterHandle {
 
         let worker_inflight = Arc::clone(&inflight_bytes);
         let join = thread::Builder::new()
-            .name("ezdl-disk-writer".to_owned())
+            .name("downdeck-disk-writer".to_owned())
             .spawn(move || {
                 let mut state = WriterThreadState::new(
                     file,
@@ -224,7 +224,7 @@ impl DownloadWriterHandle {
             .map_err(|_| StorageError::Io("disk writer dropped FlushAndSync reply".to_owned()))?
     }
 
-    /// Reads `block_index` from `.edpart` and verifies its `blake3::hazmat`
+    /// Reads `block_index` from `.ddpart` and verifies its `blake3::hazmat`
     /// chaining value (or single-block root hash when total file `<= 1 MiB`).
     pub async fn verify_block(
         &self,
@@ -246,7 +246,7 @@ impl DownloadWriterHandle {
     }
 
     /// Seeds already-verified `1 MiB` block chaining values loaded from SQLite
-    /// when resuming an existing `.edpart` file.
+    /// when resuming an existing `.ddpart` file.
     pub async fn seed_completed_blocks(
         &self,
         blocks: Vec<(u64, [u8; 32])>,

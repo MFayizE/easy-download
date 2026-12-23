@@ -135,7 +135,7 @@ pub enum RunnerError {
     Platform(#[from] dm_platform::PlatformError),
     #[error(
         "the system refuses to start `{0}`: its folder may be on a volume mounted with `noexec`. \
-         Streams that EASY DOWNLOAD saves by itself need no such program"
+         Streams that Downdeck saves by itself need no such program"
     )]
     NotExecutable(String),
     #[error("I/O error: {0}")]

@@ -1,4 +1,4 @@
-//! `ezdl add --curl -`: a `curl` command from standard input. It is not accepted as an argument,
+//! `downdeck add --curl -`: a `curl` command from standard input. It is not accepted as an argument,
 //! because other programs can read arguments and the shell saves them in its history.
 
 use std::io::Read;
@@ -8,8 +8,8 @@ use dm_protocol::curl::{CurlError, CurlRequest, MAX_CURL_COMMAND_BYTES, parse_cu
 /// Shown, with exit code `2`, when `--curl` is followed by anything but `-`. The argument itself
 /// is not repeated: it may hold cookies.
 pub const STDIN_ONLY: &str = "`--curl` reads the command from standard input only, because \
-     arguments are visible to other programs. Use `ezdl add --curl -` and paste the command, or \
-     `ezdl add --curl - < command.txt`";
+     arguments are visible to other programs. Use `downdeck add --curl -` and paste the command, or \
+     `downdeck add --curl - < command.txt`";
 
 /// Reads and parses the command. Nothing is sent and no daemon is needed.
 pub fn read(input: impl Read) -> Result<CurlRequest, String> {

@@ -27,20 +27,20 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
   it("login posts the key once WITHOUT a CSRF header, then keeps the CSRF value in memory only", async () => {
     mockFetch((url) => (url === "v1/auth/session" ? json({ scope: "control", csrf: "csrf-abc", expires_in: 1200 }) : json({})));
     expect(api.hasCsrf()).toBe(false);
-    const res = await api.login("ezdl_aaaaaaaa_secret");
+    const res = await api.login("ddk_aaaaaaaa_secret");
     expect(res.scope).toBe("control");
     expect(api.hasCsrf()).toBe(true);
     const login = calls[0] as Call;
     expect(login.init.method).toBe("POST");
-    expect(headersOf(login)["X-EZDL-CSRF"]).toBeUndefined();
-    expect(JSON.parse(login.init.body as string)).toEqual({ key: "ezdl_aaaaaaaa_secret" });
+    expect(headersOf(login)["X-Downdeck-CSRF"]).toBeUndefined();
+    expect(JSON.parse(login.init.body as string)).toEqual({ key: "ddk_aaaaaaaa_secret" });
     expect(login.init.credentials).toBe("same-origin");
     // Nothing is persisted anywhere the page could later read back.
     expect(JSON.stringify(Object.entries(window.localStorage))).not.toContain("csrf-abc");
     expect(document.cookie).not.toContain("csrf-abc");
   });
 
-  it("every state-changing call attaches X-EZDL-CSRF; GET never does; all are same-origin", async () => {
+  it("every state-changing call attaches X-Downdeck-CSRF; GET never does; all are same-origin", async () => {
     mockFetch((url) => (url === "v1/auth/session" ? json({ scope: "admin", csrf: "tok", expires_in: 1 }) : new Response(null, { status: 204 })));
     await api.login("k");
     calls = [];
@@ -53,7 +53,7 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
     await api.add("https://example.com/a", false);
     await api.updateSettings({ overwrite_existing: true });
     for (const c of calls) {
-      expect(headersOf(c)["X-EZDL-CSRF"], `${c.init.method} ${c.url}`).toBe("tok");
+      expect(headersOf(c)["X-Downdeck-CSRF"], `${c.init.method} ${c.url}`).toBe("tok");
       expect(c.init.credentials).toBe("same-origin");
       expect(c.url.startsWith("v1/")).toBe(true);
     }
@@ -62,7 +62,7 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
     mockFetch(() => json({ items: [] }));
     await api.list(10);
     await api.stats().catch(() => {});
-    expect(calls.every((c) => headersOf(c)["X-EZDL-CSRF"] === undefined)).toBe(true);
+    expect(calls.every((c) => headersOf(c)["X-Downdeck-CSRF"] === undefined)).toBe(true);
   });
 
   it("logout clears the in-memory CSRF even when the request fails", async () => {
@@ -96,7 +96,7 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
     const { url } = calls[0] as Call;
     const origin = location.origin;
     const ws = origin.replace(/^http/, "ws");
-    for (const [page, base] of [["/", "/"], ["/index.html", "/"], ["/ezdl/", "/ezdl/"], ["/apps/ezdl/", "/apps/ezdl/"]]) {
+    for (const [page, base] of [["/", "/"], ["/index.html", "/"], ["/downdeck/", "/downdeck/"], ["/apps/downdeck/", "/apps/downdeck/"]]) {
       history.replaceState(null, "", page);
       expect(new URL(url, document.baseURI).href).toBe(`${origin}${base}v1/health`);
       expect(eventsUrl(250)).toBe(`${ws}${base}v1/events?interval_ms=250`);

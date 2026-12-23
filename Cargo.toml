@@ -22,8 +22,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
-authors = ["EASY DOWNLOAD Contributors"]
-repository = "https://github.com/MFayizE/easy-download"
+authors = ["Downdeck Contributors"]
+repository = "https://github.com/MFayizE/downdeck"
 
 [workspace.dependencies]
 # Internal workspace crates
@@ -148,7 +148,7 @@ wasmi = { version = "2.0.6", default-features = false, features = ["std", "valid
 # Dev & Testing
 wat = "1.264.0"
 proptest = "1.12.0"
-# Phase 6 M6.4: `ezdl tui` (dm-cli feature `tui` only; never in the daemon, dm-ipc, dm-core or the desktop tree).
+# Phase 6 M6.4: `downdeck tui` (dm-cli feature `tui` only; never in the daemon, dm-ipc, dm-core or the desktop tree).
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
 crossterm = { version = "0.29.0", default-features = false, features = ["events", "windows"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
@@ -171,7 +171,7 @@ doc_markdown = "allow"
 
 # Size-optimized profile used ONLY for the sidecar bundled into desktop installers
 # (`cargo build --profile dist -p dm-daemon`). Ordinary `release` (benchmarks, CI) is unchanged.
-# `ezdl-native-host` is built with `CARGO_PROFILE_DIST_OPT_LEVEL=s` on top of it. A package override
+# `downdeck-native-host` is built with `CARGO_PROFILE_DIST_OPT_LEVEL=s` on top of it. A package override
 # here would leave its symbols in, because it has a program (see below).
 [profile.dist]
 inherits = "release"

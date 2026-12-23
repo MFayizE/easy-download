@@ -50,7 +50,7 @@ pub const MAX_ATTENTION_PAGE: u32 = 40;
 pub const MAX_ATTENTION_EVENT_ITEMS: usize = 5;
 /// Maximum serialized byte size of unsolicited `summary` / `attention` event frames.
 pub const MAX_EVENT_FRAME_BYTES: usize = 64 * 1024;
-/// Maximum allowed `ezdl-native-host.json` side-config file size.
+/// Maximum allowed `downdeck-native-host.json` side-config file size.
 pub const MAX_SIDE_CONFIG_BYTES: u64 = 4096;
 /// Maximum qualities and audio tracks listed by `inspect_stream`.
 pub const MAX_STREAM_CHOICES: usize = 64;
@@ -58,7 +58,7 @@ pub const MAX_STREAM_CHOICES: usize = 64;
 pub const MAX_STREAM_TEXT_CHARS: usize = 200;
 /// Connect / probe timeout for `hello`'s daemon check.
 pub const HELLO_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-/// Maximum poll duration after `start_daemon` spawns `ezdl-daemon`.
+/// Maximum poll duration after `start_daemon` spawns `downdeck-daemon`.
 pub const START_DAEMON_POLL_LIMIT: Duration = Duration::from_secs(3);
 
 /// Boxed `Send` future alias (keeps `dm-native-host` free of `async-trait`).
@@ -121,7 +121,7 @@ pub trait DaemonApi: Send + Sync {
     fn start_daemon(&self) -> BoxFut<'_, Result<DaemonState, ErrorCode>>;
 }
 
-/// Side-by-side `ezdl-native-host.json` configuration schema (P5 trust boundary).
+/// Side-by-side `downdeck-native-host.json` configuration schema (P5 trust boundary).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SideConfig {
@@ -129,8 +129,8 @@ struct SideConfig {
     daemon_exe: String,
 }
 
-/// Validates side-by-side `ezdl-native-host.json` strictly per Phase 3 P5 rules and returns the
-/// canonicalized `ezdl-daemon` executable path.
+/// Validates side-by-side `downdeck-native-host.json` strictly per Phase 3 P5 rules and returns the
+/// canonicalized `downdeck-daemon` executable path.
 pub fn load_verified_daemon_exe(config_path: &Path) -> Result<PathBuf, ErrorCode> {
     let meta = std::fs::symlink_metadata(config_path).map_err(|_| ErrorCode::Internal)?;
     if meta.file_type().is_symlink() {
@@ -173,9 +173,9 @@ pub fn load_verified_daemon_exe(config_path: &Path) -> Result<PathBuf, ErrorCode
         return Err(ErrorCode::Internal);
     }
     let expected_name = if cfg!(windows) {
-        "ezdl-daemon.exe"
+        "downdeck-daemon.exe"
     } else {
-        "ezdl-daemon"
+        "downdeck-daemon"
     };
     let actual_name = canonical
         .file_name()
@@ -211,7 +211,7 @@ impl LocalDaemonApi {
         // `resolve_app_dirs` takes the full executable path (it calls `.parent()` internally).
         let dirs =
             dm_platform::resolve_app_dirs(None, Some(&exe)).map_err(|_| ErrorCode::Internal)?;
-        let side_config_path = Some(exe_dir.join("ezdl-native-host.json"));
+        let side_config_path = Some(exe_dir.join("downdeck-native-host.json"));
         Ok(Self::new(dirs, side_config_path))
     }
 
@@ -2355,15 +2355,15 @@ mod tests {
     fn side_config_trust_rejects_invalid_configs_and_accepts_valid() {
         let dir = tempfile::TempDir::new().unwrap();
         let daemon_name = if cfg!(windows) {
-            "ezdl-daemon.exe"
+            "downdeck-daemon.exe"
         } else {
-            "ezdl-daemon"
+            "downdeck-daemon"
         };
         let daemon_path = dir.path().join(daemon_name);
         std::fs::write(&daemon_path, b"stub").unwrap();
         let wrong_path = dir.path().join("other.exe");
         std::fs::write(&wrong_path, b"stub").unwrap();
-        let cfg = dir.path().join("ezdl-native-host.json");
+        let cfg = dir.path().join("downdeck-native-host.json");
 
         // Reject > 4 KiB.
         std::fs::write(&cfg, "x".repeat(4097)).unwrap();

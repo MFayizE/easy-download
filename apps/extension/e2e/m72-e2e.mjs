@@ -21,7 +21,7 @@ import { chromium } from "@playwright/test";
 const EXT_DIR = resolve(".output/chrome-mv3-dev");
 assert.ok(existsSync(join(EXT_DIR, "popup.html")), "Run `npm run build:chrome:dev` first");
 
-const profileDir = mkdtempSync(join(tmpdir(), "ezdl-m72-e2e-"));
+const profileDir = mkdtempSync(join(tmpdir(), "downdeck-m72-e2e-"));
 const hits = [];
 const site = http.createServer((req, res) => {
   hits.push(`${req.method} ${req.url}`);
@@ -35,7 +35,7 @@ let context;
 try {
   context = await chromium.launchPersistentContext(profileDir, {
     headless: false,
-    ...(process.env.EZDL_E2E_BROWSER ? { executablePath: process.env.EZDL_E2E_BROWSER } : {}),
+    ...(process.env.DOWNDECK_E2E_BROWSER ? { executablePath: process.env.DOWNDECK_E2E_BROWSER } : {}),
     args: [
       `--disable-extensions-except=${EXT_DIR}`,
       `--load-extension=${EXT_DIR}`,
@@ -126,7 +126,7 @@ try {
         seenAt: Date.now(),
       });
       await globalThis.chrome.storage.session.set({
-        ezdl_streams_v1: { entries: [entry("third.m3u8"), entry("drm.m3u8"), entry("master.m3u8")] },
+        downdeck_streams_v1: { entries: [entry("third.m3u8"), entry("drm.m3u8"), entry("master.m3u8")] },
       });
     },
     { tabId: videoTab, site: origin },
@@ -169,7 +169,7 @@ try {
   assert.equal(await panel.locator("b").count(), 0, "a track name is never markup");
   await panel.getByLabel("Video").selectOption("1");
   await panel.getByRole("button", { name: "Download as MP4" }).click();
-  await panel.getByRole("button", { name: "Sent to EASY DOWNLOAD" }).waitFor({ timeout: 5_000 });
+  await panel.getByRole("button", { name: "Sent to Downdeck" }).waitFor({ timeout: 5_000 });
   await badgeIs("✓", "the result covers the count");
 
   const frames = await sw.evaluate(() => globalThis.frames);

@@ -2,7 +2,7 @@
 
 //! Feature-gated local OS-secured IPC transport (Unix Domain Sockets / custom
 //! Windows `NamedPipeListener`) serving versioned `/v1/...` HTTP + WebSocket
-//! JSON APIs and a zero-`reqwest`, zero-`axum` client SDK for `EASY DOWNLOAD`.
+//! JSON APIs and a zero-`reqwest`, zero-`axum` client SDK for `Downdeck`.
 
 #[cfg(any(feature = "remote", feature = "remote-client"))]
 pub mod base_path;

@@ -1,6 +1,6 @@
 // Phase 7 M7.1: saves streams from a local HLS server with a real daemon and no sidecar, then
 // decodes each result in headless Chromium.
-//   node streams.mjs --daemon <ezdl-daemon> --ezdl <ezdl> [--fixtures <dir with master.m3u8>]
+//   node streams.mjs --daemon <downdeck-daemon> --downdeck <downdeck> [--fixtures <dir with master.m3u8>]
 // Without --fixtures, `ffmpeg` makes them (only as a test fixture generator: the daemon is
 // started with an empty PATH, so it cannot run any program).
 import { spawn, spawnSync } from "node:child_process";
@@ -16,14 +16,14 @@ const opt = (name) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 const daemon = opt("--daemon");
-const ezdl = opt("--ezdl");
-if (!daemon || !ezdl) {
-  console.error("usage: node streams.mjs --daemon <ezdl-daemon> --ezdl <ezdl> [--fixtures <dir>]");
+const downdeck = opt("--downdeck");
+if (!daemon || !downdeck) {
+  console.error("usage: node streams.mjs --daemon <downdeck-daemon> --downdeck <downdeck> [--fixtures <dir>]");
   process.exit(2);
 }
 
 const SECONDS = 12;
-const dir = mkdtempSync(join(tmpdir(), "ezdl-streams-"));
+const dir = mkdtempSync(join(tmpdir(), "downdeck-streams-"));
 
 const run = (cmd, argv) => {
   const r = spawnSync(cmd, argv, { encoding: "utf8", timeout: 180_000 });
@@ -154,7 +154,7 @@ try {
     env: { ...process.env, PATH: join(dir, "nothing"), Path: join(dir, "nothing") },
   });
   const deadline = Date.now() + 30_000;
-  while (spawnSync(ezdl, ["--portable", portable, "--no-autostart", "list"]).status !== 0) {
+  while (spawnSync(downdeck, ["--portable", portable, "--no-autostart", "list"]).status !== 0) {
     check(Date.now() < deadline, "the daemon did not start");
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -165,7 +165,7 @@ try {
     // Asynchronous, so that the fixture server can answer while the command waits.
     await new Promise((resolve, reject) => {
       const cli = spawn(
-        ezdl,
+        downdeck,
         ["--portable", portable, "--no-autostart", "stream", "add", `${source.url}/${playlist}`,
           "--allow-private-network", "--dir", out, "--filename", name, "--wait"],
         { stdio: "inherit", timeout: 180_000 },

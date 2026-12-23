@@ -61,8 +61,8 @@ pub async fn prepare(
         .map_err(|e| format!("--listen-remote: cannot read the API key store: {e}"))?;
     if active == 0 {
         return Err("--listen-remote: no active API keys exist (there is no anonymous mode); create one with \
-                    `ezdl-daemon remote-key create --label <name> --scope read|control|admin` or \
-                    `ezdl remote key create` against a local daemon, then restart"
+                    `downdeck-daemon remote-key create --label <name> --scope read|control|admin` or \
+                    `downdeck remote key create` against a local daemon, then restart"
             .to_owned());
     }
 

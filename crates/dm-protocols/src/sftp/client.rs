@@ -234,7 +234,7 @@ impl SftpClient {
     /// Downloads a remote SFTP file safely into `dest_dir`:
     /// 1. Validates URL + connect-time SSRF.
     /// 2. Verifies SSH host key STRICTLY before transmitting any credentials.
-    /// 3. Streams bytes into `<filename>.edpart` (resuming if requested).
+    /// 3. Streams bytes into `<filename>.ddpart` (resuming if requested).
     /// 4. Applies OS MOTW (sanitized URL) and renames via `rename_noreplace`.
     #[allow(clippy::too_many_lines)]
     pub async fn download(

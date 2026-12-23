@@ -5,7 +5,7 @@
 Please **do not** open a public GitHub issue for security vulnerabilities.
 
 Report vulnerabilities privately through **GitHub Private Vulnerability Reporting** on this repository (`Security` → `Report a vulnerability`), or contact the maintainers via GitHub. Include:
-- Affected component (`ezdl-daemon`, `ezdl`, `ezdl-desktop`, `ezdl-native-host`, or `apps/extension`)
+- Affected component (`downdeck-daemon`, `downdeck`, `downdeck-desktop`, `downdeck-native-host`, or `apps/extension`)
 - Version / commit SHA and OS / architecture
 - Minimal reproduction steps and expected vs actual behavior
 
@@ -13,8 +13,8 @@ We aim to acknowledge reports within **72 hours** and coordinate disclosure once
 
 ## Supported Scope
 
-- `crates/dm-*` (`ezdl-daemon`, `ezdl`, `ezdl-native-host`)
-- `apps/desktop` (`ezdl-desktop` Tauri shell + Svelte frontend)
+- `crates/dm-*` (`downdeck-daemon`, `downdeck`, `downdeck-native-host`)
+- `apps/desktop` (`downdeck-desktop` Tauri shell + Svelte frontend)
 - `apps/extension` (Manifest V3 browser extension for Chromium and Firefox)
 - `.github/workflows/` release & security gates
 
@@ -26,4 +26,4 @@ We aim to acknowledge reports within **72 hours** and coordinate disclosure once
 
 ## Third-Party Agent Skills Note
 
-Directories such as `.agents/skills/` and `.claude/skills/` contain development-time reference skills from upstream open-source repositories under their own licenses. They are **never** compiled into, bundled with, or executed by any EASY DOWNLOAD binary, desktop installer, or browser extension artifact.
+Directories such as `.agents/skills/` and `.claude/skills/` contain development-time reference skills from upstream open-source repositories under their own licenses. They are **never** compiled into, bundled with, or executed by any Downdeck binary, desktop installer, or browser extension artifact.

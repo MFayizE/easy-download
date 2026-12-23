@@ -30,7 +30,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 
-const ORIGIN: &str = "https://ezdl.example";
+const ORIGIN: &str = "https://downdeck.example";
 
 mod common;
 use common::MockDaemon;
@@ -202,7 +202,7 @@ impl Client {
         body: Option<&[u8]>,
     ) -> Option<Resp> {
         let stream = self.stream.as_mut()?;
-        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: ezdl.example\r\n");
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: downdeck.example\r\n");
         for (k, v) in headers {
             req.push_str(&format!("{k}: {v}\r\n"));
         }
@@ -380,7 +380,7 @@ async fn scope_route_matrix_matches_the_static_policy_table() {
 
 #[tokio::test]
 async fn scope_route_matrix_is_the_same_below_a_base_path() {
-    check_scope_route_matrix(Some("/ezdl")).await;
+    check_scope_route_matrix(Some("/downdeck")).await;
 }
 
 async fn check_scope_route_matrix(base_path: Option<&'static str>) {
@@ -484,7 +484,7 @@ async fn all_policy_rows_answer_alike_with_and_without_a_base_path() {
     assert_eq!(POLICY_ROWS.len(), 72);
     for admin in [false, true] {
         let mut answers: Vec<Vec<(String, u16, String)>> = Vec::new();
-        for base_path in [None, Some("/apps/ezdl")] {
+        for base_path in [None, Some("/apps/downdeck")] {
             let stack = start(Opts {
                 admin,
                 base_path,
@@ -534,7 +534,7 @@ async fn all_policy_rows_answer_alike_with_and_without_a_base_path() {
 #[tokio::test]
 async fn path_confusion_never_gets_past_the_base_path() {
     let stack = start(Opts {
-        base_path: Some("/ezdl"),
+        base_path: Some("/downdeck"),
         ..DEFAULT_OPTS
     })
     .await;
@@ -542,57 +542,62 @@ async fn path_confusion_never_gets_past_the_base_path() {
     let auth = bearer(&key);
     let auth = [("Authorization", auth.as_str())];
     let mut c = Client::new(stack.addr);
-    let ok = c.request("GET", "/ezdl/v1/downloads", &auth, None).await;
+    let ok = c
+        .request("GET", "/downdeck/v1/downloads", &auth, None)
+        .await;
     assert_eq!(ok.status, 200);
     for path in [
-        "/ezdl/ezdl/v1/downloads",
-        "/%65zdl/v1/downloads",
-        "/ezdl%2fv1/downloads",
-        "/ezdl/%761/downloads",
-        "/ezdl//v1/downloads",
-        "//ezdl/v1/downloads",
-        "/ezdl/../v1/downloads",
-        "/ezdl/../ezdl/v1/downloads",
-        "/ezdl/./v1/downloads",
-        "/./ezdl/v1/downloads",
-        "/x/../ezdl/v1/downloads",
-        "/ezdl/%2e%2e/v1/downloads",
-        "/ezdl;/v1/downloads",
-        "/ezdl-evil/v1/downloads",
-        "/ezdlx/v1/downloads",
-        "/ezdlv1/downloads",
-        "/EZDL/v1/downloads",
+        "/downdeck/downdeck/v1/downloads",
+        "/%64owndeck/v1/downloads",
+        "/downdeck%2fv1/downloads",
+        "/downdeck/%761/downloads",
+        "/downdeck//v1/downloads",
+        "//downdeck/v1/downloads",
+        "/downdeck/../v1/downloads",
+        "/downdeck/../downdeck/v1/downloads",
+        "/downdeck/./v1/downloads",
+        "/./downdeck/v1/downloads",
+        "/x/../downdeck/v1/downloads",
+        "/downdeck/%2e%2e/v1/downloads",
+        "/downdeck;/v1/downloads",
+        "/downdeck-evil/v1/downloads",
+        "/downdeckx/v1/downloads",
+        "/downdeckv1/downloads",
+        "/DOWNDECK/v1/downloads",
         "/v1/downloads",
         "/",
         "/index.html",
-        "/ezdl/unknown",
+        "/downdeck/unknown",
     ] {
         let r = c.request("GET", path, &auth, None).await;
         assert!(matches!(r.status, 400 | 404), "{path}: {}", r.status);
     }
 
     // The base path itself leads to its slash form, on this origin and without the query.
-    for path in ["/ezdl", "/ezdl?next=https://evil.example"] {
+    for path in ["/downdeck", "/downdeck?next=https://evil.example"] {
         let r = c.request("GET", path, &[], None).await;
         assert_eq!(r.status, 307, "{path}");
-        assert_eq!(r.header("location"), Some("/ezdl/"));
+        assert_eq!(r.header("location"), Some("/downdeck/"));
     }
-    assert_eq!(c.request("POST", "/ezdl", &auth, None).await.status, 404);
+    assert_eq!(
+        c.request("POST", "/downdeck", &auth, None).await.status,
+        404
+    );
 }
 
 /// A credential in the URL gets the same refusal wherever the request points.
 #[tokio::test]
 async fn url_credentials_are_refused_inside_and_outside_the_base_path() {
     let stack = start(Opts {
-        base_path: Some("/ezdl"),
+        base_path: Some("/downdeck"),
         ..DEFAULT_OPTS
     })
     .await;
     let mut c = Client::new(stack.addr);
     for path in [
-        "/ezdl",
-        "/ezdl/",
-        "/ezdl/v1/health",
+        "/downdeck",
+        "/downdeck/",
+        "/downdeck/v1/health",
         "/v1/health",
         "/",
         "/x",
@@ -624,7 +629,7 @@ async fn url_credentials_are_refused_inside_and_outside_the_base_path() {
 #[tokio::test]
 async fn cookie_login_and_events_work_below_a_base_path() {
     let stack = start(Opts {
-        base_path: Some("/ezdl"),
+        base_path: Some("/downdeck"),
         ..DEFAULT_OPTS
     })
     .await;
@@ -636,7 +641,7 @@ async fn cookie_login_and_events_work_below_a_base_path() {
     let r = c
         .request(
             "POST",
-            "/ezdl/v1/auth/session",
+            "/downdeck/v1/auth/session",
             &headers,
             Some(body.as_bytes()),
         )
@@ -650,21 +655,21 @@ async fn cookie_login_and_events_work_below_a_base_path() {
             "{cookie}; HttpOnly; Secure; SameSite=Strict; Path=/"
         )]
     );
-    assert!(cookie.starts_with("__Host-ezdl_session="));
+    assert!(cookie.starts_with("__Host-downdeck_session="));
     let csrf = r.json()["csrf"].as_str().expect("csrf").to_owned();
 
-    let pause = "/ezdl/v1/downloads/pause-all";
+    let pause = "/downdeck/v1/downloads/pause-all";
     let session = [("Cookie", cookie.as_str()), ("Origin", ORIGIN)];
     let r = c.request("POST", pause, &session, None).await;
     assert_eq!(r.status, 403, "no CSRF value");
-    let with_csrf = [session[0], session[1], ("X-EZDL-CSRF", csrf.as_str())];
+    let with_csrf = [session[0], session[1], ("X-Downdeck-CSRF", csrf.as_str())];
     let r = c.request("POST", pause, &with_csrf, None).await;
     assert_eq!(r.status, 200);
 
-    let (st, _open) = ws_upgrade_at(stack.addr, "/ezdl/v1/events", &session).await;
+    let (st, _open) = ws_upgrade_at(stack.addr, "/downdeck/v1/events", &session).await;
     assert_eq!(st, 101);
     let foreign = [session[0], ("Origin", "https://evil.example")];
-    let (st, _) = ws_upgrade_at(stack.addr, "/ezdl/v1/events", &foreign).await;
+    let (st, _) = ws_upgrade_at(stack.addr, "/downdeck/v1/events", &foreign).await;
     assert_eq!(st, 403);
     let (st, _) = ws_upgrade(stack.addr, &session).await;
     assert_eq!(st, 404, "without the prefix");
@@ -688,8 +693,8 @@ async fn two_daemons_on_one_host_keep_their_sessions_apart() {
     // The browser already sends the first daemon's cookie to the second one.
     let in_b = login(&mut to_b, &key_b, &[("Cookie", cookie_a.as_str())]).await;
     let cookie_b = cookie_of(&in_b);
-    assert!(cookie_a.starts_with("__Host-ezdl_session_nas-1="));
-    assert!(cookie_b.starts_with("__Host-ezdl_session_nas-2="));
+    assert!(cookie_a.starts_with("__Host-downdeck_session_nas-1="));
+    assert!(cookie_b.starts_with("__Host-downdeck_session_nas-2="));
     for (r, cookie) in [(&in_a, &cookie_a), (&in_b, &cookie_b)] {
         assert_eq!(
             r.all("set-cookie"),
@@ -712,12 +717,16 @@ async fn two_daemons_on_one_host_keep_their_sessions_apart() {
 
     // Signing out of one leaves the other signed in.
     let csrf = in_a.json()["csrf"].as_str().expect("csrf").to_owned();
-    let out = [both[0], ("Origin", ORIGIN), ("X-EZDL-CSRF", csrf.as_str())];
+    let out = [
+        both[0],
+        ("Origin", ORIGIN),
+        ("X-Downdeck-CSRF", csrf.as_str()),
+    ];
     let r = to_a.request("DELETE", info, &out, None).await;
     assert_eq!(r.status, 204);
     assert_eq!(
         r.all("set-cookie"),
-        ["__Host-ezdl_session_nas-1=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"]
+        ["__Host-downdeck_session_nas-1=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"]
     );
     assert_eq!(to_a.request("GET", info, &both, None).await.status, 401);
     assert_eq!(to_b.request("GET", info, &both, None).await.status, 200);
@@ -735,7 +744,7 @@ async fn oversized_malformed_and_url_credentials_never_reach_argon2() {
     let base = stack.state.argon2_runs();
 
     // > 256-byte credential: rejected before any parsing or hashing.
-    let long = format!("Bearer ezdl_{}", "A".repeat(300));
+    let long = format!("Bearer ddk_{}", "A".repeat(300));
     let r = c
         .request(
             "GET",
@@ -746,7 +755,7 @@ async fn oversized_malformed_and_url_credentials_never_reach_argon2() {
         .await;
     assert_eq!(r.status, 401);
     // Wrong shape / wrong scheme.
-    for h in ["Bearer nonsense", "Basic abc", "bearer ezdl_x", "Bearer "] {
+    for h in ["Bearer nonsense", "Basic abc", "bearer ddk_x", "Bearer "] {
         let r = c
             .request("GET", "/v1/health", &[("Authorization", h)], None)
             .await;
@@ -886,7 +895,7 @@ async fn failure_classes_cost_identical_work_and_cache_hits_cost_none() {
     let get = |ip: &'static str, auth: String| (ip, auth);
 
     // Each case comes from its own client IP so none can trip the other's bucket.
-    let wrong_secret = format!("ezdl_{id8}_{}", "B".repeat(43));
+    let wrong_secret = format!("ddk_{id8}_{}", "B".repeat(43));
     let unknown = generate_key().expect("unknown").full;
     let cases = [
         get("198.51.100.1", bearer(&wrong_secret)), // known id, wrong secret
@@ -1030,7 +1039,7 @@ async fn a_login_key_of_the_right_length_with_other_characters_is_only_refused()
     let stack = start(DEFAULT_OPTS).await;
     let (_, key) = make_key(&stack, RemoteScope::Control).await;
     let mut c = Client::new(stack.addr);
-    let bad = format!("ezdl_1234567\u{420}{}", "A".repeat(43));
+    let bad = format!("ddk_1234567\u{420}{}", "A".repeat(43));
     assert_eq!(bad.len(), key.len());
     assert_eq!(login(&mut c, &bad, &[]).await.status, 401);
     assert_eq!(login(&mut c, &key, &[]).await.status, 200);
@@ -1045,8 +1054,8 @@ async fn cookie_login_sets_hardened_cookie_and_enforces_origin_csrf_and_rotation
     // Foreign / missing Origin and wrong content type are refused (login CSRF).
     for origin in [
         "https://evil.example",
-        "http://ezdl.example",
-        "https://ezdl.example/",
+        "http://downdeck.example",
+        "https://downdeck.example/",
         "null",
     ] {
         let r = login(&mut c, &key, &[]).await; // baseline works
@@ -1086,7 +1095,7 @@ async fn cookie_login_sets_hardened_cookie_and_enforces_origin_csrf_and_rotation
     let r = login(&mut c, &key, &[]).await;
     assert_eq!(r.status, 200);
     let sc = r.all("set-cookie")[0].to_owned();
-    assert!(sc.starts_with("__Host-ezdl_session="), "{sc}");
+    assert!(sc.starts_with("__Host-downdeck_session="), "{sc}");
     for attr in ["HttpOnly", "Secure", "SameSite=Strict", "Path=/"] {
         assert!(sc.contains(attr), "cookie lacks `{attr}`: {sc}");
     }
@@ -1117,7 +1126,7 @@ async fn cookie_login_sets_hardened_cookie_and_enforces_origin_csrf_and_rotation
             h.push(("Origin", o.to_owned()));
         }
         if let Some(t) = csrf {
-            h.push(("X-EZDL-CSRF", t));
+            h.push(("X-Downdeck-CSRF", t));
         }
         h
     };
@@ -1180,7 +1189,7 @@ async fn cookie_login_sets_hardened_cookie_and_enforces_origin_csrf_and_rotation
     let h = [
         ("Cookie", cookie2.as_str()),
         ("Origin", ORIGIN),
-        ("X-EZDL-CSRF", "x"),
+        ("X-Downdeck-CSRF", "x"),
     ];
     let out = c.request("DELETE", "/v1/auth/session", &h, None).await;
     assert!(
@@ -1315,7 +1324,7 @@ async fn forwarded_headers_are_ignored_unless_trust_proxy_and_walked_right_to_le
 /// The lockout and the proxy rules need the peer address, which must survive the prefix removal.
 #[tokio::test]
 async fn forwarded_headers_and_lockout_work_the_same_below_a_base_path() {
-    check_forwarded_headers(Some("/ezdl")).await;
+    check_forwarded_headers(Some("/downdeck")).await;
 }
 
 async fn check_forwarded_headers(base_path: Option<&'static str>) {
@@ -1434,7 +1443,7 @@ async fn ws_upgrade_at(
 ) -> (u16, Option<TcpStream>) {
     let mut s = TcpStream::connect(addr).await.expect("connect");
     let mut req = format!(
-        "GET {path} HTTP/1.1\r\nHost: ezdl.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+        "GET {path} HTTP/1.1\r\nHost: downdeck.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
     );
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));
@@ -1468,7 +1477,7 @@ async fn websocket_requires_credential_checks_origin_and_enforces_remote_sub_cap
 
 #[tokio::test]
 async fn websocket_checks_and_sub_caps_are_the_same_below_a_base_path() {
-    check_websocket(Some("/ezdl")).await;
+    check_websocket(Some("/downdeck")).await;
 }
 
 async fn check_websocket(base_path: Option<&'static str>) {

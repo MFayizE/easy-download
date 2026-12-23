@@ -1,6 +1,6 @@
 [package]
 name = "dm-cli"
-description = "Thin command-line client (ezdl) for EASY DOWNLOAD."
+description = "Thin command-line client (downdeck) for Downdeck."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,7 +13,7 @@ name = "dm_cli"
 path = "src/lib.rs"
 
 [[bin]]
-name = "ezdl"
+name = "downdeck"
 path = "src/main.rs"
 
 [lints]
@@ -22,15 +22,15 @@ workspace = true
 [features]
 # The released CLI carries the remote client (`--remote`, `--token-env`, `--pin-sha256`).
 default = ["remote", "tui", "mcp", "receipt"]
-# Phase 6: `ezdl --remote <https-url>` (HTTPS + WSS client, platform verifier or pinned leaf) and
-# `ezdl remote cert generate` (self-signed TLS leaf for the remote listener).
+# Phase 6: `downdeck --remote <https-url>` (HTTPS + WSS client, platform verifier or pinned leaf) and
+# `downdeck remote cert generate` (self-signed TLS leaf for the remote listener).
 remote = ["dep:rcgen", "dep:sha2", "dm-ipc/remote-client"]
-# Phase 6 M6.4: `ezdl tui` terminal UI (ratatui + crossterm). `--no-default-features` is the thin CLI.
+# Phase 6 M6.4: `downdeck tui` terminal UI (ratatui + crossterm). `--no-default-features` is the thin CLI.
 tui = ["dep:ratatui", "dep:crossterm"]
-# Phase 7 M7.4b: `ezdl mcp`, a local stdio server for AI assistants. It adds no crate, and the
+# Phase 7 M7.4b: `downdeck mcp`, a local stdio server for AI assistants. It adds no crate, and the
 # container image is built without it.
 mcp = []
-# Phase 7 M7.5: `ezdl receipt export|verify`. Not in the container image, which has no user files.
+# Phase 7 M7.5: `downdeck receipt export|verify`. Not in the container image, which has no user files.
 receipt = ["dep:aws-lc-rs", "dep:blake3"]
 
 [dependencies]

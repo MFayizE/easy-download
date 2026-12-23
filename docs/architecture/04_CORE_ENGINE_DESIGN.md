@@ -118,7 +118,7 @@ The scheduler natively supports three priority modes selectable per download (no
 ## 3. File I/O, Bounded Coalescing Ring Buffer & Storage (`dm-storage`)
 
 ### 3.1 Filesystem Capability Probing & Pre-Allocation Strategy
-Before creating `<filename>.edpart`, `dm_platform::fs::probe_volume(dest_dir)` inspects the target filesystem and available space:
+Before creating `<filename>.ddpart`, `dm_platform::fs::probe_volume(dest_dir)` inspects the target filesystem and available space:
 
 | Filesystem Type | Free Space Check | File Size Guard | Allocation Strategy |
 | :--- | :--- | :--- | :--- |
@@ -138,7 +138,7 @@ flowchart LR
     WN["Worker N (bytes::Bytes)"] --> SEM
     SEM --> RB["Per-Segment Coalescing Buffer (flush >= 512 KiB–1 MiB aligned)"]
     RB --> Q["Bounded Channel -> Dedicated Download Disk Writer Thread"]
-    Q --> IO["Positioned Write (write_all_at / seek_write) -> .edpart"]
+    Q --> IO["Positioned Write (write_all_at / seek_write) -> .ddpart"]
     IO --> B3["1 MiB Block BLAKE3 Hasher"]
     B3 --> SYNC["Periodic Barrier (every 8 MiB or 2 s): sync_data() -> SQLite WAL Commit"]
 ```
@@ -146,7 +146,7 @@ flowchart LR
 - **Reduced-Copy Memory Bound:** Each active download owns a `tokio::sync::Semaphore` initialized to `256` permits (`256 * 64 KiB = 16 MiB`; configurable up to `512` permits = `32 MiB`). Workers acquire permits *before* pushing `Bytes` chunks into the coalescer and release them *only after* the OS disk writer finishes `write_all_at`/`seek_write`. If disk I/O stalls, workers naturally pause reading sockets, propagating TCP/QUIC flow-control backpressure directly to the server!
 - **Strict Block-Aligned Checkpoint Boundary Invariant:** `verified_cursor` advances **ONLY at completed `1 MiB` (`2^10` BLAKE3 chunks) block boundaries (plus the final EOF partial block)**. Sub-block tail bytes still accumulating in RAM or flushed mid-block do not advance `verified_cursor` in SQLite until their full `1 MiB` block completes and its `blake3::hazmat` subtree chaining value is stored in `download_block_hashes`—closing any partial-block unhashed checkpoint gap!
 - **Aligned Write Coalescing:** The coalescer batches adjacent `Bytes` slices per segment and dispatches a single contiguous write to the OS writer thread once a span reaches `512 KiB`–`1 MiB` (preferring `1 MiB` block-aligned flushes), or when a segment finishes or a checkpoint timer (`2.0 s`) fires.
-- **Single-Owner File Handle per Download:** Each active download's `.edpart` file handle is exclusively owned by **one** serialized writer task on a dedicated I/O thread pool. This completely eliminates Windows `FileExt::seek_write` concurrent file-pointer race conditions while leaving a clean `StorageBackend` trait slot for optional Linux `io_uring` (gated behind runtime kernel/seccomp capability detection in future optimization).
+- **Single-Owner File Handle per Download:** Each active download's `.ddpart` file handle is exclusively owned by **one** serialized writer task on a dedicated I/O thread pool. This completely eliminates Windows `FileExt::seek_write` concurrent file-pointer race conditions while leaving a clean `StorageBackend` trait slot for optional Linux `io_uring` (gated behind runtime kernel/seccomp capability detection in future optimization).
 
 ### 3.3 Finalization (`O(1)` Atomic Same-Volume Completion & Zero Re-Read BLAKE3)
 When all byte ranges `[0, total_len)` are written and verified:
@@ -156,8 +156,8 @@ When all byte ranges `[0, total_len)` are written and verified:
    - Because `1 MiB` = `1024` (`2^10`) BLAKE3 `1024`-byte chunks (an exact power-of-two BLAKE3 subtree!), each completed `1 MiB` block's `ChainingValue` computed via **`blake3 1.8.9` `blake3::hazmat::HasherExt`** (`set_input_offset(block_index * 1_048_576)` + `finalize_non_root()`) and stored in `download_block_hashes` is folded in RAM via `merge_subtrees_non_root` and `merge_subtrees_root` to produce the **exact standard `blake3::hash()`** in `< 1 ms` with **zero disk I/O**! *(Single-block files `<= 1 MiB` finalize directly via standard `Hasher::finalize()`. Verified by `proptest` equivalence across edge sizes `0`, `1`, `1024`, `1 MiB - 1`, `1 MiB`, `1 MiB + 1`, multi-MiB + tail.)*
    - A linear disk read pass runs **ONLY** when the user explicitly requests `SHA-256`, `SHA-512`, or `MD5` verification.
 3. On Windows NTFS, issue best-effort `FSCTL_SET_SPARSE` (`SetSparse = FALSE`) now that 100% of bytes are populated.
-4. Apply **OS Mark-of-the-Web (MOTW)** to `<name>.edpart` *before* final rename (so the file is never exposed to OS shells/Explorer without MOTW even for 1 millisecond!):
-   - Windows: write `<name>.edpart:Zone.Identifier` (`[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=...\r\nHostUrl=...`, stripping query secrets/tokens and userinfo).
+4. Apply **OS Mark-of-the-Web (MOTW)** to `<name>.ddpart` *before* final rename (so the file is never exposed to OS shells/Explorer without MOTW even for 1 millisecond!):
+   - Windows: write `<name>.ddpart:Zone.Identifier` (`[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=...\r\nHostUrl=...`, stripping query secrets/tokens and userinfo).
    - macOS: `setxattr("com.apple.quarantine", ...)`.
    - Linux: `setxattr("user.xdg.origin.url", ...)` (best-effort if FS supports xattrs).
 5. **TOCTOU-Safe Non-Clobbering Atomic Same-Volume Rename + Windows Defender Lock Retry:**
@@ -165,7 +165,7 @@ When all byte ranges `[0, total_len)` are written and verified:
      - **Linux:** `renameat2(..., RENAME_NOREPLACE)`
      - **macOS:** `renamex_np(..., RENAME_EXCL)`
      - **Windows:** `MoveFileExW(..., 0)` (explicitly omitting `MOVEFILE_REPLACE_EXISTING`)
-   - **Windows Defender Sharing-Violation Retry:** Immediately after writing `:Zone.Identifier`, Windows Defender real-time scanning can transiently lock `.edpart` with `ERROR_SHARING_VIOLATION` (`32`) or `ERROR_ACCESS_DENIED` (`5`). Retry the rename with bounded exponential backoff (`25 ms -> 50 ms -> 100 ms -> 250 ms -> 500 ms`, max total `5 s`) before surfacing a disk error.
+   - **Windows Defender Sharing-Violation Retry:** Immediately after writing `:Zone.Identifier`, Windows Defender real-time scanning can transiently lock `.ddpart` with `ERROR_SHARING_VIOLATION` (`32`) or `ERROR_ACCESS_DENIED` (`5`). Retry the rename with bounded exponential backoff (`25 ms -> 50 ms -> 100 ms -> 250 ms -> 500 ms`, max total `5 s`) before surfacing a disk error.
 6. On Unix, call `fsync()` on the parent directory fd to persist the directory entry.
 7. Commit `status = Completed` in SQLite WAL (`dm-db`).
 
@@ -211,7 +211,7 @@ stateDiagram-v2
 When resuming a `Paused` or crash-recovered download:
 1. Send `If-Range: <saved_etag_or_last_modified>` (or verify `ETag` + `Last-Modified` + `Content-Length` during `Probing`).
 2. **Identity Mismatch Rule:** If the remote server indicates the file changed (different strong `ETag` or `Content-Length` mismatch, or `200 OK` returned instead of `206 Partial Content` on a ranged resume):
-   - **NEVER** blindly overwrite offsets in `.edpart`.
+   - **NEVER** blindly overwrite offsets in `.ddpart`.
    - Transition to `Failed(RemoteFileChanged)` and notify client so user can choose *Restart from 0* or *Save as New File*.
 3. **Rolling Block Integrity Verification:** During crash recovery (unclean shutdown detected via `dirty = 1` flag in DB), re-hash the last uncheckpointed boundary block(s) against stored `1 MiB` BLAKE3 hashes; any block missing a durable hash or failing verification is rolled back to the last verified `1 MiB` boundary and re-downloaded cleanly.
 
@@ -219,14 +219,14 @@ When resuming a `Paused` or crash-recovered download:
 Modern cloud hosts (S3 presigned URLs, Google Drive, CDN tokenized links) expire URLs mid-download, returning `401`, `403`, or `410`.
 
 1. **Detection:** When a resumable download with `bytes_downloaded > 0` hits `401`/`403`/`410` (and is not a temporary `429` rate limit), `dm-daemon` flushes & syncs completed blocks, pauses all workers cleanly, transitions to **`AwaitingRefresh`**, and broadcasts `SmartRefreshRequired { download_id, original_url, referrer_url, filename }`.
-2. **Capture (CLI / Desktop UI / Phase 3 Extension):** User clicks **Refresh Link** -> browser opens `referrer_url` (or user supplies the fresh URL via CLI `ezdl refresh <id> <new_url>`), extension intercepts the fresh signed download URL + consented cookies/headers, and calls `POST /v1/downloads/{id}/refresh`.
+2. **Capture (CLI / Desktop UI / Phase 3 Extension):** User clicks **Refresh Link** -> browser opens `referrer_url` (or user supplies the fresh URL via CLI `downdeck refresh <id> <new_url>`), extension intercepts the fresh signed download URL + consented cookies/headers, and calls `POST /v1/downloads/{id}/refresh`.
 3. **Cryptographic Pre-Resume Verification (Prevents Swapping Wrong File!):**
    - If `< 64 KiB` of Block 0 was ever durably written before expiration, restart cleanly from byte `0` using `new_url` without requiring a verification sample.
    - Otherwise, `dm-daemon` probes `new_url` and checks:
      1. `new_content_length == saved_content_length` (mandatory).
      2. If both strong `ETag`s exist and match -> **verified**.
      3. If `ETag` is absent or differs across CDN edge mirrors -> daemon fetches a **verification sample** (`Range: bytes=0-1048575`, i.e., Block 0, or `0-65535` if Block 0 isn't complete yet) from `new_url` and compares its **BLAKE3 digest** against the locally verified Block 0 chaining value/sample on disk!
-   - **Only if identity matches** does `dm-daemon` atomically update `url` + ephemeral auth headers in memory/DB and resume seamlessly from the exact remaining byte offsets. If identity fails, reject with `409 Conflict (RefreshIdentityMismatch)` without touching `.edpart`.
+   - **Only if identity matches** does `dm-daemon` atomically update `url` + ephemeral auth headers in memory/DB and resume seamlessly from the exact remaining byte offsets. If identity fails, reject with `409 Conflict (RefreshIdentityMismatch)` without touching `.ddpart`.
 
 ---
 
@@ -235,7 +235,7 @@ Modern cloud hosts (S3 presigned URLs, Google Drive, CDN tokenized links) expire
 An HLS or DASH stream is saved as one `.mp4` with no other program. The code is in `dm-protocols` (`stream/`) and `dm-daemon` (`orchestrator/streams.rs`). A job has the scheme `stream` and the state path `Queued → Running → Finalizing → Completed`, with `Paused`, `Failed` and `Cancelled` as for any download. It has no `Probing` or `Verifying` step.
 
 1. **Plan.** The playlist or manifest becomes a finite list of segments per track before any media is requested. Limits: playlist `2 MiB`, `128` variants, `20,000` segments per track, init section `1 MiB`, `1,024` keys. Live streams, multi-period manifests and anything but clear or `identity` `AES-128` are refused. A second DRM check runs on every playlist text and on every init section.
-2. **Fetch.** Every request goes through `dm-net`. Parallel segments are limited by the per-download connection setting and by what the host has been seen to accept. Each segment is written to the staging folder `.ezdl-<id>.stream` beside the target, synced, and only then recorded in the `stream_segments` table. The connection is free for the next segment as soon as the response has arrived; at most as many finished segments as connections wait to be synced and recorded.
+2. **Fetch.** Every request goes through `dm-net`. Parallel segments are limited by the per-download connection setting and by what the host has been seen to accept. Each segment is written to the staging folder `.downdeck-<id>.stream` beside the target, synced, and only then recorded in the `stream_segments` table. The connection is free for the next segment as soon as the response has arrived; at most as many finished segments as connections wait to be synced and recorded.
 3. **Resume.** A new run plans again. If the plan's fingerprint is unchanged, only segments without a record are fetched; otherwise the job starts over. Keys are fetched again and are never stored.
 4. **Assemble (`Finalizing`).** The first pass reads only metadata and fixes the exact size of the `moov` box. The second pass writes the file with `moov` in front and hashes the bytes with `BLAKE3` as they are written. Progress is reported as media bytes written. The hash is stored in one transaction before the rename.
 5. **Finalize.** The OS download mark is applied, the file is renamed without replacing another one, and the staging folder is removed before the row says `Completed`. A daemon that stops during assembly leaves no file under the target name; the job is `Paused` after restart and assembles again from the staged segments.

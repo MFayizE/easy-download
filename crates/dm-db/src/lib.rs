@@ -2,7 +2,7 @@
 
 //! Crash-safe SQLite WAL persistence (`rusqlite >= 0.44.0`, bundled SQLite
 //! `3.55.0`), single-writer actor + read pool, sanitized FTS5 permanent
-//! history, and `W1–W6` crash-consistency reconciliation for `EASY DOWNLOAD`.
+//! history, and `W1–W6` crash-consistency reconciliation for `Downdeck`.
 
 pub mod fts;
 pub mod migrations;

@@ -1,11 +1,11 @@
 // Live Playwright E2E test for Milestone 3.5 (Windows Edge/Brave, Linux/macOS Chromium).
-// Exercises against a real registered dev host + real portable ezdl-daemon + local HTTP server:
+// Exercises against a real registered dev host + real portable downdeck-daemon + local HTTP server:
 //   1. Real LinkGrabber Svelte UI end-to-end:
 //      - Seeds a one-time `storage.session` capture key in the extension service worker
 //      - Opens `chrome-extension://<id>/linkgrabber.html#<key>` in Playwright
 //      - Exercises preset filter chip, search input, numeric sequence expansion, Select All,
 //        `Start paused` checkbox, and clicks `Send selected` -> real `linkgrabber_send` ->
-//        real `ezdl-native-host` -> real `ezdl-daemon`
+//        real `downdeck-native-host` -> real `downdeck-daemon`
 //      - Asserts exact rendered `3 accepted` / `1 rejected` summary (127.0.0.1 SSRF rejected!)
 //      - Confirms the one-time `storage.session` key was consumed and deleted
 //   2. 1-Click Smart Expired-Link Refresh:
@@ -47,8 +47,8 @@ const IS_WIN = process.platform === "win32";
 const BROWSER_ARG = (process.argv[2] ?? (IS_WIN ? "edge" : "chromium")).toLowerCase();
 
 function resolveBrowserExe() {
-  if (process.env.EZDL_E2E_BROWSER && existsSync(process.env.EZDL_E2E_BROWSER)) {
-    return process.env.EZDL_E2E_BROWSER;
+  if (process.env.DOWNDECK_E2E_BROWSER && existsSync(process.env.DOWNDECK_E2E_BROWSER)) {
+    return process.env.DOWNDECK_E2E_BROWSER;
   }
   if (IS_WIN) {
     const winMap = {
@@ -68,9 +68,9 @@ function resolveBrowserExe() {
 const BROWSER_EXE = resolveBrowserExe();
 const EXT_DIR = resolve(".output/chrome-mv3-dev");
 const REPO_ROOT = resolve("../..");
-const BIN_DIR = process.env.EZDL_BIN_DIR ? resolve(process.env.EZDL_BIN_DIR) : join(REPO_ROOT, "target", "debug");
+const BIN_DIR = process.env.DOWNDECK_BIN_DIR ? resolve(process.env.DOWNDECK_BIN_DIR) : join(REPO_ROOT, "target", "debug");
 const EXT = IS_WIN ? ".exe" : "";
-for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
+for (const bin of ["downdeck", "downdeck-daemon", "downdeck-native-host"]) {
   assert.ok(existsSync(join(BIN_DIR, `${bin}${EXT}`)), `Missing ${bin}${EXT} in ${BIN_DIR}`);
 }
 assert.ok(existsSync(join(EXT_DIR, "linkgrabber.html")), "Run `npm run build:chrome:dev` first");
@@ -174,7 +174,7 @@ function startMockServer() {
 }
 
 const { server, port } = await startMockServer();
-const tmp = mkdtempSync(join(tmpdir(), `ezdl-m35-${BROWSER_ARG}-`));
+const tmp = mkdtempSync(join(tmpdir(), `downdeck-m35-${BROWSER_ARG}-`));
 const portableDir = join(tmp, "portable");
 const dlDir = join(tmp, "downloads");
 const profileDir = join(tmp, "profile");
@@ -182,30 +182,30 @@ mkdirSync(portableDir, { recursive: true });
 mkdirSync(dlDir, { recursive: true });
 mkdirSync(profileDir, { recursive: true });
 writeFileSync(join(portableDir, ".portable"), "");
-for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
+for (const bin of ["downdeck", "downdeck-daemon", "downdeck-native-host"]) {
   copyFileSync(join(BIN_DIR, `${bin}${EXT}`), join(portableDir, `${bin}${EXT}`));
 }
-const ezdlBin = join(portableDir, `ezdl${EXT}`);
-const daemonBin = join(portableDir, `ezdl-daemon${EXT}`);
+const downdeckBin = join(portableDir, `downdeck${EXT}`);
+const daemonBin = join(portableDir, `downdeck-daemon${EXT}`);
 
 const regKey = IS_WIN
   ? BROWSER_ARG === "edge"
-    ? "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\dev.easydownload.native_host"
+    ? "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\io.github.mfayize.downdeck.native_host"
     : BROWSER_ARG === "chromium"
-      ? "HKCU\\Software\\Chromium\\NativeMessagingHosts\\dev.easydownload.native_host"
-      : "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\dev.easydownload.native_host"
+      ? "HKCU\\Software\\Chromium\\NativeMessagingHosts\\io.github.mfayize.downdeck.native_host"
+      : "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\io.github.mfayize.downdeck.native_host"
   : "";
 
 const manifestDirOverride =
-  process.env.EZDL_NATIVE_MANIFEST_DIR ||
+  process.env.DOWNDECK_NATIVE_MANIFEST_DIR ||
   (!IS_WIN ? join(profileDir, "NativeMessagingHosts") : "");
 const unixManifestPath = IS_WIN
   ? ""
   : manifestDirOverride
-    ? join(manifestDirOverride, "dev.easydownload.native_host.json")
+    ? join(manifestDirOverride, "io.github.mfayize.downdeck.native_host.json")
     : process.platform === "darwin"
-      ? join(homedir(), "Library/Application Support/Chromium/NativeMessagingHosts/dev.easydownload.native_host.json")
-      : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "chromium/NativeMessagingHosts/dev.easydownload.native_host.json");
+      ? join(homedir(), "Library/Application Support/Chromium/NativeMessagingHosts/io.github.mfayize.downdeck.native_host.json")
+      : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "chromium/NativeMessagingHosts/io.github.mfayize.downdeck.native_host.json");
 
 function installExists() {
   if (IS_WIN) {
@@ -263,14 +263,14 @@ let ctx;
 let exitCode = 0;
 
 try {
-  execFileSync(ezdlBin, installArgs, { stdio: "ignore" });
+  execFileSync(downdeckBin, installArgs, { stdio: "ignore" });
   installed = true;
   assert.ok(installExists(), "Expected native host registration after install");
 
   daemonProc = spawn(daemonBin, ["--portable", portableDir], { stdio: "ignore" });
   for (let i = 0; i < 35; i++) {
     try {
-      await execFileAsync(ezdlBin, ["--portable", portableDir, "list", "--json"]);
+      await execFileAsync(downdeckBin, ["--portable", portableDir, "list", "--json"]);
       break;
     } catch {
       await new Promise((r) => setTimeout(r, 150));
@@ -308,7 +308,7 @@ try {
   await popupPage.close();
 
   // 2. Real LinkGrabber Svelte UI end-to-end (storage.session -> UI controls -> native-host -> daemon).
-  const captureKey = "ezdl_grab_e2e0123456789abcdef01234";
+  const captureKey = "downdeck_grab_e2e0123456789abcdef01234";
   await sw.evaluate(async (key) => {
     await globalThis.chrome.storage.session.set({
       [key]: {
@@ -461,7 +461,7 @@ try {
   await lgPage.close();
 
   // Verify the 3 accepted LinkGrabber items are actually persisted as Paused in daemon SQLite.
-  const { stdout: listJson } = await execFileAsync(ezdlBin, ["--portable", portableDir, "list", "--json"]);
+  const { stdout: listJson } = await execFileAsync(downdeckBin, ["--portable", portableDir, "list", "--json"]);
   const parsedList = JSON.parse(listJson);
   const listed = Array.isArray(parsedList) ? parsedList : (parsedList.items ?? []);
   const pausedNames = listed.filter((r) => r.state === "Paused").map((r) => r.filename);
@@ -472,7 +472,7 @@ try {
   assert.ok(publicArchiveId, "Expected id for LinkGrabber-enqueued archive-001.zip");
 
   // 3. Smart Refresh loopback flow (`403 -> AwaitingRefresh -> 409 -> block0_blake3` SHA-256).
-  const { stdout: addExpOut } = await execFileAsync(ezdlBin, [
+  const { stdout: addExpOut } = await execFileAsync(downdeckBin, [
     "--portable",
     portableDir,
     "add",
@@ -489,7 +489,7 @@ try {
 
   let state = "";
   for (let i = 0; i < 60; i++) {
-    const { stdout: detailOut } = await execFileAsync(ezdlBin, ["--portable", portableDir, "status", expId, "--json"]);
+    const { stdout: detailOut } = await execFileAsync(downdeckBin, ["--portable", portableDir, "status", expId, "--json"]);
     const detail = JSON.parse(detailOut);
     state = detail.summary?.state ?? detail.state ?? "";
     if (state === "AwaitingRefresh" || state === "Failed") break;
@@ -504,7 +504,7 @@ try {
     async ({ publicId, expIdArg, mockPort }) => {
       const call = (rid, payload) =>
         new Promise((res, rej) => {
-          const p = globalThis.chrome.runtime.connectNative("dev.easydownload.native_host");
+          const p = globalThis.chrome.runtime.connectNative("io.github.mfayize.downdeck.native_host");
           const timer = setTimeout(() => rej(new Error("refresh timeout")), 5000);
           p.onMessage.addListener((m) => {
             clearTimeout(timer);
@@ -548,7 +548,7 @@ try {
   // Wrong-file refresh MUST return 409 mismatch leaving partial untouched.
   let wrongFailed = false;
   try {
-    await execFileAsync(ezdlBin, [
+    await execFileAsync(downdeckBin, [
       "--portable",
       portableDir,
       "refresh",
@@ -562,7 +562,7 @@ try {
   assert.equal(wrongFailed, true, "wrong-file refresh must be rejected (409)");
 
   // Valid refresh MUST resume and complete bit-exact.
-  const { stdout: refreshStdout } = await execFileAsync(ezdlBin, [
+  const { stdout: refreshStdout } = await execFileAsync(downdeckBin, [
     "--portable",
     portableDir,
     "refresh",
@@ -582,7 +582,7 @@ try {
   );
 
   // 4. Active batch enqueue completes bit-exact.
-  const { stdout: b1Out } = await execFileAsync(ezdlBin, [
+  const { stdout: b1Out } = await execFileAsync(downdeckBin, [
     "--portable",
     portableDir,
     "add",
@@ -605,7 +605,7 @@ try {
   const hostLatency = await sw.evaluate(async () => {
     const t0 = performance.now();
     const reply = await new Promise((res, rej) => {
-      const portObj = globalThis.chrome.runtime.connectNative("dev.easydownload.native_host");
+      const portObj = globalThis.chrome.runtime.connectNative("io.github.mfayize.downdeck.native_host");
       const timer = setTimeout(() => rej(new Error("timeout")), 5000);
       portObj.onMessage.addListener((m) => {
         clearTimeout(timer);
@@ -659,7 +659,7 @@ try {
     ]);
   }
   if (installed) {
-    execFileSync(ezdlBin, uninstallArgs, { stdio: "ignore" });
+    execFileSync(downdeckBin, uninstallArgs, { stdio: "ignore" });
     assert.equal(installExists(), hadStateBefore, "uninstall must restore prior native host state");
   }
   rmSync(tmp, { recursive: true, force: true });

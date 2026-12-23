@@ -79,7 +79,7 @@ impl Tool {
             Self::SearchHistory => "Search past and current downloads by file name or web address.",
             Self::DiagnoseDownload => "Explain why a download is slow, from what it measured.",
             Self::AddDownload => {
-                "Download a public http or https file into the folder set in EASY DOWNLOAD. At \
+                "Download a public http or https file into the folder set in Downdeck. At \
                  most 10 calls per minute."
             }
             Self::PauseDownload => "Pause a download. Its partial file is kept.",
@@ -246,7 +246,7 @@ fn check_host_support(health: &HealthResponse) -> Result<(), String> {
         Ok(())
     } else {
         Err(
-            "the running daemon is too old to enforce --allow-host; update EASY DOWNLOAD and \
+            "the running daemon is too old to enforce --allow-host; update Downdeck and \
              restart it"
                 .to_owned(),
         )
@@ -315,7 +315,7 @@ impl Tools {
         let daemon = || async {
             connect().await.map_err(|e| {
                 let why = clean_text(&e, MAX_QUERY_CHARS);
-                eprintln!("ezdl mcp: {why}");
+                eprintln!("downdeck mcp: {why}");
                 format!("the local daemon is not available: {why}")
             })
         };

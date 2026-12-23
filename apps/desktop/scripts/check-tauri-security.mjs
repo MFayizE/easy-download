@@ -192,9 +192,9 @@ function checkConf(conf, fail) {
     fail("build.devUrl must be loopback http://127.0.0.1:<port>");
   if (
     JSON.stringify(conf.bundle?.externalBin) !==
-    JSON.stringify(["binaries/ezdl-daemon", "binaries/ezdl-native-host"])
+    JSON.stringify(["binaries/downdeck-daemon", "binaries/downdeck-native-host"])
   )
-    fail('bundle.externalBin must be ["binaries/ezdl-daemon", "binaries/ezdl-native-host"]');
+    fail('bundle.externalBin must be ["binaries/downdeck-daemon", "binaries/downdeck-native-host"]');
 
   const csp = typeof sec.csp === "string" ? sec.csp : null;
   if (!csp) return fail("app.security.csp must be a string");

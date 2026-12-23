@@ -1295,7 +1295,7 @@ async fn vpn_kill_switch_blocks_missing_interface_with_zero_packets() {
     let transport = SecureHttpTransport::new(TransportConfig::default()).expect("transport");
     transport.set_network_binding(dm_platform::NetworkBindingPolicy {
         bind_interface: Some(dm_platform::NetworkInterface::by_name(
-            "ezdl-nonexistent-tun99",
+            "downdeck-nonexistent-tun99",
         )),
         vpn_kill_switch: true,
     });
@@ -1336,7 +1336,7 @@ async fn doh_resolver_shares_live_binding_policy_with_transport() {
     // Arm the kill-switch AFTER DoH was installed (live update, no transport rebuild).
     transport.set_network_binding(dm_platform::NetworkBindingPolicy {
         bind_interface: Some(dm_platform::NetworkInterface::by_name(
-            "ezdl-nonexistent-tun99",
+            "downdeck-nonexistent-tun99",
         )),
         vpn_kill_switch: true,
     });

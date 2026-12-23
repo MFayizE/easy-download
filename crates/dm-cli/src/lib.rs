@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! `ezdl` library surface: the terminal UI (feature `tui`), the terminal-text sanitizer that the
+//! `downdeck` library surface: the terminal UI (feature `tui`), the terminal-text sanitizer that the
 //! thin CLI itself also uses for every server-supplied string it prints, and the MCP server
 //! (feature `mcp`).
 

@@ -1,5 +1,5 @@
 //! Phase 6 Milestone 6.1 hostile suite (`tasks.md` item `1.11`), run against a REAL
-//! `ezdl-daemon --features remote` process with a REAL TLS listener.
+//! `downdeck-daemon --features remote` process with a REAL TLS listener.
 //!
 //! Covered here (the in-process P1/P4/route-matrix proofs live in `dm-ipc/tests/remote_stack.rs`):
 //! fail-closed startup refusals, TLS 1.0/1.1 refusal, plaintext-to-TLS-port refusal, a slow
@@ -68,9 +68,9 @@ fn free_port() -> u16 {
 }
 
 fn daemon_bin() -> PathBuf {
-    // `EZDL_DAEMON_BIN` lets the S6.2 spike measure a `--profile dist` binary instead.
-    std::env::var_os("EZDL_DAEMON_BIN").map_or_else(
-        || PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon")),
+    // `DOWNDECK_DAEMON_BIN` lets the S6.2 spike measure a `--profile dist` binary instead.
+    std::env::var_os("DOWNDECK_DAEMON_BIN").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_downdeck-daemon")),
         PathBuf::from,
     )
 }
@@ -394,7 +394,7 @@ fn startup_refusals_exit_nonzero_and_name_the_offending_flag() {
             ],
             "--public-origin",
         ),
-        (vec![s("--base-path"), s("/ezdl")], "--listen-remote"),
+        (vec![s("--base-path"), s("/downdeck")], "--listen-remote"),
         (vec![s("--cookie-suffix"), s("a")], "--listen-remote"),
     ];
     let serving = |flag: &str, value: &str| {
@@ -409,7 +409,14 @@ fn startup_refusals_exit_nonzero_and_name_the_offending_flag() {
         ]
     };
     let mut cases = cases;
-    for bad in ["ezdl", "/ezdl/", "/a/../b", "/%65zdl", "/ezdl?x", "/v1"] {
+    for bad in [
+        "downdeck",
+        "/downdeck/",
+        "/a/../b",
+        "/%64owndeck",
+        "/downdeck?x",
+        "/v1",
+    ] {
         cases.push((serving("--base-path", bad), "--base-path"));
     }
     for bad in ["a b", "a;Domain=x", "12345678901234567"] {
@@ -1173,7 +1180,7 @@ async fn local_revoke_kills_cached_bearer_and_live_cookie_session_on_the_next_re
     .await;
     assert_eq!(resp.status, 200, "bearer: {resp:?}");
 
-    // (2) Cookie login creates a live `__Host-ezdl_session`.
+    // (2) Cookie login creates a live `__Host-downdeck_session`.
     let body = serde_json::json!({ "key": key }).to_string();
     let login = tls_request(
         &r.pki,
@@ -1186,7 +1193,7 @@ async fn local_revoke_kills_cached_bearer_and_live_cookie_session_on_the_next_re
     .await;
     assert_eq!(login.status, 200, "login: {login:?}");
     let cookie = set_cookie_pair(&login.headers);
-    assert!(cookie.starts_with("__Host-ezdl_session="), "{cookie}");
+    assert!(cookie.starts_with("__Host-downdeck_session="), "{cookie}");
 
     // (3) Cookie alone works, including as an HTTP/2-style split `Cookie:` field set.
     for headers in [
@@ -1248,7 +1255,7 @@ async fn local_revoke_kills_cached_bearer_and_live_cookie_session_on_the_next_re
 async fn spoofed_forwarded_for_cannot_evade_the_lockout_through_the_real_listener() {
     let r = start_remote("read", &[]).await;
     for i in 0..11 {
-        let guess = format!("ezdl_{:0>8}_{}", "abcdefgh", "A".repeat(43));
+        let guess = format!("ddk_{:0>8}_{}", "abcdefgh", "A".repeat(43));
         let spoof = format!("203.0.113.{i}");
         let resp = tls_request(
             &r.pki,
@@ -1367,7 +1374,7 @@ async fn plaintext_override_reports_insecure_warns_and_disables_cookie_login() {
 
 // ---------------------------------------------------------------------------------------------
 // Spike S6.2: idle memory of a remote-enabled daemon with 0 and 64 cookie sessions
-// (`EZDL_DAEMON_BIN=<dist ezdl-daemon> cargo test -p dm-daemon --features remote --test
+// (`DOWNDECK_DAEMON_BIN=<dist downdeck-daemon> cargo test -p dm-daemon --features remote --test
 //  m61_remote_security -- --ignored --nocapture s62`)
 // ---------------------------------------------------------------------------------------------
 

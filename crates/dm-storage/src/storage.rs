@@ -146,7 +146,7 @@ impl CoalescedPositionedStorage {
     }
 
     /// Flushes, `sync_data()`s, and closes the writer handle for pause/cancel
-    /// so OS file handles on `.edpart` are released immediately.
+    /// so OS file handles on `.ddpart` are released immediately.
     pub async fn close_for_pause(
         &self,
         handle: PreparedFileHandle,
@@ -172,7 +172,7 @@ impl CoalescedPositionedStorage {
     }
 
     /// Stage 1 of W5-safe finalization: flushes, `sync_data()`s, folds exact
-    /// standard BLAKE3 in `< 1 ms` in RAM, closes `.edpart`, and returns
+    /// standard BLAKE3 in `< 1 ms` in RAM, closes `.ddpart`, and returns
     /// [`crate::writer::CompletedWriterSummary`] so the daemon can persist
     /// `computed_blake3` inside `Verifying -> Finalizing` SQLite transaction
     /// **before** calling [`Self::commit_finalize`].
@@ -756,7 +756,7 @@ mod tests {
             None,
         );
 
-        // 1. Mismatch case preserves `.edpart`
+        // 1. Mismatch case preserves `.ddpart`
         let dest_bad = resolve_safe_dest(dir.path(), "bad.bin").expect("dest bad");
         let partial_bad = dest_bad.partial_path();
         let h_bad = storage
@@ -797,7 +797,7 @@ mod tests {
         }
         assert!(
             partial_bad.exists(),
-            ".edpart must remain preserved on checksum mismatch"
+            ".ddpart must remain preserved on checksum mismatch"
         );
 
         // 2. Matching SHA-256 succeeds

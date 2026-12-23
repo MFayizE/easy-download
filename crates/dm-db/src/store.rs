@@ -312,7 +312,7 @@ impl SqliteStore {
 
         let (writer_tx, writer_rx) = mpsc::channel::<WriteCmd>(256);
         let writer_join = thread::Builder::new()
-            .name("ezdl-db-writer".to_owned())
+            .name("downdeck-db-writer".to_owned())
             .spawn(move || writer_actor_loop(writer_conn, writer_rx))
             .map_err(|e| DbError::Backend(format!("failed to spawn db writer thread: {e}")))?;
 
@@ -1244,7 +1244,7 @@ impl SqliteStore {
             .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
     }
 
-    /// Audits a paused download's `.edpart` for external truncation/corruption (`W6`).
+    /// Audits a paused download's `.ddpart` for external truncation/corruption (`W6`).
     pub async fn audit_partial(
         &self,
         download_id: &str,

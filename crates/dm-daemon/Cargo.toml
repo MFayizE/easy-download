@@ -1,6 +1,6 @@
 [package]
 name = "dm-daemon"
-description = "Headless download engine daemon (ezdl-daemon) for EASY DOWNLOAD."
+description = "Headless download engine daemon (downdeck-daemon) for Downdeck."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "ezdl-daemon"
+name = "downdeck-daemon"
 path = "src/main.rs"
 
 [[bench]]

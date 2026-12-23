@@ -1,7 +1,7 @@
 # 03 — Dependency Evaluation & Architecture Decision Records (ADRs)
 
 **Status:** ADRs 001–009 **ACCEPTED** (Stage 0A & Stage 0B Locked)  
-**Project:** `EASY DOWNLOAD` (`MIT OR Apache-2.0`, Rust `edition = "2024"`, MSRV `1.95`)  
+**Project:** `Downdeck` (`MIT OR Apache-2.0`, Rust `edition = "2024"`, MSRV `1.95`)  
 **Verification Date:** December 2026 (verified against crates.io, npm, NVD/RustSec, and upstream docs)
 
 > **Evidence Standard:** Every entry distinguishes **Verified Facts** (from upstream crates.io/docs/advisories), **Assumptions**, and **Recommendations**. Exact patch versions will be locked in `Cargo.lock` when Phase 1 begins; version ranges below represent minimum verified safe baselines.
@@ -138,7 +138,7 @@
 | **`wasmtime`** | P6 fallback | `github.com/bytecodealliance/wasmtime` | `48.0.12` (LTS) / `52.0.0` | `Apache-2.0 WITH LLVM-exception` | **FALLBACK ONLY on the `48.x` LTS line (EOL 2028-08-20, MSRV `1.95.0`)** if spike `S6.10` proves `wasmi` too slow; hello binary `12.7 MB` (48) / `10.7 MB` (52); `52.x` needs rustc `1.98` > project MSRV; `137` all-time advisories (`54` RUSTSEC since 2026-06) `[EMP/3P]`. **`extism 1.42.0` REJECTED** (wraps wasmtime; we own the `PluginCapabilities` policy). |
 | **`tokio-rustls`** | P6 | `github.com/rustls/tokio-rustls` | `0.26.6` | `MIT OR Apache-2.0` | **ADOPT** for the remote TLS acceptor (`default-features = false`, `aws_lc_rs`, `tls12`); already locked; `0` advisories `[EMP]`. |
 | **`argon2` / `password-hash`** | P6 | `github.com/RustCrypto/password-hashes` | `0.6.0` / `0.6.1` | `MIT OR Apache-2.0` | **ADOPT** for API-key verifiers (`alloc`, `password-hash`; **no `rand` feature exists**); already locked via `ssh-key`; `0` advisories `[EMP]`. |
-| **`rcgen`** | P6 | `github.com/rustls/rcgen` | `0.14.12` | `MIT OR Apache-2.0` | **PROMOTE behind `remote`** for `ezdl remote cert generate`: `default-features = false, features = ["aws_lc_rs", "pem"]` (**default features include `ring`**) `[SRC]`. |
+| **`rcgen`** | P6 | `github.com/rustls/rcgen` | `0.14.12` | `MIT OR Apache-2.0` | **PROMOTE behind `remote`** for `downdeck remote cert generate`: `default-features = false, features = ["aws_lc_rs", "pem"]` (**default features include `ring`**) `[SRC]`. |
 | **`ratatui` / `crossterm`** | P6 | `github.com/ratatui/ratatui` / `crossterm-rs/crossterm` | `0.30.2` / `0.29.0` | `MIT` | **ADOPT in `dm-cli` feature `tui`** (`+268,800 B`; `0` advisories; ratatui-core filters control chars `[SRC]`). |
 | **`cookie`, `governor`, `tower_governor`, `tokio-rustls-acme`** | P6 | — | `0.18.4` / `0.10.4` / `0.8.0` / `0.11.0` | MIT-family | **REJECTED/DEFERRED:** hand-rolled `Set-Cookie` and keyed token bucket (0 new crates); ACME deferred (no outbound ACME in Phase 6). |
 
@@ -201,7 +201,7 @@
 - **Status:** `ACCEPTED` (Phase 2 JIT Gate, Principal Architect review; Gate 0.1 / design D2 Option 1 **LOCKED**)
 - **Problem:** `tauri-plugin-updater 2.14.1` has an unconditional `reqwest ^0.13` dependency and its default `rustls-tls` feature enables `rustls` with `ring` (verified via crates.io metadata and `cargo tree` on Windows x64, macOS ARM64, Linux x64: defaults -> `ring v0.17.14` + `reqwest v0.13.5`; `default-features = false` -> `reqwest` remains with no TLS provider). This violates ADR-001 (no `reqwest`) and ADR-002 (no `ring`/`openssl`/`native-tls`). Independently, the plugin authenticates only binary bytes, not the manifest (`CVE-2026-95625`), and accepts a frontend `allowDowngrades` flag (`CVE-2026-95624`); neither advisory lists a patched version.
 - **Decision:** Do **not** ship `tauri-plugin-updater`. The desktop Rust backend implements update verification itself:
-  1. Manifest and installer are fetched **through `ezdl-daemon`** (`POST /v1/downloads` with `expected_checksum`), i.e. over the audited `dm-net` stack (`hyper` + `rustls` + `aws-lc-rs` + platform verifier, SSRF/redirect hardening). The desktop binary contains no HTTP/TLS client.
+  1. Manifest and installer are fetched **through `downdeck-daemon`** (`POST /v1/downloads` with `expected_checksum`), i.e. over the audited `dm-net` stack (`hyper` + `rustls` + `aws-lc-rs` + platform verifier, SSRF/redirect hardening). The desktop binary contains no HTTP/TLS client.
   2. `update-manifest.json` carries a detached minisign (Ed25519) signature over the **manifest bytes**, verified with `minisign-verify 0.3.2` (zero dependencies) against a compiled-in public key.
   3. Strict monotonic policy: `version > running_version` **and** `version >= persisted highest_seen_version`; `issued_at` non-regressing; channel match.
   4. The installer's SHA-256/BLAKE3 must equal the signed manifest entry and its own minisign signature must verify before any user-consented OS-installer handoff.
@@ -240,12 +240,12 @@
 - **Problem:** Avoid IDM's 99% rebuild freeze and double disk usage while preventing HDD thrashing, memory spikes on 1 Gbps+ links, exFAT zero-fill stalls, 99% full-file re-reads on 10–50 GB downloads, and silent crash corruption.
 - **Constraints:** Per-download RAM buffer `<= 16 MB` default (`<= 32 MB` max), `O(1)` same-volume completion rename (`< 50 ms`), `0` silent byte corruptions, `<= 8–16 MB` uncheckpointed crash window.
 - **Decision:**
-  - Write directly into a single `<final_name>.edpart` file on the target volume using a dedicated I/O writer thread pool (`FileExt::write_all_at` on Unix, `FileExt::seek_write` on Windows, behind a `StorageBackend` trait leaving an opt-in slot for Linux `io_uring` if benchmarked worthwhile later).
+  - Write directly into a single `<final_name>.ddpart` file on the target volume using a dedicated I/O writer thread pool (`FileExt::write_all_at` on Unix, `FileExt::seek_write` on Windows, behind a `StorageBackend` trait leaving an opt-in slot for Linux `io_uring` if benchmarked worthwhile later).
   - Buffer incoming `bytes::Bytes` slices in a per-download **bounded coalescing write-back buffer** (default `16 MB`, per-segment flush at `512 KB`–`1 MB` aligned boundaries, async backpressure via bounded Tokio channel when full).
   - Probe target filesystem via `dm-platform`: unprivileged `FSCTL_SET_SPARSE(TRUE)` + `SetEndOfFile` on NTFS (best-effort `SetSparse = FALSE` at finalize; never `SetFileValidData`), `F_PREALLOCATE` on APFS, `fallocate` on ext4/XFS/Btrfs, lazy chunked growth on exFAT, and upfront fail-fast 4 GiB check on FAT32.
   - Compute each completed `1 MiB` (`2^10` BLAKE3 chunks) aligned block's subtree **chaining value** via **`blake3 1.8.9` `blake3::hazmat::HasherExt`** (`set_input_offset` + `finalize_non_root`), advancing `verified_cursor` **strictly at completed `1 MiB` block boundaries (plus final EOF partial block)**, committing durable checkpoints (`sync_data()` barrier -> SQLite WAL `BEGIN IMMEDIATE` commit) every `8 MiB` or `2 s`. At 100%, fold stored chaining values in RAM via `merge_subtrees_non_root` / `merge_subtrees_root` to produce the exact standard `blake3::hash()` in `< 1 ms` with **zero disk re-read** (linear disk read pass runs ONLY if user explicitly requests `SHA-256`/`SHA-512`/`MD5`). Finalize via `sync_data()` -> OS MOTW -> OS TOCTOU-safe non-clobbering atomic rename (with Windows Defender sharing-violation backoff retry) -> DB `Completed` commit.
 - **Trade-offs:** Uses `blake3::hazmat` (requires strict `proptest` equivalence against `blake3::hash()` across edge sizes); eliminates both temp-file concatenation AND 99% full-file re-read overhead!
-- **Risks:** Windows `FileExt::seek_write` mutates the OS file pointer if shared across threads—mitigated by confining each open `.edpart` file handle strictly to a single serialized writer task/thread per download.
+- **Risks:** Windows `FileExt::seek_write` mutates the OS file pointer if shared across threads—mitigated by confining each open `.ddpart` file handle strictly to a single serialized writer task/thread per download.
 - **Verification:** `proptest` equivalence of `hazmat` Merkle fold vs `blake3::hash()` (`0`, `1`, `1024`, `1 MiB - 1`, `1 MiB`, `1 MiB + 1`, multi-MiB + tail); `SIGKILL` crash-loop tests; corrupt-byte injection tests; 10 GB completion rename timing (`< 50 ms`).
 
 ### ADR-009: Acyclic Multi-Crate Rust Workspace (`dm-platform` -> `dm-core` -> `dm-net`/`dm-storage`/`dm-db` -> `dm-ipc` -> `dm-daemon`/`dm-cli`)
@@ -258,15 +258,15 @@
 
 ### ADR-009 Addendum (Phase 3): 10th Workspace Crate `dm-native-host`
 - **Status:** `ACCEPTED` (Phase 3 Gate 1 approved 2026-12-20; Gate 2)
-- **Change:** the acyclic workspace grows from 9 to **10 crates** with `crates/dm-native-host` (library + `ezdl-native-host` binary). Allowed internal dependencies: `dm-protocol`, `dm-ipc` (`client`), `dm-platform`. It is an additional *client-side* leaf (like `dm-cli`); `dm-daemon` never depends on it. `dm-cli` and `apps/desktop` may depend on its **library** (registrar/plan renderer) so there is exactly one implementation of the registration logic.
+- **Change:** the acyclic workspace grows from 9 to **10 crates** with `crates/dm-native-host` (library + `downdeck-native-host` binary). Allowed internal dependencies: `dm-protocol`, `dm-ipc` (`client`), `dm-platform`. It is an additional *client-side* leaf (like `dm-cli`); `dm-daemon` never depends on it. `dm-cli` and `apps/desktop` may depend on its **library** (registrar/plan renderer) so there is exactly one implementation of the registration logic.
 - **Forbidden in its graph (CI-asserted on all 6 Tier-1 targets):** `ring`, `reqwest`, `openssl`, `openssl-sys`, `native-tls`, `rusqlite`, `rustls`, `axum`, `clap`, `tauri`, `dm-core`, `dm-db`, `dm-net`, `dm-storage`. Measured prototype: `987,136 B` raw / `333,940 B` LZMA, 139 crates, 0 forbidden crates.
 - **Verification:** `native-host-boundary` CI job; `cargo tree -p dm-native-host`; existing workspace jobs cover it automatically.
 
-### ADR-010: Native Messaging Host = Dedicated Tiny Crate/Binary (`dm-native-host` → `ezdl-native-host`)
+### ADR-010: Native Messaging Host = Dedicated Tiny Crate/Binary (`dm-native-host` → `downdeck-native-host`)
 - **Status:** `ACCEPTED`
 - **Problem:** Native Messaging manifests carry only `path` (no arguments); Chrome passes `argv[1] = chrome-extension://<id>/` (+ `--parent-window=<hwnd>` on Windows), Firefox passes `argv[1] = manifest path`, `argv[2] = add-on id`. Framing is a 32-bit native-order length + UTF-8 JSON; host→browser is capped at 1 MB (Chrome).
-- **Decision:** a dedicated binary (not a `ezdl` subcommand, not a wrapper script, not the daemon). `u32` little-endian frames; inbound cap `2 MiB` checked before allocation; outbound cap `512 KiB`; explicit duplicate-key rejection; closed typed protocol `native_protocol_version: 1` with `deny_unknown_fields`; caller verification before any I/O; session-scoped `abort_handoff`; `start_paused` allowed, `dest_dir`/`proxy`/`allow_private_network`/`max_bps`/`max_conns`/`priority_mode`/`expected_checksum` never forwarded; the host never spawns the daemon except on an explicit user-gesture `start_daemon`.
-- **Rejected:** `ezdl native-host` subcommand (cannot receive a subcommand argument; `clap` + help text on stdout would corrupt the stream), `.bat`/`.sh` wrappers (Chrome routes non-`.exe` through `cmd.exe`; cannot select portable mode), host-in-daemon (browser lifetime must not own the daemon).
+- **Decision:** a dedicated binary (not a `downdeck` subcommand, not a wrapper script, not the daemon). `u32` little-endian frames; inbound cap `2 MiB` checked before allocation; outbound cap `512 KiB`; explicit duplicate-key rejection; closed typed protocol `native_protocol_version: 1` with `deny_unknown_fields`; caller verification before any I/O; session-scoped `abort_handoff`; `start_paused` allowed, `dest_dir`/`proxy`/`allow_private_network`/`max_bps`/`max_conns`/`priority_mode`/`expected_checksum` never forwarded; the host never spawns the daemon except on an explicit user-gesture `start_daemon`.
+- **Rejected:** `downdeck native-host` subcommand (cannot receive a subcommand argument; `clap` + help text on stdout would corrupt the stream), `.bat`/`.sh` wrappers (Chrome routes non-`.exe` through `cmd.exe`; cannot select portable mode), host-in-daemon (browser lifetime must not own the daemon).
 - **Verification:** real-process integration tests against a real daemon; `fuzz_native_frame`/`fuzz_native_sanitize`; stdout-purity test; 6-target boundary job. Detail: `openspec/changes/phase-3-browser-integration/design.md` §3.
 
 ### ADR-011: Extension Stack = WXT 0.21.5 + Svelte 5 + Vite 8, Own Lockfile, Strict CSP, Reproducible Zips
@@ -277,7 +277,7 @@
 
 ### ADR-012: Native Messaging Registration — Explicit, Per-User, Marker-Safe, Portable-Isolated
 - **Status:** `ACCEPTED`
-- **Decision:** one host name `dev.easydownload.native_host`; only `ezdl native-host install|uninstall|status` (and four Desktop commands) write registrations, always after a printed plan. Per-user targets only (Chrome/Brave-on-Windows `HKCU\Software\Google\Chrome\NativeMessagingHosts`, Edge `HKCU\Software\Microsoft\Edge\…`, Firefox `HKCU\SOFTWARE\Mozilla\…`, Chromium `HKCU\Software\Chromium\…`, plus the documented macOS/Linux directories); Chromium manifests use `allowed_origins`, Firefox manifests use `allowed_extensions`. Standard mode registers a stable per-user host copy; Portable mode registers `<root>/ezdl-native-host` beside `.portable` (Windows manifests stay inside the root; the registry value is the only outside write). Marker description enables safe `uninstall`; `foreign` entries are never touched. Snap/Flatpak are reported `unsupported-sandbox`. Brave macOS/Linux placement is unresolved by evidence (brave-core vs KeePassXC disagree) and is settled empirically in M3.4.
+- **Decision:** one host name `io.github.mfayize.downdeck.native_host`; only `downdeck native-host install|uninstall|status` (and four Desktop commands) write registrations, always after a printed plan. Per-user targets only (Chrome/Brave-on-Windows `HKCU\Software\Google\Chrome\NativeMessagingHosts`, Edge `HKCU\Software\Microsoft\Edge\…`, Firefox `HKCU\SOFTWARE\Mozilla\…`, Chromium `HKCU\Software\Chromium\…`, plus the documented macOS/Linux directories); Chromium manifests use `allowed_origins`, Firefox manifests use `allowed_extensions`. Standard mode registers a stable per-user host copy; Portable mode registers `<root>/downdeck-native-host` beside `.portable` (Windows manifests stay inside the root; the registry value is the only outside write). Marker description enables safe `uninstall`; `foreign` entries are never touched. Snap/Flatpak are reported `unsupported-sandbox`. Brave macOS/Linux placement is unresolved by evidence (brave-core vs KeePassXC disagree) and is settled empirically in M3.4.
 - **Verification:** golden manifests, HKCU round trip, 0-write portable invariant test, manual matrix on Chrome/Edge/Brave (+ Firefox in CI).
 
 ### ADR-013: Safe Interception — Positive-GET Evidence, Commit-After-Confirm, Fail-Open
@@ -306,30 +306,30 @@
 
 ### ADR-028: Remote Authentication, Sessions, Scopes & Rate Limiting
 - **Status:** `ACCEPTED`
-- **Decision:** `ezdl_<id8>_<secret43>` keys with Argon2id PHC verifiers (SQLite), scopes `read`/`control`/`admin` + `local-only` class, deny-by-default static route table, P1 cost control (`>256`-byte pre-reject, `spawn_blocking` + `Semaphore(4)`, verified-key cache `<=64`/`60 s` with constant-time linear scan), uniform `401`, per-IP lockout, `__Host-ezdl_session` + `X-EZDL-CSRF` + exact `Origin` (login included), remote WS sub-caps `8`/`4` inside `32`, `--trusted-proxy-cidrs` right-to-left walk, `--remote-dest-root` jail on all path-bearing routes.
+- **Decision:** `ddk_<id8>_<secret43>` keys with Argon2id PHC verifiers (SQLite), scopes `read`/`control`/`admin` + `local-only` class, deny-by-default static route table, P1 cost control (`>256`-byte pre-reject, `spawn_blocking` + `Semaphore(4)`, verified-key cache `<=64`/`60 s` with constant-time linear scan), uniform `401`, per-IP lockout, `__Host-downdeck_session` + `X-Downdeck-CSRF` + exact `Origin` (login included), remote WS sub-caps `8`/`4` inside `32`, `--trusted-proxy-cidrs` right-to-left walk, `--remote-dest-root` jail on all path-bearing routes.
 - **Verification:** route-completeness + scope-matrix tests, brute-force/timing/CSRF/WS-origin/spoofed-XFF suites, `fuzz_remote_auth_header`, `fuzz_cookie_header`.
 
 ### ADR-029: `apps/web` — Svelte 5 + Vite 8, Same-Origin Embedded, Strict CSP
 - **Status:** `ACCEPTED`
 - **Decision:** exact pins (svelte `5.61.1`, vite `8.4.4`, ts `~6.0.3`, vitest `5.1.2`), own lockfile, `npm ci --ignore-scripts`, CSP with `img-src 'self'`, `check-web-security.mjs` (`W-1`…`W-9`) + token parity, embedded via `include_bytes!` behind `web-ui`. Budgets JS gz `<=120 KB`, CSS gz `<=20 KB`. `[EMP]` scratch: `14.76 kB` gz, `npm audit` 0.
 
-### ADR-030: `ezdl --remote` / `ezdl tui`
+### ADR-030: `downdeck --remote` / `downdeck tui`
 - **Status:** `ACCEPTED`
 - **Decision:** features `remote` (+`2.86 MB`) and `tui` (+`268,800 B`) in `dm-cli`; env-only token; HTTPS-only; `--pin-sha256` via a custom `ServerCertVerifier` that checks the leaf hash, validity and **delegates handshake signature verification** to `aws-lc-rs`; no skip-verify; TUI sanitizer. `dm-cli` thin-client boundary preserved (whitelisted TLS/TUI crates only).
 
 ### ADR-031: Headless Packaging — Digest-Pinned Distroless OCI + systemd
 - **Status:** `ACCEPTED`
-- **Decision:** `gcr.io/distroless/cc-debian13:nonroot@sha256:<digest>` (arm64 CI binary needs `GLIBC_2.39`; `cc-debian12`/`debian:12-slim` fail, alpine/static fail `[EMP]`), `USER 65532:65532`, read-only rootfs, exec healthcheck `ezdl --portable /data status`, GHCR multi-arch on native runners with `actions/attest`, hardened systemd templates.
-- **As shipped:** the healthcheck is `ezdl --portable /data --no-autostart daemon status`; `publish-oci` builds `arm64` under QEMU on an `amd64` runner, and native images for both architectures are built and smoke-tested by `ci.yml` `container-ci`.
+- **Decision:** `gcr.io/distroless/cc-debian13:nonroot@sha256:<digest>` (arm64 CI binary needs `GLIBC_2.39`; `cc-debian12`/`debian:12-slim` fail, alpine/static fail `[EMP]`), `USER 65532:65532`, read-only rootfs, exec healthcheck `downdeck --portable /data status`, GHCR multi-arch on native runners with `actions/attest`, hardened systemd templates.
+- **As shipped:** the healthcheck is `downdeck --portable /data --no-autostart daemon status`; `publish-oci` builds `arm64` under QEMU on an `amd64` runner, and native images for both architectures are built and smoke-tested by `ci.yml` `container-ci`.
 - **Evidence `[EMP]`:** hardened run idle `2.85 MiB`, `SIGTERM` exit `0` in `475 ms`.
 
 ### ADR-032: WASM Plugin SDK — Out-of-Process `wasmi` Host
 - **Status:** `ACCEPTED`
-- **Decision:** `crates/dm-plugins` (13th crate) + `ezdl-plugin-host`; `wasmi 2.0.6` with `EnforcedLimits::strict()`, `allow_start_fn(false)`, fuel (default costs), `StoreLimits`, `.wasm <= 8 MiB`; zero WASI; `u32`-LE framed stdio v1; mediated `fetch` (no filesystem import) through the daemon's shared transport; Ed25519-signed, SHA-256-approved packages; `wasmtime 48.x` LTS only as a spike-gated fallback.
+- **Decision:** `crates/dm-plugins` (13th crate) + `downdeck-plugin-host`; `wasmi 2.0.6` with `EnforcedLimits::strict()`, `allow_start_fn(false)`, fuel (default costs), `StoreLimits`, `.wasm <= 8 MiB`; zero WASI; `u32`-LE framed stdio v1; mediated `fetch` (no filesystem import) through the daemon's shared transport; Ed25519-signed, SHA-256-approved packages; `wasmtime 48.x` LTS only as a spike-gated fallback.
 
 ### ADR-033: Phase 6 Size, Boundary & Feature-Gating Budget
 - **Status:** `ACCEPTED`
-- **Decision:** default `ezdl-daemon <= 23.0 MB`; `remote+web-ui <= 24.0 MB`; `ezdl <= 8.0 MB` (raised from `7.0 MB` at M6.4 for the TUI); `ezdl-plugin-host <= 4.0 MB`; OCI `<= 100 MB`; Desktop installers `< 20 MB` with no growth above `0.05 MB`; idle RSS `< 25 MB` (remote off) / `< 30 MB` (remote on, `[UNV→S6.2]`); banned-crate/`h3`/`audit`/`deny` gates run with and without each new feature.
+- **Decision:** default `downdeck-daemon <= 23.0 MB`; `remote+web-ui <= 24.0 MB`; `downdeck <= 8.0 MB` (raised from `7.0 MB` at M6.4 for the TUI); `downdeck-plugin-host <= 4.0 MB`; OCI `<= 100 MB`; Desktop installers `< 20 MB` with no growth above `0.05 MB`; idle RSS `< 25 MB` (remote off) / `< 30 MB` (remote on, `[UNV→S6.2]`); banned-crate/`h3`/`audit`/`deny` gates run with and without each new feature.
 
 ### ADR-034: Native Stream Engine — `shiguredo_mp4` Behind a Guard, In-House HLS/DASH/TS
 - **Status:** `ACCEPTED` (Phase 7 Gate 1, `OD-7.1`)
@@ -350,7 +350,7 @@
 - **As built (`M7.3`):** the daemon asks every `15 s`, and only while the setting is on, while it holds a download it paused itself, or while a download runs. Polling replaced change signals after spike `S7.7`: one property read costs about `1 ms`, needs no second state machine, and finds NetworkManager again after a restart. Each question has a limit of `2 s`. CI checks the boundary on all six targets (`.github/ci/check-metered-boundary.sh`), with deliberate violations. The desktop app contains `zbus` and `objc2` through Tauri itself, so for it the check covers the feature, not the crates.
 - **Rejected:** WinRT through `windows`, on by default, a hand-built Objective-C block.
 
-### ADR-037: `ezdl mcp` — Thin Stdio Server
+### ADR-037: `downdeck mcp` — Thin Stdio Server
 - **Status:** `ACCEPTED` (`OD-7.4`)
 - **Decision:** a JSON-RPC server in `dm-cli` over `serde_json` and `dm-ipc`, with 0 new crates. It supports revisions `2025-11-25` (handshake) and `2026-07-28` (stateless). Four read tools by default; three write tools only with `--allow-write`; destructive and configuration actions never. Not built into the container.
 - **Rejected:** `rmcp 3.16.0` (+1,222,208 B on `arm64`, 10 crates), HTTP transport.
@@ -366,13 +366,19 @@
 - **Budgets:** image `<= 60,000,000 B` (unchanged); `arm64` growth in Phase 7 `<= 1,500,000 B` (raised from `1,150,000 B` after `M7.5`); installers `< 20,000,000 B` with at most `1,000,000 B` growth in Phase 7 (replaces the `0.05 MB` limit of ADR-033 for this phase); other ADR-033 limits unchanged.
 - **Evidence `[EMP]`:** the new base is 11,803,047 B smaller on `arm64` after both libraries are copied back.
 
+### ADR-040: Product Identity, Bundled Font and Phase 8 Size Budget
+- **Status:** `ACCEPTED` (`R-8.1`–`R-8.5`)
+- **Decision:** the product is named Downdeck. All identifiers changed once, before the first release, without migration or aliases. Reverse-DNS identifiers start with `io.github.mfayize.downdeck`, because the project owns no domain. A CI guard refuses former names. Desktop and Web bundle one Latin subset of `Manrope` (OFL-1.1, `<= 40,000 B`); the extension uses system fonts. Desktop verifies receipts by running its bundled daemon once, so it links no signature library.
+- **Budgets:** installers `< 20,000,000 B` with at most `320,000 B` growth over Phase 7 (replaces the Phase 7 limit of ADR-039); all other limits unchanged; no Rust crate added.
+- **Consequences:** data, keys, plugins and receipts of development builds are not accepted. Decisions of earlier ADRs stay in force under the new names.
+
 > ADR-017…ADR-026 (Phases 4–5) are recorded in the archived OpenSpec change designs (`openspec/changes/archive/*-phase-4-*`, `*-phase-5-multi-protocol`).
 
 ---
 
 ## 3. Security Advisory & Supply-Chain Baseline (Verified & Expanded)
 
-| Advisory ID | Severity | Affected Component | Verified Root Cause | Mandatory Mitigation in `EASY DOWNLOAD` |
+| Advisory ID | Severity | Affected Component | Verified Root Cause | Mandatory Mitigation in `Downdeck` |
 | :--- | :--- | :--- | :--- | :--- |
 | **`RUSTSEC-2026-0459`** (`CVE-2026-119375`) | High | `libsqlite3-sys < 0.39.0` (`rusqlite <= 0.40`, SQLite `< 3.54.0`) | Uninitialized page-cache memory read on mismatched DB/WAL page sizes | Pin `rusqlite >= 0.44.0` (`libsqlite3-sys 0.41.0`, SQLite `3.55.0`) + `cargo-audit` CI gate. |
 | **`RUSTSEC-2026-0346`** (`CVE-2026-123609`) & **`RUSTSEC-2026-0349`** | Medium / Low | `rustls < 0.23.46` | `Debug` impl on client session values leaked TLS master secret/resumption PSK; unauthenticated `ServerHello` could drop PQ/hybrid groups | Pin `rustls >= 0.23.49`, never log raw TLS session structs, enforce `cargo-audit` CI gate. |

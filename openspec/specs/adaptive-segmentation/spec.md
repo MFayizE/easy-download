@@ -44,11 +44,11 @@ When a resumable download receives `401`, `403`, or `410` mid-download, the engi
 
 #### Scenario: Refreshed URL pointing to a different file is rejected
 - **WHEN** a refreshed URL has mismatched `Content-Length` or mismatched Block-0 BLAKE3 digest
-- **THEN** the engine MUST reject the refresh with `409 REFRESH_IDENTITY_MISMATCH` and leave `.edpart` untouched
+- **THEN** the engine MUST reject the refresh with `409 REFRESH_IDENTITY_MISMATCH` and leave `.ddpart` untouched
 
 ### Requirement: Resume Remote-Identity Validation and Clean Restart Recovery
-On resuming a paused download, the engine SHALL validate `ETag`, `Last-Modified`, and `Content-Length` (and require `206 Partial Content` on ranged resumes). If the remote resource changed, the engine MUST transition to `Failed(RemoteFileChanged)` without corrupting `.edpart`, and SHALL restart cleanly from byte `0` when resumed with `restart_from_zero: true` (`ezdl resume --restart`).
+On resuming a paused download, the engine SHALL validate `ETag`, `Last-Modified`, and `Content-Length` (and require `206 Partial Content` on ranged resumes). If the remote resource changed, the engine MUST transition to `Failed(RemoteFileChanged)` without corrupting `.ddpart`, and SHALL restart cleanly from byte `0` when resumed with `restart_from_zero: true` (`downdeck resume --restart`).
 
 #### Scenario: Remote ETag or Content-Length change halts resume safely and supports clean restart
 - **WHEN** a paused download resumes against a server whose `ETag` or `Content-Length` changed (or that replies `200 OK` instead of `206`)
-- **THEN** the engine MUST transition to `Failed(RemoteFileChanged)` without overwriting `.edpart`, and calling `POST /v1/downloads/{id}/resume` with `restart_from_zero: true` (`ezdl resume --restart`) SHALL truncate and restart cleanly from byte `0`
+- **THEN** the engine MUST transition to `Failed(RemoteFileChanged)` without overwriting `.ddpart`, and calling `POST /v1/downloads/{id}/resume` with `restart_from_zero: true` (`downdeck resume --restart`) SHALL truncate and restart cleanly from byte `0`

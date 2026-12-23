@@ -19,7 +19,7 @@ describe("login error guidance", () => {
     expect(explainLoginError(new ApiError(401, "UNAUTHORIZED", "authentication required"))).toContain("not accepted");
     expect(explainLoginError(new ApiError(503, "CONFLICT", "busy"))).toContain("busy");
     expect(explainLoginError(new ApiError(0, "NETWORK", "n"))).toContain("Cannot reach");
-    expect(explainLoginError(new Error("ezdl_aaaaaaaa_secret"))).toBe("Sign-in failed.");
+    expect(explainLoginError(new Error("ddk_aaaaaaaa_secret"))).toBe("Sign-in failed.");
   });
 });
 

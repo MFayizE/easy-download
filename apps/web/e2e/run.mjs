@@ -1,9 +1,9 @@
 // Starts real remote+web-ui daemons (HTTPS, ephemeral cert, control + read keys), runs the Playwright
 // suite against each, and always tears them down. The whole suite runs in three places (spike S7.8):
 //   root   the daemon itself, at /
-//   keep   below /ezdl/, behind a proxy that keeps the prefix (daemon with `--base-path /ezdl`)
-//   strip  below /ezdl/, behind a proxy that removes it (daemon without a base path)
-//   node run.mjs --daemon <ezdl-daemon> --ezdl <ezdl> [--project chromium|firefox] [--mode root|keep|strip]
+//   keep   below /downdeck/, behind a proxy that keeps the prefix (daemon with `--base-path /downdeck`)
+//   strip  below /downdeck/, behind a proxy that removes it (daemon without a base path)
+//   node run.mjs --daemon <downdeck-daemon> --downdeck <downdeck> [--project chromium|firefox] [--mode root|keep|strip]
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { get } from "node:https";
@@ -18,11 +18,11 @@ const opt = (name) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 const daemon = opt("--daemon");
-const ezdl = opt("--ezdl");
+const downdeck = opt("--downdeck");
 const project = opt("--project");
 const modes = opt("--mode") ? [opt("--mode")] : ["root", "keep", "strip"];
-if (!daemon || !ezdl || modes.some((m) => !["root", "keep", "strip"].includes(m))) {
-  console.error("usage: node run.mjs --daemon <ezdl-daemon> --ezdl <ezdl> [--project chromium|firefox] [--mode root|keep|strip]");
+if (!daemon || !downdeck || modes.some((m) => !["root", "keep", "strip"].includes(m))) {
+  console.error("usage: node run.mjs --daemon <downdeck-daemon> --downdeck <downdeck> [--project chromium|firefox] [--mode root|keep|strip]");
   process.exit(2);
 }
 
@@ -42,11 +42,11 @@ const run = (cmd, argv) => {
   return r.stdout.trim();
 };
 
-const PREFIX = "/ezdl";
+const PREFIX = "/downdeck";
 
 /** Runs the suite in one place and returns whether it passed. Output is printed at the end. */
 async function runMode(mode) {
-  const dir = mkdtempSync(join(tmpdir(), `ezdl-e2e-${mode}-`));
+  const dir = mkdtempSync(join(tmpdir(), `downdeck-e2e-${mode}-`));
   let child = null;
   let proxy = null;
   let log = "";
@@ -55,7 +55,7 @@ async function runMode(mode) {
   try {
     const cert = join(dir, "cert.pem");
     const key = join(dir, "key.pem");
-    run(ezdl, ["remote", "cert", "generate", "--out-cert", cert, "--out-key", key]);
+    run(downdeck, ["remote", "cert", "generate", "--out-cert", cert, "--out-key", key]);
     const pem = { cert: readFileSync(cert), key: readFileSync(key) };
     const portable = join(dir, "portable");
     mkdirSync(join(dir, "dest-root"), { recursive: true });
@@ -95,7 +95,7 @@ async function runMode(mode) {
       ...process.env,
       E2E_URL: url,
       E2E_MODE: mode,
-      E2E_COOKIE: ["__Host-ezdl_session", ...suffix.slice(1)].join("_"),
+      E2E_COOKIE: ["__Host-downdeck_session", ...suffix.slice(1)].join("_"),
       E2E_KEY: control,
       E2E_READ_KEY: read,
     };

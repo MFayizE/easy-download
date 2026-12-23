@@ -27,7 +27,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
-const KEY: &str = "ezdl_SENTINEL_c2VudGluZWwta2V5LW5ldmVyLW9uLWRpc2s";
+const KEY: &str = "ddk_SENTINEL_c2VudGluZWwta2V5LW5ldmVyLW9uLWRpc2s";
 const COOKIE: &str = "session=SENTINEL-COOKIE";
 /// Never resolves, so the receiving daemon contacts nobody.
 const URL: &str = "https://files.example.invalid/report.pdf?sig=abc";
@@ -282,7 +282,7 @@ async fn a_saved_remote_needs_https_and_its_key_is_never_stored_or_shown() {
         assert_eq!((status, code), (400, ErrorCode::InvalidUrl), "{url}");
         assert!(!message.contains(KEY), "{message}");
     }
-    let https = "https://192.168.1.10:8443/ezdl/";
+    let https = "https://192.168.1.10:8443/downdeck/";
     let short_pin = remote_request("nas", https, Some("abcd"));
     assert_eq!(refusal(local.client.add_remote(&short_pin).await).0, 400);
     for label in ["", " ", "a\nb", "a\u{202e}b", &"x".repeat(65)] {
@@ -311,7 +311,7 @@ async fn a_saved_remote_needs_https_and_its_key_is_never_stored_or_shown() {
 
     let mut request = remote_request("nas", https, None);
     let saved = local.client.add_remote(&request).await.unwrap();
-    assert_eq!(saved.url, "https://192.168.1.10:8443/ezdl");
+    assert_eq!(saved.url, "https://192.168.1.10:8443/downdeck");
     request.label = "NAS".to_owned();
     assert_eq!(refusal(local.client.add_remote(&request).await).0, 409);
 
@@ -326,7 +326,7 @@ async fn a_saved_remote_needs_https_and_its_key_is_never_stored_or_shown() {
         json!({ "items": [{
             "id": saved.id,
             "label": "nas",
-            "url": "https://192.168.1.10:8443/ezdl",
+            "url": "https://192.168.1.10:8443/downdeck",
             "created_at": saved.created_at,
         }] })
     );

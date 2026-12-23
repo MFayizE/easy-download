@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the zero-new-permission, network-free browser stream sniffer (`ezdl_streams_v1` LRU cache, daemon-side `inspect_stream`, fail-closed `DRM — Unsupported` enforcement) and LinkGrabber v2 collapsible Nested Packages and user-driven gallery pagination helper.
+Defines the zero-new-permission, network-free browser stream sniffer (`downdeck_streams_v1` LRU cache, daemon-side `inspect_stream`, fail-closed `DRM — Unsupported` enforcement) and LinkGrabber v2 collapsible Nested Packages and user-driven gallery pagination helper.
 
 ## Requirements
 
@@ -32,7 +32,7 @@ LinkGrabber v2 MUST add collapsible Nested Packages (grouping captured links by 
 The Desktop Clipboard Monitor MUST default strictly **OFF**, read the OS clipboard exclusively inside Rust via `arboard 3.7.0` (`default-features = false, features = ["wayland-data-control"]`) with zero `tauri-plugin-clipboard-manager` WebView exposure, and NEVER silently start a download.
 
 #### Scenario: Disabled by default and isolated from WebView XSS
-- **WHEN** `ezdl-desktop` starts with default settings
+- **WHEN** `downdeck-desktop` starts with default settings
 - **THEN** clipboard monitoring is inactive and no clipboard-read Tauri command or plugin capability is exposed to JavaScript.
 
 #### Scenario: Enabled monitor debounces URLs and prompts via toast

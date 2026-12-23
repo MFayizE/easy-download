@@ -1,6 +1,6 @@
 import type { DownloadLike, MethodCacheEntry, MethodCacheState } from "./types";
 
-export const METHOD_CACHE_KEY = "ezdl_method_cache_v1";
+export const METHOD_CACHE_KEY = "downdeck_method_cache_v1";
 export const METHOD_CACHE_TTL_MS = 120_000;
 export const METHOD_CACHE_MAX_ENTRIES = 256;
 

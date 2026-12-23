@@ -41,7 +41,7 @@ The UI MUST send the API key once to `POST /v1/auth/session`, rely afterwards on
 
 #### Scenario: State-changing requests carry CSRF
 - **WHEN** the UI issues a `POST`, `PUT` or `DELETE`
-- **THEN** it includes `X-EZDL-CSRF`, and rule `W-9` fails on any `fetch` outside the single CSRF-aware call site
+- **THEN** it includes `X-Downdeck-CSRF`, and rule `W-9` fails on any `fetch` outside the single CSRF-aware call site
 
 ### Requirement: Pinned, Audited, Reproducible Web Supply Chain
 `apps/web` MUST use exact-pinned Svelte `5.61.1`, Vite `8.4.4`, TypeScript `~6.0.3`, Vitest `5.1.2`, with its own lockfile, `npm ci --ignore-scripts`, no `@tauri-apps/*`, a `tokens.css` identical to the Desktop one, a `supply-chain-risk-auditor` report on the real lockfile, and a byte-reproducible build.
@@ -80,12 +80,12 @@ The Web UI SHALL provide a static web app manifest with a name, start URL, scope
 The Web UI SHALL work at the root and below a base path, behind proxies that keep the prefix and proxies that remove it. All asset, API and event URLs MUST be resolved relative to the page. The daemon MUST NOT rewrite the HTML, and rule `W-9` (one same-origin request site) MUST continue to hold.
 
 #### Scenario: Both proxy styles
-- **WHEN** browser tests run at `/`, below `/ezdl/` with a proxy that keeps the prefix, and below `/ezdl/` with one that removes it
+- **WHEN** browser tests run at `/`, below `/downdeck/` with a proxy that keeps the prefix, and below `/downdeck/` with one that removes it
 - **THEN** sign-in, the list, actions and live events work in all three
 
 #### Scenario: Missing final slash
-- **WHEN** a browser opens `/ezdl` with `--base-path /ezdl`
-- **THEN** it is redirected to `/ezdl/` on the same origin
+- **WHEN** a browser opens `/downdeck` with `--base-path /downdeck`
+- **THEN** it is redirected to `/downdeck/` on the same origin
 
 ### Requirement: Password Manager Support
 The sign-in form SHALL use a standard password field with `autocomplete="current-password"` and a user name field that lets a password manager save an entry. The key MUST NOT be written to browser storage, a URL or the page after sign-in.

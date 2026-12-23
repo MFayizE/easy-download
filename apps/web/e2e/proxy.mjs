@@ -1,6 +1,6 @@
 // A small TLS reverse proxy for the tests, in the two ways that people configure one:
-//   keep   /ezdl/v1/health -> /ezdl/v1/health   (the daemon runs with `--base-path /ezdl`)
-//   strip  /ezdl/v1/health -> /v1/health        (the daemon knows nothing about the prefix)
+//   keep   /downdeck/v1/health -> /downdeck/v1/health   (the daemon runs with `--base-path /downdeck`)
+//   strip  /downdeck/v1/health -> /v1/health        (the daemon knows nothing about the prefix)
 // It changes nothing else: no header, cookie, redirect or body is rewritten.
 import { createServer, request } from "node:https";
 

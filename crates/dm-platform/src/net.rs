@@ -538,7 +538,7 @@ mod unix_net {
             let err = std::io::Error::last_os_error();
             if err.raw_os_error() == Some(libc::EPERM) {
                 return Err(PlatformError::Unsupported(format!(
-                    "SO_BINDTODEVICE on `{}` failed with EPERM (fail-closed per OD-5.5): grant CAP_NET_RAW to ezdl-daemon or bind a local adapter IP instead",
+                    "SO_BINDTODEVICE on `{}` failed with EPERM (fail-closed per OD-5.5): grant CAP_NET_RAW to downdeck-daemon or bind a local adapter IP instead",
                     nic.name
                 )));
             }
@@ -617,7 +617,7 @@ mod tests {
             "expected at least one OS network interface"
         );
         let policy = NetworkBindingPolicy {
-            bind_interface: Some(NetworkInterface::by_name("ezdl-nonexistent-tun99")),
+            bind_interface: Some(NetworkInterface::by_name("downdeck-nonexistent-tun99")),
             vpn_kill_switch: true,
         };
         assert!(policy.check_kill_switch().is_err());
@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn index_zero_never_matches_up_interface() {
         let nic = NetworkInterface {
-            name: "ezdl-nonexistent-zero".to_owned(),
+            name: "downdeck-nonexistent-zero".to_owned(),
             index: Some(0),
             local_ip: None,
         };

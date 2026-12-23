@@ -2,7 +2,7 @@
 
 //! Bounded reduced-copy coalesced positioned disk writer, audited
 //! `blake3::hazmat` Merkle root folding, optional `SHA-256`/`SHA-512`/`MD5`
-//! verification, and TOCTOU-safe OS MOTW + atomic finalization for `EASY DOWNLOAD`.
+//! verification, and TOCTOU-safe OS MOTW + atomic finalization for `Downdeck`.
 
 pub mod finalize;
 pub mod integrity;

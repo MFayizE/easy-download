@@ -608,7 +608,7 @@ impl DaemonProtocols {
         ))
     }
 
-    /// Builds the Metalink job. `resume` re-verifies an existing `.edpart` piece by piece (and
+    /// Builds the Metalink job. `resume` re-verifies an existing `.ddpart` piece by piece (and
     /// accepts an already-landed, fully verified file) instead of starting over.
     fn metalink_job(
         &self,
@@ -623,7 +623,7 @@ impl DaemonProtocols {
             SwarmConfig {
                 allow_private_network,
                 resume,
-                // Paused / kill-switched / crashed transfers keep their `.edpart` for resume.
+                // Paused / kill-switched / crashed transfers keep their `.ddpart` for resume.
                 keep_partial: true,
                 ..SwarmConfig::default()
             },
@@ -738,7 +738,7 @@ impl DaemonProtocols {
     /// Rebuilds the job of a paused / failed / crash-recovered non-HTTP download from its
     /// persisted descriptor. Credentials are read from `vault` only when the job runs.
     ///
-    /// `restart_from_zero` discards staged `.edpart` data first (SFTP / FTPS / FTP) or disables
+    /// `restart_from_zero` discards staged `.ddpart` data first (SFTP / FTPS / FTP) or disables
     /// piece reuse (Metalink / BitTorrent).
     ///
     /// # Errors

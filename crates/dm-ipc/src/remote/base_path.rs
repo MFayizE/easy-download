@@ -21,7 +21,7 @@ enum Placed {
     Outside,
 }
 
-/// Compares bytes and decodes nothing: `/%65zdl`, `/EZDL` and `/x/../ezdl` are outside `/ezdl`.
+/// Compares bytes and decodes nothing: `/%64owndeck`, `/DOWNDECK` and `/x/../downdeck` are outside `/downdeck`.
 fn place(base: &str, uri: &Uri) -> Placed {
     let Some(rest) = uri.path().strip_prefix(base) else {
         return Placed::Outside;
@@ -78,7 +78,7 @@ pub(crate) fn mount(inner: Router, base: &str) -> Router {
         .layer(axum::middleware::from_fn(strip))
 }
 
-/// `/ezdl` -> `/ezdl/`, on the same origin and without the query.
+/// `/downdeck` -> `/downdeck/`, on the same origin and without the query.
 fn redirect_to_slash(base: &str) -> Response {
     let Ok(location) = HeaderValue::from_str(&format!("{base}/")) else {
         return not_found();
@@ -97,30 +97,39 @@ mod tests {
     fn the_prefix_is_removed_once_and_never_decoded() {
         let inside = |path: &str| Placed::Inside(path.parse().unwrap());
         for (path, expected) in [
-            ("/ezdl", Placed::Bare),
-            ("/ezdl?a=b", Placed::Bare),
-            ("/ezdl/", inside("/")),
-            ("/ezdl/v1/health", inside("/v1/health")),
-            ("/ezdl/v1/events?a=%2f", inside("/v1/events?a=%2f")),
-            ("/ezdl/ezdl/v1/health", inside("/ezdl/v1/health")),
-            ("/ezdl//v1/health", inside("//v1/health")),
-            ("/ezdl/../v1/health", inside("/../v1/health")),
+            ("/downdeck", Placed::Bare),
+            ("/downdeck?a=b", Placed::Bare),
+            ("/downdeck/", inside("/")),
+            ("/downdeck/v1/health", inside("/v1/health")),
+            ("/downdeck/v1/events?a=%2f", inside("/v1/events?a=%2f")),
+            (
+                "/downdeck/downdeck/v1/health",
+                inside("/downdeck/v1/health"),
+            ),
+            ("/downdeck//v1/health", inside("//v1/health")),
+            ("/downdeck/../v1/health", inside("/../v1/health")),
             ("/", Placed::Outside),
             ("/v1/health", Placed::Outside),
-            ("/ezdl-evil/v1/health", Placed::Outside),
-            ("/ezdlv1/health", Placed::Outside),
-            ("/EZDL/v1/health", Placed::Outside),
-            ("/%65zdl/v1/health", Placed::Outside),
-            ("/ezdl%2fv1/health", Placed::Outside),
-            ("//ezdl/v1/health", Placed::Outside),
-            ("/./ezdl/v1/health", Placed::Outside),
-            ("/x/../ezdl/v1/health", Placed::Outside),
+            ("/downdeck-evil/v1/health", Placed::Outside),
+            ("/downdeckv1/health", Placed::Outside),
+            ("/DOWNDECK/v1/health", Placed::Outside),
+            ("/%64owndeck/v1/health", Placed::Outside),
+            ("/downdeck%2fv1/health", Placed::Outside),
+            ("//downdeck/v1/health", Placed::Outside),
+            ("/./downdeck/v1/health", Placed::Outside),
+            ("/x/../downdeck/v1/health", Placed::Outside),
             ("*", Placed::Outside),
         ] {
-            assert_eq!(place("/ezdl", &path.parse().unwrap()), expected, "{path}");
+            assert_eq!(
+                place("/downdeck", &path.parse().unwrap()),
+                expected,
+                "{path}"
+            );
         }
         // HTTP/2 requests carry scheme and authority; only the path counts.
-        let absolute = "https://ezdl.example/ezdl/v1/health".parse().unwrap();
-        assert_eq!(place("/ezdl", &absolute), inside("/v1/health"));
+        let absolute = "https://downdeck.example/downdeck/v1/health"
+            .parse()
+            .unwrap();
+        assert_eq!(place("/downdeck", &absolute), inside("/v1/health"));
     }
 }

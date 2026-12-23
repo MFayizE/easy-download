@@ -140,7 +140,7 @@ impl NotificationCoalescer {
             parts.push(format!("{r} need refresh"));
         }
         NotificationMessage {
-            title: "EASY DOWNLOAD".to_owned(),
+            title: "Downdeck".to_owned(),
             body: parts.join(" · "),
         }
     }

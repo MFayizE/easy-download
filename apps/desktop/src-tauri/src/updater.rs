@@ -9,7 +9,7 @@
 //! 3. Artifact URLs must be `https://`, `<= 8 KiB`, free of userinfo/control chars, and match the
 //!    pinned release URL prefix.
 //! 4. Each platform artifact MUST carry a 64-character hexadecimal `sha256` digest that is passed
-//!    to `ezdl-daemon` enqueue + verified before user-confirmed `open_path`.
+//!    to `downdeck-daemon` enqueue + verified before user-confirmed `open_path`.
 //! 5. Zero background auto-checks on startup; updates are checked only when explicitly clicked.
 
 use std::collections::BTreeMap;
@@ -18,10 +18,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::validate::validate_url;
 
-/// Raw compile-time Ed25519 minisign public key injected via `EZDL_MINISIGN_PUBKEY`.
+/// Raw compile-time Ed25519 minisign public key injected via `DOWNDECK_MINISIGN_PUBKEY`.
 /// Callers MUST use [`release_minisign_pubkey`] so unset, empty, or whitespace-only values
 /// consistently fail closed as `None`.
-pub const RELEASE_MINISIGN_PUBKEY: Option<&str> = option_env!("EZDL_MINISIGN_PUBKEY");
+pub const RELEASE_MINISIGN_PUBKEY: Option<&str> = option_env!("DOWNDECK_MINISIGN_PUBKEY");
 
 /// Normalizes an optional compile-time minisign public key, returning `None` when unset, empty,
 /// or whitespace-only so the updater fails closed safely.
@@ -38,13 +38,13 @@ pub fn release_minisign_pubkey() -> Option<&'static str> {
 }
 
 /// Pinned HTTPS release URL prefix required for all update manifests and installers.
-pub const PINNED_RELEASE_PREFIX: &str = "https://github.com/MFayizE/easy-download/releases/";
+pub const PINNED_RELEASE_PREFIX: &str = "https://github.com/MFayizE/downdeck/releases/";
 
-/// Default signed manifest endpoints (fetched strictly through `ezdl-daemon`, never WebView).
+/// Default signed manifest endpoints (fetched strictly through `downdeck-daemon`, never WebView).
 pub const LATEST_MANIFEST_URL: &str =
-    "https://github.com/MFayizE/easy-download/releases/latest/download/latest.json";
+    "https://github.com/MFayizE/downdeck/releases/latest/download/latest.json";
 pub const LATEST_SIG_URL: &str =
-    "https://github.com/MFayizE/easy-download/releases/latest/download/latest.json.minisig";
+    "https://github.com/MFayizE/downdeck/releases/latest/download/latest.json.minisig";
 
 /// Per-platform installer descriptor inside `latest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,9 +366,9 @@ mod tests {
     #[test]
     fn rejects_non_https_untrusted_host_and_credentials_in_artifact_url() {
         for bad in [
-            "http://github.com/MFayizE/easy-download/releases/download/v0.2.0/app.exe",
-            "https://evil.example/MFayizE/easy-download/releases/download/v0.2.0/app.exe",
-            "https://user:pass@github.com/MFayizE/easy-download/releases/download/v0.2.0/app.exe",
+            "http://github.com/MFayizE/downdeck/releases/download/v0.2.0/app.exe",
+            "https://evil.example/MFayizE/downdeck/releases/download/v0.2.0/app.exe",
+            "https://user:pass@github.com/MFayizE/downdeck/releases/download/v0.2.0/app.exe",
             "file:///tmp/app.exe",
         ] {
             assert!(
@@ -378,7 +378,7 @@ mod tests {
         }
         assert!(
             validate_artifact_url(
-                "https://github.com/MFayizE/easy-download/releases/download/v0.2.0/app.exe",
+                "https://github.com/MFayizE/downdeck/releases/download/v0.2.0/app.exe",
                 PINNED_RELEASE_PREFIX
             )
             .is_ok()

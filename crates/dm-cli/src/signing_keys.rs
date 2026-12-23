@@ -1,4 +1,4 @@
-//! `ezdl signing-key list|add|remove`: the minisign keys that the user trusts.
+//! `downdeck signing-key list|add|remove`: the minisign keys that the user trusts.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};

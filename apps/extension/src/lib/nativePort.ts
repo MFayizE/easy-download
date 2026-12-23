@@ -1,4 +1,4 @@
-export const NATIVE_HOST_NAME = "dev.easydownload.native_host";
+export const NATIVE_HOST_NAME = "io.github.mfayize.downdeck.native_host";
 export const NATIVE_PROTOCOL_VERSION = 1;
 export const IDLE_CLOSE_MS = 20_000;
 export const MAX_RECONNECT_ATTEMPTS = 3;

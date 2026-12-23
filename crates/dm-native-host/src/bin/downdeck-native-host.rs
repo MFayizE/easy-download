@@ -1,4 +1,4 @@
-//! `ezdl-native-host` — launched by the browser. Verifies its caller **before** touching stdin,
+//! `downdeck-native-host` — launched by the browser. Verifies its caller **before** touching stdin,
 //! then speaks framed JSON protocol v1 on stdin/stdout using dedicated OS reader/writer threads
 //! so a still-open stdin pipe can never hang runtime shutdown. Only frames are ever written to
 //! stdout.
@@ -56,6 +56,6 @@ fn main() -> ExitCode {
 
 /// Terse, non-secret diagnostic on stderr only (browsers surface stderr in their logs).
 fn refused() -> ExitCode {
-    eprintln!("ezdl-native-host: caller not allowed");
+    eprintln!("downdeck-native-host: caller not allowed");
     ExitCode::from(EXIT_CALLER_REFUSED)
 }

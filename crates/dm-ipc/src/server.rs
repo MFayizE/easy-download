@@ -195,7 +195,7 @@ impl BearerToken {
     }
 }
 
-/// Service interface implemented by `ezdl-daemon` and served over local IPC.
+/// Service interface implemented by `downdeck-daemon` and served over local IPC.
 pub trait DaemonService: Send + Sync + 'static {
     fn health(&self) -> BoxFuture<'_, Result<HealthResponse, ApiError>>;
     fn stats(&self) -> BoxFuture<'_, Result<DownloadStatsResponse, ApiError>>;

@@ -1,7 +1,7 @@
 # 08 — Testing Strategy, Reproducible Benchmarks & CI/CD Pipeline
 
 **Status:** Stage 0C Approved (Locked)  
-**Project:** `EASY DOWNLOAD` (`ezdl` / `ezdl-daemon`)  
+**Project:** `Downdeck` (`downdeck` / `downdeck-daemon`)  
 **Tooling Baseline:** `cargo test`, `proptest 1.12.0`, `cargo-fuzz`, `cargo-deny`, `cargo-audit`, `cargo-mutants` (evaluated Phase 1+), GitHub Actions (`actions/attest` SLSA Build Provenance)
 
 ---
@@ -36,11 +36,11 @@ All automated tests run **100% deterministically against local in-process mocks*
 
 ### Tier 4 — Fault-Injection & Crash-Recovery Harness
 - **Network Chaos:** Simulated mid-stream TCP RSTs, `429 Retry-After` storms, truncated bodies (`actual < Content-Length`), and slow-tail stragglers (`10 KB/s` on final chunk triggering tail hedge).
-- **Disk & OS Chaos:** Simulated `ENOSPC` disk-full (clean `Failed(InsufficientDiskSpace)` with `.edpart` preserved for retry), simulated Windows `ERROR_SHARING_VIOLATION` locks during finalize rename (verifying backoff retry succeeds), and symlink-at-destination TOCTOU test (verifying non-clobbering rename writes `name (1).ext`).
-- **`SIGKILL` / `TerminateProcess` Crash-Loop Test (`W1–W6`):** Repeatedly spawns `ezdl-daemon`, starts multi-segment downloads, injects hard process kills at randomized offsets (including mid-write, post-flush, and during `Finalizing`), restarts daemon, resumes to 100%, and asserts:
+- **Disk & OS Chaos:** Simulated `ENOSPC` disk-full (clean `Failed(InsufficientDiskSpace)` with `.ddpart` preserved for retry), simulated Windows `ERROR_SHARING_VIOLATION` locks during finalize rename (verifying backoff retry succeeds), and symlink-at-destination TOCTOU test (verifying non-clobbering rename writes `name (1).ext`).
+- **`SIGKILL` / `TerminateProcess` Crash-Loop Test (`W1–W6`):** Repeatedly spawns `downdeck-daemon`, starts multi-segment downloads, injects hard process kills at randomized offsets (including mid-write, post-flush, and during `Finalizing`), restarts daemon, resumes to 100%, and asserts:
   - Bit-exact SHA-256 & BLAKE3 match against reference fixture (`0` silent corruptions).
   - Uncheckpointed re-downloaded delta per crash stays within the `<= 8–16 MiB` SLO.
-- **External `.edpart` Corruption Test:** Flips random bytes in paused `.edpart` and verifies `dirty` / block-hash check catches and repairs or flags corruption cleanly.
+- **External `.ddpart` Corruption Test:** Flips random bytes in paused `.ddpart` and verifies `dirty` / block-hash check catches and repairs or flags corruption cleanly.
 
 ### Tier 5 — Continuous Fuzzing (`cargo-fuzz`, Nightly Rust)
 Fuzz targets maintained in `fuzz/fuzz_targets/` (compiled on every PR via `cargo fuzz build`; executed on scheduled weekly/nightly CI runs):
@@ -62,7 +62,7 @@ Fuzz targets maintained in `fuzz/fuzz_targets/` (compiled on every PR via `cargo
 > **Strict Anti-Hallucination Rule:** No projected or invented benchmark numbers are claimed in architecture docs. All comparative metrics will be generated empirically by the reproducible harness below and committed with hardware/OS metadata.
 
 ### Controlled Benchmark Matrix
-Comparators: **`ezdl`**, **`aria2`** (`-x 8 -s 8`), **Chrome** (standard browser download), and **IDM** (Windows baseline).
+Comparators: **`downdeck`**, **`aria2`** (`-x 8 -s 8`), **Chrome** (standard browser download), and **IDM** (Windows baseline).
 
 | Benchmark ID | Workload & Network Emulation | Measured Metrics | SLO Target to Pass |
 | :--- | :--- | :--- | :--- |

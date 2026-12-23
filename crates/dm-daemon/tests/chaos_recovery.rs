@@ -130,7 +130,7 @@ fn streamed_body(
 }
 
 fn spawn_daemon_proc(portable_dir: &Path) -> Child {
-    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon"));
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_downdeck-daemon"));
     Command::new(daemon_bin)
         .arg("--portable")
         .arg(portable_dir)
@@ -138,7 +138,7 @@ fn spawn_daemon_proc(portable_dir: &Path) -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn ezdl-daemon subprocess")
+        .expect("spawn downdeck-daemon subprocess")
 }
 
 async fn wait_for_daemon_client(portable_dir: &Path) -> IpcClient {
@@ -153,7 +153,7 @@ async fn wait_for_daemon_client(portable_dir: &Path) -> IpcClient {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!(
-        "ezdl-daemon did not become healthy in time for {}",
+        "downdeck-daemon did not become healthy in time for {}",
         portable_dir.display()
     );
 }
@@ -346,7 +346,7 @@ async fn real_hard_kill_crash_loop_recovers_bit_exact_across_multiple_kills() {
     })
     .await;
 
-    // 1. Boot real ezdl-daemon subprocess and enqueue transfer.
+    // 1. Boot real downdeck-daemon subprocess and enqueue transfer.
     let mut child = spawn_daemon_proc(&portable);
     let client = wait_for_daemon_client(&portable).await;
 
@@ -401,7 +401,7 @@ async fn real_hard_kill_crash_loop_recovers_bit_exact_across_multiple_kills() {
         let _ = child.kill();
         let _ = child.wait();
 
-        // Restart real ezdl-daemon and verify W1-W6 crash recovery reconciles cleanly.
+        // Restart real downdeck-daemon and verify W1-W6 crash recovery reconciles cleanly.
         child = spawn_daemon_proc(&portable);
         let client_after = wait_for_daemon_client(&portable).await;
         let recovered = client_after
@@ -662,7 +662,7 @@ impl VolumeProber for TinyDiskProber {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn simulated_enospc_and_external_edpart_corruption_are_handled_safely() {
+async fn simulated_enospc_and_external_ddpart_corruption_are_handled_safely() {
     let tmp = TempDir::new().expect("tempdir");
     let portable_a = tmp.path().join("portable_enospc");
     let dest_a = tmp.path().join("downloads_enospc");
@@ -741,7 +741,7 @@ async fn simulated_enospc_and_external_edpart_corruption_are_handled_safely() {
     let _ = client_a.shutdown(ShutdownRequest::default()).await;
     runtime_a.wait_and_shutdown().await.expect("shutdown a");
 
-    // B) External .edpart corruption detected cleanly on resume, recovered via --restart.
+    // B) External .ddpart corruption detected cleanly on resume, recovered via --restart.
     let portable_b = tmp.path().join("portable_corrupt");
     let dest_b = tmp.path().join("downloads_corrupt");
     std::fs::create_dir_all(&dest_b).expect("dest b");
@@ -812,21 +812,21 @@ async fn simulated_enospc_and_external_edpart_corruption_are_handled_safely() {
         paused.summary.downloaded_bytes
     );
 
-    // Flip bytes inside Block 0 of the paused `.edpart` file.
-    let part_path = dest_b.join("corrupt.bin.edpart");
-    assert!(part_path.exists(), ".edpart must exist while paused");
+    // Flip bytes inside Block 0 of the paused `.ddpart` file.
+    let part_path = dest_b.join("corrupt.bin.ddpart");
+    assert!(part_path.exists(), ".ddpart must exist while paused");
     {
         let mut f = OpenOptions::new()
             .read(true)
             .write(true)
             .open(&part_path)
-            .expect("open edpart");
+            .expect("open ddpart");
         f.seek(SeekFrom::Start(4096)).expect("seek");
         f.write_all(&[0xFF, 0x00, 0xAA, 0x55]).expect("flip bytes");
         f.sync_all().expect("sync corrupt");
     }
 
-    // Resume must detect corruption cleanly and preserve `.edpart`.
+    // Resume must detect corruption cleanly and preserve `.ddpart`.
     client_b
         .resume(&enq_b.id, ResumeRequest::default())
         .await
@@ -841,12 +841,12 @@ async fn simulated_enospc_and_external_edpart_corruption_are_handled_safely() {
     assert_eq!(
         failed_b.summary.error_code,
         Some(ErrorCode::LocalFileCorrupted),
-        "corrupted .edpart block must fail with LocalFileCorrupted, got {:?}",
+        "corrupted .ddpart block must fail with LocalFileCorrupted, got {:?}",
         failed_b.summary.error_code
     );
     assert!(
         part_path.exists(),
-        ".edpart must be preserved on corruption"
+        ".ddpart must be preserved on corruption"
     );
 
     // Verify clean recovery with restart_from_zero: true.

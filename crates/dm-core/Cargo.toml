@@ -1,6 +1,6 @@
 [package]
 name = "dm-core"
-description = "Pure domain logic (state machine, adaptive segmentation, Smart Router, SafeDestPath, traits) for EASY DOWNLOAD."
+description = "Pure domain logic (state machine, adaptive segmentation, Smart Router, SafeDestPath, traits) for Downdeck."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

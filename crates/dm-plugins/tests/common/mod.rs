@@ -13,7 +13,7 @@ use dm_plugins::signing::sign_manifest_seed;
 use dm_plugins::supervisor::{BoxFuture, FetchError, HttpFetcher, PluginSupervisor};
 use sha2::{Digest, Sha256};
 
-pub const HOST_EXE: &str = env!("CARGO_BIN_EXE_ezdl-plugin-host");
+pub const HOST_EXE: &str = env!("CARGO_BIN_EXE_downdeck-plugin-host");
 pub const SEED: [u8; 32] = [0x45; 32];
 
 pub fn sha_hex(bytes: &[u8]) -> String {
@@ -142,6 +142,6 @@ pub fn supervisor(fetcher: Arc<dyn HttpFetcher>) -> PluginSupervisor {
 
 pub const ALLOC: &str = r#"
   (global $bump (mut i32) (i32.const 1024))
-  (func (export "ezdl_alloc") (param $n i32) (result i32)
+  (func (export "downdeck_alloc") (param $n i32) (result i32)
     (local $p i32) (local.set $p (global.get $bump))
     (global.set $bump (i32.add (global.get $bump) (local.get $n))) (local.get $p))"#;

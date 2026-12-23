@@ -4,9 +4,9 @@
   "name": "Example Extractor",
   "version": "1.0.0",
   "description": "Fetches an index page from its approved host and returns https:// candidates.",
-  "author": "EASY DOWNLOAD Contributors",
+  "author": "Downdeck Contributors",
   "wasm_file": "plugin.wasm",
-  "wasm_sha256": "8069221afd5301bc3518df23090c6cfee44ba8cf74f5dbbd6952047a94fad8d1",
+  "wasm_sha256": "a0065880b6f9b2dfefdc40c1570550159973888068e782fccba76a193f262d7b",
   "hooks": [
     "extract"
   ],
@@ -16,6 +16,6 @@
     ],
     "read_completed_metadata": false
   },
-  "signature_ed25519_b64": "hf4ko+X7WJFzkOCWgO29qpMzkfu2U0YXaXsLxVpp/LJsajKU8Sj2CNpwIuZ9/RFENOqZWd1HBytaAuRDkKBZBg==",
+  "signature_ed25519_b64": "cFYEk0KhkO3WQZhtoZETc6Jx33b2Dl0wir0+bu2O74xwDhgBZOXAbUEOcvBorqcdPEQk2AS15UU9RphDuTZ3Ag==",
   "signer_pubkey_ed25519_b64": "Y1VpHBeKj/kQB6dHivuVXvc1LGPnslcDmEz3iybiGlY="
 }

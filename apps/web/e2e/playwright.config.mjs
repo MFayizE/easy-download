@@ -1,6 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
-// The page under test is served by a real `ezdl-daemon --features remote,web-ui` over HTTPS with an
+// The page under test is served by a real `downdeck-daemon --features remote,web-ui` over HTTPS with an
 // ephemeral self-signed certificate: `ignoreHTTPSErrors` applies to THIS test browser context only.
 export default defineConfig({
   testDir: ".",

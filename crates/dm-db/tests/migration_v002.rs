@@ -8,7 +8,7 @@ use sha2::{Digest as _, Sha256};
 #[tokio::test]
 async fn upgrades_v001_db_to_v002_preserving_rows_and_fts5() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let db_path = tmp.path().join("easy-download.db");
+    let db_path = tmp.path().join("downdeck.db");
 
     // Seed a real v001 schema DB with 1 download row and FTS5 entry.
     {

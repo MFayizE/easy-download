@@ -1,5 +1,5 @@
-//! `ezdl` against a real local daemon in a portable folder. The daemon binary is looked for next to
-//! `ezdl`; `cargo test --workspace` builds both.
+//! `downdeck` against a real local daemon in a portable folder. The daemon binary is looked for next to
+//! `downdeck`; `cargo test --workspace` builds both.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 mod common;
-use common::{code, daemon_bin, ezdl, run};
+use common::{code, daemon_bin, downdeck, run};
 
 const SENTINEL: &str = "hunter2-SENTINEL";
 
@@ -31,7 +31,7 @@ impl Local {
     fn start() -> Option<Self> {
         let binary = daemon_bin();
         if !binary.exists() {
-            eprintln!("SKIPPED: no ezdl-daemon at {}", binary.display());
+            eprintln!("SKIPPED: no downdeck-daemon at {}", binary.display());
             return None;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -45,7 +45,7 @@ impl Local {
             .expect("spawn daemon");
         let local = Self { dir, daemon };
         let deadline = Instant::now() + Duration::from_secs(40);
-        while !run(local.ezdl(&["status"])).0.status.success() {
+        while !run(local.downdeck(&["status"])).0.status.success() {
             assert!(Instant::now() < deadline, "the daemon never became ready");
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -56,24 +56,24 @@ impl Local {
         self.dir.path().join("portable")
     }
 
-    fn ezdl(&self, args: &[&str]) -> Command {
+    fn downdeck(&self, args: &[&str]) -> Command {
         let portable = self.portable();
         let mut all = vec!["--portable", portable.to_str().unwrap(), "--no-autostart"];
         all.extend(args);
-        ezdl(&all)
+        downdeck(&all)
     }
 
-    /// Runs `ezdl` with `input` on its standard input.
+    /// Runs `downdeck` with `input` on its standard input.
     fn with_input(&self, args: &[&str], input: &str) -> Output {
         let mut child = self
-            .ezdl(args)
+            .downdeck(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        // `ezdl` may refuse the command before it has read everything.
+        // `downdeck` may refuse the command before it has read everything.
         let _ = stdin.write_all(input.as_bytes());
         drop(stdin);
         child.wait_with_output().unwrap()
@@ -117,14 +117,14 @@ fn a_curl_command_as_an_argument_exits_with_2_and_is_not_repeated() {
         vec!["add", &equals],
         vec!["add", "--curl", "./file.txt"],
     ] {
-        let (out, all) = run(ezdl(&args));
+        let (out, all) = run(downdeck(&args));
         assert_eq!(code(&out), 2, "{all}");
         assert!(all.contains("standard input"), "{all}");
-        assert!(all.contains("ezdl add --curl -"), "{all}");
+        assert!(all.contains("downdeck add --curl -"), "{all}");
         assert!(!all.contains(SENTINEL), "{all}");
     }
     // The command replaces the address.
-    let (out, _) = run(ezdl(&["add", "https://example.com/f", "--curl", "-"]));
+    let (out, _) = run(downdeck(&["add", "https://example.com/f", "--curl", "-"]));
     assert_eq!(code(&out), 2);
 }
 
@@ -182,35 +182,40 @@ fn a_curl_command_from_standard_input_is_downloaded() {
         assert!(!all.contains(SENTINEL), "{all}");
     }
 
-    // `ezdl why` for a download that is over: nothing to say, and no advice.
-    let (_, listed) = run(local.ezdl(&["list", "--json"]));
+    // `downdeck why` for a download that is over: nothing to say, and no advice.
+    let (_, listed) = run(local.downdeck(&["list", "--json"]));
     let listed: serde_json::Value = serde_json::from_str(listed.trim()).expect("list");
     let id = listed["items"][0]["id"].as_str().expect("id").to_owned();
-    let (out, text) = run(local.ezdl(&["why", &id]));
+    let (out, text) = run(local.downdeck(&["why", &id]));
     assert!(out.status.success(), "{text}");
     assert!(
         text.contains("not transferring") && !text.contains("You can"),
         "{text}"
     );
-    let (_, json) = run(local.ezdl(&["--json", "why", &id]));
+    let (_, json) = run(local.downdeck(&["--json", "why", &id]));
     let json: serde_json::Value = serde_json::from_str(json.trim()).expect("json");
     assert_eq!(json["cause"], "unknown");
-    assert!(!run(local.ezdl(&["why", "no-such-id"])).0.status.success());
+    assert!(
+        !run(local.downdeck(&["why", "no-such-id"]))
+            .0
+            .status
+            .success()
+    );
 }
 
 /// Neither command needs the internet to give its answer here.
 #[test]
 fn sidecar_commands_reach_the_local_daemon() {
     let Some(local) = Local::start() else { return };
-    let (out, all) = run(local.ezdl(&["sidecar", "rollback", "deno"]));
+    let (out, all) = run(local.downdeck(&["sidecar", "rollback", "deno"]));
     assert_eq!(code(&out), 1, "{all}");
     assert!(all.contains("error:"), "{all}");
     for action in ["check-update", "update"] {
-        let (out, all) = run(local.ezdl(&["sidecar", action, "no-such-tool"]));
+        let (out, all) = run(local.downdeck(&["sidecar", action, "no-such-tool"]));
         assert_eq!(code(&out), 1, "{all}");
         assert!(all.contains("error:"), "{all}");
     }
-    let (_, help) = run(ezdl(&["sidecar", "update", "--help"]));
+    let (_, help) = run(downdeck(&["sidecar", "update", "--help"]));
     assert!(help.contains("--yes"), "{help}");
 }
 
@@ -228,7 +233,7 @@ fn download(local: &Local, body: &'static str) -> (String, PathBuf) {
     let folder = local.dir.path().join("files");
     std::fs::create_dir_all(&folder).unwrap();
     let url = format!("http://127.0.0.1:{port}/setup.bin?token={SENTINEL}#part");
-    let (out, all) = run(local.ezdl(&[
+    let (out, all) = run(local.downdeck(&[
         "add",
         &url,
         "--allow-private-network",
@@ -237,7 +242,7 @@ fn download(local: &Local, body: &'static str) -> (String, PathBuf) {
         folder.to_str().unwrap(),
     ]));
     assert!(out.status.success(), "{all}");
-    let (_, listed) = run(local.ezdl(&["list", "--json"]));
+    let (_, listed) = run(local.downdeck(&["list", "--json"]));
     let listed: serde_json::Value = serde_json::from_str(listed.trim()).expect("list");
     let id = listed["items"][0]["id"].as_str().expect("id").to_owned();
     (id, folder.join("setup.bin"))
@@ -253,12 +258,12 @@ fn a_signature_counts_only_after_its_key_was_approved() {
     let minisig = minisig.to_str().unwrap();
     let verify = ["verify", &id, "--minisig", minisig];
 
-    let (_, all) = run(local.ezdl(&["signing-key", "list"]));
+    let (_, all) = run(local.downdeck(&["signing-key", "list"]));
     assert!(all.contains("no approved keys"), "{all}");
-    let (_, all) = run(local.ezdl(&verify));
+    let (_, all) = run(local.downdeck(&verify));
     assert!(all.contains("present, not verified"), "{all}");
     // Looking at a signature approves nothing.
-    let (_, all) = run(local.ezdl(&["signing-key", "list"]));
+    let (_, all) = run(local.downdeck(&["signing-key", "list"]));
     assert!(all.contains("no approved keys"), "{all}");
 
     let public = local.dir.path().join("key.pub");
@@ -271,14 +276,14 @@ fn a_signature_counts_only_after_its_key_was_approved() {
         "--file",
         public.to_str().unwrap(),
     ];
-    let (out, all) = run(local.ezdl(&add));
+    let (out, all) = run(local.downdeck(&add));
     assert!(out.status.success(), "{all}");
-    let (_, all) = run(local.ezdl(&["signing-key", "list"]));
+    let (_, all) = run(local.downdeck(&["signing-key", "list"]));
     assert!(
         all.contains("Upstream") && all.contains(UPSTREAM_KEY),
         "{all}"
     );
-    let (out, all) = run(local.ezdl(&verify));
+    let (out, all) = run(local.downdeck(&verify));
     assert!(out.status.success(), "{all}");
     assert!(
         all.contains("verified with the approved key `Upstream`"),
@@ -288,19 +293,19 @@ fn a_signature_counts_only_after_its_key_was_approved() {
 
     // A changed file fails, and the exit code says so.
     std::fs::write(&file, "tesT").unwrap();
-    let (out, all) = run(local.ezdl(&verify));
+    let (out, all) = run(local.downdeck(&verify));
     assert!(!out.status.success(), "{all}");
     assert!(all.contains("FAILED"), "{all}");
 
-    let (_, listed) = run(local.ezdl(&["--json", "signing-key", "list"]));
+    let (_, listed) = run(local.downdeck(&["--json", "signing-key", "list"]));
     let listed: serde_json::Value = serde_json::from_str(listed.trim()).expect("json");
     let key_id = listed["items"][0]["id"].as_str().expect("id").to_owned();
-    let (out, all) = run(local.ezdl(&["signing-key", "remove", &key_id]));
+    let (out, all) = run(local.downdeck(&["signing-key", "remove", &key_id]));
     assert!(out.status.success(), "{all}");
-    let (_, all) = run(local.ezdl(&["signing-key", "list"]));
+    let (_, all) = run(local.downdeck(&["signing-key", "list"]));
     assert!(all.contains("no approved keys"), "{all}");
     for bad in ["", "RWQ", "not a key", &format!("{UPSTREAM_KEY}A")] {
-        let (out, all) = run(local.ezdl(&["signing-key", "add", "x", bad]));
+        let (out, all) = run(local.downdeck(&["signing-key", "add", "x", bad]));
         assert!(!out.status.success(), "{bad:?}: {all}");
     }
 }
@@ -314,24 +319,24 @@ fn a_receipt_detects_every_change_and_names_its_signer() {
 
     let Some(local) = Local::start() else { return };
     let (id, file) = download(&local, "content");
-    let path = local.dir.path().join("a.ezdl-receipt.json");
+    let path = local.dir.path().join("a.downdeck-receipt.json");
     let path = path.to_str().unwrap();
     let export = ["receipt", "export", &id, path];
-    let (out, all) = run(local.ezdl(&export));
+    let (out, all) = run(local.downdeck(&export));
     assert!(out.status.success(), "{all}");
     let text = std::fs::read_to_string(path).unwrap();
     assert!(!text.contains(SENTINEL) && !text.contains('?') && !text.contains("#part"));
 
     // The second export must not replace the file.
     std::fs::write(path, "mine").unwrap();
-    let (out, all) = run(local.ezdl(&export));
+    let (out, all) = run(local.downdeck(&export));
     assert!(!out.status.success(), "{all}");
     assert!(all.contains("already exists"), "{all}");
     assert_eq!(std::fs::read_to_string(path).unwrap(), "mine");
     std::fs::write(path, &text).unwrap();
 
     let whole = ["receipt", "verify", path, "--file", file.to_str().unwrap()];
-    let (out, all) = run(local.ezdl(&whole));
+    let (out, all) = run(local.downdeck(&whole));
     assert!(out.status.success(), "{all}");
     assert!(all.contains("this installation"), "{all}");
 
@@ -352,7 +357,8 @@ fn a_receipt_detects_every_change_and_names_its_signer() {
             other => panic!("{field}: {other}"),
         };
         std::fs::write(&changed_path, changed.to_string()).unwrap();
-        let (out, all) = run(local.ezdl(&["receipt", "verify", changed_path.to_str().unwrap()]));
+        let (out, all) =
+            run(local.downdeck(&["receipt", "verify", changed_path.to_str().unwrap()]));
         assert!(!out.status.success(), "{field}: {all}");
         assert!(all.contains("the receipt is not valid"), "{field}: {all}");
     }
@@ -365,7 +371,7 @@ fn a_receipt_detects_every_change_and_names_its_signer() {
         base64::encode(pair.sign(&foreign.signed_bytes().unwrap()).as_ref());
     std::fs::write(&changed_path, serde_json::to_string(&foreign).unwrap()).unwrap();
     let changed = changed_path.to_str().unwrap();
-    let (out, all) = run(local.ezdl(&["receipt", "verify", changed]));
+    let (out, all) = run(local.downdeck(&["receipt", "verify", changed]));
     assert!(!out.status.success(), "{all}");
     assert!(all.contains("the signer is unknown"), "{all}");
     let fingerprint = all
@@ -375,15 +381,15 @@ fn a_receipt_detects_every_change_and_names_its_signer() {
         .expect("fingerprint")
         .to_owned();
     assert!(fingerprint.chars().all(|c| c.is_ascii_hexdigit()), "{all}");
-    let (out, all) = run(local.ezdl(&["receipt", "verify", changed, "--signer", &fingerprint]));
+    let (out, all) = run(local.downdeck(&["receipt", "verify", changed, "--signer", &fingerprint]));
     assert!(out.status.success(), "{all}");
-    let (out, all) = run(local.ezdl(&["receipt", "verify", path, "--signer", &fingerprint]));
+    let (out, all) = run(local.downdeck(&["receipt", "verify", path, "--signer", &fingerprint]));
     assert!(!out.status.success(), "{all}");
     assert!(all.contains("not the one you named"), "{all}");
 
     // Same size, other content.
     std::fs::write(&file, "Content").unwrap();
-    let (out, all) = run(local.ezdl(&whole));
+    let (out, all) = run(local.downdeck(&whole));
     assert!(!out.status.success(), "{all}");
     assert!(all.contains("does not match the receipt"), "{all}");
 }

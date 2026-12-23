@@ -1,4 +1,4 @@
-//! `ezdl-daemon` discovery, adoption, sidecar spawning, and connection supervision.
+//! `downdeck-daemon` discovery, adoption, sidecar spawning, and connection supervision.
 //!
 //! The desktop shell is a thin client: it first looks for an already-running daemon for the
 //! current mode (standard vs portable) using the same `dm-platform` runtime paths, token file and
@@ -44,7 +44,7 @@ pub enum ConnectionState {
 
 /// How the sidecar is launched. A trait so tests can substitute an in-process mock daemon.
 pub trait DaemonSpawner: Send + Sync + 'static {
-    /// Starts a detached `ezdl-daemon` for `dirs`' mode. Must not block on daemon readiness.
+    /// Starts a detached `downdeck-daemon` for `dirs`' mode. Must not block on daemon readiness.
     fn spawn(&self, dirs: &AppDirs) -> Result<(), SpawnError>;
 }
 
@@ -58,8 +58,8 @@ pub enum SpawnError {
 impl fmt::Display for SpawnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BinaryNotFound => f.write_str("bundled ezdl-daemon binary not found"),
-            Self::LaunchFailed => f.write_str("launching ezdl-daemon failed"),
+            Self::BinaryNotFound => f.write_str("bundled downdeck-daemon binary not found"),
+            Self::LaunchFailed => f.write_str("launching downdeck-daemon failed"),
         }
     }
 }
@@ -68,13 +68,13 @@ impl std::error::Error for SpawnError {}
 
 fn daemon_file_name() -> &'static str {
     if cfg!(windows) {
-        "ezdl-daemon.exe"
+        "downdeck-daemon.exe"
     } else {
-        "ezdl-daemon"
+        "downdeck-daemon"
     }
 }
 
-/// Locates the daemon binary: (debug builds only) `EZDL_DAEMON_BIN`, then a sibling of the
+/// Locates the daemon binary: (debug builds only) `DOWNDECK_DAEMON_BIN`, then a sibling of the
 /// running executable (where Tauri places the bundled `externalBin`), then (debug builds only) a
 /// `target/{debug,release,dist}` build output in an ancestor workspace.
 #[must_use]
@@ -116,7 +116,7 @@ pub struct SidecarSpawner;
 impl DaemonSpawner for SidecarSpawner {
     fn spawn(&self, dirs: &AppDirs) -> Result<(), SpawnError> {
         let current = std::env::current_exe().map_err(|_| SpawnError::BinaryNotFound)?;
-        let env_override = std::env::var_os("EZDL_DAEMON_BIN");
+        let env_override = std::env::var_os("DOWNDECK_DAEMON_BIN");
         let exe = locate_daemon_binary(&current, env_override.as_deref(), cfg!(debug_assertions))
             .ok_or(SpawnError::BinaryNotFound)?;
         let mut args: Vec<OsString> = Vec::new();
@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn sibling_binary_is_found_and_dev_search_is_gated() {
         let dir = TempDir::new().expect("tempdir");
-        let exe = dir.path().join("ezdl-desktop.exe");
+        let exe = dir.path().join("downdeck-desktop.exe");
         assert_eq!(locate_daemon_binary(&exe, None, false), None);
 
         let sibling = dir.path().join(daemon_file_name());
@@ -359,7 +359,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let exe_dir = dir.path().join("app");
         fs::create_dir_all(&exe_dir).expect("mkdir");
-        let exe = exe_dir.join("ezdl-desktop.exe");
+        let exe = exe_dir.join("downdeck-desktop.exe");
         let custom = dir.path().join("custom-daemon.exe");
         fs::write(&custom, b"x").expect("write");
 
@@ -388,7 +388,7 @@ mod tests {
         fs::create_dir_all(&built).expect("mkdir");
         let daemon = built.join(daemon_file_name());
         fs::write(&daemon, b"x").expect("write");
-        let exe = exe_dir.join("ezdl-desktop.exe");
+        let exe = exe_dir.join("downdeck-desktop.exe");
 
         assert_eq!(locate_daemon_binary(&exe, None, true), Some(daemon));
         assert_eq!(locate_daemon_binary(&exe, None, false), None);
@@ -400,8 +400,8 @@ mod tests {
             IpcError::DaemonUnavailable(
                 r"cannot read daemon token `C:\Users\me\run\daemon.token`".into(),
             ),
-            IpcError::Unauthorized("token deadbeef rejected at \\\\.\\pipe\\ezdl-x".into()),
-            IpcError::Protocol("/tmp/ed-1000-abc/daemon.sock".into()),
+            IpcError::Unauthorized("token deadbeef rejected at \\\\.\\pipe\\downdeck-x".into()),
+            IpcError::Protocol("/tmp/dd-1000-abc/daemon.sock".into()),
         ];
         for e in &secrets {
             let reason = public_reason(e);

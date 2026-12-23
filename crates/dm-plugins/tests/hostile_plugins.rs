@@ -1,4 +1,4 @@
-//! Hostile-WASM containment suite (T39 / T43): every test runs the REAL `ezdl-plugin-host`
+//! Hostile-WASM containment suite (T39 / T43): every test runs the REAL `downdeck-plugin-host`
 //! process under the REAL supervisor unless noted.
 #![allow(clippy::unwrap_used)]
 
@@ -39,7 +39,7 @@ fn module(body: &str) -> String {
 }
 
 fn extract_fn(body: &str) -> String {
-    format!(r#"(func (export "ezdl_extract") (param i32 i32) (result i64) {body})"#)
+    format!(r#"(func (export "downdeck_extract") (param i32 i32) (result i64) {body})"#)
 }
 
 const RET_EMPTY_JSON: &str = "(i64.or (i64.shl (i64.const 64) (i64.const 32)) (i64.const 2))";
@@ -177,10 +177,10 @@ const FETCH_INPUT: &str = r#"(module
   (memory (export "memory") 2)
   (data (i32.const 64) "{}")
   (global $bump (mut i32) (i32.const 1024))
-  (func (export "ezdl_alloc") (param $n i32) (result i32)
+  (func (export "downdeck_alloc") (param $n i32) (result i32)
     (local $p i32) (local.set $p (global.get $bump))
     (global.set $bump (i32.add (global.get $bump) (local.get $n))) (local.get $p))
-  (func (export "ezdl_extract") (param $p i32) (param $n i32) (result i64)
+  (func (export "downdeck_extract") (param $p i32) (param $n i32) (result i64)
     (drop (call $http (local.get $p) (local.get $n) (i32.const 0x10000) (i32.const 0x1000)))
     (i64.or (i64.shl (i64.const 64) (i64.const 32)) (i64.const 2))))"#;
 
@@ -902,7 +902,7 @@ async fn armed_vpn_kill_switch_on_the_shared_transport_stops_plugin_traffic() {
     assert_eq!(lookups.load(Ordering::SeqCst), 1);
 
     transport.set_network_binding(NetworkBindingPolicy {
-        bind_interface: Some(NetworkInterface::by_name("ezdl-no-such-nic0")),
+        bind_interface: Some(NetworkInterface::by_name("downdeck-no-such-nic0")),
         vpn_kill_switch: true,
     });
     let armed = sup

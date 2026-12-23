@@ -618,9 +618,13 @@ async fn graceful_shutdown_mid_transfer_commits_dirty_zero_and_resumes_cleanly_a
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn cli_e2e_smoke_autostart_add_wait_search_verify_and_stop() {
-    // Locate compiled `ezdl` and `ezdl-daemon` binaries without invoking nested cargo builds.
-    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon"));
-    let bin_name = if cfg!(windows) { "ezdl.exe" } else { "ezdl" };
+    // Locate compiled `downdeck` and `downdeck-daemon` binaries without invoking nested cargo builds.
+    let daemon_bin = PathBuf::from(env!("CARGO_BIN_EXE_downdeck-daemon"));
+    let bin_name = if cfg!(windows) {
+        "downdeck.exe"
+    } else {
+        "downdeck"
+    };
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -633,7 +637,7 @@ async fn cli_e2e_smoke_autostart_add_wait_search_verify_and_stop() {
     ];
     let Some(cli_bin) = candidates.into_iter().flatten().find(|p| p.is_file()) else {
         panic!(
-            "ezdl binary not found (run `cargo build -p dm-cli` before running `dm-daemon` E2E)"
+            "downdeck binary not found (run `cargo build -p dm-cli` before running `dm-daemon` E2E)"
         );
     };
 
@@ -655,16 +659,16 @@ async fn cli_e2e_smoke_autostart_add_wait_search_verify_and_stop() {
         let pdir = portable_dir.path().to_path_buf();
         tokio::task::spawn_blocking(move || {
             Command::new(&cli)
-                .env("EZDL_DAEMON_BIN", &daemon)
+                .env("DOWNDECK_DAEMON_BIN", &daemon)
                 .arg("--portable")
                 .arg(&pdir)
                 .args(&args)
                 .output()
-                .expect("run ezdl")
+                .expect("run downdeck")
         })
     };
 
-    // 1. `ezdl add <url> --allow-private-network --wait --json` (auto-spawns ezdl-daemon!).
+    // 1. `downdeck add <url> --allow-private-network --wait --json` (auto-spawns downdeck-daemon!).
     let url = format!("http://{addr}/cli-smoke-artifact.bin");
     let add_out = run_cli(vec![
         "add".to_owned(),
@@ -677,7 +681,7 @@ async fn cli_e2e_smoke_autostart_add_wait_search_verify_and_stop() {
     .expect("join add");
     assert!(
         add_out.status.success(),
-        "ezdl add failed: stdout={} stderr={}",
+        "downdeck add failed: stdout={} stderr={}",
         String::from_utf8_lossy(&add_out.stdout),
         String::from_utf8_lossy(&add_out.stderr)
     );
@@ -690,7 +694,7 @@ async fn cli_e2e_smoke_autostart_add_wait_search_verify_and_stop() {
     );
     let dl_id = detail.summary.id.clone();
 
-    // 2. `ezdl search cli-smoke --json`.
+    // 2. `downdeck search cli-smoke --json`.
     let search_out = run_cli(vec![
         "search".to_owned(),
         "cli-smoke".to_owned(),
@@ -704,7 +708,7 @@ async fn cli_e2e_smoke_autostart_add_wait_search_verify_and_stop() {
     assert_eq!(search.items.len(), 1);
     assert_eq!(search.items[0].id, dl_id);
 
-    // 3. `ezdl verify <id> --json`.
+    // 3. `downdeck verify <id> --json`.
     let verify_out = run_cli(vec!["verify".to_owned(), dl_id, "--json".to_owned()])
         .await
         .expect("join verify");
@@ -714,7 +718,7 @@ async fn cli_e2e_smoke_autostart_add_wait_search_verify_and_stop() {
     assert!(verify.matched);
     assert_eq!(verify.blake3_hex, expected_b3);
 
-    // 4. `ezdl daemon stop --json`.
+    // 4. `downdeck daemon stop --json`.
     let stop_out = run_cli(vec![
         "daemon".to_owned(),
         "stop".to_owned(),
@@ -724,7 +728,7 @@ async fn cli_e2e_smoke_autostart_add_wait_search_verify_and_stop() {
     .expect("join stop");
     assert!(
         stop_out.status.success(),
-        "ezdl daemon stop failed: {}",
+        "downdeck daemon stop failed: {}",
         String::from_utf8_lossy(&stop_out.stderr)
     );
     let token_file = portable_dir
@@ -734,6 +738,6 @@ async fn cli_e2e_smoke_autostart_add_wait_search_verify_and_stop() {
         .join("daemon.token");
     assert!(
         !Path::new(&token_file).exists(),
-        "daemon.token should be unlinked after `ezdl daemon stop`"
+        "daemon.token should be unlinked after `downdeck daemon stop`"
     );
 }

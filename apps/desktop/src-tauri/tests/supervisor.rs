@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dm_platform::AppDirs;
-use ezdl_desktop_lib::commands::{
+use downdeck_desktop_lib::commands::{
     AddUrlArgs, CommandError, DeleteArgs, IdArgs, ListDownloadsArgs, RefreshArgs, RelinkArgs,
     ResumeArgs, SettingsPatchDto, add_url_impl, delete_impl, health_impl, list_downloads_impl,
     pause_all_impl, pause_impl, resume_all_impl, resume_impl,
 };
-use ezdl_desktop_lib::daemon::{
+use downdeck_desktop_lib::daemon::{
     ConnectionState, DaemonSpawner, QuitOutcome, SpawnError, Supervisor,
 };
 

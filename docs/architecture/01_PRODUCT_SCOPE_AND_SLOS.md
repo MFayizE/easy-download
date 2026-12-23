@@ -1,7 +1,7 @@
 # 01 — Product Scope, Constraints, and Service-Level Objectives (SLOs)
 
 **Status:** Stage 0A Approved (Patched & Locked for Stage 0B)  
-**Project Name:** `EASY DOWNLOAD` *(temporary canonical name; isolated repository root: `E:\Projects\Works\Open Source\EASY DOWNLOAD\`)*  
+**Project Name:** `Downdeck` *(temporary canonical name; isolated repository root: `E:\Projects\Works\Open Source\Downdeck\`)*  
 **License:** `MIT OR Apache-2.0` (Dual-licensed permissive core)  
 **Rust Edition & MSRV (Locked):** `edition = "2024"`, `rust-version = "1.95"` *(compatible with `tauri 2.13.1` MSRV `1.92`, `rusqlite 0.44.0` MSRV `1.89`, `tokio 1.54.1` MSRV `1.85`; CI verifies both MSRV `1.95` and latest stable `1.100+`)*  
 **Local Verified Toolchain:** `rustc 1.100.1` (`2026-11-25`), `cargo 1.100.1`, `node v22.17.0` *(Note: `@fission-ai/openspec@latest` npm requires Node `>= 22.20.0`; Stage 0D will use standalone `openspec.exe` or upgraded Node)*, `npm 8.19.2`, `python 3.11`, `git 2.37.2`
@@ -14,7 +14,7 @@
 The desktop download manager landscape is fragmented. Internet Download Manager (IDM) remains the benchmark for single-file HTTP reliability, but it is Windows-only, closed-source, visually dated, uses legacy temp-file concatenation (causing slow 99% rebuild freezes and double disk consumption), slams servers with static connection counts (triggering modern WAF `403`/`429` bans), and hooks intrusively into browsers. Modern users consequently juggle four separate tools: IDM/ABDM (HTTP), `yt-dlp` (streaming media), qBittorrent/FDM (torrents), and JDownloader 2 (bulk link grabbing & archive extraction).
 
 **Vision:**  
-Build **EASY DOWNLOAD**—a **cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager** engineered in Rust that delivers:
+Build **Downdeck**—a **cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager** engineered in Rust that delivers:
 1. **IDM-grade single-file reliability** without IDM's architectural flaws (adaptive concurrency, reduced-copy coalesced positioned writes, instant `O(1)` completion rename, crash-safe verified resume).
 2. **Modern web & protocol resilience** (HTTP/1.1 + HTTP/2 + isolated HTTP/3 auto-fallback, manual per-hop redirect security, non-intrusive MV3/Firefox integration, 1-click expired signed-URL refresh).
 3. **Clean modular extensibility** via a decoupled `dm-core` + `dm-daemon` architecture serving CLI, Desktop UI, Browser Extensions, and Remote/NAS Web UI without rewriting the core engine.

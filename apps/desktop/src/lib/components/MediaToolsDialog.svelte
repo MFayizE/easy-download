@@ -50,7 +50,7 @@
       <h2 id="media-tools-title">Download two external tools?</h2>
       <p id="media-tools-text">
         Saving from video sites needs both programs below. They are made by others, are not part of
-        EASY DOWNLOAD, and are downloaded from their official GitHub releases. Each file is checked
+        Downdeck, and are downloaded from their official GitHub releases. Each file is checked
         against its published checksum before it is used.
       </p>
       <table>

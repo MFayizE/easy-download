@@ -1,10 +1,10 @@
-# MASTER — EASY DOWNLOAD Desktop Utility Design System
+# MASTER — Downdeck Desktop Utility Design System
 
-**Status:** Phase 2 JIT-gate draft (pending Principal Architect approval)
-**Scope:** `apps/desktop/` (Tauri v2 WebView UI: Svelte 5 + Vite + TypeScript). Governs every pixel of the Phase 2 desktop client.
+**Status:** Approved. Amended for Phase 8 (OpenSpec change `phase-8-downdeck-rebrand-and-ui`).
+**Scope:** `apps/desktop/` (Tauri v2 WebView UI: Svelte 5 + Vite + TypeScript). The colour, type and icon rules also apply to `apps/web/` and `apps/extension/`.
 **Authoring method:** `ui-ux-pro-max` skill queried locally (`--design-system`, `--domain ux`), then **strictly filtered** to native desktop-utility ergonomics. See §0 for what was accepted and rejected.
 
-> **This is a utility, not a website.** Reference points: Linear (density, keyboard-first), Raycast (command palette), Windows 11 Settings/Task Manager and macOS Activity Monitor/Finder (native restraint). There are **no** hero sections, marketing copy, illustrations, glassmorphism/backdrop-blur, gradients, glows, or decorative motion anywhere in this app. Every element earns its pixels by showing a number or enabling an action.
+> **This is a utility, not a website.** Reference points: Linear (density, keyboard-first), Raycast (command palette), Windows 11 Settings/Task Manager and macOS Activity Monitor/Finder (native restraint). There are **no** hero sections, marketing copy, glassmorphism/backdrop-blur, gradients, glows, or decorative motion anywhere in this app. Every element earns its pixels by showing a number or enabling an action. Phase 8 allows exactly two exceptions: one theme-aware illustration in the empty list and one first-run card that can be dismissed for good (§5.2).
 
 ---
 
@@ -17,7 +17,7 @@ Query: `"desktop utility dense data table download manager" --design-system`.
 | Pattern **"Enterprise Gateway"** (hero, solutions-by-industry, client logos, "Contact Sales") | **REJECTED** | SaaS marketing landing pattern; irrelevant to a local utility. No landing/hero/CTA sections exist. |
 | Style **"Data-Dense Dashboard"** (minimal padding, grid layout, row highlight on hover, max data visibility) | **ACCEPTED** | Matches the 34–36 px dense table. Its a11y requirements are adopted verbatim: contrast-text-4.5, keyboard, visible-focus, reduced-motion. |
 | Palette primary `#1E40AF`, accent `#D97706` "CTA" | **ADAPTED** | Neutral cool-gray surfaces + one blue accent (`#1F5FD1` light / `#6AA3FF` dark). Amber is demoted to the *warning* status color, never a CTA. All values re-verified for WCAG AA (§2). |
-| Typography **Fira Code / Fira Sans** via Google Fonts `@import` | **REJECTED (network font fetch)** | The WebView CSP forbids remote fonts/styles and the app must work offline. Use the native OS UI stack + OS monospace (§3). Optional bundled `Inter` variable subset (WOFF2, ≤ 120 KB) is allowed only if the installer-size gate (`< 20 MB`) still passes. |
+| Typography **Fira Code / Fira Sans** via Google Fonts `@import` | **REJECTED (network font fetch)** | The WebView CSP forbids remote fonts/styles and the app must work offline. Since Phase 8, a local Latin subset of the variable font `Manrope` (WOFF2, ≤ 40,000 B, OFL-1.1) is bundled; the OS UI stack is the fallback, and numbers use the OS monospace font (§3). |
 | UX rule: visible focus ring on every interactive control | **ACCEPTED** (High severity) | §7. |
 | UX rule: WCAG 2.2 AA *Focus Not Obscured (Minimum)* — offset sticky UI with `scroll-padding` | **ACCEPTED** | Sticky table header + bottom drawer both obscure focus; `scroll-padding-block` is mandatory (§5.2). |
 | `Stack: svelte` guideline query for virtualized tables | **No match in skill DB** | Skill returned "No matches"; virtualization guidance in §5.2 is therefore derived from `@tanstack/svelte-virtual` docs and the locked SLOs, not from the skill. |
@@ -29,7 +29,7 @@ Query: `"desktop utility dense data table download manager" --design-system`.
 1. **Numbers first.** Speed, size, percent, ETA, hash are the content. They are monospace, tabular, right-aligned, never truncated without a tooltip.
 2. **Density with air where it counts.** Rows 34–36 px; 4 px spacing grid; 8 px between groups. Touch-sized targets are *not* a goal on desktop, but pointer hit-areas are never `< 24 × 24 px` (WCAG 2.2 AA *Target Size (Minimum)*).
 3. **Keyboard parity.** Every pointer action has a key path; the app is fully operable without a mouse (§7).
-4. **OS-native feel.** Follow `prefers-color-scheme` by default; respect OS accent only for focus ring selection if the platform exposes it (never required). Use OS fonts, OS window chrome (no custom title bar in Phase 2), OS scrollbars (thin overlay styling allowed, never hidden).
+4. **OS-native feel.** Follow `prefers-color-scheme` by default; respect OS accent only for focus ring selection if the platform exposes it (never required). Use the bundled `Manrope` subset with the OS UI stack as its fallback, OS monospace for numbers, OS window chrome (no custom title bar), OS scrollbars (thin overlay styling allowed, never hidden).
 5. **Calm by default.** No animation except 100–150 ms opacity/transform feedback on state change. `prefers-reduced-motion: reduce` disables all of it, including the segment-map pulse.
 6. **Never lie about state.** The UI shows daemon truth: if the daemon is unreachable the entire shell shows a *Disconnected* banner with Retry; progress never extrapolates beyond one tick (≤ 1 s) without server data.
 7. **Zero privileged WebView.** The WebView holds no tokens, sockets, or filesystem paths it could not already display (see `tauri-desktop-shell` spec). UI affordances that need files (relink, choose directory) go through Rust commands, never raw FS.
@@ -112,12 +112,12 @@ All foreground/background pairs below were computed (WCAG 2.x relative luminance
 
 | Role | Stack | Notes |
 | :--- | :--- | :--- |
-| UI sans | `"Inter", system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif` | `Inter` appears first only if bundled; otherwise the native stack resolves. No remote fonts. |
+| UI sans | `"Manrope", system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif` | `Manrope` is a local WOFF2 file with `font-display: swap`. It covers Latin; other scripts use the native stack. No remote fonts. The extension uses only the native stack. |
 | Numeric / mono | `ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace` | **All** speeds, sizes, percentages, ETAs, counts, hashes, segment offsets. |
 
 ```css
 :root {
-  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-sans: "Manrope", system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
 
   --fs-xs: 11px;  /* badges, column hints   — line-height 14px */
@@ -201,7 +201,8 @@ All foreground/background pairs below were computed (WCAG 2.x relative luminance
 - **Keyboard:** `↑/↓` move focus, `Home/End`, `PgUp/PgDn`; `Space` toggle pause/resume on focused/selected; `Enter` open Inspector (focus moves into drawer; `Esc` returns); `Delete` = remove from list (confirmation toast with Undo for 8 s; `Shift+Delete` = delete file too, requires a confirm dialog); `F2` rename-before-start where state allows; `Ctrl/Cmd+C` copies URL(s).
 - **Context menu (`contextmenu` / `Shift+F10` / Menu key):** Pause/Resume, Open file, Open folder, Copy URL, Smart Refresh, Relink, Verify…, Change priority (Normal / Sequential / Head+Tail preview), Move to category, Retry from zero, Remove, Delete file.
 - **ARIA:** `role="grid"` with `aria-rowcount`/`aria-rowindex` set to *total* counts so assistive tech sees 50,000 rows though ~40 are in the DOM; `aria-activedescendant` for the focused row; status announcements via a single polite live region (`"ubuntu.iso completed"`), throttled to ≤ 1 per second.
-- **Empty / error states** are one line of text + one action (e.g. `No downloads yet — Press Ctrl+V to add a URL from the clipboard`), no illustrations.
+- **Empty / error states** are one line of text + one action (e.g. `No downloads yet — Press Ctrl+V to add a URL from the clipboard`). Only the empty *All* list also shows an illustration: one inline SVG that uses the colour tokens. Filtered lists and errors show none.
+- **First-run card:** one card below the empty state with *Add download*, *Connect browser extension* and *Choose default folder*. It is dismissed once (`firstRunDismissed`), never blocks the interface and never returns.
 
 ### 5.3 Inspector Drawer (bottom by default; right-side when window width ≥ 1400 px)
 - Toggle: `Enter` on a row, `Ctrl/Cmd+I`, or double-click; resizable via a 1 px hairline splitter with a 6 px hit area; remembered.
@@ -229,7 +230,7 @@ All foreground/background pairs below were computed (WCAG 2.x relative luminance
 
 ### 5.6 Optional Always-on-Top Floating Drop Basket
 - Separate tiny undecorated window (`~280 × 120`, `alwaysOnTop`, `skipTaskbar`, resizable off), created on demand via `WebviewWindowBuilder` and **destroyed** when disabled or when the app minimizes to tray without the basket enabled (RAM SLO).
-- Accepts dropped URLs/text and `.txt`/`.metalink`-style link lists (Phase 2: URLs & text only; file parsing happens in Rust, not the WebView). Shows a drop target outline in `--accent` (dashed), tray of the last 5 enqueued items with state badge, and global speed. `Esc` or the close control hides it. Position remembered (§5.9).
+- Accepts dropped URLs/text and `.txt`/`.metalink`-style link lists (Phase 2: URLs & text only; file parsing happens in Rust, not the WebView). Shows a drop target outline in `--accent` (dashed), tray of the last 5 enqueued items with state badge, and global speed. `Esc` or the close control hides it. Position remembered (§5.9). The window can be dragged by its header; this needs exactly one extra permission, `core:window:allow-start-dragging`.
 - Wayland note: `alwaysOnTop` is compositor-dependent; the setting shows an inline caveat when running under Wayland (feature degrades gracefully to a normal window).
 
 ### 5.7 Visual Smart Routing Rule Editor
@@ -252,7 +253,7 @@ All foreground/background pairs below were computed (WCAG 2.x relative luminance
 - **Toast / Banner:** banners (Disconnected, Update available, Read-only mode) sit between toolbar and table, full width, 32 px, one action max.
 - **Dialogs:** modal, `--radius-md`, max width 480 px, focus trapped, `Esc` cancels, primary action on the right (Windows) / right (macOS: default button rightmost), destructive confirmation requires typing nothing but naming the object (“Delete 3 files from disk?”).
 - **Tooltips:** 500 ms delay, never the only carrier of essential info, dismissible with `Esc` (WCAG 1.4.13).
-- **Icons:** one inline SVG sprite (Lucide-style 16 px, 1.5 px stroke, `currentColor`) bundled; no icon font, no remote assets, no emoji as icons.
+- **Icons:** one inline SVG set on a `24 × 24` grid, `currentColor`, round caps and joins. Default size `20 px` with stroke `1.75`; at `16 px` the stroke is `2.25`, so that lines stay about `1.5 px` wide. No icon font, no remote assets, no emoji or text glyphs as icons, no hexadecimal colour in an icon, and no drawing that imitates another company's mark.
 
 ---
 
@@ -274,7 +275,7 @@ No spring/bounce, parallax, skeleton shimmer (use static `—`), or looping deco
 
 - **Focus:** every interactive element shows `outline: 2px solid var(--focus-ring); outline-offset: 2px`. Never `outline: none` without replacement. Focus is never trapped except in modals/palette.
 - **Landmarks:** `header`(toolbar) · `nav`(sidebar) · `main`(table) · `aside`(inspector) · `footer`(status bar).
-- **Global shortcuts** (Cmd on macOS replaces Ctrl): `Ctrl+K` palette · `Ctrl+N` / `Ctrl+V` (with table focused) add URL · `Ctrl+B` sidebar · `Ctrl+I` inspector · `Ctrl+,` settings · `Ctrl+F` focus history search · `Ctrl+Shift+P` pause all · `Ctrl+Shift+R` resume all · `F1` shortcut cheat-sheet · `Ctrl+W` hide to tray (destroys window per shell spec).
+- **Global shortcuts** (Cmd on macOS replaces Ctrl): `Ctrl+K` palette · `Ctrl+N` / `Ctrl+V` (with table focused) add URL · `Ctrl+B` sidebar · `Ctrl+I` inspector · `Ctrl+,` settings · `Ctrl+F` focus history search · `Ctrl+Shift+P` pause all · `Ctrl+Shift+R` resume all · `F1` shortcut sheet (all shortcuts in one dialog; `Esc` closes it and returns the focus) · `Ctrl+W` hide to tray (destroys window per shell spec).
 - **Screen readers:** table semantics per §5.2, live region for state changes, segment-map text alternative per §5.3, all icon-only buttons have `aria-label`.
 - **Targets:** ≥ 24 × 24 px (WCAG 2.2 Target Size Minimum). **Dragging** always has a keyboard/click alternative (rule reordering, column resize via menu, speed-curve painting via keys).
 - **Motion/contrast:** `prefers-reduced-motion`, `prefers-contrast: more` (switch `--line-hairline` → `--line-strong`), `forced-colors` handled per §2.
@@ -297,4 +298,4 @@ No spring/bounce, parallax, skeleton shimmer (use static `—`), or looping deco
 
 ## 9. Explicit Non-Goals (UI)
 
-Landing/marketing pages, onboarding carousels, illustrations, avatars, theming marketplace, custom title bar/window chrome (Phase 2), glassmorphism/blur/vibrancy (despite Tauri's `window-vibrancy` availability), gradients/glows, in-app browser view, ads/promotions, telemetry/analytics SDKs, remote fonts/CDNs, light-dark “auto-schedule”.
+Landing/marketing pages, onboarding carousels, illustrations other than the one in §5.2, avatars, theming marketplace, custom title bar/window chrome, glassmorphism/blur/vibrancy (despite Tauri's `window-vibrancy` availability), gradients/glows, in-app browser view, ads/promotions, telemetry/analytics SDKs, remote fonts/CDNs, light-dark “auto-schedule”.

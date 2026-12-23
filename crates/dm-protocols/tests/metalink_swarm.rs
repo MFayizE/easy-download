@@ -513,10 +513,10 @@ async fn resume_reuses_verified_pieces_refetches_corrupt_ones_and_accepts_landed
     );
     let doc = parse_metalink_str(&xml).expect("parse");
 
-    // A paused transfer left a same-sized `.edpart`: pieces 0,1,2 intact except 1 (bit-rot),
+    // A paused transfer left a same-sized `.ddpart`: pieces 0,1,2 intact except 1 (bit-rot),
     // everything else zero-filled (never downloaded).
     let dir = TempDir::new().expect("tempdir");
-    let part = dir.path().join("r.bin.edpart");
+    let part = dir.path().join("r.bin.ddpart");
     let mut staged = vec![0u8; data.len()];
     staged[..3 * piece_len].copy_from_slice(&data[..3 * piece_len]);
     staged[piece_len + 5] ^= 0xFF;
@@ -552,7 +552,7 @@ async fn resume_reuses_verified_pieces_refetches_corrupt_ones_and_accepts_landed
 }
 
 #[tokio::test]
-async fn keep_partial_preserves_edpart_on_cancel_but_default_discards_it() {
+async fn keep_partial_preserves_ddpart_on_cancel_but_default_discards_it() {
     let piece_len = 16 * 1024;
     let (data, piece_hashes, full_sha256) = make_fixture(piece_len, 4);
     let mirror = spawn_mock_mirror(data.clone(), vec![]).await;
@@ -577,7 +577,7 @@ async fn keep_partial_preserves_edpart_on_cancel_but_default_discards_it() {
             .expect_err("pre-cancelled");
         assert!(matches!(err, SwarmError::Cancelled), "{err:?}");
         assert_eq!(
-            dir.path().join("k.bin.edpart").exists(),
+            dir.path().join("k.bin.ddpart").exists(),
             expect_left,
             "keep_partial={keep}"
         );

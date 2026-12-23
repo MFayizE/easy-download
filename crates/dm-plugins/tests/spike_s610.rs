@@ -34,7 +34,7 @@ fn summary(label: &str, mut samples: Vec<Duration>) {
 fn looping() -> String {
     format!(
         r#"(module (memory (export "memory") 1) {ALLOC}
-           (func (export "ezdl_extract") (param i32 i32) (result i64) (loop (br 0)) (i64.const 0)))"#
+           (func (export "downdeck_extract") (param i32 i32) (result i64) (loop (br 0)) (i64.const 0)))"#
     )
 }
 
@@ -112,13 +112,13 @@ async fn cold_invocation_and_watchdog_latency() {
 #[test]
 #[ignore = "measurement"]
 fn dump_memory_modules() {
-    let Some(dir) = std::env::var_os("EZDL_SPIKE_DUMP") else {
+    let Some(dir) = std::env::var_os("DOWNDECK_SPIKE_DUMP") else {
         return;
     };
     let module = |body: &str| {
         wasm(&format!(
             r#"(module (memory (export "memory") 1) {ALLOC}
-               (func (export "ezdl_extract") (param i32 i32) (result i64) {body}))"#
+               (func (export "downdeck_extract") (param i32 i32) (result i64) {body}))"#
         ))
     };
     let dir = std::path::PathBuf::from(dir);

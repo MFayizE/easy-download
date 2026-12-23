@@ -52,11 +52,11 @@ impl FinalizeHooks for OsFinalizeHooks {
 }
 
 /// Executes the strict causal finalization pipeline after the writer thread has
-/// flushed, `sync_data()`'d, computed `< 1 ms` BLAKE3, and closed `.edpart`:
+/// flushed, `sync_data()`'d, computed `< 1 ms` BLAKE3, and closed `.ddpart`:
 ///
 /// 1. Optional user-requested `SHA-256` / `SHA-512` / `MD5` / `BLAKE3` check
-///    (preserving `.edpart` on mismatch).
-/// 2. Apply CRLF-safe OS MOTW to `.edpart` **BEFORE** rename (failing closed
+///    (preserving `.ddpart` on mismatch).
+/// 2. Apply CRLF-safe OS MOTW to `.ddpart` **BEFORE** rename (failing closed
 ///    if MOTW fails on an ADS/xattr-supporting volume).
 /// 3. Non-clobbering atomic rename across `final_path`, then `collision_path(1..=999)`
 ///    when `overwrite_existing == false`, with bounded exponential backoff retry

@@ -1,6 +1,6 @@
 [package]
 name = "dm-ipc"
-description = "Feature-gated local UDS / Windows Named Pipe HTTP+WS server and client SDK for EASY DOWNLOAD."
+description = "Feature-gated local UDS / Windows Named Pipe HTTP+WS server and client SDK for Downdeck."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

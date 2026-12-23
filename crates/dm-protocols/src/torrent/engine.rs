@@ -179,7 +179,7 @@ pub const fn compute_effective_discovery(
 pub struct TorrentDownloadConfig {
     pub network: TorrentNetworkPolicy,
     /// Optional subset of file indices to expose in `dest_dir`. Unselected neighbor
-    /// bytes sharing a boundary piece go strictly into `.ezdl-bt-pad-<hash>.edpart`.
+    /// bytes sharing a boundary piece go strictly into `.downdeck-bt-pad-<hash>.ddpart`.
     pub selected_files: Option<Vec<usize>>,
     /// Stop uploading immediately at `0.0` (default per `OD-5.4`).
     pub seed_ratio: f64,
@@ -189,7 +189,7 @@ pub struct TorrentDownloadConfig {
     /// Optional extra peer endpoints (still filtered by `allow_lan_peers`).
     pub extra_peers: Vec<SocketAddr>,
     pub peer_timeout: Duration,
-    /// Resume mode: staged `.edpart` pieces are re-hashed (SHA-1) and skipped when valid, so a
+    /// Resume mode: staged `.ddpart` pieces are re-hashed (SHA-1) and skipped when valid, so a
     /// paused / crashed transfer continues instead of restarting. Never trusts file length alone.
     pub resume: bool,
     /// When set, the engine publishes a live [`PeerSnapshot`] here (initial value after peer

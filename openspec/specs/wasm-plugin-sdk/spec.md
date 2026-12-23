@@ -2,15 +2,15 @@
 
 ## Purpose
 
-Defines the sandboxed WASM Plugin SDK: an out-of-process `ezdl-plugin-host` (`crates/dm-plugins`, `wasmi 2.0.6`) that runs signed or explicitly approved plugins under enforced compile-time limits, fuel and memory caps, deny-by-default capabilities and a length-prefixed stdio protocol. It is never linked into the Desktop app or the default daemon.
+Defines the sandboxed WASM Plugin SDK: an out-of-process `downdeck-plugin-host` (`crates/dm-plugins`, `wasmi 2.0.6`) that runs signed or explicitly approved plugins under enforced compile-time limits, fuel and memory caps, deny-by-default capabilities and a length-prefixed stdio protocol. It is never linked into the Desktop app or the default daemon.
 
 ## Requirements
 
 ### Requirement: Out-of-Process Plugin Host Isolated from Default Builds
-`ezdl-plugin-host` MUST be a separate binary of the 13th crate `crates/dm-plugins`, built without the `supervisor` feature so that it links no `dm-net`, `dm-db`, `dm-storage`, `dm-postproc`, `dm-protocols`, `dm-ipc`, `dm-platform` or vault code. `dm-plugins` and `wasmi` MUST NOT appear in the dependency trees of `dm-core`, `dm-cli`, `dm-native-host`, `ezdl-desktop` or the default-feature `ezdl-daemon`.
+`downdeck-plugin-host` MUST be a separate binary of the 13th crate `crates/dm-plugins`, built without the `supervisor` feature so that it links no `dm-net`, `dm-db`, `dm-storage`, `dm-postproc`, `dm-protocols`, `dm-ipc`, `dm-platform` or vault code. `dm-plugins` and `wasmi` MUST NOT appear in the dependency trees of `dm-core`, `dm-cli`, `dm-native-host`, `downdeck-desktop` or the default-feature `downdeck-daemon`.
 
 #### Scenario: Boundary gate on default builds
-- **WHEN** CI runs `cargo tree` for `dm-core`, `dm-cli`, `dm-native-host`, `ezdl-desktop` and default `dm-daemon` on all 6 targets
+- **WHEN** CI runs `cargo tree` for `dm-core`, `dm-cli`, `dm-native-host`, `downdeck-desktop` and default `dm-daemon` on all 6 targets
 - **THEN** no `dm-plugins` or `wasmi` entry appears
 
 #### Scenario: Sandbox binary links no daemon code
@@ -18,7 +18,7 @@ Defines the sandboxed WASM Plugin SDK: an out-of-process `ezdl-plugin-host` (`cr
 - **THEN** no daemon, database, network or TLS crate appears
 
 ### Requirement: Host Resolution and Spawn
-The daemon MUST resolve `ezdl-plugin-host` only as a sibling of its own executable, never through `PATH`, MUST refuse a relative path, a non-file or a link resolving outside that directory, and MUST spawn it with a cleared environment inside a `ProcessTreeGuard`.
+The daemon MUST resolve `downdeck-plugin-host` only as a sibling of its own executable, never through `PATH`, MUST refuse a relative path, a non-file or a link resolving outside that directory, and MUST spawn it with a cleared environment inside a `ProcessTreeGuard`.
 
 #### Scenario: Host never resolved through PATH
 - **WHEN** the configured host path is relative, or is a link leaving its directory
@@ -120,7 +120,7 @@ The daemon MUST re-check file type, owner-only permissions and SHA-256 immediate
 - **THEN** the invocation fails with `tampered_wasm` and no process is spawned
 
 ### Requirement: Explicit Extract Invocation
-The `extract` hook MUST run only on explicit request: `ezdl plugin extract <id> <url>` over the local-only route `POST /v1/plugins/{id}/extract`. The URL MUST be `http` or `https`, at most `8192` bytes and carry no userinfo. Enqueueing a download MUST NOT run any plugin.
+The `extract` hook MUST run only on explicit request: `downdeck plugin extract <id> <url>` over the local-only route `POST /v1/plugins/{id}/extract`. The URL MUST be `http` or `https`, at most `8192` bytes and carry no userinfo. Enqueueing a download MUST NOT run any plugin.
 
 #### Scenario: Extract runs on request
 - **WHEN** an enabled extractor is invoked with a URL
@@ -142,8 +142,8 @@ After an HTTP or protocol download completes (media jobs run no hook), the daemo
 - **THEN** `post_hook` receives that digest as `sha256`
 
 ### Requirement: Size Budget
-The `ezdl-plugin-host` `dist` binary MUST stay `<= 4,000,000 B`.
+The `downdeck-plugin-host` `dist` binary MUST stay `<= 4,000,000 B`.
 
 #### Scenario: Size gate
-- **WHEN** CI measures `ezdl-plugin-host`
+- **WHEN** CI measures `downdeck-plugin-host`
 - **THEN** the job fails if it exceeds `4,000,000 B`

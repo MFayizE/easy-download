@@ -34,9 +34,9 @@ use dm_protocol::v1::{
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "ezdl",
+    name = "downdeck",
     version,
-    about = "EASY DOWNLOAD — thin command-line client for ezdl-daemon"
+    about = "Downdeck — thin command-line client for downdeck-daemon"
 )]
 struct Cli {
     /// Force portable mode rooted at `<DIR>` (`<DIR>/data/{db,config,logs,run}`).
@@ -51,11 +51,11 @@ struct Cli {
     #[arg(short, long, global = true)]
     quiet: bool,
 
-    /// Fail instead of auto-spawning `ezdl-daemon` when stopped.
+    /// Fail instead of auto-spawning `downdeck-daemon` when stopped.
     #[arg(long, global = true)]
     no_autostart: bool,
 
-    /// Talk to a remote `ezdl-daemon --listen-remote` over HTTPS + WSS instead of the local
+    /// Talk to a remote `downdeck-daemon --listen-remote` over HTTPS + WSS instead of the local
     /// daemon: `https://host[:port]`, followed by the daemon's `--base-path` if it has one
     /// (plaintext `http://` is refused). The API key
     /// is read from an environment variable (see `--token-env`), never from the command line.
@@ -63,7 +63,7 @@ struct Cli {
     remote: Option<String>,
 
     /// Name of the environment variable holding the remote API key (default
-    /// `EZDL_REMOTE_TOKEN`). Pass the variable NAME, never the key itself.
+    /// `DOWNDECK_REMOTE_TOKEN`). Pass the variable NAME, never the key itself.
     #[arg(long, global = true, value_name = "ENV_NAME", requires = "remote")]
     token_env: Option<String>,
 
@@ -223,11 +223,11 @@ enum Commands {
         restart: bool,
     },
 
-    /// Cancel a download and remove its `.edpart` file.
+    /// Cancel a download and remove its `.ddpart` file.
     Cancel {
         /// Download ID.
         id: String,
-        /// Preserve the `.edpart` file on disk.
+        /// Preserve the `.ddpart` file on disk.
         #[arg(long)]
         keep_partial: bool,
     },
@@ -275,7 +275,7 @@ enum Commands {
         id: String,
     },
 
-    /// Save other `ezdl-daemon`s, such as one on a NAS, to hand downloads to them.
+    /// Save other `downdeck-daemon`s, such as one on a NAS, to hand downloads to them.
     Remotes {
         #[command(subcommand)]
         action: remotes::RemotesAction,
@@ -288,7 +288,7 @@ enum Commands {
     Handoff {
         /// Download ID.
         id: String,
-        /// Label or ID of a saved remote (`ezdl remotes list`).
+        /// Label or ID of a saved remote (`downdeck remotes list`).
         remote: String,
         /// Also send this download's request headers and cookies to the remote. They may give
         /// access to your account on that site.
@@ -380,7 +380,7 @@ enum Commands {
         action: receipt::ReceiptAction,
     },
 
-    /// Manage the background `ezdl-daemon` process.
+    /// Manage the background `downdeck-daemon` process.
     Daemon {
         #[command(subcommand)]
         action: DaemonAction,
@@ -536,7 +536,7 @@ enum RemoteAction {
         #[command(subcommand)]
         action: RemoteKeyAction,
     },
-    /// Generate a self-signed TLS certificate for `ezdl-daemon --listen-remote`.
+    /// Generate a self-signed TLS certificate for `downdeck-daemon --listen-remote`.
     #[cfg(feature = "remote")]
     Cert {
         #[command(subcommand)]
@@ -685,7 +685,7 @@ enum NativeHostAction {
         #[arg(long)]
         force_replace: bool,
     },
-    /// Remove EASY DOWNLOAD native messaging manifests (preserves foreign entries).
+    /// Remove Downdeck native messaging manifests (preserves foreign entries).
     Uninstall {
         /// Comma-separated browser list (`chrome,edge,firefox,brave,chromium`) or `all`.
         #[arg(long, default_value = "all")]
@@ -704,12 +704,12 @@ enum NativeHostAction {
 
 #[derive(Debug, Subcommand)]
 enum DaemonAction {
-    /// Start `ezdl-daemon` (detached by default, or `--foreground`).
+    /// Start `downdeck-daemon` (detached by default, or `--foreground`).
     Start {
         #[arg(long)]
         foreground: bool,
     },
-    /// Gracefully stop `ezdl-daemon`.
+    /// Gracefully stop `downdeck-daemon`.
     Stop,
     /// Query daemon health status.
     Status,
@@ -718,7 +718,7 @@ enum DaemonAction {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
-    // `ezdl tui` must not touch the daemon, spawn anything or write an escape sequence unless both
+    // `downdeck tui` must not touch the daemon, spawn anything or write an escape sequence unless both
     // stdin and stdout are terminals.
     #[cfg(feature = "tui")]
     if matches!(cli.command, Commands::Tui)
@@ -811,7 +811,7 @@ fn remote_host(url: &str) -> String {
         .unwrap_or_else(|| "remote".to_owned())
 }
 
-/// Human table of `ezdl peers`. Every server-supplied string goes through the sanitizer.
+/// Human table of `downdeck peers`. Every server-supplied string goes through the sanitizer.
 fn print_peers(p: &dm_protocol::v1::DownloadPeersResponse) {
     if !p.is_torrent {
         println!("{}  not a BitTorrent download", clean(&p.id));
@@ -847,7 +847,7 @@ fn print_peers(p: &dm_protocol::v1::DownloadPeersResponse) {
 
 /// Default environment variable carrying the remote API key.
 #[cfg(feature = "remote")]
-const DEFAULT_TOKEN_ENV: &str = "EZDL_REMOTE_TOKEN";
+const DEFAULT_TOKEN_ENV: &str = "DOWNDECK_REMOTE_TOKEN";
 
 /// Subcommands that act on the LOCAL machine (daemon lifecycle, browser registration, the local
 /// vault, local key/cert management) and therefore make no sense against `--remote`.
@@ -885,7 +885,7 @@ fn prepare_remote(cli: &Cli) -> Result<Option<IpcClient>, String> {
     };
     if let Some(name) = local_only_subcommand(&cli.command) {
         return Err(format!(
-            "`ezdl {name}` manages this machine and cannot be combined with --remote \
+            "`downdeck {name}` manages this machine and cannot be combined with --remote \
              (it never touches the remote daemon); run it without --remote"
         ));
     }
@@ -920,7 +920,7 @@ fn remote_error_text(e: &IpcError) -> String {
 fn prepare_remote(cli: &Cli) -> Result<Option<IpcClient>, String> {
     if cli.remote.is_some() {
         return Err(
-            "this build of ezdl was compiled without the `remote` feature; --remote is unavailable"
+            "this build of downdeck was compiled without the `remote` feature; --remote is unavailable"
                 .to_owned(),
         );
     }
@@ -933,7 +933,7 @@ fn prepare_remote(cli: &Cli) -> Result<Option<IpcClient>, String> {
 fn read_token_env(name: &str) -> Result<Redacted<String>, String> {
     let plausible_name = !name.is_empty()
         && name.len() <= 64
-        && !name.starts_with("ezdl_")
+        && !name.starts_with("ddk_")
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     if !plausible_name {
         return Err(
@@ -1474,7 +1474,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                     print_json(&health)?;
                 } else {
                     println!(
-                        "ezdl-daemon v{} pid={} portable={} active={} uptime={}ms",
+                        "downdeck-daemon v{} pid={} portable={} active={} uptime={}ms",
                         health.daemon_version,
                         health.pid,
                         health.portable,
@@ -2019,7 +2019,7 @@ async fn handle_daemon_cmd(
                 if json {
                     print_json(&health)?;
                 } else if !quiet {
-                    println!("ezdl-daemon already running (pid={})", health.pid);
+                    println!("downdeck-daemon already running (pid={})", health.pid);
                 }
                 return Ok(());
             }
@@ -2028,9 +2028,9 @@ async fn handle_daemon_cmd(
                 let mut cmd = build_daemon_command(dirs, true)?;
                 let status = cmd
                     .status()
-                    .map_err(|e| format!("failed launching ezdl-daemon: {e}"))?;
+                    .map_err(|e| format!("failed launching downdeck-daemon: {e}"))?;
                 if !status.success() {
-                    return Err(format!("ezdl-daemon exited with {status}"));
+                    return Err(format!("downdeck-daemon exited with {status}"));
                 }
                 Ok(())
             } else {
@@ -2039,7 +2039,7 @@ async fn handle_daemon_cmd(
                 if json {
                     print_json(&health)?;
                 } else if !quiet {
-                    println!("started ezdl-daemon (pid={})", health.pid);
+                    println!("started downdeck-daemon (pid={})", health.pid);
                 }
                 Ok(())
             }
@@ -2062,7 +2062,7 @@ async fn handle_daemon_cmd(
             if json {
                 print_json(&serde_json::json!({ "stopped": true }))?;
             } else if !quiet {
-                println!("ezdl-daemon stopped");
+                println!("downdeck-daemon stopped");
             }
             Ok(())
         }
@@ -2090,12 +2090,12 @@ async fn connect_or_autostart(dirs: &AppDirs, allow_autostart: bool) -> Result<I
     }
 
     if !allow_autostart {
-        return Err("ezdl-daemon is not running (re-run without `--no-autostart` or run `ezdl daemon start`)".to_owned());
+        return Err("downdeck-daemon is not running (re-run without `--no-autostart` or run `downdeck daemon start`)".to_owned());
     }
 
     let (daemon_exe, daemon_args) = build_daemon_invocation(dirs, false)?;
     dm_platform::spawn_detached_background(&daemon_exe, &daemon_args)
-        .map_err(|e| format!("failed auto-spawning ezdl-daemon: {e}"))?;
+        .map_err(|e| format!("failed auto-spawning downdeck-daemon: {e}"))?;
 
     // Retry `/v1/health` with bounded backoff up to `3 s`.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -2114,7 +2114,7 @@ async fn connect_or_autostart(dirs: &AppDirs, allow_autostart: bool) -> Result<I
     }
 
     Err(format!(
-        "timed out waiting 3s for ezdl-daemon startup{}",
+        "timed out waiting 3s for downdeck-daemon startup{}",
         last_err.map_or_else(String::new, |e| format!(": {e}"))
     ))
 }
@@ -2143,14 +2143,14 @@ fn build_daemon_invocation(
 }
 
 fn resolve_daemon_binary_path() -> Result<PathBuf, String> {
-    if let Ok(override_path) = std::env::var("EZDL_DAEMON_BIN") {
+    if let Ok(override_path) = std::env::var("DOWNDECK_DAEMON_BIN") {
         return Ok(PathBuf::from(override_path));
     }
     let current = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
     let bin_name = if cfg!(windows) {
-        "ezdl-daemon.exe"
+        "downdeck-daemon.exe"
     } else {
-        "ezdl-daemon"
+        "downdeck-daemon"
     };
     if let Some(parent) = current.parent() {
         let sibling = parent.join(bin_name);
@@ -2413,7 +2413,7 @@ fn encode_base64_std(input: &[u8]) -> String {
     out
 }
 
-/// `ezdl sidecar …`: the daemon checks, downloads and verifies; this only asks and prints.
+/// `downdeck sidecar …`: the daemon checks, downloads and verifies; this only asks and prints.
 async fn run_sidecar_command(
     client: &IpcClient,
     action: SidecarAction,
@@ -2491,7 +2491,7 @@ fn sidecar_update_report(name: &str, found: &SidecarUpdateDto) -> String {
     }
 }
 
-/// `ezdl plugin …`. Every daemon-supplied string goes through the terminal sanitizer.
+/// `downdeck plugin …`. Every daemon-supplied string goes through the terminal sanitizer.
 async fn run_plugin_command(
     client: &IpcClient,
     action: PluginAction,

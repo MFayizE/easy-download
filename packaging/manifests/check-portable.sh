@@ -3,7 +3,7 @@
 # exist in them under exactly that name.
 #   check-portable.sh <manifests folder> <folder with the built artifacts>
 set -euo pipefail
-manifest="$1/scoop/bucket/easy-download.json"
+manifest="$1/scoop/bucket/downdeck.json"
 rows="$(node -e '
   const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
   const names = [m.bin, ".portable", ...m.shortcuts.map(([file]) => file)];

@@ -968,7 +968,7 @@ async fn ftps_ignores_hostile_pasv_redirect_ip_and_honors_kill_switch() {
             allow_plaintext_ftp: true,
             network_binding: dm_platform::NetworkBindingPolicy {
                 bind_interface: Some(dm_platform::NetworkInterface::by_name(
-                    "ezdl-nonexistent-tun99",
+                    "downdeck-nonexistent-tun99",
                 )),
                 vpn_kill_switch: true,
             },
@@ -997,7 +997,7 @@ async fn ftps_ignores_hostile_pasv_redirect_ip_and_honors_kill_switch() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Phase 6 M6.1: `.edpart` offset resume for FTP(S) (`REST`) and SFTP (seek)
+// Phase 6 M6.1: `.ddpart` offset resume for FTP(S) (`REST`) and SFTP (seek)
 // ---------------------------------------------------------------------------------------------
 
 /// Minimal plaintext FTP server with `SIZE` / `REST` / `RETR` support. Returns the control address
@@ -1066,7 +1066,7 @@ async fn spawn_rest_ftp_server(
 }
 
 #[tokio::test]
-async fn ftp_resumes_from_edpart_offset_with_rest_and_restarts_when_disabled() {
+async fn ftp_resumes_from_ddpart_offset_with_rest_and_restarts_when_disabled() {
     let payload: Arc<Vec<u8>> = Arc::new((0..100_000u32).map(|i| (i % 251) as u8).collect());
     let (addr, rests) = spawn_rest_ftp_server(Arc::clone(&payload)).await;
     let url = format!("ftp://127.0.0.1:{}/pub/data.bin", addr.port());
@@ -1077,9 +1077,9 @@ async fn ftp_resumes_from_edpart_offset_with_rest_and_restarts_when_disabled() {
         ..FtpsDownloadConfig::default()
     };
 
-    // A paused transfer left the first 40_000 bytes in `data.bin.edpart`.
+    // A paused transfer left the first 40_000 bytes in `data.bin.ddpart`.
     let dir = TempDir::new().expect("tempdir");
-    std::fs::write(dir.path().join("data.bin.edpart"), &payload[..40_000]).expect("stage");
+    std::fs::write(dir.path().join("data.bin.ddpart"), &payload[..40_000]).expect("stage");
     let report = download_ftps(&url, dir.path(), cfg(true), CancellationToken::new())
         .await
         .expect("resumed FTP download");
@@ -1089,7 +1089,7 @@ async fn ftp_resumes_from_edpart_offset_with_rest_and_restarts_when_disabled() {
 
     // `resume = false` (restart_from_zero) ignores the staged bytes and truncates them.
     let dir2 = TempDir::new().expect("tempdir2");
-    std::fs::write(dir2.path().join("data.bin.edpart"), b"stale-garbage").expect("stage");
+    std::fs::write(dir2.path().join("data.bin.ddpart"), b"stale-garbage").expect("stage");
     let report2 = download_ftps(&url, dir2.path(), cfg(false), CancellationToken::new())
         .await
         .expect("fresh FTP download");
@@ -1101,7 +1101,7 @@ async fn ftp_resumes_from_edpart_offset_with_rest_and_restarts_when_disabled() {
 }
 
 #[tokio::test]
-async fn sftp_resumes_from_edpart_offset_and_truncates_when_resume_disabled() {
+async fn sftp_resumes_from_ddpart_offset_and_truncates_when_resume_disabled() {
     let key = make_test_ed25519_key(9);
     let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
     let (addr, _auth, _task) = spawn_mock_sftp_server(key.clone(), payload.clone()).await;
@@ -1134,7 +1134,7 @@ async fn sftp_resumes_from_edpart_offset_and_truncates_when_resume_disabled() {
 
     let dl1 = dir.path().join("dl1");
     std::fs::create_dir_all(&dl1).expect("dl1");
-    std::fs::write(dl1.join("data.bin.edpart"), &payload[..70_000]).expect("stage");
+    std::fs::write(dl1.join("data.bin.ddpart"), &payload[..70_000]).expect("stage");
     let r1 = client
         .download(&url, &dl1, cfg(true), CancellationToken::new())
         .await
@@ -1144,7 +1144,7 @@ async fn sftp_resumes_from_edpart_offset_and_truncates_when_resume_disabled() {
 
     let dl2 = dir.path().join("dl2");
     std::fs::create_dir_all(&dl2).expect("dl2");
-    std::fs::write(dl2.join("data.bin.edpart"), b"stale").expect("stage");
+    std::fs::write(dl2.join("data.bin.ddpart"), b"stale").expect("stage");
     let r2 = client
         .download(&url, &dl2, cfg(false), CancellationToken::new())
         .await

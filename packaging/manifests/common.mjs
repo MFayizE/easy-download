@@ -3,24 +3,24 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 
-export const REPO = "https://github.com/MFayizE/easy-download";
-export const PRODUCT = "EASY DOWNLOAD";
-export const PUBLISHER = "EASY DOWNLOAD Contributors";
+export const REPO = "https://github.com/MFayizE/downdeck";
+export const PRODUCT = "Downdeck";
+export const PUBLISHER = "Downdeck Contributors";
 export const LICENSE = "MIT OR Apache-2.0";
-export const WINGET_ID = "MFayizE.EasyDownload";
+export const WINGET_ID = "MFayizE.Downdeck";
 export const WINGET_SCHEMA = "1.12.0";
-export const NAME = "easy-download";
+export const NAME = "downdeck";
 
 /** The files a release must contain, by package manager and architecture. */
 export const ARTIFACTS = {
-  "winget x64": /^EASY-DOWNLOAD_([^_]+)_x64-setup\.exe$/,
-  "winget arm64": /^EASY-DOWNLOAD_([^_]+)_arm64-setup\.exe$/,
-  "scoop 64bit": /^easy-download-portable-windows-x86_64\.zip$/,
-  "scoop arm64": /^easy-download-portable-windows-aarch64\.zip$/,
-  "homebrew arm": /^EASY-DOWNLOAD_([^_]+)_aarch64\.dmg$/,
-  "homebrew intel": /^EASY-DOWNLOAD_([^_]+)_x64\.dmg$/,
-  "aur x86_64": /^EASY-DOWNLOAD_([^_]+)_amd64\.deb$/,
-  "aur aarch64": /^EASY-DOWNLOAD_([^_]+)_arm64\.deb$/,
+  "winget x64": /^Downdeck_([^_]+)_x64-setup\.exe$/,
+  "winget arm64": /^Downdeck_([^_]+)_arm64-setup\.exe$/,
+  "scoop 64bit": /^downdeck-portable-windows-x86_64\.zip$/,
+  "scoop arm64": /^downdeck-portable-windows-aarch64\.zip$/,
+  "homebrew arm": /^Downdeck_([^_]+)_aarch64\.dmg$/,
+  "homebrew intel": /^Downdeck_([^_]+)_x64\.dmg$/,
+  "aur x86_64": /^Downdeck_([^_]+)_amd64\.deb$/,
+  "aur aarch64": /^Downdeck_([^_]+)_arm64\.deb$/,
 };
 
 export class ManifestError extends Error {}

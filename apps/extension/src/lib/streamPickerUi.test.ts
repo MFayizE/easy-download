@@ -109,7 +109,7 @@ describe("stream picker (M7.2)", () => {
 
     await fireEvent.change(video, { target: { value: "1" } });
     await fireEvent.click(within(picker).getByRole("button", { name: "Download as MP4" }));
-    await within(picker).findByRole("button", { name: "Sent to EASY DOWNLOAD" });
+    await within(picker).findByRole("button", { name: "Sent to Downdeck" });
     expect(sent("send_stream")).toEqual([
       { type: "send_stream", tabId: 5, url: "https://cdn.example/master.m3u8", variantId: 1, audioId: 1 },
     ]);
@@ -139,7 +139,7 @@ describe("stream picker (M7.2)", () => {
   it("asks for an update when the application is older, without another try", async () => {
     inspections = { "https://cdn.example/master.m3u8": { ok: false, error: "update_app" } };
     const picker = await openPicker();
-    expect((await within(picker).findByRole("alert")).textContent).toContain("Update the EASY DOWNLOAD app");
+    expect((await within(picker).findByRole("alert")).textContent).toContain("Update the Downdeck app");
     expect(sent("inspect_stream")).toHaveLength(1);
     expect(within(picker).queryByRole("button", { name: /Download/ })).toBeNull();
   });

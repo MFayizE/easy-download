@@ -69,7 +69,7 @@ pub fn render_webhook_body(
     event: &WebhookEventPayload,
 ) -> Result<String, String> {
     let summary_text = format!(
-        "EASY DOWNLOAD completed: {} ({})",
+        "Downdeck completed: {} ({})",
         event.filename, event.postproc_status
     );
     let value = match config.template {
@@ -81,7 +81,7 @@ pub fn render_webhook_body(
             "text": summary_text,
         }),
         WebhookTemplate::Ntfy => serde_json::json!({
-            "title": "EASY DOWNLOAD",
+            "title": "Downdeck",
             "message": summary_text,
         }),
         WebhookTemplate::GenericJson => serde_json::json!({

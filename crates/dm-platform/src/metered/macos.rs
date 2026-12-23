@@ -64,7 +64,10 @@ impl Watching {
         });
         // SAFETY: the label is a NUL-terminated static string; null attributes mean a serial queue.
         let queue = unsafe {
-            dispatch_queue_create(c"dev.easydownload.metered".as_ptr(), std::ptr::null())
+            dispatch_queue_create(
+                c"io.github.mfayize.downdeck.metered".as_ptr(),
+                std::ptr::null(),
+            )
         };
         let queue = NonNull::new(queue).ok_or_else(|| missing("dispatch_queue_create"))?;
         // SAFETY: takes no arguments and returns an owned object or null.

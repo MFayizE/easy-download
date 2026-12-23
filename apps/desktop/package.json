@@ -1,9 +1,9 @@
 {
-  "name": "ezdl-desktop-ui",
+  "name": "downdeck-desktop-ui",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "EASY DOWNLOAD desktop UI (Svelte 5 + Vite). Thin client: all daemon access happens in the Rust backend.",
+  "description": "Downdeck desktop UI (Svelte 5 + Vite). Thin client: all daemon access happens in the Rust backend.",
   "license": "MIT OR Apache-2.0",
   "engines": {
     "node": ">=22.12",

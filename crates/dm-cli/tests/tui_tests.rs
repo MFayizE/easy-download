@@ -1,12 +1,12 @@
-//! Phase 6 M6.4 (`4.1`-`4.4`): `ezdl tui`, `ezdl peers` and the terminal-escape sanitizer (`T40`).
+//! Phase 6 M6.4 (`4.1`-`4.4`): `downdeck tui`, `downdeck peers` and the terminal-escape sanitizer (`T40`).
 //!
 //! * the escape-injection proof renders hostile data onto `ratatui::backend::TestBackend` and
 //!   inspects EVERY cell;
 //! * key handling is tested on the pure state machine;
-//! * `ezdl tui` refuses non-TTY use with exit `2`;
-//! * `ezdl peers` and the TUI data path run against the real daemon, locally and over `--remote`
+//! * `downdeck tui` refuses non-TTY use with exit `2`;
+//! * `downdeck peers` and the TUI data path run against the real daemon, locally and over `--remote`
 //!   with a pinned certificate (skipped with a loud message unless a remote-capable daemon exists,
-//!   or `EZDL_REQUIRE_REMOTE_E2E=1`, as in `remote_cli.rs`).
+//!   or `DOWNDECK_REQUIRE_REMOTE_E2E=1`, as in `remote_cli.rs`).
 
 #![cfg(feature = "tui")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
@@ -18,10 +18,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
-use common::EZDL;
+use common::DOWNDECK;
 #[cfg(feature = "remote")]
 use common::start_live;
-use common::{ezdl, remote_daemon, run};
+use common::{downdeck, remote_daemon, run};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use dm_cli::tui::app::{Action, Link, Mode, Origin, TuiApp};
 use dm_cli::tui::sanitize::{is_bidi_control, sanitize_terminal_text};
@@ -246,7 +246,7 @@ fn the_screen_shows_the_state_the_user_needs() {
     });
     let screen = render_checked(&app, 120, 36);
     for needle in [
-        "EASY DOWNLOAD",
+        "Downdeck",
         "remote nas.example:8443",
         "live",
         "active 1",
@@ -557,7 +557,7 @@ fn live_events_patch_rows_and_a_lag_requests_a_resync() {
 #[test]
 fn tui_refuses_to_run_without_a_terminal_and_emits_no_escape_bytes() {
     // stdin = null, stdout/stderr = pipes: neither is a TTY.
-    let mut cmd = ezdl(&["tui"]);
+    let mut cmd = downdeck(&["tui"]);
     cmd.stdin(Stdio::null());
     let (out, all) = run(cmd);
     assert_eq!(out.status.code(), Some(2), "{all}");
@@ -570,7 +570,7 @@ fn tui_refuses_to_run_without_a_terminal_and_emits_no_escape_bytes() {
     assert!(!out.stdout.contains(&0x1b) && !out.stderr.contains(&0x1b));
 
     // With --remote the refusal comes first too (no key needed, nothing dialed).
-    let mut remote = ezdl(&["--remote", "https://127.0.0.1:1", "tui"]);
+    let mut remote = downdeck(&["--remote", "https://127.0.0.1:1", "tui"]);
     remote.stdin(Stdio::null());
     let (out, all) = run(remote);
     assert_eq!(out.status.code(), Some(2), "{all}");
@@ -578,7 +578,7 @@ fn tui_refuses_to_run_without_a_terminal_and_emits_no_escape_bytes() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Live daemon: `ezdl peers`, and the TUI data path, locally and over --remote
+// Live daemon: `downdeck peers`, and the TUI data path, locally and over --remote
 // ---------------------------------------------------------------------------------------------
 
 /// A tiny valid single-file torrent with a public web seed (the pieces hash is never checked at
@@ -643,7 +643,7 @@ impl LocalDaemon {
         let p = self.portable.to_string_lossy().into_owned();
         let mut full = vec!["--portable", p.as_str(), "--no-autostart"];
         full.extend_from_slice(args);
-        ezdl(&full)
+        downdeck(&full)
     }
 }
 
@@ -827,7 +827,7 @@ fn tui_in_a_real_pty_enters_and_leaves_the_alternate_screen_and_quits_on_q() {
     };
     if Command::new("script").arg("--version").output().is_err() {
         assert!(
-            std::env::var("EZDL_REQUIRE_REMOTE_E2E").as_deref() != Ok("1"),
+            std::env::var("DOWNDECK_REQUIRE_REMOTE_E2E").as_deref() != Ok("1"),
             "`script` (util-linux) is required for the pty test"
         );
         eprintln!("SKIPPED pty test: `script` is not installed");
@@ -836,7 +836,7 @@ fn tui_in_a_real_pty_enters_and_leaves_the_alternate_screen_and_quits_on_q() {
     let d = LocalDaemon::start(&daemon);
     let inner = format!(
         // A pty created without a parent terminal has size 0x0: give it one first.
-        "stty rows 36 cols 120; exec {EZDL} --portable '{}' --no-autostart tui",
+        "stty rows 36 cols 120; exec {DOWNDECK} --portable '{}' --no-autostart tui",
         d.portable.to_string_lossy()
     );
     let mut child = Command::new("script")
@@ -866,7 +866,7 @@ fn tui_in_a_real_pty_enters_and_leaves_the_alternate_screen_and_quits_on_q() {
     let snapshot = || String::from_utf8_lossy(&captured.lock().unwrap()).into_owned();
     // 1. Wait until the UI has actually drawn (it connected to the daemon and rendered).
     let drawn_by = Instant::now() + Duration::from_secs(20);
-    while !snapshot().contains("EASY DOWNLOAD") {
+    while !snapshot().contains("Downdeck") {
         assert!(
             Instant::now() < drawn_by,
             "the TUI never drew its header; pty output so far: {:?}",
@@ -904,7 +904,7 @@ fn tui_in_a_real_pty_enters_and_leaves_the_alternate_screen_and_quits_on_q() {
         screen.contains("\u{1b}[?1049l"),
         "alternate screen left on quit"
     );
-    assert!(screen.contains("EASY DOWNLOAD"), "the UI was drawn");
+    assert!(screen.contains("Downdeck"), "the UI was drawn");
     let enter = screen.rfind("\u{1b}[?1049h").unwrap();
     let leave = screen.rfind("\u{1b}[?1049l").unwrap();
     assert!(leave > enter, "restore must come after the last enter");

@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Safe pure-Rust archive extraction, sidecar management, and post-download automation for EASY DOWNLOAD"
+description = "Safe pure-Rust archive extraction, sidecar management, and post-download automation for Downdeck"
 
 [lints]
 workspace = true

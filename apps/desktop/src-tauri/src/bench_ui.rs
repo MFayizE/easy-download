@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, Runtime};
 
-const DONE_PREFIX: &str = "EZDL_BENCH_DONE:";
-const STAGE_PREFIX: &str = "EZDL_BENCH_STAGE:";
+const DONE_PREFIX: &str = "DOWNDECK_BENCH_DONE:";
+const STAGE_PREFIX: &str = "DOWNDECK_BENCH_STAGE:";
 
 static BENCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static BENCH_RESULT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
@@ -84,9 +84,9 @@ pub fn on_document_title_changed(title: &str) {
 
 const BENCH_JS: &str = r#"(async () => {
   try {
-    if (window.__ezdlBenchStarted) return;
-    window.__ezdlBenchStarted = true;
-    document.title = "EZDL_BENCH_STAGE:boot";
+    if (window.__downdeckBenchStarted) return;
+    window.__downdeckBenchStarted = true;
+    document.title = "DOWNDECK_BENCH_STAGE:boot";
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const nextFrame = () => new Promise((r) => {
       let done = false;
@@ -100,10 +100,10 @@ const BENCH_JS: &str = r#"(async () => {
     };
 
     document.documentElement.dataset.benchUi = "1";
-    window.__ezdlBenchFlushSamples = [];
+    window.__downdeckBenchFlushSamples = [];
 
     // 1. Wait up to 20s for daemon rows to render.
-    document.title = "EZDL_BENCH_STAGE:wait_grid";
+    document.title = "DOWNDECK_BENCH_STAGE:wait_grid";
     let grid = null;
     let waited = 0;
     while (waited < 20000) {
@@ -114,18 +114,18 @@ const BENCH_JS: &str = r#"(async () => {
       waited += 100;
     }
     if (!grid) {
-      document.title = "EZDL_BENCH_DONE:" + JSON.stringify({ error: "grid not ready" });
+      document.title = "DOWNDECK_BENCH_DONE:" + JSON.stringify({ error: "grid not ready" });
       return;
     }
     const initRows = grid.querySelectorAll('[role="row"]:not(.table-header)').length;
     if (initRows < 10) {
-      document.title = "EZDL_BENCH_DONE:" + JSON.stringify({ error: "rows did not load", initRows });
+      document.title = "DOWNDECK_BENCH_DONE:" + JSON.stringify({ error: "rows did not load", initRows });
       return;
     }
     await sleep(500);
 
     // 2. Progressive scroll across loaded/paged rows measuring real rAF deltas.
-    document.title = "EZDL_BENCH_STAGE:scroll";
+    document.title = "DOWNDECK_BENCH_STAGE:scroll";
     const frames = [];
     let maxDomRows = 0;
     let maxCacheSize = 0;
@@ -155,11 +155,11 @@ const BENCH_JS: &str = r#"(async () => {
     await sleep(150);
 
     // 3. Synthetic 50-item ProgressBatch flush measurement via real App.svelte cache/SvelteMap.
-    document.title = "EZDL_BENCH_STAGE:flush";
+    document.title = "DOWNDECK_BENCH_STAGE:flush";
     const flush50 = [];
     for (let i = 0; i < 15; i++) {
-      if (typeof window.__ezdlBenchRunFlush50 === "function") {
-        flush50.push(window.__ezdlBenchRunFlush50());
+      if (typeof window.__downdeckBenchRunFlush50 === "function") {
+        flush50.push(window.__downdeckBenchRunFlush50());
         await nextFrame();
       } else {
         await sleep(50);
@@ -167,13 +167,13 @@ const BENCH_JS: &str = r#"(async () => {
     }
 
     // 4. Open Inspector drawer (Ctrl+I) to verify active view renders cleanly.
-    document.title = "EZDL_BENCH_STAGE:inspector";
+    document.title = "DOWNDECK_BENCH_STAGE:inspector";
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "i", ctrlKey: true, bubbles: true }));
     await sleep(250);
     await nextFrame();
 
     // 5. Real FTS5 search UI round-trips.
-    document.title = "EZDL_BENCH_STAGE:fts5";
+    document.title = "DOWNDECK_BENCH_STAGE:fts5";
     const queries = ["artifact-00042", "artifact-49999", "mp4", "releases.ubuntu.com", "release-v2"];
     const input = document.querySelector('input[type="search"][aria-label="Search history"]');
     const fts = [];
@@ -221,17 +221,17 @@ const BENCH_JS: &str = r#"(async () => {
       max_live_dom_rows: maxDomRows,
       max_cached_row_map_size: maxCacheSize,
       batch_50_flush_ms_p95: flush50.length ? pct(flush50, 95) : null,
-      live_flush_samples: (window.__ezdlBenchFlushSamples || []).length,
-      live_flush_ms_p95: (window.__ezdlBenchFlushSamples || []).length
-        ? pct(window.__ezdlBenchFlushSamples, 95)
+      live_flush_samples: (window.__downdeckBenchFlushSamples || []).length,
+      live_flush_ms_p95: (window.__downdeckBenchFlushSamples || []).length
+        ? pct(window.__downdeckBenchFlushSamples, 95)
         : null,
       fts_queries: fts,
       fts_daemon_ms_p95: daemonVals.length ? pct(daemonVals, 95) : null,
       fts_ui_ms_p95_with_120ms_debounce: uiVals.length ? pct(uiVals, 95) : null,
     };
-    document.title = "EZDL_BENCH_DONE:" + JSON.stringify(result);
+    document.title = "DOWNDECK_BENCH_DONE:" + JSON.stringify(result);
   } catch (err) {
-    document.title = "EZDL_BENCH_DONE:" + JSON.stringify({ error: String(err) });
+    document.title = "DOWNDECK_BENCH_DONE:" + JSON.stringify({ error: String(err) });
   }
 })();"#;
 

@@ -1,5 +1,5 @@
 //! Safe multi-file torrent layout, partial `selected_files` boundary pad
-//! isolation (`.ezdl-bt-pad-<info_hash>.edpart`), unconditional OS MOTW tagging,
+//! isolation (`.downdeck-bt-pad-<info_hash>.ddpart`), unconditional OS MOTW tagging,
 //! and TOCTOU-safe non-clobbering atomic rename (`T24`).
 
 use std::collections::HashSet;
@@ -46,7 +46,7 @@ pub struct PieceSpan {
 }
 
 /// RAII guard for the hidden partial-selection boundary pad file.
-/// Always deletes `.ezdl-bt-pad-<info_hash>.edpart` on completion or error drop.
+/// Always deletes `.downdeck-bt-pad-<info_hash>.ddpart` on completion or error drop.
 pub struct StagingPadGuard {
     path: Option<PathBuf>,
 }
@@ -86,7 +86,7 @@ pub struct TorrentLayout {
 /// When `selected_files` is `Some(indices)`, unselected files are NEVER created
 /// in `dest_dir`; any bytes belonging to unselected neighbor files that share a
 /// boundary piece with a selected file are routed strictly into the hidden
-/// `.ezdl-bt-pad-<info_hash>.edpart` pad file.
+/// `.downdeck-bt-pad-<info_hash>.ddpart` pad file.
 #[allow(clippy::too_many_lines)]
 pub fn build_layout(
     meta: &TorrentMetadata,
@@ -195,7 +195,7 @@ pub fn build_layout(
     }
 
     let pad_path = dest_dir.join(format!(
-        ".ezdl-bt-pad-{}.{PARTIAL_FILE_EXTENSION}",
+        ".downdeck-bt-pad-{}.{PARTIAL_FILE_EXTENSION}",
         meta.info_hash_hex()
     ));
 
@@ -218,7 +218,7 @@ pub struct StagedProbe {
 }
 
 impl StagedProbe {
-    /// Re-hashes every `needed` piece from the staged `.edpart` files (and the boundary pad file
+    /// Re-hashes every `needed` piece from the staged `.ddpart` files (and the boundary pad file
     /// when it survived); returns one flag per entry of `pieces`. A missing / short / corrupt
     /// span simply yields `false` so that piece is fetched again — never an error.
     #[must_use]
@@ -314,7 +314,7 @@ impl TorrentLayout {
         slices(&self.files, piece_start, piece_len)
     }
 
-    /// Writes a verified piece's bytes strictly into selected `.edpart` files
+    /// Writes a verified piece's bytes strictly into selected `.ddpart` files
     /// (and hidden pad for unselected boundary overlap bytes).
     /// Creates parent directories safely without traversing pre-existing symlinks.
     pub fn write_verified_piece(
@@ -358,7 +358,7 @@ impl TorrentLayout {
 }
 
 /// Applies OS MOTW unconditionally to every completed selected file BEFORE
-/// renaming non-clobberingly from `<file>.edpart` -> `<file>`, and removes the
+/// renaming non-clobberingly from `<file>.ddpart` -> `<file>`, and removes the
 /// hidden boundary pad file.
 pub fn finalize_selected_files(
     layout: &TorrentLayout,

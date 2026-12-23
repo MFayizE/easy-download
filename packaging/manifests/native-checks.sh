@@ -10,17 +10,17 @@ find winget -name '*.yaml' -print0 | xargs -0 ruby -ryaml -e '
   ARGV.each { |file| YAML.safe_load_file(file).fetch("ManifestVersion") }
   puts "Winget YAML: OK"'
 ruby -rjson -e 'JSON.parse(File.read(ARGV[0])).fetch("version"); puts "Scoop JSON: OK"' \
-  scoop/bucket/easy-download.json
+  scoop/bucket/downdeck.json
 
-ruby -c homebrew-tap/Casks/easy-download.rb
+ruby -c homebrew-tap/Casks/downdeck.rb
 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 \
-  /home/linuxbrew/.linuxbrew/bin/brew style homebrew-tap/Casks/easy-download.rb
+  /home/linuxbrew/.linuxbrew/bin/brew style homebrew-tap/Casks/downdeck.rb
 
 command -v makepkg >/dev/null || {
   sudo apt-get update -q
   sudo apt-get install -y -q --no-install-recommends makepkg
 }
-cd aur/easy-download-bin
+cd aur/downdeck-bin
 bash -n PKGBUILD
 # makepkg stops when it finds no pacman, although printing needs none.
 PACMAN=true makepkg --printsrcinfo > .SRCINFO

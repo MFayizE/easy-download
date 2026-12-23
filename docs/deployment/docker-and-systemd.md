@@ -1,4 +1,4 @@
-# Deploying `ezdl-daemon`: Docker / Compose and systemd
+# Deploying `downdeck-daemon`: Docker / Compose and systemd
 
 Two supported ways to run the headless daemon with its remote API and embedded Web UI. Both keep the
 secure defaults of Phase 6: **TLS only** (or a TLS-terminating proxy), **API keys stored as Argon2id
@@ -6,9 +6,9 @@ verifiers**, **no secret in an environment variable, a unit file, an image layer
 
 | | Docker / Compose | systemd |
 | :--- | :--- | :--- |
-| Runs as | `65532:65532` (distroless `nonroot`) | dedicated `ezdl` user |
-| State | `/data` (volume; the database is `/data/data/db`) | `/var/lib/ezdl` (the database is `/var/lib/ezdl/data/db`) |
-| Downloads | `/downloads` (volume) | `/srv/ezdl-downloads` |
+| Runs as | `65532:65532` (distroless `nonroot`) | dedicated `downdeck` user |
+| State | `/data` (volume; the database is `/data/data/db`) | `/var/lib/downdeck` (the database is `/var/lib/downdeck/data/db`) |
+| Downloads | `/downloads` (volume) | `/srv/downdeck-downloads` |
 | Sandbox | read-only rootfs, `--cap-drop=ALL`, `no-new-privileges`, tmpfs `/tmp` | `ProtectSystem=strict`, empty capability set, seccomp `@system-service` |
 
 > Portable mode (`--portable <root>`) keeps everything under `<root>/data/{db,config,logs,run}`; that
@@ -16,20 +16,20 @@ verifiers**, **no secret in an environment variable, a unit file, an image layer
 
 ## 1. Docker Compose quick start
 
-The image (`ghcr.io/mfayize/easy-download:<version>`) contains `ezdl-daemon` (remote API + Web UI) and
-the thin `ezdl` CLI, on a **distroless** base: no shell, no package manager, no `curl`, and no OpenSSL.
+The image (`ghcr.io/mfayize/downdeck:<version>`) contains `downdeck-daemon` (remote API + Web UI) and
+the thin `downdeck` CLI, on a **distroless** base: no shell, no package manager, no `curl`, and no OpenSSL.
 The base is `distroless/base-nossl-debian13`, plus two libraries copied from a pinned Debian 13
 distroless image: `libgcc_s.so.1` and `libz.so.1`, with their package status and license files, so
 scanners still report both packages. There is no `libssl`, `libcrypto` or `libstdc++`.
 
 ```sh
-mkdir -p ezdl/{data,downloads,certs} && cd ezdl
+mkdir -p downdeck/{data,downloads,certs} && cd downdeck
 cp /path/to/repo/docker/docker-compose.yml .        # edit --public-origin and the volumes
 
 # TLS: use a CA-signed pair (Let's Encrypt, your CA) or a self-signed one:
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 397 \
-  -keyout certs/server.key -out certs/server.crt -subj "/CN=ezdl.example.com" \
-  -addext "subjectAltName=DNS:ezdl.example.com"
+  -keyout certs/server.key -out certs/server.crt -subj "/CN=downdeck.example.com" \
+  -addext "subjectAltName=DNS:downdeck.example.com"
 
 # The container user (65532) owns its state; the private key must be owner-only.
 sudo chown -R 65532:65532 data downloads certs
@@ -37,37 +37,37 @@ sudo chmod 0700 data && sudo chmod 0600 certs/server.key
 
 # Bootstrap the first API key BEFORE the first start (the remote listener refuses to start without
 # one). The secret is printed once and only its Argon2id verifier is stored.
-export EZDL_VERSION=0.1.0           # a released tag, or a digest: sha256:...
-docker compose run --rm --no-deps --entrypoint /usr/local/bin/ezdl-daemon ezdl \
+export DOWNDECK_VERSION=0.1.0           # a released tag, or a digest: sha256:...
+docker compose run --rm --no-deps --entrypoint /usr/local/bin/downdeck-daemon downdeck \
   --portable /data remote-key create --label web --scope control
 
 docker compose up -d
-docker compose ps          # (healthy): the HEALTHCHECK runs `ezdl daemon status` over the local socket
+docker compose ps          # (healthy): the HEALTHCHECK runs `downdeck daemon status` over the local socket
 ```
 
-Open `https://ezdl.example.com:8443/`, paste the key once; the page exchanges it for an `HttpOnly`
+Open `https://downdeck.example.com:8443/`, paste the key once; the page exchanges it for an `HttpOnly`
 cookie session and never stores it. Command-line use from another machine:
 
 ```sh
-export EZDL_REMOTE_TOKEN=ezdl_xxxxxxxx_...        # never an argument
-ezdl --remote https://ezdl.example.com:8443 status
-ezdl --remote https://ezdl.example.com:8443 --pin-sha256 "$(openssl x509 -in certs/server.crt -noout -fingerprint -sha256 | cut -d= -f2)" tui   # self-signed
+export DOWNDECK_REMOTE_TOKEN=ddk_xxxxxxxx_...        # never an argument
+downdeck --remote https://downdeck.example.com:8443 status
+downdeck --remote https://downdeck.example.com:8443 --pin-sha256 "$(openssl x509 -in certs/server.crt -noout -fingerprint -sha256 | cut -d= -f2)" tui   # self-signed
 ```
 
 Day-to-day inside the container (the CLI is `docker exec`-able because it is a plain binary):
 
 ```sh
-docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart status
-docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart list
+docker compose exec downdeck /usr/local/bin/downdeck --portable /data --no-autostart status
+docker compose exec downdeck /usr/local/bin/downdeck --portable /data --no-autostart list
 ```
 
 Manage keys while the daemon runs through the **local** IPC socket inside the container (key
 management is never reachable over the network):
 
 ```sh
-docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart remote key list
-docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart remote key create --label phone --scope read
-docker compose exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart remote key revoke <id8>   # sessions die immediately
+docker compose exec downdeck /usr/local/bin/downdeck --portable /data --no-autostart remote key list
+docker compose exec downdeck /usr/local/bin/downdeck --portable /data --no-autostart remote key create --label phone --scope read
+docker compose exec downdeck /usr/local/bin/downdeck --portable /data --no-autostart remote key revoke <id8>   # sessions die immediately
 ```
 
 ### Hardening that is already on
@@ -95,7 +95,7 @@ sudo install -d -m 0700 -o 65532 -g 65532 data/tmp
 
 ```yaml
 services:
-  ezdl:
+  downdeck:
     environment:
       TMPDIR: /data/tmp
 ```
@@ -120,13 +120,13 @@ only) - restoring the database restores them; TLS keys are outside it (`./certs`
 
 Let the proxy terminate TLS and run the daemon on loopback / an internal network over plain HTTP.
 Three flags matter and are all required: `--trust-proxy` (honour `X-Forwarded-*` **only** from
-`--trusted-proxy-cidrs`), `--public-origin https://ezdl.example.com` (exactly what browsers type) and
+`--trusted-proxy-cidrs`), `--public-origin https://downdeck.example.com` (exactly what browsers type) and
 `--listen-remote` on the internal address. Browser login is enabled only when the proxy vouches for
 HTTPS (`X-Forwarded-Proto: https`). Without `--trusted-proxy-cidrs` the loopback defaults apply, so a
 proxy on another host needs its CIDR listed explicitly.
 
 ```caddyfile
-ezdl.example.com {
+downdeck.example.com {
     reverse_proxy 127.0.0.1:8080
 }
 ```
@@ -134,7 +134,7 @@ ezdl.example.com {
 ```nginx
 server {
     listen 443 ssl http2;
-    server_name ezdl.example.com;
+    server_name downdeck.example.com;
     # ssl_certificate / ssl_certificate_key ...
     client_max_body_size 2m;
     location / {
@@ -149,7 +149,7 @@ server {
 }
 ```
 
-Daemon flags for that setup: `--listen-remote 127.0.0.1:8080 --trust-proxy --public-origin https://ezdl.example.com --remote-dest-root /downloads`.
+Daemon flags for that setup: `--listen-remote 127.0.0.1:8080 --trust-proxy --public-origin https://downdeck.example.com --remote-dest-root /downloads`.
 
 ### Pinned images and re-pinning
 
@@ -167,25 +167,25 @@ the source of `libgcc_s` and `libz`). Re-pin both together, then run
 
 Units live in `packaging/systemd/`:
 
-* `ezdl-daemon.service` - system service, user `ezdl`, `StateDirectory=ezdl` (`0700`), no capabilities.
-* `ezdl-daemon-user.service` - `systemd --user` variant (standard per-user directories, local IPC).
-* `daemon.env.example` - the **non-secret** flag template (`EZDL_ARGS`).
+* `downdeck-daemon.service` - system service, user `downdeck`, `StateDirectory=downdeck` (`0700`), no capabilities.
+* `downdeck-daemon-user.service` - `systemd --user` variant (standard per-user directories, local IPC).
+* `daemon.env.example` - the **non-secret** flag template (`DOWNDECK_ARGS`).
 
 ```sh
-sudo useradd --system --home-dir /var/lib/ezdl --shell /usr/sbin/nologin ezdl
-sudo install -m 0755 ezdl-daemon /usr/local/bin/ezdl-daemon          # built with --features remote,web-ui
-sudo install -d -o ezdl -g ezdl -m 0755 /srv/ezdl-downloads
-sudo install -d -o ezdl -g ezdl -m 0700 /etc/ezdl/tls                # server.crt (0644) + server.key (0600), owner ezdl
-sudo install -m 0644 packaging/systemd/ezdl-daemon.service /etc/systemd/system/
-sudo install -D -m 0640 -g ezdl packaging/systemd/daemon.env.example /etc/ezdl/daemon.env   # then edit EZDL_ARGS
-sudo -u ezdl /usr/local/bin/ezdl-daemon --portable /var/lib/ezdl remote-key create --label web --scope control
-sudo systemctl daemon-reload && sudo systemctl enable --now ezdl-daemon
-systemd-analyze security ezdl-daemon.service        # exposure review of the sandbox
-journalctl -u ezdl-daemon -f
+sudo useradd --system --home-dir /var/lib/downdeck --shell /usr/sbin/nologin downdeck
+sudo install -m 0755 downdeck-daemon /usr/local/bin/downdeck-daemon          # built with --features remote,web-ui
+sudo install -d -o downdeck -g downdeck -m 0755 /srv/downdeck-downloads
+sudo install -d -o downdeck -g downdeck -m 0700 /etc/downdeck/tls                # server.crt (0644) + server.key (0600), owner downdeck
+sudo install -m 0644 packaging/systemd/downdeck-daemon.service /etc/systemd/system/
+sudo install -D -m 0640 -g downdeck packaging/systemd/daemon.env.example /etc/downdeck/daemon.env   # then edit DOWNDECK_ARGS
+sudo -u downdeck /usr/local/bin/downdeck-daemon --portable /var/lib/downdeck remote-key create --label web --scope control
+sudo systemctl daemon-reload && sudo systemctl enable --now downdeck-daemon
+systemd-analyze security downdeck-daemon.service        # exposure review of the sandbox
+journalctl -u downdeck-daemon -f
 ```
 
-`ProtectSystem=strict` makes the whole filesystem read-only except `/var/lib/ezdl` and
-`/srv/ezdl-downloads`; point `--dest-dir`/`--remote-dest-root` at the latter (or add your path to
+`ProtectSystem=strict` makes the whole filesystem read-only except `/var/lib/downdeck` and
+`/srv/downdeck-downloads`; point `--dest-dir`/`--remote-dest-root` at the latter (or add your path to
 `ReadWritePaths=` through a drop-in).
 
 ### `CAP_NET_RAW` (only if you bind downloads to a network interface)
@@ -195,7 +195,7 @@ which needs `CAP_NET_RAW` only on kernels older than 5.7. If you are on such a k
 interface-binding / VPN kill-switch settings, add a drop-in (never edit the shipped unit):
 
 ```ini
-# sudo systemctl edit ezdl-daemon
+# sudo systemctl edit downdeck-daemon
 [Service]
 CapabilityBoundingSet=CAP_NET_RAW
 AmbientCapabilities=CAP_NET_RAW
@@ -203,5 +203,5 @@ AmbientCapabilities=CAP_NET_RAW
 
 ### Upgrades and backups
 
-Stop the service, replace `/usr/local/bin/ezdl-daemon`, start it; schema migrations run at start. Back up
-`/var/lib/ezdl` (database in `data/db`) while the service is stopped.
+Stop the service, replace `/usr/local/bin/downdeck-daemon`, start it; schema migrations run at start. Back up
+`/var/lib/downdeck` (database in `data/db`) while the service is stopped.

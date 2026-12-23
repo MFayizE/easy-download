@@ -1,4 +1,4 @@
-//! `ezdl remotes list|add|remove` and `ezdl handoff`: saved remote daemons, managed by the local
+//! `downdeck remotes list|add|remove` and `downdeck handoff`: saved remote daemons, managed by the local
 //! daemon. An API key is read from an environment variable or standard input, never from the
 //! command line, where other programs and the shell history could see it.
 
@@ -96,7 +96,7 @@ async fn find(client: &IpcClient, wanted: &str) -> Result<SavedRemoteView, Strin
     list.items
         .into_iter()
         .find(|r| r.id == wanted || r.label.to_lowercase() == wanted.to_lowercase())
-        .ok_or_else(|| format!("no saved remote `{wanted}`; see `ezdl remotes list`"))
+        .ok_or_else(|| format!("no saved remote `{wanted}`; see `downdeck remotes list`"))
 }
 
 pub async fn run(client: &IpcClient, action: RemotesAction, json: bool) -> Result<(), String> {

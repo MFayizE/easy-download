@@ -152,7 +152,7 @@ pub fn verify_smart_refresh_sample(
         Ok(RefreshVerificationMethod::Block0Blake3)
     } else {
         Err(CoreError::RefreshIdentityMismatch(
-            "Block 0 BLAKE3 digest does not match local .edpart".to_owned(),
+            "Block 0 BLAKE3 digest does not match local .ddpart".to_owned(),
         ))
     }
 }

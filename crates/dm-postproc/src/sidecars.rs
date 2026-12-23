@@ -135,7 +135,7 @@ impl SidecarVariant {
                 "FFmpeg LGPLv2.1+ optional external sidecar (lossless remux, faststart, subtitles, chapters, thumbnails)."
             }
             (SidecarKind::Ffmpeg, Self::Gpl) => {
-                "FFmpeg GPLv3 optional external sidecar (includes libx264/libx265). Downloaded separately; never bundled in EASY DOWNLOAD."
+                "FFmpeg GPLv3 optional external sidecar (includes libx264/libx265). Downloaded separately; never bundled in Downdeck."
             }
             (SidecarKind::YtDlp, _) => {
                 "yt-dlp (Unlicense) optional external sidecar. Downloaded separately from official release checksums."
@@ -144,7 +144,7 @@ impl SidecarVariant {
                 "7-Zip optional external sidecar (LGPL-2.1+ / BSD / unRAR restriction). Explicitly approved by user."
             }
             (SidecarKind::Unrar, _) => {
-                "UnRAR optional external sidecar (non-free source-available). Never linked or bundled in EASY DOWNLOAD."
+                "UnRAR optional external sidecar (non-free source-available). Never linked or bundled in Downdeck."
             }
             (SidecarKind::Deno, _) => {
                 "Deno (MIT, Deno Land Inc.) optional JavaScript runtime that yt-dlp needs for some sites, such as YouTube. Downloaded separately from its official release."
@@ -238,7 +238,7 @@ pub enum SidecarError {
     Release(String),
     #[error("refused archive: {0}")]
     Archive(String),
-    #[error("{} is not installed by EASY DOWNLOAD; approve the path of a copy you installed", .0.as_str())]
+    #[error("{} is not installed by Downdeck; approve the path of a copy you installed", .0.as_str())]
     NoManagedInstall(SidecarKind),
     #[error("{} {found} is older than the minimum {minimum}; update it first", .kind.as_str())]
     BelowMinimum {

@@ -1,4 +1,4 @@
-//! Wire messages of the `ezdl-plugin-host` stdio protocol v1.
+//! Wire messages of the `downdeck-plugin-host` stdio protocol v1.
 //!
 //! Every type uses `deny_unknown_fields`; the enums are externally tagged so a frame carrying two
 //! variants (duplicate keys) fails to decode. Error messages are fixed strings
@@ -48,8 +48,8 @@ impl Hook {
     #[must_use]
     pub const fn export_name(self) -> &'static str {
         match self {
-            Self::Extract => "ezdl_extract",
-            Self::PostHook => "ezdl_post_hook",
+            Self::Extract => "downdeck_extract",
+            Self::PostHook => "downdeck_post_hook",
         }
     }
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Enforce the acyclic 9-crate Rust workspace architecture, permissive `MIT OR Apache-2.0` licensing, MSRV `1.95` compatibility, banned-crate hygiene (`ring`, `reqwest`), and Tier-1 cross-platform CI gates for `EASY DOWNLOAD`.
+Enforce the acyclic 9-crate Rust workspace architecture, permissive `MIT OR Apache-2.0` licensing, MSRV `1.95` compatibility, banned-crate hygiene (`ring`, `reqwest`), and Tier-1 cross-platform CI gates for `Downdeck`.
 
 ## Requirements
 
@@ -36,25 +36,25 @@ The repository SHALL define `.github/workflows/ci.yml` with read-only permission
 - **THEN** it MUST NOT reference retired `macos-13`, MUST NOT grant `contents: write` or `id-token: write`, and MUST include `macos-15-intel` and `windows-11-arm` (`clang-cl`)
 
 ### Requirement: Empirical Phase 1 SLO Benchmark Verification
-Phase 1 exit verification SHALL run a reproducible benchmark harness (`benches/`) verifying core SLO targets empirically with zero invented numbers: `BENCH-01` throughput `>= 125 MB/s` (`1 Gbps+`) with write buffer `<= 16 MiB`, `BENCH-04` `10 GiB` finalization latency `< 50 ms`, `BENCH-06` `50,000`-row FTS5 search `< 50 ms` p95, and `BENCH-07` `ezdl-daemon` idle RSS `< 25 MB`.
+Phase 1 exit verification SHALL run a reproducible benchmark harness (`benches/`) verifying core SLO targets empirically with zero invented numbers: `BENCH-01` throughput `>= 125 MB/s` (`1 Gbps+`) with write buffer `<= 16 MiB`, `BENCH-04` `10 GiB` finalization latency `< 50 ms`, `BENCH-06` `50,000`-row FTS5 search `< 50 ms` p95, and `BENCH-07` `downdeck-daemon` idle RSS `< 25 MB`.
 
 #### Scenario: Reproducible benchmark suite confirms all Phase 1 SLOs
 - **WHEN** the `benches/` suite executes `BENCH-01`, `BENCH-04`, `BENCH-06`, and `BENCH-07` against local fixtures
 - **THEN** empirical measurements MUST satisfy `>= 125 MB/s` (`<= 16 MiB` buffer), `< 50 ms` `10 GiB` finalization, `< 50 ms` p95 FTS5 search at 50k rows, and `< 25 MB` daemon idle RSS
 
 ### Requirement: `dm-postproc` 11-Crate Boundary and Phase 4 Fuzz Targets
-Adding `crates/dm-postproc` as the 11th acyclic workspace crate MUST keep `dm-core`, `dm-cli`, `dm-native-host`, and `ezdl-desktop` strictly free of archive, media, and keyring dependencies across all 6 Tier-1 targets, and MUST compile 3 new `cargo-fuzz` targets in CI.
+Adding `crates/dm-postproc` as the 11th acyclic workspace crate MUST keep `dm-core`, `dm-cli`, `dm-native-host`, and `downdeck-desktop` strictly free of archive, media, and keyring dependencies across all 6 Tier-1 targets, and MUST compile 3 new `cargo-fuzz` targets in CI.
 
 #### Scenario: Thin-client and zero-`ring` checks enforce `dm-postproc` isolation
 - **WHEN** CI runs `boundary-audit`, `native-host-boundary`, and `desktop-supply-chain` across all 6 Tier-1 targets
-- **THEN** `dm-core`, `dm-cli`, `dm-native-host`, and `ezdl-desktop` contain ZERO matches for `dm-postproc`, `zip`, `sevenz-rust2`, `tar`, `flate2`, `bzip2`, `ruzstd`, `lzma-rust2`, `keyring-core`, `ring`, `reqwest`, `openssl`, `openssl-sys`, and `native-tls`.
+- **THEN** `dm-core`, `dm-cli`, `dm-native-host`, and `downdeck-desktop` contain ZERO matches for `dm-postproc`, `zip`, `sevenz-rust2`, `tar`, `flate2`, `bzip2`, `ruzstd`, `lzma-rust2`, `keyring-core`, `ring`, `reqwest`, `openssl`, `openssl-sys`, and `native-tls`.
 
 #### Scenario: Phase 4 fuzz targets compile under `fuzz-compile`
 - **WHEN** CI executes `cargo fuzz build`
 - **THEN** `fuzz_archive_member_paths`, `fuzz_hls_dash_manifest`, and `fuzz_checksum_file` compile cleanly alongside Phase 1 and Phase 3 targets.
 
 ### Requirement: Acyclic 12-Crate Workspace, Phase 5 Boundary Audits, and 13 Fuzz Targets
-The 12th crate `crates/dm-protocols` MUST keep `dm-core`, `dm-cli`, `dm-native-host`, and `ezdl-desktop` free of Phase 5 protocol crates on all 6 Tier-1 targets, keep zero banned crates (`ring`, `reqwest`, `openssl`, `openssl-sys`, `native-tls`, `ssh2`, `libssh2-sys`, `axum-extra`), compile 13 fuzz targets, and keep all 6 native installers `< 20 MB`.
+The 12th crate `crates/dm-protocols` MUST keep `dm-core`, `dm-cli`, `dm-native-host`, and `downdeck-desktop` free of Phase 5 protocol crates on all 6 Tier-1 targets, keep zero banned crates (`ring`, `reqwest`, `openssl`, `openssl-sys`, `native-tls`, `ssh2`, `libssh2-sys`, `axum-extra`), compile 13 fuzz targets, and keep all 6 native installers `< 20 MB`.
 
 #### Scenario: Forbidden crate leak fails CI boundary audit
 - **WHEN** any PR introduces `reqwest`, `ring`, `ssh2`, `axum-extra`, or `dm-protocols` into forbidden crates or any of the 6 Tier-1 targets
@@ -65,10 +65,10 @@ The 12th crate `crates/dm-protocols` MUST keep `dm-core`, `dm-cli`, `dm-native-h
 - **THEN** all 13 `cargo-fuzz` targets including `fuzz_metalink_xml` and `fuzz_torrent_bencode` compile with zero errors
 
 ### Requirement: Acyclic 13-Crate Workspace and Feature-Gated Boundaries
-The 13th crate `crates/dm-plugins` MUST depend, without features, only on `wasmi`, `serde`, `serde_json`, `sha2` and `base64`, and with the `supervisor` feature additionally only on `dm-net`, `dm-platform`, `aws-lc-rs`, `tokio`, `tokio-util` and `url`, The `remote`, `web-ui` and `plugins` features MUST be default-off in `ezdl-daemon`, leaving its default dependency tree unchanged; `dm-cli` ships `remote` and `tui` on by default.
+The 13th crate `crates/dm-plugins` MUST depend, without features, only on `wasmi`, `serde`, `serde_json`, `sha2` and `base64`, and with the `supervisor` feature additionally only on `dm-net`, `dm-platform`, `aws-lc-rs`, `tokio`, `tokio-util` and `url`, The `remote`, `web-ui` and `plugins` features MUST be default-off in `downdeck-daemon`, leaving its default dependency tree unchanged; `dm-cli` ships `remote` and `tui` on by default.
 
 #### Scenario: Default trees unchanged
-- **WHEN** CI checks `dm-daemon` and `dm-cli` against their recorded dependency baselines, and `dm-core`, `dm-native-host` and `ezdl-desktop` against forbidden-crate lists
+- **WHEN** CI checks `dm-daemon` and `dm-cli` against their recorded dependency baselines, and `dm-core`, `dm-native-host` and `downdeck-desktop` against forbidden-crate lists
 - **THEN** no remote, web, plugin or TUI crate has appeared outside the crate and feature that own it
 
 ### Requirement: Banned-Crate Gates With and Without Phase 6 Features
@@ -83,7 +83,7 @@ All 6 Tier-1 targets MUST have zero `ring`, `reqwest`, `openssl`, `openssl-sys`,
 - **THEN** zero banned crates appear on all 6 targets
 
 ### Requirement: Size, Image and Web CI Gates
-CI MUST enforce default `ezdl-daemon` `<= 23,000,000 B`, `remote+web-ui` daemon `<= 24,000,000 B`, `ezdl` `<= 8,000,000 B`, `ezdl-plugin-host` `<= 4,000,000 B` and OCI image `<= 60,000,000 B` uncompressed, and MUST run jobs `remote-ci`, `web-ci`, `web-e2e`, `container-ci` (native `linux/amd64` and `linux/arm64`) and `plugins-ci`.
+CI MUST enforce default `downdeck-daemon` `<= 23,000,000 B`, `remote+web-ui` daemon `<= 24,000,000 B`, `downdeck` `<= 8,000,000 B`, `downdeck-plugin-host` `<= 4,000,000 B` and OCI image `<= 60,000,000 B` uncompressed, and MUST run jobs `remote-ci`, `web-ci`, `web-e2e`, `container-ci` (native `linux/amd64` and `linux/arm64`) and `plugins-ci`.
 
 #### Scenario: Oversize artifact fails CI
 - **WHEN** any budgeted artifact exceeds its limit
@@ -105,7 +105,7 @@ Desktop installers MUST stay `< 20,000,000 B` (AppImage, which bundles its runti
 - **THEN** each installer is compared with Phase 6 dry run `51025122257`, and growth above `1,000,000 B` fails the exit gate
 
 ### Requirement: Phase 7 Dependency Baseline
-The default Linux daemon MUST contain exactly the reviewed list of `371` crates; `shiguredo_mp4` at exactly `2026.5.0` is the only addition. On macOS the daemon MAY also contain `block2`, `objc2` and `objc2-encode`. Phase 7 MUST add no other package to `Cargo.lock`. `ezdl` MAY use the already locked `blake3`, `arrayvec` and `constant_time_eq` for `ezdl receipt verify`. All banned-crate, single-`h3`, advisory and license checks MUST pass on all six targets without exceptions.
+The default Linux daemon MUST contain exactly the reviewed list of `371` crates; `shiguredo_mp4` at exactly `2026.5.0` is the only addition. On macOS the daemon MAY also contain `block2`, `objc2` and `objc2-encode`. Phase 7 MUST add no other package to `Cargo.lock`. `downdeck` MAY use the already locked `blake3`, `arrayvec` and `constant_time_eq` for `downdeck receipt verify`. All banned-crate, single-`h3`, advisory and license checks MUST pass on all six targets without exceptions.
 
 #### Scenario: Unreviewed crate
 - **WHEN** a change adds a crate outside this list

@@ -11,7 +11,7 @@
 //   W-6  no backdrop-filter / blur() / gradients (sources and built CSS)
 //   W-7  size budgets: JS gzip <= 120 KB, CSS gzip <= 20 KB, raw assets <= 400 KB
 //   W-8  CSP parity: the Rust `WEB_UI_CSP` equals the locked string; the shell needs no inline code
-//   W-9  one same-origin `fetch` site (`src/lib/api.ts`) that sends credentials + X-EZDL-CSRF
+//   W-9  one same-origin `fetch` site (`src/lib/api.ts`) that sends credentials + X-Downdeck-CSRF
 //   W-10 no service worker, a static web app manifest without foreign URLs, and only relative URLs
 import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -258,7 +258,7 @@ export function checkAll({ pkg, lock, sources, dist, rustCsp }) {
     }
     if (/\bnew\s+(EventSource)\b/.test(s.text)) fail(out, "W-9", `${s.path} uses EventSource`);
     if (isApi) {
-      if (!/X-EZDL-CSRF/.test(s.text)) fail(out, "W-9", "src/lib/api.ts never sends X-EZDL-CSRF");
+      if (!/X-Downdeck-CSRF/.test(s.text)) fail(out, "W-9", "src/lib/api.ts never sends X-Downdeck-CSRF");
       if (!/credentials:\s*"same-origin"/.test(s.text)) fail(out, "W-9", 'src/lib/api.ts must use credentials: "same-origin"');
       if (/fetch\s*\(\s*["'`]\s*(https?:)?\/\//.test(s.text)) fail(out, "W-9", "api.ts fetches a cross-origin URL");
       if (/[?&](token|key|api_key|apikey|access_token)=/i.test(s.text)) {

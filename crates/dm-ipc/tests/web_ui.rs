@@ -95,7 +95,7 @@ async fn start_at(base_path: Option<&str>) -> Stack {
         trust_proxy: true,
         trusted_proxy_cidrs: Cidr::loopback_defaults(),
         remote_admin: false,
-        public_origin: Some("https://ezdl.example".to_owned()),
+        public_origin: Some("https://downdeck.example".to_owned()),
         cookie_login: true,
         dest_root: dir.path().to_path_buf(),
         base_path: base_path.map(str::to_owned),
@@ -230,23 +230,23 @@ async fn manifest_and_icons_are_served_as_such() {
 
 #[tokio::test]
 async fn below_a_base_path_the_page_is_served_unchanged() {
-    let stack = start_at(Some("/ezdl")).await;
+    let stack = start_at(Some("/downdeck")).await;
     for asset in ASSETS {
-        let r = request(stack.addr, "GET", &format!("/ezdl{}", asset.path)).await;
+        let r = request(stack.addr, "GET", &format!("/downdeck{}", asset.path)).await;
         assert_eq!(r.status, 200, "{}", asset.path);
         assert_eq!(r.body, asset.bytes, "{}", asset.path);
         let r = request(stack.addr, "GET", asset.path).await;
         assert_eq!(r.status, 404, "{} without the prefix", asset.path);
     }
-    let shell = request(stack.addr, "GET", "/ezdl/").await;
+    let shell = request(stack.addr, "GET", "/downdeck/").await;
     assert_eq!(shell.status, 200);
     assert_ui_headers(&shell, "no-store");
     // Root-relative URLs in the page would leave the base path.
     let html = String::from_utf8_lossy(&shell.body);
     assert!(!html.contains("=\"/"), "{html}");
-    let bare = request(stack.addr, "GET", "/ezdl").await;
+    let bare = request(stack.addr, "GET", "/downdeck").await;
     assert_eq!(bare.status, 307);
-    assert_eq!(bare.header("location").as_deref(), Some("/ezdl/"));
+    assert_eq!(bare.header("location").as_deref(), Some("/downdeck/"));
 }
 
 #[tokio::test]

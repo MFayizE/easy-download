@@ -25,7 +25,7 @@ fn sample_record(id: Option<&str>, url: &str, filename: &str, dest_dir: &str) ->
         filename: filename.to_owned(),
         dest_dir: dest_dir.to_owned(),
         final_path: Some(format!("{dest_dir}/{filename}")),
-        temp_path: Some(format!("{dest_dir}/{filename}.edpart")),
+        temp_path: Some(format!("{dest_dir}/{filename}.ddpart")),
         total_bytes: Some(2 * BLOCK_SIZE),
         priority_mode: PriorityMode::NormalSegmented,
         expected_checksum: None,
@@ -106,7 +106,7 @@ async fn sqlite_version_is_patched_and_fts_integrity_and_secret_hygiene_hold() {
     );
 
     let dir = TempDir::new().expect("tempdir");
-    let db_path = dir.path().join("easy-download.db");
+    let db_path = dir.path().join("downdeck.db");
     let (store, report) = SqliteStore::open(DbConfig::new(db_path.clone())).expect("open store");
     assert!(report.quarantined_db_path.is_none());
 
@@ -165,7 +165,7 @@ async fn sqlite_version_is_patched_and_fts_integrity_and_secret_hygiene_hold() {
 #[tokio::test]
 async fn corrupt_db_is_quarantined_and_fresh_db_opens_cleanly() {
     let dir = TempDir::new().expect("tempdir");
-    let db_path = dir.path().join("easy-download.db");
+    let db_path = dir.path().join("downdeck.db");
     fs::write(
         &db_path,
         b"this is definitely not a valid sqlite database file",
@@ -303,7 +303,7 @@ async fn w1_to_w6_crash_consistency_recovery_scenarios() {
         .expect("insert w3");
     let mut corrupted_2mib = full_2mib.clone();
     corrupted_2mib[usize::try_from(BLOCK_SIZE).expect("usize") + 10] ^= 0xFF;
-    fs::write(dir.path().join("w3.bin.edpart"), &corrupted_2mib).expect("write w3 corrupt");
+    fs::write(dir.path().join("w3.bin.ddpart"), &corrupted_2mib).expect("write w3 corrupt");
     store
         .commit_checkpoint(
             &w3_id,
@@ -329,7 +329,7 @@ async fn w1_to_w6_crash_consistency_recovery_scenarios() {
         .await
         .expect("checkpoint w3");
 
-    // W4: Pre-rename Finalizing (.edpart present, final_path absent).
+    // W4: Pre-rename Finalizing (.ddpart present, final_path absent).
     let w4_id = store
         .insert_download(sample_record(
             Some("w4-finalize"),
@@ -339,7 +339,7 @@ async fn w1_to_w6_crash_consistency_recovery_scenarios() {
         ))
         .await
         .expect("insert w4");
-    fs::write(dir.path().join("w4.bin.edpart"), &full_2mib).expect("write w4");
+    fs::write(dir.path().join("w4.bin.ddpart"), &full_2mib).expect("write w4");
     store
         .mark_finalizing_full(
             &w4_id,
@@ -350,7 +350,7 @@ async fn w1_to_w6_crash_consistency_recovery_scenarios() {
         .await
         .expect("mark finalizing w4");
 
-    // W5: Post-rename Finalizing (.edpart absent, final_path present, mandatory computed_blake3 set).
+    // W5: Post-rename Finalizing (.ddpart absent, final_path present, mandatory computed_blake3 set).
     let w5_id = store
         .insert_download(sample_record(
             Some("w5-commit"),
@@ -391,7 +391,7 @@ async fn w1_to_w6_crash_consistency_recovery_scenarios() {
     let w5_detail = store.get_download(&w5_id).await.expect("w5 detail");
     assert_eq!(w5_detail.summary.state, DownloadState::Completed);
 
-    // W6: External truncation/bit-flip on paused `.edpart`.
+    // W6: External truncation/bit-flip on paused `.ddpart`.
     let w6_id = store
         .insert_download(sample_record(
             Some("w6-corrupt"),
@@ -401,7 +401,7 @@ async fn w1_to_w6_crash_consistency_recovery_scenarios() {
         ))
         .await
         .expect("insert w6");
-    fs::write(dir.path().join("w6.bin.edpart"), &block0_bytes[..1024]).expect("write truncated");
+    fs::write(dir.path().join("w6.bin.ddpart"), &block0_bytes[..1024]).expect("write truncated");
     store
         .commit_checkpoint(
             &w6_id,
@@ -565,7 +565,7 @@ async fn audit_fixes_multi_block_w3_surgical_w6_not_found_and_cursor_pagination(
     bad_3mib.extend_from_slice(&block0);
     bad_3mib.extend_from_slice(&vec![0xFFu8; block1.len()]);
     bad_3mib.extend_from_slice(&vec![0xEEu8; block2.len()]);
-    fs::write(dir.path().join("w3-multi.bin.edpart"), &bad_3mib).expect("write bad 3mib");
+    fs::write(dir.path().join("w3-multi.bin.ddpart"), &bad_3mib).expect("write bad 3mib");
     store
         .commit_checkpoint(
             &w3_multi,
@@ -618,7 +618,7 @@ async fn audit_fixes_multi_block_w3_surgical_w6_not_found_and_cursor_pagination(
     mixed_3mib.extend_from_slice(&block0);
     mixed_3mib.extend_from_slice(&vec![0x99u8; block1.len()]);
     mixed_3mib.extend_from_slice(&block2);
-    fs::write(dir.path().join("w6-multi.bin.edpart"), &mixed_3mib).expect("write mixed");
+    fs::write(dir.path().join("w6-multi.bin.ddpart"), &mixed_3mib).expect("write mixed");
     store
         .commit_checkpoint(
             &w6_multi,

@@ -104,7 +104,7 @@
 
 <div class="app">
   <header class="toolbar" role="toolbar" aria-label="Main toolbar">
-    <strong class="brand">EASY DOWNLOAD</strong>
+    <strong class="brand">Downdeck</strong>
     {#if ws.canControl}
       <button class="btn primary" type="button" onclick={() => (adding = true)}><Icon name="plus" size={14} /> Add</button>
       <button class="btn icon-only" type="button" aria-label="Pause all" title="Pause all" onclick={() => void ws.act(() => api.pauseAll(), "Paused all active downloads.")}><Icon name="pause" size={14} /></button>

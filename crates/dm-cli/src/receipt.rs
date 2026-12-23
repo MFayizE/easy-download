@@ -1,4 +1,4 @@
-//! `ezdl receipt export|verify`. A receipt shows that a file or its record changed after the
+//! `downdeck receipt export|verify`. A receipt shows that a file or its record changed after the
 //! export. It does not show who made the file.
 
 use std::fmt::Write as _;
@@ -23,7 +23,7 @@ pub enum ReceiptAction {
     Export {
         /// Download ID.
         id: String,
-        /// New file, for example `setup.exe.ezdl-receipt.json`.
+        /// New file, for example `setup.exe.downdeck-receipt.json`.
         out_path: PathBuf,
     },
     /// Check a receipt, and the downloaded file if you give it. Needs no daemon.
@@ -31,7 +31,7 @@ pub enum ReceiptAction {
     /// Exit code 0 means: the receipt is unchanged, its signer is this installation or the one
     /// named with `--signer`, and the file, if given, matches.
     Verify {
-        /// The `.ezdl-receipt.json` file.
+        /// The `.downdeck-receipt.json` file.
         receipt_path: PathBuf,
         /// The downloaded file to compare with the receipt.
         #[arg(long, value_name = "PATH")]

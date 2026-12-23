@@ -2,15 +2,15 @@
 
 ## Purpose
 
-Provide an OS-ACL-isolated local HTTP + WebSocket IPC server (`dm-ipc`, `ezdl-daemon`) over Unix Domain Sockets and custom Windows Named Pipes with constant-time bearer authentication, single-instance graceful lifecycle management, and a thin `ezdl` CLI client.
+Provide an OS-ACL-isolated local HTTP + WebSocket IPC server (`dm-ipc`, `downdeck-daemon`) over Unix Domain Sockets and custom Windows Named Pipes with constant-time bearer authentication, single-instance graceful lifecycle management, and a thin `downdeck` CLI client.
 
 ## Requirements
 
 ### Requirement: OS-Secured Local IPC Transport (UDS & Custom Windows `NamedPipeListener`)
-`ezdl-daemon` MUST NOT bind an unauthenticated localhost TCP port locally. Unix SHALL use `0600` UDS in a `0700` dir (`sun_path` > 96-byte safe); Windows SHALL use a custom `NamedPipeListener` (`axum::serve::Listener`) on `\\.\pipe\easy-download-<sid_hash>-<std|port_hash>` with SDDL `D:(A;;GA;;;<USER_SID>)`, `reject_remote_clients(true)`, RAII `LocalFree`, transient backoff, and immediate next-pipe rotation.
+`downdeck-daemon` MUST NOT bind an unauthenticated localhost TCP port locally. Unix SHALL use `0600` UDS in a `0700` dir (`sun_path` > 96-byte safe); Windows SHALL use a custom `NamedPipeListener` (`axum::serve::Listener`) on `\\.\pipe\downdeck-<sid_hash>-<std|port_hash>` with SDDL `D:(A;;GA;;;<USER_SID>)`, `reject_remote_clients(true)`, RAII `LocalFree`, transient backoff, and immediate next-pipe rotation.
 
 #### Scenario: 50 concurrent client burst hits zero ERROR_PIPE_BUSY failures
-- **WHEN** 50 concurrent CLI/IPC clients simultaneously call `GET /v1/health` against `ezdl-daemon` on Windows Named Pipes or Unix UDS
+- **WHEN** 50 concurrent CLI/IPC clients simultaneously call `GET /v1/health` against `downdeck-daemon` on Windows Named Pipes or Unix UDS
 - **THEN** all 50 requests MUST succeed with `200 OK` without `ERROR_PIPE_BUSY` exhaustion or CPU busy-spinning
 
 #### Scenario: Multiple portable instances on one Windows user do not collide
@@ -18,29 +18,29 @@ Provide an OS-ACL-isolated local HTTP + WebSocket IPC server (`dm-ipc`, `ezdl-da
 - **THEN** their Named Pipe names MUST differ via `<sha256_12(canonical_portable_root)>` and operate independently
 
 ### Requirement: Defense-in-Depth 256-Bit Bearer Token Authentication
-On startup, `ezdl-daemon` SHALL generate a 256-bit CSPRNG hex bearer token, write it atomically with `0600` (Unix) / current-user DACL (Windows) to `<run_dir>/daemon.token`, and require `Authorization: Bearer <token>` verified in constant time on all `/v1/*` HTTP and WebSocket endpoints while rejecting unexpected browser `Origin` headers.
+On startup, `downdeck-daemon` SHALL generate a 256-bit CSPRNG hex bearer token, write it atomically with `0600` (Unix) / current-user DACL (Windows) to `<run_dir>/daemon.token`, and require `Authorization: Bearer <token>` verified in constant time on all `/v1/*` HTTP and WebSocket endpoints while rejecting unexpected browser `Origin` headers.
 
 #### Scenario: Missing or wrong bearer token is rejected
 - **WHEN** a local client calls `GET /v1/downloads` or upgrades `GET /v1/events` without the valid session bearer token
-- **THEN** `ezdl-daemon` MUST respond with `401 Unauthorized` and a structured `ErrorEnvelope`
+- **THEN** `downdeck-daemon` MUST respond with `401 Unauthorized` and a structured `ErrorEnvelope`
 
 ### Requirement: Versioned `/v1/...` API, Throttled WebSocket Events & Graceful Shutdown
 `dm-ipc` SHALL expose `/v1/health`, `/v1/daemon/shutdown`, `/v1/downloads` (CRUD, `pause`, `resume { restart_from_zero }`, `cancel`, `refresh`, `relink`, `verify`), `/v1/history/search`, `/v1/rules`, `/v1/settings`, and `/v1/events` WebSocket (`100 ms` coalesced `ProgressBatch` + `Lagged` recovery). Graceful shutdown MUST flush buffers, `sync_data`, commit `Paused` (`dirty = 0`), truncate WAL, and exit within `5 s`.
 
 #### Scenario: Graceful shutdown leaves zero dirty downloads
-- **WHEN** `ezdl daemon stop` is called while 2 multi-segment downloads are actively transferring
-- **THEN** `ezdl-daemon` MUST cleanly pause both downloads with `dirty = 0`, truncate WAL, remove `daemon.token`, and exit `0` within `5 s`
+- **WHEN** `downdeck daemon stop` is called while 2 multi-segment downloads are actively transferring
+- **THEN** `downdeck-daemon` MUST cleanly pause both downloads with `dirty = 0`, truncate WAL, remove `daemon.token`, and exit `0` within `5 s`
 
 #### Scenario: Duplicate URL or content hash emits dedup_warning on enqueue
 - **WHEN** `POST /v1/downloads` enqueues a URL matching an existing `original_url` (or completed `computed_blake3` match) in permanent history
-- **THEN** `ezdl-daemon` SHALL return `201 Created` including `dedup_warning { existing_id, final_path }` so clients can alert the user before redundant transfers
+- **THEN** `downdeck-daemon` SHALL return `201 Created` including `dedup_warning { existing_id, final_path }` so clients can alert the user before redundant transfers
 
-### Requirement: Thin `ezdl` CLI Command Surface
-The `ezdl` binary SHALL connect over local UDS / Named Pipe using `dm-ipc` (`client` feature: `hyper` + `tokio-tungstenite`, zero `reqwest`), auto-start `ezdl-daemon` unless `--no-autostart` is passed, and implement `add` (including stdin `-` piping and `--wait`), `pause`, `resume` (`--restart`), `cancel`, `refresh`, `relink`, `status` (`--watch`), `list`, `search`, `inspect`, `verify`, and `daemon <start|stop|status>` with `--portable`, `--json`, and `--quiet`.
+### Requirement: Thin `downdeck` CLI Command Surface
+The `downdeck` binary SHALL connect over local UDS / Named Pipe using `dm-ipc` (`client` feature: `hyper` + `tokio-tungstenite`, zero `reqwest`), auto-start `downdeck-daemon` unless `--no-autostart` is passed, and implement `add` (including stdin `-` piping and `--wait`), `pause`, `resume` (`--restart`), `cancel`, `refresh`, `relink`, `status` (`--watch`), `list`, `search`, `inspect`, `verify`, and `daemon <start|stop|status>` with `--portable`, `--json`, and `--quiet`.
 
 #### Scenario: End-to-end CLI workflow downloads, verifies, and searches history
-- **WHEN** a user runs `ezdl add <url> --wait --json` followed by `ezdl search <stem> --json` and `ezdl verify <id>`
-- **THEN** `ezdl` SHALL auto-start `ezdl-daemon`, complete the download, return valid JSON outputs, find the item in FTS5 history, and verify its BLAKE3 integrity
+- **WHEN** a user runs `downdeck add <url> --wait --json` followed by `downdeck search <stem> --json` and `downdeck verify <id>`
+- **THEN** `downdeck` SHALL auto-start `downdeck-daemon`, complete the download, return valid JSON outputs, find the item in FTS5 history, and verify its BLAKE3 integrity
 
 ### Requirement: Additive `/v1` Sidecar, Media, Extraction, Vault, and Post-Processing Endpoints
 The daemon IPC server MUST expose additive `/v1` routes for Phase 4 features without breaking existing Phase 1–3 contracts and MUST NEVER return stored vault secrets over any endpoint.
@@ -54,7 +54,7 @@ The daemon IPC server MUST expose additive `/v1` routes for Phase 4 features wit
 - **THEN** requests enforce bearer authentication, strict `deny_unknown_fields`, SSRF-safe URL validation (`allow_private_network = false` for manifest/webhook/VT), explicit license consent for GPL FFmpeg, and media-only verification for `preview`.
 
 ### Requirement: Additive Phase 5 Multi-Protocol IPC Endpoints and 3-Layer Vault Allowlist
-The daemon HTTP/WS `/v1` API and `ezdl` CLI SHALL add endpoints (`POST /v1/protocols/metalink`, `POST /v1/protocols/torrent`, `POST /v1/sftp/approve-host-key`, `GET/PUT /v1/network/settings`, `GET /v1/network/interfaces`) for Metalink, BitTorrent, SFTP host-key approval, and DoH/NIC settings, and SHALL sync the 8 new write-only vault kinds across `dm-daemon`, `dm-ipc/src/client.rs`, and `apps/desktop/src-tauri/src/commands.rs`.
+The daemon HTTP/WS `/v1` API and `downdeck` CLI SHALL add endpoints (`POST /v1/protocols/metalink`, `POST /v1/protocols/torrent`, `POST /v1/sftp/approve-host-key`, `GET/PUT /v1/network/settings`, `GET /v1/network/interfaces`) for Metalink, BitTorrent, SFTP host-key approval, and DoH/NIC settings, and SHALL sync the 8 new write-only vault kinds across `dm-daemon`, `dm-ipc/src/client.rs`, and `apps/desktop/src-tauri/src/commands.rs`.
 
 #### Scenario: Vault allowlist rejects unknown or traversal kinds at every layer
 - **WHEN** a caller supplies `../s3_secret_key` or an unlisted vault kind to `dm-ipc`, Tauri `vault_set_secret`, or `/v1/vault/{kind}`
@@ -83,7 +83,7 @@ The daemon MUST itself reject (`400`) `seed_ratio` that is `NaN`, infinite or ne
 
 #### Scenario: Paused non-HTTP download resumes
 - **WHEN** a paused SFTP, FTPS, FTP, Metalink or torrent download is resumed
-- **THEN** it re-enters the shared running registry and completes from its `.edpart` or verified-piece offset
+- **THEN** it re-enters the shared running registry and completes from its `.ddpart` or verified-piece offset
 
 #### Scenario: Kill-switch pause is resumable
 - **WHEN** a non-HTTP download is paused by the VPN kill-switch and the interface recovers
@@ -109,14 +109,14 @@ The daemon MUST itself reject (`400`) `seed_ratio` that is `NaN`, infinite or ne
 - **THEN** the response is `200` with `is_torrent: false` and no peers
 
 ### Requirement: Local-Only Plugin Routes and CLI
-A daemon built with feature `plugins` MUST serve `GET /v1/plugins`, `POST /v1/plugins/install`, `POST /v1/plugins/{id}/enable|disable|extract` and `DELETE /v1/plugins/{id}` on local IPC only, with matching `ezdl plugin list|install|enable|disable|extract|remove|verify` commands. All plugin routes MUST be classed local-only, and a daemon built without the feature MUST answer them with an error and start no plugin process.
+A daemon built with feature `plugins` MUST serve `GET /v1/plugins`, `POST /v1/plugins/install`, `POST /v1/plugins/{id}/enable|disable|extract` and `DELETE /v1/plugins/{id}` on local IPC only, with matching `downdeck plugin list|install|enable|disable|extract|remove|verify` commands. All plugin routes MUST be classed local-only, and a daemon built without the feature MUST answer them with an error and start no plugin process.
 
 #### Scenario: Absent remotely
 - **WHEN** any `/v1/plugins*` route is requested on the remote listener
 - **THEN** the response is `404`
 
 #### Scenario: Plugin output is sanitized
-- **WHEN** `ezdl plugin extract` prints plugin output
+- **WHEN** `downdeck plugin extract` prints plugin output
 - **THEN** terminal control characters are removed
 
 ### Requirement: Auth Session and Remote Key Routes
@@ -176,16 +176,16 @@ An enqueue request for `http` or `https` MAY contain a list of `1` to `16` allow
 - **THEN** the download fails before contacting that host
 
 ### Requirement: Phase 7 CLI Commands
-`ezdl` SHALL add `add --curl -`, `mcp`, `stream inspect|add`, `why <ID>`, `receipt export|verify`, `signing-key list|add|remove`, `remotes list|add|remove`, `handoff <ID> <REMOTE>`, and `sidecar check-update|update|rollback`. Commands for local-only routes MUST fail with code `2` under `--remote`, before connecting. A remote API key MUST be read from an environment variable or standard input, never from an argument.
+`downdeck` SHALL add `add --curl -`, `mcp`, `stream inspect|add`, `why <ID>`, `receipt export|verify`, `signing-key list|add|remove`, `remotes list|add|remove`, `handoff <ID> <REMOTE>`, and `sidecar check-update|update|rollback`. Commands for local-only routes MUST fail with code `2` under `--remote`, before connecting. A remote API key MUST be read from an environment variable or standard input, never from an argument.
 
 #### Scenario: Local-only command under `--remote`
-- **WHEN** a user runs `ezdl --remote https://nas.example signing-key list`
+- **WHEN** a user runs `downdeck --remote https://nas.example signing-key list`
 - **THEN** the command exits with code `2` and no connection is made
 
 #### Scenario: Header consent in the CLI
-- **WHEN** a user runs `ezdl handoff <ID> <REMOTE>` without `--send-headers`
+- **WHEN** a user runs `downdeck handoff <ID> <REMOTE>` without `--send-headers`
 - **THEN** no request header is sent to the remote
 
 #### Scenario: API key as an argument
-- **WHEN** a user tries to pass a remote API key as an argument to `ezdl remotes add`
+- **WHEN** a user tries to pass a remote API key as an argument to `downdeck remotes add`
 - **THEN** the command is refused and explains the supported methods

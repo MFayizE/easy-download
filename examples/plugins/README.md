@@ -1,12 +1,12 @@
-# EASY DOWNLOAD plugins (ABI v1)
+# Downdeck plugins (ABI v1)
 
-Plugins are WebAssembly modules run by `ezdl-plugin-host`, a separate sandbox process. Plugin
+Plugins are WebAssembly modules run by `downdeck-plugin-host`, a separate sandbox process. Plugin
 support is **off by default**: build the daemon with `--features plugins` and put
-`ezdl-plugin-host` next to `ezdl-daemon`.
+`downdeck-plugin-host` next to `downdeck-daemon`.
 
 ```sh
 cargo build --release -p dm-daemon --features plugins
-cargo build --profile dist -p dm-plugins --bin ezdl-plugin-host
+cargo build --profile dist -p dm-plugins --bin downdeck-plugin-host
 ```
 
 | Example | Hook | What it does |
@@ -15,19 +15,19 @@ cargo build --profile dist -p dm-plugins --bin ezdl-plugin-host
 | [`example-post-hook`](example-post-hook/plugin.wat) | `post_hook` | Turns a completed download's category into a tag |
 
 The daemon runs `post_hook` plugins automatically when a download completes. `extract` runs only when
-you ask for it with `ezdl plugin extract <id> <url>`; adding a download never runs a plugin.
+you ask for it with `downdeck plugin extract <id> <url>`; adding a download never runs a plugin.
 
 ## Install
 
 ```sh
-ezdl plugin install examples/plugins/example-post-hook        # shows what it asks for
-ezdl plugin install examples/plugins/example-post-hook --yes  # approves that SHA-256 and installs
-ezdl plugin list
-ezdl plugin verify example-post-hook
-ezdl plugin extract example-extractor https://example.test/page  # install example-extractor first
-ezdl plugin disable example-post-hook
-ezdl plugin enable example-post-hook
-ezdl plugin remove example-post-hook
+downdeck plugin install examples/plugins/example-post-hook        # shows what it asks for
+downdeck plugin install examples/plugins/example-post-hook --yes  # approves that SHA-256 and installs
+downdeck plugin list
+downdeck plugin verify example-post-hook
+downdeck plugin extract example-extractor https://example.test/page  # install example-extractor first
+downdeck plugin disable example-post-hook
+downdeck plugin enable example-post-hook
+downdeck plugin remove example-post-hook
 ```
 
 These commands only work against the local daemon. The `/v1/plugins*` routes are never served by
@@ -73,8 +73,8 @@ Exports:
 | Export | Signature | Meaning |
 |---|---|---|
 | `memory` | memory | Linear memory (at most 32 MiB) |
-| `ezdl_alloc` | `(len: i32) -> i32` | Buffer the host copies the hook input into |
-| `ezdl_extract` / `ezdl_post_hook` | `(in_ptr: i32, in_len: i32) -> i64` | Returns `(out_ptr << 32) \| out_len` of UTF-8 JSON output (at most 1 MiB) |
+| `downdeck_alloc` | `(len: i32) -> i32` | Buffer the host copies the hook input into |
+| `downdeck_extract` / `downdeck_post_hook` | `(in_ptr: i32, in_len: i32) -> i64` | Returns `(out_ptr << 32) \| out_len` of UTF-8 JSON output (at most 1 MiB) |
 
 Imports (module `env`):
 
@@ -126,5 +126,5 @@ Unsigned packages install only with `--allow-unsigned` and are listed as `unsign
 To rebuild the example fixtures after editing a `.wat` file:
 
 ```sh
-EZDL_REGEN_FIXTURES=1 cargo test -p dm-plugins --test examples_e2e checked_in
+DOWNDECK_REGEN_FIXTURES=1 cargo test -p dm-plugins --test examples_e2e checked_in
 ```

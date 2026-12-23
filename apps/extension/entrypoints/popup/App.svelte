@@ -300,7 +300,7 @@
         ...choice,
       })) as { ok?: boolean; error?: StreamFailure };
       if (res?.ok) {
-        announce(`Sent ${st.label} to EASY DOWNLOAD.`);
+        announce(`Sent ${st.label} to Downdeck.`);
         return null;
       }
       return res?.error ?? "failed";
@@ -314,7 +314,7 @@
     streamBusyUrl = st.url;
     streamStatus = "";
     const failure = await sendStream(st);
-    streamStatus = failure ? failureText(failure) : `Sent ${st.label} to EASY DOWNLOAD.`;
+    streamStatus = failure ? failureText(failure) : `Sent ${st.label} to Downdeck.`;
     streamBusyUrl = "";
   }
 
@@ -394,7 +394,7 @@
 
 <main class="popup">
   <header class="row header">
-    <h1 class="title">EASY DOWNLOAD</h1>
+    <h1 class="title">Downdeck</h1>
     {#if snap}
       {@const pill = connLabel(snap.connection)}
       <span class="pill pill-{pill.tone}">
@@ -413,7 +413,7 @@
     </section>
   {:else if snap?.connection === "host_missing"}
     <section class="banner danger">
-      <span>Run <code>ezdl native-host install</code> to connect.</span>
+      <span>Run <code>downdeck native-host install</code> to connect.</span>
     </section>
   {:else if snap?.connection === "update_required"}
     <section class="banner danger">

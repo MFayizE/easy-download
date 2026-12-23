@@ -9,7 +9,10 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(raw) = std::str::from_utf8(data) {
         if let Ok(rel) = sanitize_member_path(raw) {
             let s = rel.to_string_lossy();
-            assert!(!s.contains(':'), "colon/ADS leaked through sanitizer: {s:?}");
+            assert!(
+                !s.contains(':'),
+                "colon/ADS leaked through sanitizer: {s:?}"
+            );
             assert!(!s.contains('\0'), "NUL leaked through sanitizer: {s:?}");
             for comp in rel.components() {
                 assert!(

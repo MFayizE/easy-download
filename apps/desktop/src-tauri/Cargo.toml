@@ -4,19 +4,19 @@
 resolver = "3"
 
 [package]
-name = "ezdl-desktop"
+name = "downdeck-desktop"
 version = "0.1.0"
-description = "EASY DOWNLOAD desktop client (Tauri v2 thin IPC client of ezdl-daemon)"
+description = "Downdeck desktop client (Tauri v2 thin IPC client of downdeck-daemon)"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
-authors = ["EASY DOWNLOAD Contributors"]
-repository = "https://github.com/MFayizE/easy-download"
+authors = ["Downdeck Contributors"]
+repository = "https://github.com/MFayizE/downdeck"
 publish = false
-default-run = "ezdl-desktop"
+default-run = "downdeck-desktop"
 
 [lib]
-name = "ezdl_desktop_lib"
+name = "downdeck_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

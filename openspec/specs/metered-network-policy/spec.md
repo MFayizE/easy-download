@@ -56,8 +56,8 @@ When the setting is on, the daemon SHALL pause running and queued downloads with
 - **THEN** the download stays paused
 
 ### Requirement: Daemon-Only Detection Code
-Detection code and its dependencies MUST be present only in the daemon. They MUST NOT appear in `ezdl`, the native messaging host or the plugin host. They MUST add no crate on Linux or Windows.
+Detection code and its dependencies MUST be present only in the daemon. They MUST NOT appear in `downdeck`, the native messaging host or the plugin host. They MUST add no crate on Linux or Windows.
 
 #### Scenario: Boundary check
 - **WHEN** CI inspects the dependency trees on all six targets
-- **THEN** `zbus` and `block2` are absent from `ezdl`, `ezdl-native-host` and `ezdl-plugin-host`, and the Linux and Windows daemon trees gain no crate from this feature
+- **THEN** `zbus` and `block2` are absent from `downdeck`, `downdeck-native-host` and `downdeck-plugin-host`, and the Linux and Windows daemon trees gain no crate from this feature

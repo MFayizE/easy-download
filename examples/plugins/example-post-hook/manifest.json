@@ -4,9 +4,9 @@
   "name": "Example Post-Hook",
   "version": "1.0.0",
   "description": "Annotates a completed download with a tag derived from its category.",
-  "author": "EASY DOWNLOAD Contributors",
+  "author": "Downdeck Contributors",
   "wasm_file": "plugin.wasm",
-  "wasm_sha256": "5d8b1df0dbc7acaaee489ec473927d2a8d98f35aecc8b62adaaafaf27d95365c",
+  "wasm_sha256": "a1b112a6d59554d857a186afb3c00b7b28920e465e586cbb8953a77d814b28a2",
   "hooks": [
     "post_hook"
   ],
@@ -14,6 +14,6 @@
     "http_get_hosts": [],
     "read_completed_metadata": true
   },
-  "signature_ed25519_b64": "u+h3I15ejIVT9ji2YcgIRiqjgF6lOH08mNG6mXkRb/bJZF1gtu6/3fHUJBQgqD42EqInn6ZWnzdUrV1N7OMdAQ==",
+  "signature_ed25519_b64": "Z9JiRoWE2Gmtiu3a83DdBUWT0QrM8O0Bx83BC7kfnjzIXistjaASeeMvK+ch+Ty2Nwana4MTLxSau0Q73OhxDg==",
   "signer_pubkey_ed25519_b64": "Y1VpHBeKj/kQB6dHivuVXvc1LGPnslcDmEz3iybiGlY="
 }

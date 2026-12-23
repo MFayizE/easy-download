@@ -229,7 +229,7 @@ impl HyperH1H2Driver {
         let mut builder = Request::builder()
             .method(Method::POST)
             .uri(uri)
-            .header(http::header::USER_AGENT, "EasyDownload/0.1")
+            .header(http::header::USER_AGENT, "Downdeck/0.1")
             .header(http::header::CONTENT_TYPE, "application/json");
         for (name, val) in headers {
             let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|err| {
@@ -364,7 +364,7 @@ pub(crate) fn build_http_request(
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
-        .header(http::header::USER_AGENT, "EasyDownload/0.1");
+        .header(http::header::USER_AGENT, "Downdeck/0.1");
 
     for (name, val) in headers {
         let header_name = HeaderName::from_bytes(name.as_bytes())

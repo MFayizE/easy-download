@@ -7,7 +7,7 @@ Defines the official multi-arch OCI image and hardened `systemd` templates for h
 ## Requirements
 
 ### Requirement: Digest-Pinned Distroless Non-Root Image
-The `Dockerfile` MUST use `gcr.io/distroless/base-nossl-debian13:nonroot@sha256:<digest>`, build from digest-pinned stages and copy into the runtime only the `ezdl-daemon` and `ezdl` binaries plus `libgcc_s.so.1` and `libz.so.1` from a digest-pinned Debian 13 image, run as `USER 65532:65532`, declare `VOLUME /data`, include no shell, compiler, package manager or secret, and MUST fail CI if the base reference lacks a digest.
+The `Dockerfile` MUST use `gcr.io/distroless/base-nossl-debian13:nonroot@sha256:<digest>`, build from digest-pinned stages and copy into the runtime only the `downdeck-daemon` and `downdeck` binaries plus `libgcc_s.so.1` and `libz.so.1` from a digest-pinned Debian 13 image, run as `USER 65532:65532`, declare `VOLUME /data`, include no shell, compiler, package manager or secret, and MUST fail CI if the base reference lacks a digest.
 
 #### Scenario: Unpinned base rejected
 - **WHEN** the `Dockerfile` base image has no `@sha256:` digest
@@ -15,7 +15,7 @@ The `Dockerfile` MUST use `gcr.io/distroless/base-nossl-debian13:nonroot@sha256:
 
 #### Scenario: Both architectures run
 - **WHEN** the image is run on `linux/amd64` and `linux/arm64`
-- **THEN** `ezdl-daemon --version` succeeds on both (arm64 needs glibc 2.39, so base `cc-debian12` is rejected)
+- **THEN** `downdeck-daemon --version` succeeds on both (arm64 needs glibc 2.39, so base `cc-debian12` is rejected)
 
 #### Scenario: Copied libraries stay visible to scanners
 - **WHEN** a software inventory is generated for the image
@@ -30,7 +30,7 @@ The `Dockerfile` MUST use `gcr.io/distroless/base-nossl-debian13:nonroot@sha256:
 - **THEN** the image build fails
 
 ### Requirement: Hardened Runtime Compatibility
-The image MUST run with `--read-only`, `--cap-drop ALL`, `no-new-privileges` and a non-root user, writing only to its `/data` and `/downloads` volumes and an optional tmpfs `/tmp`, with exec-form `HEALTHCHECK ezdl --portable /data --no-autostart daemon status` and graceful `SIGTERM` handling that exits `0` within `5 s`.
+The image MUST run with `--read-only`, `--cap-drop ALL`, `no-new-privileges` and a non-root user, writing only to its `/data` and `/downloads` volumes and an optional tmpfs `/tmp`, with exec-form `HEALTHCHECK downdeck --portable /data --no-autostart daemon status` and graceful `SIGTERM` handling that exits `0` within `5 s`.
 
 #### Scenario: Hardened start and stop
 - **WHEN** the container runs with read-only rootfs, all capabilities dropped and UID `65532`
@@ -86,10 +86,10 @@ The uncompressed image MUST be `<= 60,000,000 B` on `linux/amd64` and `linux/arm
 - **THEN** the container job fails
 
 ### Requirement: MCP Excluded From the Image
-The `ezdl` binary in the image MUST be built without the MCP server.
+The `downdeck` binary in the image MUST be built without the MCP server.
 
 #### Scenario: Command absent
-- **WHEN** the container job runs `ezdl mcp --help` in the image
+- **WHEN** the container job runs `downdeck mcp --help` in the image
 - **THEN** it fails as an unknown command
 
 ### Requirement: Sidecars Under a Non-Executable Temporary Folder

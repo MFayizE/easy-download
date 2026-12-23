@@ -1,17 +1,17 @@
-# EASY DOWNLOAD daemon: per-user service (`systemd --user`), local IPC only unless you add
+# Downdeck daemon: per-user service (`systemd --user`), local IPC only unless you add
 # --listen-remote flags below. Uses the standard per-user data / config directories.
 #
-#   install -D -m 0755 ezdl-daemon ~/.local/bin/ezdl-daemon
-#   install -D -m 0644 ezdl-daemon-user.service ~/.config/systemd/user/ezdl-daemon.service
-#   systemctl --user daemon-reload && systemctl --user enable --now ezdl-daemon
+#   install -D -m 0755 downdeck-daemon ~/.local/bin/downdeck-daemon
+#   install -D -m 0644 downdeck-daemon-user.service ~/.config/systemd/user/downdeck-daemon.service
+#   systemctl --user daemon-reload && systemctl --user enable --now downdeck-daemon
 #   loginctl enable-linger "$USER"      # optional: keep it running after logout
 [Unit]
-Description=EASY DOWNLOAD daemon (user)
-Documentation=https://github.com/MFayizE/easy-download
+Description=Downdeck daemon (user)
+Documentation=https://github.com/MFayizE/downdeck
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/ezdl-daemon --foreground
+ExecStart=%h/.local/bin/downdeck-daemon --foreground
 Restart=on-failure
 RestartSec=3
 KillSignal=SIGTERM

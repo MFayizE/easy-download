@@ -109,7 +109,7 @@ async fn run(
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn ytdlp_gets_only_the_verified_runtime_and_a_private_folder() {
-    const BED: &str = "EZDL_TEST_M72_BED";
+    const BED: &str = "DOWNDECK_TEST_M72_BED";
     let Some(bed) = std::env::var_os(BED).map(PathBuf::from) else {
         let bed = tempfile::tempdir().expect("bed");
         let mut path = vec![bed.path().join("downloads")];

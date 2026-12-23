@@ -1,6 +1,6 @@
 //! Daemon side of the WASM plugin SDK (feature `plugins`, default OFF).
 //!
-//! Owns the approval registry under `<data>/plugins` and the `ezdl-plugin-host` supervisor. Every
+//! Owns the approval registry under `<data>/plugins` and the `downdeck-plugin-host` supervisor. Every
 //! invocation re-verifies the installed module (`verify_for_invoke`) immediately before spawning.
 
 use std::path::{Path, PathBuf};
@@ -18,11 +18,11 @@ use dm_protocol::v1::{
     PluginListResponse, PluginView,
 };
 
-/// Platform file name of the sandbox binary (installed next to `ezdl-daemon`).
+/// Platform file name of the sandbox binary (installed next to `downdeck-daemon`).
 pub const HOST_BINARY: &str = if cfg!(windows) {
-    "ezdl-plugin-host.exe"
+    "downdeck-plugin-host.exe"
 } else {
-    "ezdl-plugin-host"
+    "downdeck-plugin-host"
 };
 
 const MAX_EXTRACT_URL_BYTES: usize = 8192;

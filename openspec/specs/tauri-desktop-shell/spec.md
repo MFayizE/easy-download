@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Define the Tauri v2 (`>= 2.13.1`) desktop shell as a thin, least-privilege IPC client of `ezdl-daemon`: Rust-only daemon access, tray `window.destroy()` lifecycle, single-instance, remembered geometry, portable mode, strict security hardening, and signed non-downgradable updates, without adding `ring`, `reqwest`, `openssl`, or `native-tls` to the desktop dependency graph.
+Define the Tauri v2 (`>= 2.13.1`) desktop shell as a thin, least-privilege IPC client of `downdeck-daemon`: Rust-only daemon access, tray `window.destroy()` lifecycle, single-instance, remembered geometry, portable mode, strict security hardening, and signed non-downgradable updates, without adding `ring`, `reqwest`, `openssl`, or `native-tls` to the desktop dependency graph.
 
 ## Requirements
 
 ### Requirement: Rust-Only Thin IPC Client Boundary
-The desktop Rust backend SHALL be the only component that talks to `ezdl-daemon`, using `dm-ipc` with the `client` feature. The WebView MUST NOT receive the bearer token, socket or pipe handles, or arbitrary daemon routes, and MUST only call a fixed set of typed Tauri commands. The desktop crate MUST NOT depend on `dm-core`, `dm-db`, `dm-net`, or `dm-storage`.
+The desktop Rust backend SHALL be the only component that talks to `downdeck-daemon`, using `dm-ipc` with the `client` feature. The WebView MUST NOT receive the bearer token, socket or pipe handles, or arbitrary daemon routes, and MUST only call a fixed set of typed Tauri commands. The desktop crate MUST NOT depend on `dm-core`, `dm-db`, `dm-net`, or `dm-storage`.
 
 #### Scenario: Token and transport never reach the WebView
 - **WHEN** all Tauri command responses, events, and the built frontend bundle are scanned for the daemon token value, `Authorization`, pipe names, and socket paths
@@ -18,14 +18,14 @@ The desktop Rust backend SHALL be the only component that talks to `ezdl-daemon`
 - **THEN** the command MUST fail with a typed validation error and MUST NOT issue any daemon request
 
 #### Scenario: Forbidden crate dependencies are absent
-- **WHEN** `cargo tree -p ezdl-desktop` is inspected
+- **WHEN** `cargo tree -p downdeck-desktop` is inspected
 - **THEN** it MUST NOT list `dm-core`, `dm-db`, `dm-net`, or `dm-storage`
 
 ### Requirement: Daemon Lifecycle Supervision and Adoption
-On startup the shell SHALL discover a running daemon via the Phase 1 lockfile and `GET /v1/health`, adopting it when present and spawning the bundled `ezdl-daemon` sidecar only when absent, with bounded backoff and a visible connection state. On quit it MUST NOT stop a daemon that has active downloads unless the user explicitly chooses to.
+On startup the shell SHALL discover a running daemon via the Phase 1 lockfile and `GET /v1/health`, adopting it when present and spawning the bundled `downdeck-daemon` sidecar only when absent, with bounded backoff and a visible connection state. On quit it MUST NOT stop a daemon that has active downloads unless the user explicitly chooses to.
 
 #### Scenario: Existing daemon is adopted, not duplicated
-- **WHEN** a CLI-started `ezdl-daemon` is running and the desktop app launches
+- **WHEN** a CLI-started `downdeck-daemon` is running and the desktop app launches
 - **THEN** the app MUST connect to it and MUST NOT spawn a second daemon process
 
 #### Scenario: Daemon unavailable surfaces a retryable error
@@ -37,7 +37,7 @@ Minimizing or closing to tray SHALL persist UI state and then call `window.destr
 
 #### Scenario: Tray-idle memory budget
 - **WHEN** the window is destroyed, no downloads are active, and the process set has settled for `30 s` on Windows, macOS, and Linux
-- **THEN** combined RSS of the shell, any WebView helper processes, and `ezdl-daemon` MUST be below `40 MB`, measured and recorded verbatim
+- **THEN** combined RSS of the shell, any WebView helper processes, and `downdeck-daemon` MUST be below `40 MB`, measured and recorded verbatim
 
 #### Scenario: Restore recreates state, not a hidden window
 - **WHEN** the user restores from the tray after a destroy
@@ -107,7 +107,7 @@ The desktop crate graph SHALL contain zero `ring`, `reqwest`, `openssl`, `openss
 - **THEN** it MUST NOT contain `tauri`, `wry`, or `gtk` crates and existing Phase 1 CI jobs MUST remain green
 
 ### Requirement: Phase 4 Desktop UI Controls and Rust-Only Clipboard Isolation
-`ezdl-desktop` MUST surface Sidecar Manager (with GPL/LGPL disclosure), Post-Processing & Extraction Rules, **Preview in player** (ID-only), opt-in Rust-only Clipboard Monitor (`arboard 3.7.0`), and the session-scoped `60 s` cancelable post-queue Power Countdown while preserving core installers `< 20 MB` and zero `tauri-plugin-clipboard-manager` WebView capabilities.
+`downdeck-desktop` MUST surface Sidecar Manager (with GPL/LGPL disclosure), Post-Processing & Extraction Rules, **Preview in player** (ID-only), opt-in Rust-only Clipboard Monitor (`arboard 3.7.0`), and the session-scoped `60 s` cancelable post-queue Power Countdown while preserving core installers `< 20 MB` and zero `tauri-plugin-clipboard-manager` WebView capabilities.
 
 #### Scenario: Core desktop installer stays under 20 MB without bundled media binaries
 - **WHEN** `release.yml` builds installers on all 6 Tier-1 targets
@@ -118,7 +118,7 @@ The desktop crate graph SHALL contain zero `ring`, `reqwest`, `openssl`, `openss
 - **THEN** zero `tauri-plugin-clipboard-manager` permissions or clipboard-read IPC commands are exposed to WebView code.
 
 ### Requirement: Phase 5 Multi-Protocol UI Controls with Minimal Drop-Basket Capability
-The desktop shell SHALL expose a `NetworkProtocolsTab` (DoH, `bind_interface` by interface name or local IP, `vpn_kill_switch`, the 8 write-only protocol secrets, SFTP TOFU pin form) and `AddUrlDialog` SHALL accept `http(s)`, `sftp`, `ftps`, `ftp`, `s3`, `hf` and `gh` URLs. `apps/desktop/src-tauri/capabilities/drop-basket.json` MUST remain strictly unchanged at 7 minimal permissions, and `ezdl-desktop` MUST retain zero direct protocol/crypto/XML/torrent crate dependencies.
+The desktop shell SHALL expose a `NetworkProtocolsTab` (DoH, `bind_interface` by interface name or local IP, `vpn_kill_switch`, the 8 write-only protocol secrets, SFTP TOFU pin form) and `AddUrlDialog` SHALL accept `http(s)`, `sftp`, `ftps`, `ftp`, `s3`, `hf` and `gh` URLs. `apps/desktop/src-tauri/capabilities/drop-basket.json` MUST remain strictly unchanged at 7 minimal permissions, and `downdeck-desktop` MUST retain zero direct protocol/crypto/XML/torrent crate dependencies.
 
 #### Scenario: SFTP host key is pinned only by explicit user action
 - **WHEN** the user submits host, port and an OpenSSH public key in the TOFU form

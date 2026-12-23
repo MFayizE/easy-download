@@ -3,7 +3,7 @@
 //! Usage:
 //!   cargo run --release -p dm-daemon --example seed_50k -- <portable_root> [--serve-load]
 //!
-//! Populates `<portable_root>/data/db/easy-download.db` with 50,000 realistic rows covering all
+//! Populates `<portable_root>/data/db/downdeck.db` with 50,000 realistic rows covering all
 //! states and categories, and with `--serve-load` binds a loopback HTTP server serving 4 rate-paced
 //! 64 MiB files on `127.0.0.1:0` (printing their URLs) for active-window memory & scroll testing.
 

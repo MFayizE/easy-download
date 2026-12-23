@@ -1,6 +1,6 @@
 //! Audited `blake3::hazmat` Merkle subtree folding module.
 //!
-//! All `blake3::hazmat` usage in `EASY DOWNLOAD` is strictly confined to this
+//! All `blake3::hazmat` usage in `Downdeck` is strictly confined to this
 //! module. Each `1 MiB` (`2^10` BLAKE3 chunks) aligned block produces a 32-byte
 //! subtree [`blake3::hazmat::ChainingValue`] that folds in RAM in `< 1 ms` to
 //! the exact standard `blake3::hash()` with zero full-file disk re-read.

@@ -1,8 +1,8 @@
 //! Portable-mode detection shared with the daemon and CLI.
 //!
-//! The desktop shell must never disagree with `ezdl-daemon` / `ezdl` about portable vs standard
+//! The desktop shell must never disagree with `downdeck-daemon` / `downdeck` about portable vs standard
 //! mode, so resolution is delegated to [`dm_platform::resolve_app_dirs_with_env`]:
-//! `--portable <dir>` > `EZDL_PORTABLE` > `.portable` marker next to the executable > OS dirs.
+//! `--portable <dir>` > `DOWNDECK_PORTABLE` > `.portable` marker next to the executable > OS dirs.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -77,11 +77,11 @@ mod tests {
     #[test]
     fn parses_both_flag_forms_and_ignores_argv0() {
         assert_eq!(
-            parse_portable_arg(argv(&["ezdl-desktop", "--portable", "D:/usb"])),
+            parse_portable_arg(argv(&["downdeck-desktop", "--portable", "D:/usb"])),
             Some(PathBuf::from("D:/usb"))
         );
         assert_eq!(
-            parse_portable_arg(argv(&["ezdl-desktop", "--portable=D:/usb2"])),
+            parse_portable_arg(argv(&["downdeck-desktop", "--portable=D:/usb2"])),
             Some(PathBuf::from("D:/usb2"))
         );
         assert_eq!(
@@ -89,15 +89,15 @@ mod tests {
             None
         );
         assert_eq!(
-            parse_portable_arg(argv(&["ezdl-desktop", "--portable"])),
+            parse_portable_arg(argv(&["downdeck-desktop", "--portable"])),
             None
         );
         assert_eq!(
-            parse_portable_arg(argv(&["ezdl-desktop", "--portable="])),
+            parse_portable_arg(argv(&["downdeck-desktop", "--portable="])),
             None
         );
         assert_eq!(
-            parse_portable_arg(argv(&["ezdl-desktop", "https://x.test/f"])),
+            parse_portable_arg(argv(&["downdeck-desktop", "https://x.test/f"])),
             None
         );
     }
@@ -105,10 +105,10 @@ mod tests {
     #[test]
     fn dotted_marker_next_to_exe_matches_dm_platform() {
         let dir = TempDir::new().expect("tempdir");
-        let exe = dir.path().join("ezdl-desktop.exe");
+        let exe = dir.path().join("downdeck-desktop.exe");
         fs::write(dir.path().join(".portable"), b"").expect("marker");
 
-        let ours = resolve_dirs(argv(&["ezdl-desktop"]), Some(&exe), None).expect("ours");
+        let ours = resolve_dirs(argv(&["downdeck-desktop"]), Some(&exe), None).expect("ours");
         let theirs = resolve_app_dirs_with_env(None, Some(&exe), None).expect("dm-platform");
         assert_eq!(ours, theirs);
         assert_eq!(ours.mode, AppMode::Portable(dir.path().to_path_buf()));
@@ -118,23 +118,23 @@ mod tests {
     #[test]
     fn undotted_marker_is_not_a_portable_marker() {
         let dir = TempDir::new().expect("tempdir");
-        let exe = dir.path().join("ezdl-desktop.exe");
+        let exe = dir.path().join("downdeck-desktop.exe");
         fs::write(dir.path().join("portable"), b"").expect("wrong marker");
-        let ours = resolve_dirs(argv(&["ezdl-desktop"]), Some(&exe), None).expect("ours");
+        let ours = resolve_dirs(argv(&["downdeck-desktop"]), Some(&exe), None).expect("ours");
         assert!(!ours.is_portable());
     }
 
     #[test]
     fn explicit_flag_matches_dm_platform_and_beats_env_and_marker() {
         let dir = TempDir::new().expect("tempdir");
-        let exe = dir.path().join("ezdl-desktop.exe");
+        let exe = dir.path().join("downdeck-desktop.exe");
         fs::write(dir.path().join(".portable"), b"").expect("marker");
         let flag_root = dir.path().join("flag");
         let env_root = dir.path().join("env");
 
         let ours = resolve_dirs(
             argv(&[
-                "ezdl-desktop",
+                "downdeck-desktop",
                 "--portable",
                 flag_root.to_str().expect("utf8"),
             ]),
@@ -152,11 +152,11 @@ mod tests {
     #[test]
     fn env_var_matches_dm_platform_for_path_and_flag_values() {
         let dir = TempDir::new().expect("tempdir");
-        let exe = dir.path().join("ezdl-desktop.exe");
+        let exe = dir.path().join("downdeck-desktop.exe");
 
         let env_root = dir.path().join("env");
         let ours = resolve_dirs(
-            argv(&["ezdl-desktop"]),
+            argv(&["downdeck-desktop"]),
             Some(&exe),
             Some(env_root.as_os_str()),
         )
@@ -165,20 +165,28 @@ mod tests {
             .expect("dm-platform");
         assert_eq!(ours, theirs);
 
-        let ours =
-            resolve_dirs(argv(&["ezdl-desktop"]), Some(&exe), Some(OsStr::new("1"))).expect("ours");
+        let ours = resolve_dirs(
+            argv(&["downdeck-desktop"]),
+            Some(&exe),
+            Some(OsStr::new("1")),
+        )
+        .expect("ours");
         assert_eq!(ours.mode, AppMode::Portable(dir.path().to_path_buf()));
 
-        let ours =
-            resolve_dirs(argv(&["ezdl-desktop"]), Some(&exe), Some(OsStr::new("0"))).expect("ours");
+        let ours = resolve_dirs(
+            argv(&["downdeck-desktop"]),
+            Some(&exe),
+            Some(OsStr::new("0")),
+        )
+        .expect("ours");
         assert!(!ours.is_portable());
     }
 
     #[test]
     fn relative_portable_root_is_made_absolute() {
-        let exe = std::env::temp_dir().join("ezdl-desktop.exe");
+        let exe = std::env::temp_dir().join("downdeck-desktop.exe");
         let dirs = resolve_dirs(
-            argv(&["ezdl-desktop", "--portable", "relative-root"]),
+            argv(&["downdeck-desktop", "--portable", "relative-root"]),
             Some(&exe),
             None,
         )

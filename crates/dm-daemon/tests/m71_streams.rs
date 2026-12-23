@@ -31,8 +31,8 @@ use hyper_util::server::conn::auto::Builder;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
-const KEY_ONE: &[u8; 16] = b"EZDLKEYMARKER-01";
-const KEY_TWO: &[u8; 16] = b"EZDLKEYMARKER-02";
+const KEY_ONE: &[u8; 16] = b"DOWNDECKMARKER01";
+const KEY_TWO: &[u8; 16] = b"DOWNDECKMARKER02";
 const SEGMENTS: usize = 40;
 
 // ---------------------------------------------------------------------------------------------
@@ -200,7 +200,7 @@ async fn start_daemon(portable: &Path, log: &Path) -> (Daemon, IpcClient) {
         .append(true)
         .open(log)
         .expect("log file");
-    let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon")))
+    let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_downdeck-daemon")))
         .arg("--portable")
         .arg(portable)
         .env("RUST_LOG", "debug")
@@ -208,7 +208,7 @@ async fn start_daemon(portable: &Path, log: &Path) -> (Daemon, IpcClient) {
         .stdout(log.try_clone().expect("log"))
         .stderr(log)
         .spawn()
-        .expect("spawn ezdl-daemon");
+        .expect("spawn downdeck-daemon");
     let daemon = Daemon { child };
     let dirs = resolve_app_dirs(Some(portable), None).expect("dirs");
     let deadline = Instant::now() + Duration::from_secs(20);

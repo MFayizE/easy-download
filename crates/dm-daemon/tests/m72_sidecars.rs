@@ -1,7 +1,7 @@
 //! Phase 7 M7.2: sidecar routes through a real daemon process.
 //!
 //! `spike_s7_9` is a manual check that contacts GitHub and YouTube. It is ignored by default:
-//! `EZDL_S79_NODE=<path of a local Node> cargo test -p dm-daemon --test m72_sidecars -- --ignored --nocapture`
+//! `DOWNDECK_S79_NODE=<path of a local Node> cargo test -p dm-daemon --test m72_sidecars -- --ignored --nocapture`
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -26,7 +26,7 @@ impl Drop for Daemon {
 }
 
 async fn start_daemon(portable: &Path, working_dir: &Path) -> (Daemon, IpcClient) {
-    let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon")))
+    let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_downdeck-daemon")))
         .arg("--portable")
         .arg(portable)
         .current_dir(working_dir)
@@ -34,7 +34,7 @@ async fn start_daemon(portable: &Path, working_dir: &Path) -> (Daemon, IpcClient
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn ezdl-daemon");
+        .expect("spawn downdeck-daemon");
     let daemon = Daemon { child };
     let dirs = resolve_app_dirs(Some(portable), None).expect("dirs");
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -237,7 +237,7 @@ async fn spike_s7_9() {
         "No runtime: {}",
         save_video(&client, VIDEO, "none.mp4", &folder).await
     );
-    if let Some(node) = std::env::var_os("EZDL_S79_NODE") {
+    if let Some(node) = std::env::var_os("DOWNDECK_S79_NODE") {
         let request = SidecarApprovePathRequest {
             path: PathBuf::from(node).to_string_lossy().into_owned(),
             variant: None,

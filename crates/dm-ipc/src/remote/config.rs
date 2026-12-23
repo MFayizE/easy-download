@@ -167,7 +167,7 @@ impl RemoteConfig {
     }
 }
 
-/// `__Host-ezdl_session`, or `__Host-ezdl_session_<suffix>` so that several daemons can share a
+/// `__Host-downdeck_session`, or `__Host-downdeck_session_<suffix>` so that several daemons can share a
 /// host: cookies are not separated by port. An empty suffix means none.
 pub fn session_cookie_name(suffix: Option<&str>) -> Result<String, &'static str> {
     let suffix = suffix.unwrap_or_default();
@@ -396,15 +396,15 @@ mod tests {
         let mut a = tls(args("127.0.0.1:8443"));
         let cfg = RemoteConfig::resolve(&a, root()).unwrap();
         assert_eq!(cfg.base_path, None);
-        assert_eq!(cfg.cookie_name, "__Host-ezdl_session");
-        a.base_path = Some("/ezdl".into());
+        assert_eq!(cfg.cookie_name, "__Host-downdeck_session");
+        a.base_path = Some("/downdeck".into());
         a.cookie_suffix = Some("nas-2_B".into());
         let cfg = RemoteConfig::resolve(&a, root()).unwrap();
-        assert_eq!(cfg.base_path.as_deref(), Some("/ezdl"));
-        assert_eq!(cfg.cookie_name, "__Host-ezdl_session_nas-2_B");
+        assert_eq!(cfg.base_path.as_deref(), Some("/downdeck"));
+        assert_eq!(cfg.cookie_name, "__Host-downdeck_session_nas-2_B");
         a.cookie_suffix = Some(String::new());
         let cfg = RemoteConfig::resolve(&a, root()).unwrap();
-        assert_eq!(cfg.cookie_name, "__Host-ezdl_session");
+        assert_eq!(cfg.cookie_name, "__Host-downdeck_session");
 
         for bad in [
             "a b",
@@ -424,7 +424,14 @@ mod tests {
         a.cookie_suffix = Some("1234567890123456".into());
         assert!(RemoteConfig::resolve(&a, root()).is_ok());
         for bad in [
-            "", "/", "ezdl", "/ezdl/", "/a/../b", "/%65zdl", "/v1", "/v1/x",
+            "",
+            "/",
+            "downdeck",
+            "/downdeck/",
+            "/a/../b",
+            "/%64owndeck",
+            "/v1",
+            "/v1/x",
         ] {
             a.base_path = Some(bad.into());
             assert_eq!(flag(&a), "--base-path", "{bad:?}");

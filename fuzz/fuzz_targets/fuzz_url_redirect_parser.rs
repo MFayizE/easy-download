@@ -14,7 +14,9 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
 
-    let (first, second) = s.split_once('\n').unwrap_or((s, "https://example.org/next"));
+    let (first, second) = s
+        .split_once('\n')
+        .unwrap_or((s, "https://example.org/next"));
 
     let _ = validate_request_url(first, false);
     let _ = validate_request_url(first, true);
@@ -27,7 +29,12 @@ fuzz_target!(|data: &[u8]| {
             Redacted::new("Bearer secret-token".to_owned()),
         );
         headers.insert("cookie".to_owned(), Redacted::new("sid=abc".to_owned()));
-        let mut state = RedirectState::new(Method::GET, initial.clone(), headers, RedirectPolicy::default());
+        let mut state = RedirectState::new(
+            Method::GET,
+            initial.clone(),
+            headers,
+            RedirectPolicy::default(),
+        );
         for status in [301u16, 302, 303, 307, 308] {
             let _ = state.advance(status, second);
             if !same_origin(&initial, state.current_url()) {

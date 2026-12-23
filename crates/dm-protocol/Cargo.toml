@@ -1,6 +1,6 @@
 [package]
 name = "dm-protocol"
-description = "Versioned zero-I/O wire DTOs, events, errors, and secret redaction primitives for EASY DOWNLOAD."
+description = "Versioned zero-I/O wire DTOs, events, errors, and secret redaction primitives for Downdeck."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -52,7 +52,7 @@ const CATEGORY: &str = "Video";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 /// Highest `name (n).mp4` tried when the target name is taken.
 const MAX_COLLISION_INDEX: u32 = 999;
-const OUTPUT_FILE: &str = "output.edpart";
+const OUTPUT_FILE: &str = "output.ddpart";
 
 /// What is needed, beside the row, to run the job again. It holds nothing secret.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,7 +175,7 @@ fn drm_screen() -> Screen {
 
 /// The staging folder of one job, beside its target so that the final rename stays on one volume.
 fn staging_dir(dest_dir: &Path, id: &str) -> PathBuf {
-    dest_dir.join(format!(".ezdl-{id}.stream"))
+    dest_dir.join(format!(".downdeck-{id}.stream"))
 }
 
 /// Files this module and the engine write into a staging folder.
@@ -964,7 +964,7 @@ mod tests {
     #[test]
     fn only_files_the_job_writes_are_removed() {
         for name in [
-            "output.edpart",
+            "output.ddpart",
             "t0-00000.seg",
             "t1-init0.mp4",
             "t0-00001.part",

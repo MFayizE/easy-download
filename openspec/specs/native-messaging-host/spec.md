@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define `crates/dm-native-host` (library) and `ezdl-native-host` (binary): a tiny, boundary-clean Native Messaging host that translates a closed, versioned JSON protocol from the browser extension into authenticated `/v1/...` calls on `ezdl-daemon`, never exposing secrets, paths, or arbitrary daemon routes to the browser.
+Define `crates/dm-native-host` (library) and `downdeck-native-host` (binary): a tiny, boundary-clean Native Messaging host that translates a closed, versioned JSON protocol from the browser extension into authenticated `/v1/...` calls on `downdeck-daemon`, never exposing secrets, paths, or arbitrary daemon routes to the browser.
 
 ## Requirements
 
@@ -63,14 +63,14 @@ Before reading stdin the host SHALL verify its caller: on Chromium exactly one `
 - **THEN** the dev extension ID string MUST NOT be present in the binary and a dev-origin argument MUST be refused
 
 ### Requirement: Daemon Adoption Without Implicit Spawning
-The host SHALL resolve its mode with `dm_platform::resolve_app_dirs(None, current_exe)` so a host beside `.portable` is portable without arguments, adopt a running daemon via `GET /v1/health`, and MUST NOT spawn the daemon on `hello` or `status`. Only an explicit `start_daemon` request (user gesture) MAY spawn it, using the path from `ezdl-native-host.json`.
+The host SHALL resolve its mode with `dm_platform::resolve_app_dirs(None, current_exe)` so a host beside `.portable` is portable without arguments, adopt a running daemon via `GET /v1/health`, and MUST NOT spawn the daemon on `hello` or `status`. Only an explicit `start_daemon` request (user gesture) MAY spawn it, using the path from `downdeck-native-host.json`.
 
 #### Scenario: Offline daemon is reported, not started
 - **WHEN** `hello` arrives while no daemon runs
 - **THEN** the response MUST report `daemon.state = "offline"` and no daemon process MUST be started
 
 #### Scenario: Side-config trust boundary
-- **WHEN** `ezdl-native-host.json` is group/world-writable, not owned by the current user (Unix), contains unknown fields, exceeds `4 KiB`, or names a file whose canonicalized name is not `ezdl-daemon[.exe]`
+- **WHEN** `downdeck-native-host.json` is group/world-writable, not owned by the current user (Unix), contains unknown fields, exceeds `4 KiB`, or names a file whose canonicalized name is not `downdeck-daemon[.exe]`
 - **THEN** `start_daemon` MUST fail with `internal` and spawn nothing
 
 ### Requirement: Restricted Enqueue Surface
@@ -142,7 +142,7 @@ The host SHALL rate-limit `enqueue` to `20` requests/s with at most `8` requests
 - **THEN** the daemon MUST respond `400` with an error envelope and create no job
 
 #### Scenario: Existing CLI usage still works
-- **WHEN** `ezdl add --header "Cookie: a=b"` is used
+- **WHEN** `downdeck add --header "Cookie: a=b"` is used
 - **THEN** the download MUST be accepted exactly as before
 
 #### Scenario: Referer is origin-trimmed across origins
@@ -150,11 +150,11 @@ The host SHALL rate-limit `enqueue` to `20` requests/s with at most `8` requests
 - **THEN** the next hop's `Referer` MUST be the previous origin only (no path or query)
 
 ### Requirement: Closed `inspect_stream` RPC and `stream_sniffer` Enqueue Source
-`ezdl-native-host` v1 MUST provide only the closed stream RPCs `inspect_stream` and `enqueue_stream` (forwarding URL, optional referrer, consented headers and, for `enqueue_stream`, the optional quality, audio track, file name, folder and source title to `ezdl-daemon` `POST /v1/streams/inspect` and `POST /v1/streams` with `allow_private_network = false`) and allow `source: "stream_sniffer"` on `enqueue` without relaxing sanitizer, rate-limit, or payload-size rules.
+`downdeck-native-host` v1 MUST provide only the closed stream RPCs `inspect_stream` and `enqueue_stream` (forwarding URL, optional referrer, consented headers and, for `enqueue_stream`, the optional quality, audio track, file name, folder and source title to `downdeck-daemon` `POST /v1/streams/inspect` and `POST /v1/streams` with `allow_private_network = false`) and allow `source: "stream_sniffer"` on `enqueue` without relaxing sanitizer, rate-limit, or payload-size rules.
 
 #### Scenario: `inspect_stream` blocks unsafe schemes and SSRF destinations
 - **WHEN** the extension invokes `inspect_stream` with `javascript:`, `file:`, or `http://127.0.0.1:...`
-- **THEN** `ezdl-native-host` / `ezdl-daemon` rejects the request fail-closed with zero manifest bytes fetched or returned.
+- **THEN** `downdeck-native-host` / `downdeck-daemon` rejects the request fail-closed with zero manifest bytes fetched or returned.
 
 #### Scenario: `stream_sniffer` enqueue enforces existing `items.len() == 1` and header rules
 - **WHEN** the extension sends a `source: "stream_sniffer"` enqueue frame

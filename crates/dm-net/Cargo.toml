@@ -1,6 +1,6 @@
 [package]
 name = "dm-net"
-description = "Secure HTTP/1.1, HTTP/2, isolated HTTP/3, proxy, SSRF, and manual redirect transport for EASY DOWNLOAD."
+description = "Secure HTTP/1.1, HTTP/2, isolated HTTP/3, proxy, SSRF, and manual redirect transport for Downdeck."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

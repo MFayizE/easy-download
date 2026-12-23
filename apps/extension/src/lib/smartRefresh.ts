@@ -3,7 +3,7 @@ import { NativeClientError, type NativeReply } from "./nativePort";
 import type { AttentionSummary, DownloadLike } from "./types";
 
 export const REFRESH_ARM_TTL_MS = 5 * 60 * 1_000;
-export const ARMED_REFRESH_KEY = "ezdl_armed_refresh_v1";
+export const ARMED_REFRESH_KEY = "downdeck_armed_refresh_v1";
 
 export interface ArmedRefreshState {
   id: string;
@@ -94,7 +94,7 @@ export function matchesArmedDownload(armed: ArmedRefreshState, item: DownloadLik
 /**
  * Commit-after-confirm Smart Refresh flow:
  * - Only cancels/erases the browser download after daemon confirms `refresh` succeeded.
- * - On `409 RefreshIdentityMismatch`, keeps BOTH `.edpart` and the browser download intact.
+ * - On `409 RefreshIdentityMismatch`, keeps BOTH `.ddpart` and the browser download intact.
  */
 export async function executeSmartRefresh(
   armed: ArmedRefreshState,

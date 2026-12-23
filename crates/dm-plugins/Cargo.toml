@@ -1,6 +1,6 @@
 [package]
 name = "dm-plugins"
-description = "Sandboxed WASM plugin SDK (wasmi) and the out-of-process ezdl-plugin-host for EASY DOWNLOAD"
+description = "Sandboxed WASM plugin SDK (wasmi) and the out-of-process downdeck-plugin-host for Downdeck"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,8 +16,8 @@ name = "dm_plugins"
 path = "src/lib.rs"
 
 [[bin]]
-name = "ezdl-plugin-host"
-path = "src/bin/ezdl-plugin-host.rs"
+name = "downdeck-plugin-host"
+path = "src/bin/downdeck-plugin-host.rs"
 
 [[example]]
 name = "sign_plugin"
@@ -26,7 +26,7 @@ required-features = ["supervisor"]
 [features]
 default = []
 # Daemon-side half: signing/registry/supervisor. Pulls dm-net/dm-platform/tokio/aws-lc-rs.
-# The sandbox binary `ezdl-plugin-host` MUST be built WITHOUT this feature (CI proves its tree).
+# The sandbox binary `downdeck-plugin-host` MUST be built WITHOUT this feature (CI proves its tree).
 supervisor = ["dep:aws-lc-rs", "dep:dm-net", "dep:dm-platform", "dep:tokio", "dep:tokio-util", "dep:url"]
 
 [dependencies]

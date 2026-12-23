@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Isolated OS-abstraction boundary for `EASY DOWNLOAD`.
+//! Isolated OS-abstraction boundary for `Downdeck`.
 //!
 //! This is the ONLY crate in the workspace permitted to contain `unsafe` OS FFI.
 //! Every `unsafe` block carries an explicit `// SAFETY:` proof.
@@ -192,7 +192,7 @@ pub fn probe_volume(dir: &Path) -> Result<VolumeInfo, PlatformError> {
     }
 }
 
-/// Prepares an `.edpart` file for positioned multi-segment writes without
+/// Prepares a `.ddpart` file for positioned multi-segment writes without
 /// blocking zero-fills on exFAT or privileged `SetFileValidData` calls.
 pub fn prepare_partial_file(
     file: &File,
@@ -518,7 +518,7 @@ mod tests {
     #[test]
     fn rename_noreplace_succeeds_for_fresh_target_and_rejects_existing_file() {
         let dir = TempDir::new().expect("tempdir");
-        let src = dir.path().join("sample.bin.edpart");
+        let src = dir.path().join("sample.bin.ddpart");
         let dst = dir.path().join("sample.bin");
         fs::write(&src, b"payload").expect("write src");
 
@@ -526,7 +526,7 @@ mod tests {
         assert!(!src.exists());
         assert_eq!(fs::read(&dst).expect("read dst"), b"payload");
 
-        let src2 = dir.path().join("second.bin.edpart");
+        let src2 = dir.path().join("second.bin.ddpart");
         fs::write(&src2, b"new-payload").expect("write src2");
         let err = rename_noreplace(&src2, &dst);
         assert!(
@@ -546,7 +546,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let victim = dir.path().join("victim.txt");
         let link = dir.path().join("target.bin");
-        let src = dir.path().join("incoming.bin.edpart");
+        let src = dir.path().join("incoming.bin.ddpart");
         fs::write(&victim, b"do-not-touch").expect("write victim");
         fs::write(&src, b"attacker-bytes").expect("write src");
 
@@ -581,7 +581,7 @@ mod tests {
     fn prepare_and_finalize_partial_file_works_unprivileged() {
         let dir = TempDir::new().expect("tempdir");
         let info = probe_volume(dir.path()).expect("probe");
-        let part = dir.path().join("test.bin.edpart");
+        let part = dir.path().join("test.bin.ddpart");
         let file = fs::OpenOptions::new()
             .create(true)
             .read(true)

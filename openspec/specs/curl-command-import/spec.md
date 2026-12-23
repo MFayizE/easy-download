@@ -48,7 +48,7 @@ The value of `-o` or `--output` MUST be used only as a file name. A value that c
 - **THEN** the download uses that name in the folder chosen by the user or by routing rules
 
 ### Requirement: Credentials Stay Hidden
-`-u`/`--user` MUST be refused with advice to use a stored credential. Header and cookie values MUST be held as redacted values and MUST NOT appear in errors, logs or debug output. The CLI SHALL read the command from standard input through `ezdl add --curl -`, and MUST NOT accept it as an argument.
+`-u`/`--user` MUST be refused with advice to use a stored credential. Header and cookie values MUST be held as redacted values and MUST NOT appear in errors, logs or debug output. The CLI SHALL read the command from standard input through `downdeck add --curl -`, and MUST NOT accept it as an argument.
 
 #### Scenario: Plaintext credentials refused without echo
 - **WHEN** the command contains `-u admin:hunter2`
@@ -59,7 +59,7 @@ The value of `-o` or `--output` MUST be used only as a file name. A value that c
 - **THEN** the error names the problem option and contains no header value
 
 #### Scenario: Command given as an argument
-- **WHEN** a user runs `ezdl add --curl "curl https://…"`
+- **WHEN** a user runs `downdeck add --curl "curl https://…"`
 - **THEN** the CLI exits with code `2` and explains how to use standard input
 
 ### Requirement: Security Settings Cannot Be Weakened

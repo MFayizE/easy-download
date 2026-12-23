@@ -4,10 +4,10 @@
 
 | File | Artifact |
 | :--- | :--- |
-| `winget/manifests/m/MFayizE/EasyDownload/<version>/*.yaml` | NSIS installers, `x64` and `arm64` |
-| `scoop/bucket/easy-download.json` | Portable ZIP files, `64bit` and `arm64` |
-| `homebrew-tap/Casks/easy-download.rb` | DMG files, Apple silicon and Intel |
-| `aur/easy-download-bin/PKGBUILD`, `.SRCINFO` | `.deb` files, `x86_64` and `aarch64` |
+| `winget/manifests/m/MFayizE/Downdeck/<version>/*.yaml` | NSIS installers, `x64` and `arm64` |
+| `scoop/bucket/downdeck.json` | Portable ZIP files, `64bit` and `arm64` |
+| `homebrew-tap/Casks/downdeck.rb` | DMG files, Apple silicon and Intel |
+| `aur/downdeck-bin/PKGBUILD`, `.SRCINFO` | `.deb` files, `x86_64` and `aarch64` |
 
 ## Rules
 
@@ -25,7 +25,7 @@
 | Scoop `Extras`, or an own bucket | Possible. `Extras` wants an issue first. |
 | Official Homebrew cask repository | **Not eligible.** The macOS builds are not signed or notarized by Apple, and Homebrew requires apps to pass Gatekeeper. |
 | Own Homebrew tap | Possible. macOS blocks the first start until the user allows the app; the cask says so. |
-| AUR | Possible, as `easy-download-bin`. The package has the desktop app, the daemon and the native host, but not `ezdl`. |
+| AUR | Possible, as `downdeck-bin`. The package has the desktop app, the daemon and the native host, but not `downdeck`. |
 
 The sources of these statements are in the [Phase 7 baseline](../../docs/benchmarks/phase-7-native-media-baseline.md), section 11.
 

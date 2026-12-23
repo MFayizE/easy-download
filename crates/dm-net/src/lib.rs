@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Secure HTTP/1.1, HTTP/2, isolated auto-fallback HTTP/3, proxy, connect-time
-//! SSRF, and manual per-hop redirect transport for `EASY DOWNLOAD`.
+//! SSRF, and manual per-hop redirect transport for `Downdeck`.
 
 pub mod connector;
 pub mod dns;

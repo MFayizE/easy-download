@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Post-download processing crate for `EASY DOWNLOAD`.
+//! Post-download processing crate for `Downdeck`.
 //!
 //! Milestone 4.1 provides the audited, 100% pure-Rust safe archive extraction
 //! engine ([`archive`]) hardened against zip-slip, symlink/hardlink escapes,

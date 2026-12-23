@@ -26,7 +26,7 @@ pub fn encode_hex_lower(bytes: &[u8]) -> String {
 ///
 /// For completed multi-segment downloads, prefer zero-reread BLAKE3 folding via
 /// [`crate::merkle::fold_chaining_values`]; invoke linear disk reads ONLY when
-/// `SHA-256`, `SHA-512`, `MD5`, or explicit `ezdl verify` re-check is requested.
+/// `SHA-256`, `SHA-512`, `MD5`, or explicit `downdeck verify` re-check is requested.
 pub fn compute_file_digest_sync(path: &Path, algo: ChecksumAlgo) -> Result<String, StorageError> {
     let mut file = File::open(path).map_err(|e| StorageError::Io(e.to_string()))?;
     let mut buf = vec![0u8; STREAM_BUF_SIZE];
@@ -146,7 +146,7 @@ mod tests {
     fn sha256_sha512_md5_and_blake3_verify_match_and_mismatch() {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("hello.bin");
-        fs::write(&path, b"hello easy-download").expect("write");
+        fs::write(&path, b"hello downdeck").expect("write");
 
         let sha256 = compute_file_digest_sync(&path, ChecksumAlgo::Sha256).expect("sha256");
         let sha512 = compute_file_digest_sync(&path, ChecksumAlgo::Sha512).expect("sha512");
@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(sha256.len(), 64);
         assert_eq!(sha512.len(), 128);
         assert_eq!(md5.len(), 32);
-        assert_eq!(b3, blake3::hash(b"hello easy-download").to_hex().as_str());
+        assert_eq!(b3, blake3::hash(b"hello downdeck").to_hex().as_str());
 
         assert!(
             verify_file_checksum_sync(

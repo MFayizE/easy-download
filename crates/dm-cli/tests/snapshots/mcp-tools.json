@@ -128,7 +128,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Download a public http or https file into the folder set in EASY DOWNLOAD. At most 10 calls per minute.",
+    "description": "Download a public http or https file into the folder set in Downdeck. At most 10 calls per minute.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

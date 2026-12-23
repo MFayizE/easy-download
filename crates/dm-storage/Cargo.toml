@@ -1,6 +1,6 @@
 [package]
 name = "dm-storage"
-description = "Bounded coalescing positioned disk writer, blake3::hazmat Merkle folder, and safe finalizer for EASY DOWNLOAD."
+description = "Bounded coalescing positioned disk writer, blake3::hazmat Merkle folder, and safe finalizer for Downdeck."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

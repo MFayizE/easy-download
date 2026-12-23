@@ -10,8 +10,8 @@
 //! - [`StoreLimiter`]: linear memory `<= 32 MiB`, `<= 10 000` table elements, one instance,
 //!   one memory.
 //!
-//! Plugin ABI v1 (guest exports): `memory`, `ezdl_alloc(len: i32) -> i32` (host copies the hook
-//! input there) and `ezdl_extract` / `ezdl_post_hook` `(in_ptr: i32, in_len: i32) -> i64` returning
+//! Plugin ABI v1 (guest exports): `memory`, `downdeck_alloc(len: i32) -> i32` (host copies the hook
+//! input there) and `downdeck_extract` / `downdeck_post_hook` `(in_ptr: i32, in_len: i32) -> i64` returning
 //! `(out_ptr << 32) | out_len` of the JSON output inside guest memory.
 
 use wasmi::errors::LimiterError;
@@ -379,7 +379,7 @@ pub fn run_plugin<B: HostBridge>(
         return Err(fail(ErrorCode::ModuleRejected, 0));
     };
     let (Ok(alloc), Ok(entry)) = (
-        instance.get_typed_func::<i32, i32>(&store, "ezdl_alloc"),
+        instance.get_typed_func::<i32, i32>(&store, "downdeck_alloc"),
         instance.get_typed_func::<(i32, i32), i64>(&store, hook.export_name()),
     ) else {
         return Err(fail(ErrorCode::ModuleRejected, 0));
@@ -444,11 +444,11 @@ mod tests {
     const ECHO: &str = r#"(module
       (memory (export "memory") 1)
       (global $bump (mut i32) (i32.const 1024))
-      (func (export "ezdl_alloc") (param $n i32) (result i32)
+      (func (export "downdeck_alloc") (param $n i32) (result i32)
         (local $p i32) (local.set $p (global.get $bump))
         (global.set $bump (i32.add (global.get $bump) (local.get $n)))
         (local.get $p))
-      (func (export "ezdl_extract") (param $p i32) (param $n i32) (result i64)
+      (func (export "downdeck_extract") (param $p i32) (param $n i32) (result i64)
         (i64.or (i64.shl (i64.extend_i32_u (local.get $p)) (i64.const 32))
                 (i64.extend_i32_u (local.get $n)))))"#;
 
@@ -472,8 +472,8 @@ mod tests {
         // Start section must be refused at compile time.
         let wasm = wat::parse_str(
             r#"(module (func $s) (start $s) (memory (export "memory") 1)
-               (func (export "ezdl_alloc") (param i32) (result i32) (i32.const 1))
-               (func (export "ezdl_extract") (param i32 i32) (result i64) (i64.const 0)))"#,
+               (func (export "downdeck_alloc") (param i32) (result i32) (i32.const 1))
+               (func (export "downdeck_extract") (param i32 i32) (result i64) (i64.const 0)))"#,
         )
         .unwrap();
         let err =

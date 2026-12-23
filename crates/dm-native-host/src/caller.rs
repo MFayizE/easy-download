@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn firefox_form_requires_json_path_and_exact_gecko_id() {
         let a = args(&[
-            "/home/u/.mozilla/native-messaging-hosts/dev.easydownload.native_host.json",
+            "/home/u/.mozilla/native-messaging-hosts/io.github.mfayize.downdeck.native_host.json",
             FIREFOX_GECKO_ID,
         ]);
         assert_eq!(verify_caller(&a, &allow(), exists), Ok(Caller::Firefox));

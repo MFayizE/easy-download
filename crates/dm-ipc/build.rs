@@ -2,7 +2,7 @@
 //!
 //! With `web-ui` OFF this script does nothing at all (no file is read, `apps/web/dist/` need not
 //! exist). With `web-ui` ON it embeds every file of `apps/web/dist/` (override with the absolute
-//! path in `EZDL_WEB_DIST`) through `include_bytes!` into `$OUT_DIR/web_assets.rs` - no extra crate,
+//! path in `DOWNDECK_WEB_DIST`) through `include_bytes!` into `$OUT_DIR/web_assets.rs` - no extra crate,
 //! and a missing build fails with an actionable message instead of serving an empty UI.
 
 use std::env;
@@ -40,12 +40,12 @@ fn collect(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=EZDL_WEB_DIST");
+    println!("cargo:rerun-if-env-changed=DOWNDECK_WEB_DIST");
     if env::var_os("CARGO_FEATURE_WEB_UI").is_none() {
         return;
     }
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let dist = env::var_os("EZDL_WEB_DIST")
+    let dist = env::var_os("DOWNDECK_WEB_DIST")
         .map_or_else(|| manifest.join("../../apps/web/dist"), PathBuf::from);
     println!("cargo:rerun-if-changed={}", dist.display());
     let dist = fs::canonicalize(&dist).unwrap_or(dist);
@@ -53,7 +53,7 @@ fn main() {
         dist.join("index.html").is_file(),
         "feature `web-ui` needs the built Web UI: `{}` has no index.html. \
          Run `npm ci --ignore-scripts && npm run build` in apps/web first \
-         (or point EZDL_WEB_DIST at a built dist directory).",
+         (or point DOWNDECK_WEB_DIST at a built dist directory).",
         dist.display()
     );
     let mut files = Vec::new();

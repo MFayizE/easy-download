@@ -551,7 +551,7 @@ async fn g_p3_1_header_validation_blocks_dangerous_headers_and_allows_normal_hea
                         "Cookie": "sid=abc",
                         "Authorization": "Bearer tok",
                         "Referer": "https://example.com/page",
-                        "User-Agent": "ezdl/0.1",
+                        "User-Agent": "downdeck/0.1",
                         "Accept": "*/*",
                         "X-Custom": "ok"
                     }

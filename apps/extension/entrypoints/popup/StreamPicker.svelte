@@ -139,7 +139,7 @@
         </p>
       {/if}
       <button type="button" class="download" disabled={sending || sent} onclick={() => void send()}>
-        {sending ? "Sending…" : sent ? "Sent to EASY DOWNLOAD" : "Download as MP4"}
+        {sending ? "Sending…" : sent ? "Sent to Downdeck" : "Download as MP4"}
       </button>
     {/if}
     {#if failure}

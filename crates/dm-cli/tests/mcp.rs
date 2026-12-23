@@ -1,4 +1,4 @@
-//! Phase 7 M7.4, task 4.6 (`ADR-037`, `T49`): the real `ezdl mcp` process.
+//! Phase 7 M7.4, task 4.6 (`ADR-037`, `T49`): the real `downdeck mcp` process.
 //!
 //! Most tests use a scripted daemon on the local endpoint, because that shows exactly what the
 //! server asks the daemon for. One test uses the real daemon.
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 mod common;
-use common::{Probe, code, daemon_bin, ezdl, run};
+use common::{Probe, code, daemon_bin, downdeck, run};
 
 const TOKEN: &str = "TOKEN-SENTINEL-0123456789";
 const ID: &str = "0190c5f0-0000-7000-8000-000000000001";
@@ -229,7 +229,7 @@ fn mcp_command(dir: &Path, args: &[&str]) -> Command {
     let mut all = vec!["--portable", portable.to_str().unwrap(), "--no-autostart"];
     all.push("mcp");
     all.extend(args);
-    ezdl(&all)
+    downdeck(&all)
 }
 
 impl Session {
@@ -323,7 +323,7 @@ fn snapshot(name: &str) -> PathBuf {
 }
 
 fn updating() -> bool {
-    std::env::var_os("EZDL_UPDATE_SNAPSHOTS").is_some()
+    std::env::var_os("DOWNDECK_UPDATE_SNAPSHOTS").is_some()
 }
 
 /// Sends the `> ` lines of a recorded session and compares each answer with the `< ` line after
@@ -651,8 +651,8 @@ fn mcp_and_the_remote_commands_work_with_the_local_daemon_only() {
     ] {
         let mut args = vec!["--no-autostart", "--remote", remote.as_str()];
         args.extend(command);
-        let mut c = ezdl(&args);
-        c.env("EZDL_REMOTE_TOKEN", "ezdl_x");
+        let mut c = downdeck(&args);
+        c.env("DOWNDECK_REMOTE_TOKEN", "ddk_x");
         let (out, all) = run(c);
         assert_eq!(code(&out), 2, "{all}");
         assert!(out.stdout.is_empty(), "{all}");
@@ -673,7 +673,7 @@ fn a_remote_key_is_not_accepted_as_an_argument() {
     for key in [&["--api-key", "SENTINEL"][..], &["--api-key=SENTINEL"], &[]] {
         let mut args = add.to_vec();
         args.extend(key);
-        let (out, all) = run(ezdl(&args));
+        let (out, all) = run(downdeck(&args));
         assert_eq!(code(&out), 2, "{all}");
         assert!(!all.contains("SENTINEL"), "{all}");
         assert!(all.contains("--key-stdin"), "{all}");
@@ -694,7 +694,7 @@ impl Drop for Kill {
 fn with_the_real_daemon_no_private_address_and_no_other_host_is_contacted() {
     let binary = daemon_bin();
     if !binary.exists() {
-        eprintln!("SKIPPED: no ezdl-daemon at {}", binary.display());
+        eprintln!("SKIPPED: no downdeck-daemon at {}", binary.display());
         return;
     }
     let dir = tempfile::tempdir().unwrap();

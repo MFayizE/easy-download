@@ -150,7 +150,7 @@ struct RunningTaskEntry {
     handle: JoinHandle<()>,
 }
 
-/// Core `ezdl-daemon` orchestrator composing `dm-core`, `dm-net`, `dm-storage`,
+/// Core `downdeck-daemon` orchestrator composing `dm-core`, `dm-net`, `dm-storage`,
 /// and `dm-db`, implementing [`DaemonService`] for local IPC.
 pub struct DownloadManager {
     store: Arc<SqliteStore>,
@@ -791,7 +791,7 @@ impl DownloadManager {
         );
     }
 
-    /// Best-effort removal of the staged `.edpart` data of a non-HTTP download (called before its
+    /// Best-effort removal of the staged `.ddpart` data of a non-HTTP download (called before its
     /// descriptor is scrubbed, when the user asked to delete partial data).
     async fn remove_staged_partials(&self, id: &str, dest_dir: &str, filename: &str) {
         let Ok((desc, payload)) = resume::load(&self.store, self.protocols.resume_dir(), id).await
@@ -800,7 +800,7 @@ impl DownloadManager {
         };
         let target_dir = PathBuf::from(dest_dir);
         let mut victims: Vec<PathBuf> = Vec::new();
-        let edpart = |name: &str| {
+        let ddpart = |name: &str| {
             let mut p = target_dir.join(name).into_os_string();
             p.push(".");
             p.push(dm_protocol::PARTIAL_FILE_EXTENSION);
@@ -812,7 +812,7 @@ impl DownloadManager {
                 if let Ok(doc) = dm_protocols::metalink::parse_metalink(&bytes) {
                     for f in &doc.files {
                         if simple(&f.name) {
-                            victims.push(edpart(&f.name));
+                            victims.push(ddpart(&f.name));
                         }
                     }
                 }
@@ -830,7 +830,7 @@ impl DownloadManager {
                 }
             }
             (ResumeKind::Sftp | ResumeKind::Ftps | ResumeKind::Ftp, _) if simple(filename) => {
-                victims.push(edpart(filename));
+                victims.push(ddpart(filename));
             }
             _ => {}
         }
@@ -1224,7 +1224,7 @@ impl DownloadManager {
             return;
         }
 
-        // 4. Prepare bounded coalesced storage (.edpart).
+        // 4. Prepare bounded coalesced storage (.ddpart).
         let buf_bytes = usize::from(settings.write_buffer_mb.clamp(4, 32)) * 1024 * 1024;
         let handle = match self
             .storage
@@ -1257,7 +1257,7 @@ impl DownloadManager {
             existing_cvs
         };
         if !resumed_cvs.is_empty() {
-            // Verify durably checkpointed 1 MiB blocks in `.edpart` on resume so
+            // Verify durably checkpointed 1 MiB blocks in `.ddpart` on resume so
             // external tampering/corruption is detected cleanly before continuing.
             for (block_index, expected_cv) in &resumed_cvs {
                 match self
@@ -2222,7 +2222,7 @@ impl DownloadManager {
                 .commit_checkpoint(id, dl_bytes, &snapshot, &cvs)
                 .await;
             let temp_path = Path::new(dest_dir)
-                .join(format!("{filename}.edpart"))
+                .join(format!("{filename}.ddpart"))
                 .to_string_lossy()
                 .into_owned();
             info!(download_id = %id, temp_path = %temp_path, "HeadTailPreview zones verified; emitting MediaPreviewReady");

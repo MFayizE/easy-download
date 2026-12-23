@@ -1,4 +1,4 @@
-//! Client-side TLS policy for `ezdl --remote` (Phase 6, `P7` / `ADR-030`).
+//! Client-side TLS policy for `downdeck --remote` (Phase 6, `P7` / `ADR-030`).
 //!
 //! Two policies exist and **no third one**: there is deliberately no way to switch certificate
 //! verification off.
@@ -56,7 +56,7 @@ pub struct LeafPin([u8; 32]);
 
 impl LeafPin {
     /// Fingerprint of an arbitrary certificate DER (what the server shows with
-    /// `ezdl remote cert generate`).
+    /// `downdeck remote cert generate`).
     #[must_use]
     pub fn of_certificate_der(der: &[u8]) -> Self {
         Self(Sha256::digest(der).into())

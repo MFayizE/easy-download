@@ -1,10 +1,10 @@
-//! Phase 6 M6.2 (`2.1`/`2.2`): `ezdl --remote https://… --token-env … --pin-sha256 …` end to end.
+//! Phase 6 M6.2 (`2.1`/`2.2`): `downdeck --remote https://… --token-env … --pin-sha256 …` end to end.
 //!
 //! * The static CLI-surface and refuse-before-dialing tests need no daemon.
-//! * The live tests drive the real `ezdl-daemon --listen-remote` (M6.1 `RemoteListener`). They look for
-//!   a remote-capable daemon next to the `ezdl` binary (or in `EZDL_DAEMON_BIN`) - build it first with
+//! * The live tests drive the real `downdeck-daemon --listen-remote` (M6.1 `RemoteListener`). They look for
+//!   a remote-capable daemon next to the `downdeck` binary (or in `DOWNDECK_DAEMON_BIN`) - build it first with
 //!   `cargo build -p dm-daemon --features remote`. If none is found the live tests are skipped
-//!   with a loud message, unless `EZDL_REQUIRE_REMOTE_E2E=1` (set by the `remote-ci` job) turns that
+//!   with a loud message, unless `DOWNDECK_REQUIRE_REMOTE_E2E=1` (set by the `remote-ci` job) turns that
 //!   into a failure.
 
 #![cfg(feature = "remote")]
@@ -16,7 +16,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 mod common;
-use common::{Probe, SENTINEL_KEY, assert_no_key, code, ezdl, remote_daemon, run, start_live};
+use common::{Probe, SENTINEL_KEY, assert_no_key, code, downdeck, remote_daemon, run, start_live};
 
 // ---------------------------------------------------------------------------------------------
 // Static surface: no skip-verify, no `--token` argv, token never echoed
@@ -48,7 +48,7 @@ fn subcommands(help: &str) -> Vec<String> {
 fn help_of(path: &[String]) -> String {
     let mut args: Vec<&str> = path.iter().map(String::as_str).collect();
     args.push("--help");
-    let (out, all) = run(ezdl(&args));
+    let (out, all) = run(downdeck(&args));
     assert!(out.status.success(), "{path:?} --help failed: {all}");
     all
 }
@@ -81,13 +81,16 @@ fn help_exposes_no_skip_verify_flag_and_no_token_argv() {
     for (path, help) in &pages {
         let lower = help.to_ascii_lowercase();
         for f in forbidden {
-            assert!(!lower.contains(f), "`ezdl {path:?} --help` mentions {f}");
+            assert!(
+                !lower.contains(f),
+                "`downdeck {path:?} --help` mentions {f}"
+            );
         }
         // `--token-env` is the only token flag; a bare `--token` (argv would leak to `ps`) must not exist.
         for (i, _) in lower.match_indices("--token") {
             assert!(
                 lower[i..].starts_with("--token-env"),
-                "`ezdl {path:?} --help` exposes a `--token…` flag other than --token-env"
+                "`downdeck {path:?} --help` exposes a `--token…` flag other than --token-env"
             );
         }
     }
@@ -96,7 +99,7 @@ fn help_exposes_no_skip_verify_flag_and_no_token_argv() {
         "--remote",
         "--token-env",
         "--pin-sha256",
-        "EZDL_REMOTE_TOKEN",
+        "DOWNDECK_REMOTE_TOKEN",
     ] {
         assert!(
             top.contains(needle),
@@ -104,7 +107,7 @@ fn help_exposes_no_skip_verify_flag_and_no_token_argv() {
         );
     }
     // clap itself rejects an attempt to pass the key on the command line.
-    let (out, all) = run(ezdl(&[
+    let (out, all) = run(downdeck(&[
         "--remote",
         "https://127.0.0.1:1",
         "--token",
@@ -119,7 +122,12 @@ fn help_exposes_no_skip_verify_flag_and_no_token_argv() {
         "--skip-tls-verify",
         "--danger-accept-invalid-certs",
     ] {
-        let (out, _) = run(ezdl(&["--remote", "https://127.0.0.1:1", flag, "status"]));
+        let (out, _) = run(downdeck(&[
+            "--remote",
+            "https://127.0.0.1:1",
+            flag,
+            "status",
+        ]));
         assert_ne!(code(&out), 0, "{flag} must not exist");
     }
 }
@@ -141,22 +149,22 @@ fn plaintext_and_malformed_remote_urls_are_refused_before_dialing() {
         "ftp://example.com".to_owned(),
         "example.com".to_owned(),
     ] {
-        let mut c = ezdl(&["--remote", &url, "status"]);
-        c.env("EZDL_REMOTE_TOKEN", SENTINEL_KEY);
+        let mut c = downdeck(&["--remote", &url, "status"]);
+        c.env("DOWNDECK_REMOTE_TOKEN", SENTINEL_KEY);
         let (out, all) = run(c);
         assert_eq!(code(&out), 2, "{url}: {all}");
         assert!(all.contains("invalid remote URL"), "{url}: {all}");
         assert!(!all.contains(SENTINEL_KEY), "{url}: token echoed: {all}");
     }
     // The headline case: plaintext is refused even with no token configured at all.
-    let (out, all) = run(ezdl(&[
+    let (out, all) = run(downdeck(&[
         "--remote",
         &format!("http://127.0.0.1:{port}"),
         "status",
     ]));
     assert_eq!(code(&out), 2, "{all}");
     assert!(all.contains("plaintext http:// is refused"), "{all}");
-    assert!(probe.untouched(), "ezdl must not have dialed");
+    assert!(probe.untouched(), "downdeck must not have dialed");
 }
 
 #[test]
@@ -167,31 +175,31 @@ fn token_env_errors_are_actionable_and_never_echo_a_key() {
     let p = portable.path().to_string_lossy().into_owned();
 
     // Missing: names the variable and the flag.
-    let (out, all) = run(ezdl(&["--portable", &p, "--remote", &url, "status"]));
+    let (out, all) = run(downdeck(&["--portable", &p, "--remote", &url, "status"]));
     assert_eq!(code(&out), 2, "{all}");
     assert!(
-        all.contains("EZDL_REMOTE_TOKEN") && all.contains("--token-env"),
+        all.contains("DOWNDECK_REMOTE_TOKEN") && all.contains("--token-env"),
         "{all}"
     );
     // Custom name + empty value.
-    let mut c = ezdl(&[
+    let mut c = downdeck(&[
         "--portable",
         &p,
         "--remote",
         &url,
         "--token-env",
-        "MY_EZDL_KEY",
+        "MY_DOWNDECK_KEY",
         "status",
     ]);
-    c.env("MY_EZDL_KEY", "   ");
+    c.env("MY_DOWNDECK_KEY", "   ");
     let (out, all) = run(c);
     assert_eq!(code(&out), 2, "{all}");
     assert!(
-        all.contains("MY_EZDL_KEY") && all.contains("not set or empty"),
+        all.contains("MY_DOWNDECK_KEY") && all.contains("not set or empty"),
         "{all}"
     );
     // The key pasted as the variable NAME is refused without being echoed.
-    let (out, all) = run(ezdl(&[
+    let (out, all) = run(downdeck(&[
         "--remote",
         &url,
         "--token-env",
@@ -202,8 +210,8 @@ fn token_env_errors_are_actionable_and_never_echo_a_key() {
     assert!(all.contains("NAME of an environment variable"), "{all}");
     assert!(!all.contains(SENTINEL_KEY), "key must not be echoed: {all}");
     // An invalid key shape is refused locally, again without echoing it.
-    let mut c = ezdl(&["--remote", &url, "status"]);
-    c.env("EZDL_REMOTE_TOKEN", "bad key with spaces");
+    let mut c = downdeck(&["--remote", &url, "status"]);
+    c.env("DOWNDECK_REMOTE_TOKEN", "bad key with spaces");
     let (out, all) = run(c);
     assert_eq!(code(&out), 2, "{all}");
     assert!(!all.contains("bad key with spaces"), "{all}");
@@ -218,7 +226,7 @@ fn token_env_errors_are_actionable_and_never_echo_a_key() {
 
 #[test]
 fn pin_flag_requires_remote_and_must_be_well_formed() {
-    let (out, all) = run(ezdl(&["--pin-sha256", &"ab".repeat(32), "status"]));
+    let (out, all) = run(downdeck(&["--pin-sha256", &"ab".repeat(32), "status"]));
     assert_ne!(code(&out), 0, "{all}");
     assert!(all.contains("--remote"), "{all}");
     let probe = Probe::new();
@@ -229,8 +237,8 @@ fn pin_flag_requires_remote_and_must_be_well_formed() {
         &"gg".repeat(32),
         &format!("{} ", "ab".repeat(32)),
     ] {
-        let mut c = ezdl(&["--remote", &url, "--pin-sha256", bad, "status"]);
-        c.env("EZDL_REMOTE_TOKEN", SENTINEL_KEY);
+        let mut c = downdeck(&["--remote", &url, "--pin-sha256", bad, "status"]);
+        c.env("DOWNDECK_REMOTE_TOKEN", SENTINEL_KEY);
         let (out, all) = run(c);
         assert_eq!(code(&out), 2, "{bad}: {all}");
         assert!(all.contains("invalid --pin-sha256"), "{bad}: {all}");
@@ -266,12 +274,12 @@ fn local_only_subcommands_fail_fast_and_never_dial() {
         vec!["signing-key", "list"],
         vec!["signing-key", "add", "x", "RWAAAA"],
         vec!["signing-key", "remove", "0000000000000000"],
-        vec!["receipt", "verify", "x.ezdl-receipt.json"],
+        vec!["receipt", "verify", "x.downdeck-receipt.json"],
     ] {
         let mut full = vec!["--remote", url.as_str()];
         full.extend(args.iter().copied());
-        let mut c = ezdl(&full);
-        c.env("EZDL_REMOTE_TOKEN", SENTINEL_KEY);
+        let mut c = downdeck(&full);
+        c.env("DOWNDECK_REMOTE_TOKEN", SENTINEL_KEY);
         let (out, all) = run(c);
         assert_eq!(code(&out), 2, "{args:?}: {all}");
         assert!(
@@ -342,8 +350,8 @@ fn wrong_pin_wrong_key_and_missing_trust_all_fail_closed_without_echoing_the_key
     // Wrong pin: the handshake fails.
     let mut wrong = live.pin.clone();
     wrong.replace_range(0..2, if wrong.starts_with("00") { "11" } else { "00" });
-    let mut c = ezdl(&["--remote", &live.url, "--pin-sha256", &wrong, "status"]);
-    c.env("EZDL_REMOTE_TOKEN", &live.key);
+    let mut c = downdeck(&["--remote", &live.url, "--pin-sha256", &wrong, "status"]);
+    c.env("DOWNDECK_REMOTE_TOKEN", &live.key);
     let (out, all) = run(c);
     assert_eq!(code(&out), 1, "{all}");
     assert!(
@@ -362,8 +370,8 @@ fn wrong_pin_wrong_key_and_missing_trust_all_fail_closed_without_echoing_the_key
     assert_no_key(&live, &all, "platform verifier");
 
     // Wrong key over a correct pin: a typed 401, key not echoed.
-    let mut c = ezdl(&["--remote", &live.url, "--pin-sha256", &live.pin, "status"]);
-    c.env("EZDL_REMOTE_TOKEN", SENTINEL_KEY);
+    let mut c = downdeck(&["--remote", &live.url, "--pin-sha256", &live.pin, "status"]);
+    c.env("DOWNDECK_REMOTE_TOKEN", SENTINEL_KEY);
     let (out, all) = run(c);
     assert_eq!(code(&out), 1, "{all}");
     assert!(

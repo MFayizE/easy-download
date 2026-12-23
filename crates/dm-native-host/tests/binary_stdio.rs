@@ -1,4 +1,4 @@
-//! End-to-end tests of the real `ezdl-native-host` binary over stdin/stdout.
+//! End-to-end tests of the real `downdeck-native-host` binary over stdin/stdout.
 //! Debug builds include the dev extension ID (cfg `debug_assertions`), so the dev origin is allowed.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use dm_native_host::ids::DEV_EXTENSION_IDS;
 
 fn host(args: &[&str]) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_ezdl-native-host"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_downdeck-native-host"));
     c.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

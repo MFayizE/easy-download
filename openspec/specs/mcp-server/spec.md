@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Defines `ezdl mcp`, a local stdio server that lets an AI assistant inspect downloads and, only when the user allows it, add, pause or resume them.
+Defines `downdeck mcp`, a local stdio server that lets an AI assistant inspect downloads and, only when the user allows it, add, pause or resume them.
 
 ## Requirements
 
 ### Requirement: Stdio Transport Discipline
-`ezdl mcp` SHALL exchange JSON-RPC 2.0 messages over standard input and output, one message per line. Standard output MUST carry only protocol messages; diagnostics MUST go to standard error. An input line MUST be limited to `1 MiB`. The process MUST exit when standard input closes, and MUST NOT open a network listener.
+`downdeck mcp` SHALL exchange JSON-RPC 2.0 messages over standard input and output, one message per line. Standard output MUST carry only protocol messages; diagnostics MUST go to standard error. An input line MUST be limited to `1 MiB`. The process MUST exit when standard input closes, and MUST NOT open a network listener.
 
 #### Scenario: Clean output
 - **WHEN** the daemon is unavailable or a tool fails
@@ -93,14 +93,14 @@ Tool results SHALL be structured data. They MUST NOT contain request headers, co
 - **THEN** the characters are removed, and the name appears only inside its data field
 
 ### Requirement: Local Access and Packaging
-The server SHALL reach only the local daemon, over the existing authenticated local connection, and MUST NOT print or return the daemon's token. It SHALL be included in the released `ezdl` and MUST be absent from the `ezdl` in the container image. It MUST add no crate to the dependency tree.
+The server SHALL reach only the local daemon, over the existing authenticated local connection, and MUST NOT print or return the daemon's token. It SHALL be included in the released `downdeck` and MUST be absent from the `downdeck` in the container image. It MUST add no crate to the dependency tree.
 
 #### Scenario: Container build
-- **WHEN** `ezdl mcp` is run inside the container image
+- **WHEN** `downdeck mcp` is run inside the container image
 - **THEN** the command does not exist
 
 #### Scenario: Remote option refused
-- **WHEN** `ezdl --remote https://nas.example mcp` is run
+- **WHEN** `downdeck --remote https://nas.example mcp` is run
 - **THEN** it exits with code `2` before connecting
 
 #### Scenario: First response

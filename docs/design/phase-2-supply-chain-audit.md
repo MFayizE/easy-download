@@ -167,7 +167,7 @@ aarch64-unknown-linux-gnu: ring=0 reqwest=0 openssl=0 openssl-sys=0 native-tls=0
 aarch64-apple-darwin: ring=0 reqwest=0 openssl=0 openssl-sys=0 native-tls=0
 x86_64-apple-darwin: ring=0 reqwest=0 openssl=0 openssl-sys=0 native-tls=0
 
-$ cargo tree --locked -p ezdl-desktop | grep forbidden
+$ cargo tree --locked -p downdeck-desktop | grep forbidden
 none of dm-core dm-db dm-net dm-storage tauri-plugin-http tauri-plugin-updater present
 ├── dm-ipc v0.1.0 (<repo>\crates\dm-ipc)
 ├── dm-protocol v0.1.0 (<repo>\crates\dm-protocol)

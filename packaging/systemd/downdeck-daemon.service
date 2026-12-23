@@ -1,33 +1,33 @@
-# EASY DOWNLOAD daemon: system service (dedicated unprivileged user, strict sandbox).
+# Downdeck daemon: system service (dedicated unprivileged user, strict sandbox).
 #
 # Install (details: docs/deployment/docker-and-systemd.md):
-#   sudo useradd --system --home-dir /var/lib/ezdl --shell /usr/sbin/nologin ezdl
-#   sudo install -m 0755 ezdl-daemon /usr/local/bin/ezdl-daemon
-#   sudo install -d -o ezdl -g ezdl -m 0755 /srv/ezdl-downloads
-#   sudo install -m 0644 packaging/systemd/ezdl-daemon.service /etc/systemd/system/
-#   sudo install -D -m 0640 -g ezdl packaging/systemd/daemon.env.example /etc/ezdl/daemon.env
-#   sudo systemctl daemon-reload && sudo systemctl enable --now ezdl-daemon
+#   sudo useradd --system --home-dir /var/lib/downdeck --shell /usr/sbin/nologin downdeck
+#   sudo install -m 0755 downdeck-daemon /usr/local/bin/downdeck-daemon
+#   sudo install -d -o downdeck -g downdeck -m 0755 /srv/downdeck-downloads
+#   sudo install -m 0644 packaging/systemd/downdeck-daemon.service /etc/systemd/system/
+#   sudo install -D -m 0640 -g downdeck packaging/systemd/daemon.env.example /etc/downdeck/daemon.env
+#   sudo systemctl daemon-reload && sudo systemctl enable --now downdeck-daemon
 [Unit]
-Description=EASY DOWNLOAD daemon
-Documentation=https://github.com/MFayizE/easy-download
+Description=Downdeck daemon
+Documentation=https://github.com/MFayizE/downdeck
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=ezdl
-Group=ezdl
-# /var/lib/ezdl, /run/ezdl and /etc/ezdl: created owner-only for the service user.
-StateDirectory=ezdl
+User=downdeck
+Group=downdeck
+# /var/lib/downdeck, /run/downdeck and /etc/downdeck: created owner-only for the service user.
+StateDirectory=downdeck
 StateDirectoryMode=0700
-RuntimeDirectory=ezdl
+RuntimeDirectory=downdeck
 RuntimeDirectoryMode=0700
-ConfigurationDirectory=ezdl
+ConfigurationDirectory=downdeck
 ConfigurationDirectoryMode=0700
 # Non-secret flags only (see daemon.env.example): TLS files are referenced by PATH, API keys are
-# created with `ezdl-daemon remote-key create` and never appear in this unit or in the environment.
-EnvironmentFile=-/etc/ezdl/daemon.env
-ExecStart=/usr/local/bin/ezdl-daemon --foreground --portable /var/lib/ezdl --dest-dir /srv/ezdl-downloads $EZDL_ARGS
+# created with `downdeck-daemon remote-key create` and never appear in this unit or in the environment.
+EnvironmentFile=-/etc/downdeck/daemon.env
+ExecStart=/usr/local/bin/downdeck-daemon --foreground --portable /var/lib/downdeck --dest-dir /srv/downdeck-downloads $DOWNDECK_ARGS
 Restart=on-failure
 RestartSec=3
 KillSignal=SIGTERM
@@ -57,14 +57,14 @@ SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 # No capabilities at all. Binding a download to a NIC (`SO_BINDTODEVICE`) needs CAP_NET_RAW only on
 # kernels older than 5.7; if you need it, add a drop-in instead of editing this file:
-#   systemctl edit ezdl-daemon   ->   [Service]
+#   systemctl edit downdeck-daemon   ->   [Service]
 #                                     CapabilityBoundingSet=CAP_NET_RAW
 #                                     AmbientCapabilities=CAP_NET_RAW
 CapabilityBoundingSet=
 AmbientCapabilities=
 # The only writable places: the state directory and the download directory (an absent download
 # directory is skipped because of the leading `-`; create it before pointing --dest-dir at it).
-ReadWritePaths=/var/lib/ezdl -/srv/ezdl-downloads
+ReadWritePaths=/var/lib/downdeck -/srv/downdeck-downloads
 
 [Install]
 WantedBy=multi-user.target

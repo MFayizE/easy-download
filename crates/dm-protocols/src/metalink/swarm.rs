@@ -48,11 +48,11 @@ pub struct SwarmConfig {
     pub overwrite_existing: bool,
     /// Unix timestamp for OS MOTW metadata (`0` uses current wall-clock time).
     pub origin_timestamp_secs: u64,
-    /// Resume support: keep `.edpart` on cancel/failure, re-verify already-downloaded pieces
+    /// Resume support: keep `.ddpart` on cancel/failure, re-verify already-downloaded pieces
     /// against the manifest hashes (skipping the good ones) and accept an already-complete,
     /// verified destination file instead of failing with `DestinationExists`.
     pub resume: bool,
-    /// Keep the `.edpart` when a transfer is cancelled / paused / fails (so a later `resume: true`
+    /// Keep the `.ddpart` when a transfer is cancelled / paused / fails (so a later `resume: true`
     /// run can re-verify it) without changing how an existing destination file is treated.
     pub keep_partial: bool,
 }
@@ -162,7 +162,7 @@ enum PieceOutcome {
     Cancelled,
 }
 
-/// RAII guard that removes `.edpart` on any early error or cancellation return.
+/// RAII guard that removes `.ddpart` on any early error or cancellation return.
 struct PartialFileGuard {
     path: Option<PathBuf>,
     /// Keep the partial file when dropped early (pause / kill-switch / transient failure).
@@ -436,7 +436,7 @@ impl MultiMirrorSwarm {
             ));
         }
 
-        // Piece-verified resume: reuse a same-sized `.edpart`, hash what is there, fetch the rest.
+        // Piece-verified resume: reuse a same-sized `.ddpart`, hash what is there, fetch the rest.
         let reuse = self.config.resume
             && fs::metadata(part_path).is_ok_and(|m| m.is_file() && m.len() == total_bytes);
         let part_file = OpenOptions::new()

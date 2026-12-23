@@ -162,7 +162,7 @@ impl Manifest {
             .collect();
         hosts.sort_unstable();
         let view = SignedView {
-            domain: "ezdl-plugin-manifest-v1",
+            domain: "downdeck-plugin-manifest-v1",
             schema: self.schema,
             id: &self.id,
             name: &self.name,

@@ -2,7 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { expect, request as pwRequest, test } from "@playwright/test";
 
-// Where the page is, with its final slash: `https://localhost:<port>/` or `.../ezdl/`. `ORIGIN` is
+// Where the page is, with its final slash: `https://localhost:<port>/` or `.../downdeck/`. `ORIGIN` is
 // what a browser sends as `Origin` from there.
 const PAGE = process.env.E2E_URL;
 const MODE = process.env.E2E_MODE;
@@ -84,7 +84,7 @@ test("login sets a hardened host-only cookie and leaves no secret in any browser
 });
 
 test("a wrong key shows guidance and sets no session cookie", async ({ page, context }) => {
-  await signIn(page, "ezdl_aaaaaaaa_" + "b".repeat(43));
+  await signIn(page, "ddk_aaaaaaaa_" + "b".repeat(43));
   await expect(page.getByRole("alert")).toContainText("not accepted");
   expect((await context.cookies()).filter((c) => c.name === SESSION_COOKIE)).toEqual([]);
 });
@@ -98,7 +98,7 @@ test("add, resume and cancel work through CSRF-protected POSTs and the list upda
   page.on("websocket", (ws) => sockets.push(ws));
   const mutations = [];
   page.on("request", (r) => {
-    if (r.method() !== "GET") mutations.push({ method: r.method(), url: r.url(), csrf: r.headers()["x-ezdl-csrf"] });
+    if (r.method() !== "GET") mutations.push({ method: r.method(), url: r.url(), csrf: r.headers()["x-downdeck-csrf"] });
   });
   await signIn(page);
   await expect(page.getByRole("toolbar", { name: "Main toolbar" })).toBeVisible();
@@ -152,7 +152,7 @@ test("add, resume and cancel work through CSRF-protected POSTs and the list upda
   const state = mutations.filter((m) => !m.url.endsWith("/v1/auth/session"));
   expect(state.length).toBeGreaterThanOrEqual(6);
   for (const m of state) expect(m.csrf, `${m.method} ${m.url}`).toBeTruthy();
-  console.log(`S7.8 ${MODE} ${browserName}: ${state.length} state-changing requests all carried X-EZDL-CSRF; WSS ${sockets[0].url()}`);
+  console.log(`S7.8 ${MODE} ${browserName}: ${state.length} state-changing requests all carried X-Downdeck-CSRF; WSS ${sockets[0].url()}`);
 });
 
 test("a read-only key sees the list but gets no control surface", async ({ page }) => {
@@ -181,11 +181,11 @@ test("logout clears the session cookie and the API refuses the old session", asy
 // Hostile requests (T32): CSRF, login CSRF, cross-site WebSocket hijacking
 // -------------------------------------------------------------------------------------------
 
-test("a state-changing request without (or with a wrong) X-EZDL-CSRF is a 403", async () => {
+test("a state-changing request without (or with a wrong) X-Downdeck-CSRF is a 403", async () => {
   const { ctx } = await apiSession();
   const noCsrf = await ctx.post("v1/downloads/pause-all", { headers: { Origin: ORIGIN } });
   expect(noCsrf.status()).toBe(403);
-  const wrong = await ctx.post("v1/downloads/pause-all", { headers: { Origin: ORIGIN, "X-EZDL-CSRF": "0".repeat(64) } });
+  const wrong = await ctx.post("v1/downloads/pause-all", { headers: { Origin: ORIGIN, "X-Downdeck-CSRF": "0".repeat(64) } });
   expect(wrong.status()).toBe(403);
   await ctx.dispose();
 });
@@ -243,7 +243,7 @@ test("GET /v1/downloads/{id}/peers over HTTPS returns counts and webseed hosts, 
   const { ctx, csrf } = await apiSession();
   // An HTTP download: not a torrent.
   const http = await ctx.post("v1/downloads", {
-    headers: { Origin: ORIGIN, "X-EZDL-CSRF": csrf },
+    headers: { Origin: ORIGIN, "X-Downdeck-CSRF": csrf },
     data: { url: "https://example.com/peers-http.bin", start_paused: true },
   });
   expect(http.status(), await http.text()).toBe(201);
@@ -254,7 +254,7 @@ test("GET /v1/downloads/{id}/peers over HTTPS returns counts and webseed hosts, 
   // A torrent (tiny, with a public web seed): remote callers get the redacted view.
   const name = `peers-${Date.now()}.bin`;
   const tor = await ctx.post("v1/protocols/torrent", {
-    headers: { Origin: ORIGIN, "X-EZDL-CSRF": csrf },
+    headers: { Origin: ORIGIN, "X-Downdeck-CSRF": csrf },
     data: { magnet_or_torrent_b64: tinyTorrent(name).toString("base64") },
   });
   expect(tor.status(), await tor.text()).toBeLessThan(300);
@@ -277,7 +277,7 @@ test("the Peers tab in the UI shows the redaction notice for a torrent", async (
   const { ctx, csrf } = await apiSession();
   const name = `ui-peers-${Date.now()}.bin`;
   const tor = await ctx.post("v1/protocols/torrent", {
-    headers: { Origin: ORIGIN, "X-EZDL-CSRF": csrf },
+    headers: { Origin: ORIGIN, "X-Downdeck-CSRF": csrf },
     data: { magnet_or_torrent_b64: tinyTorrent(name).toString("base64") },
   });
   expect(tor.status()).toBeLessThan(300);
@@ -335,7 +335,7 @@ test("Chromium itself reads the manifest under the CSP and finds nothing that pr
     const { url, errors, data } = await cdp.send("Page.getAppManifest");
     expect(url).toBe(`${PAGE}manifest.webmanifest`);
     expect(errors).toEqual([]);
-    expect(JSON.parse(data).name).toBe("EASY DOWNLOAD");
+    expect(JSON.parse(data).name).toBe("Downdeck");
     // One identity for each place, so that two daemons below one host are two apps.
     const { appId } = await cdp.send("Page.getAppId");
     expect(appId).toBe(PAGE);

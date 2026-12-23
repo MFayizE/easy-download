@@ -12,7 +12,7 @@ import type {
   StatsResponse,
 } from "./types";
 
-const CSRF_HEADER = "X-EZDL-CSRF";
+const CSRF_HEADER = "X-Downdeck-CSRF";
 
 /** In-memory only: lost on reload, which simply asks the user to sign in again. */
 let csrfToken: string | null = null;

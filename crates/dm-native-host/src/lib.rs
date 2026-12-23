@@ -1,4 +1,4 @@
-//! `dm-native-host` — Native Messaging host library for the EASY DOWNLOAD browser extension.
+//! `dm-native-host` — Native Messaging host library for the Downdeck browser extension.
 //!
 //! Milestone 3.1 delivers the boundary-clean skeleton: strict framing ([`frame`]), the closed typed
 //! protocol ([`protocol`]), pure sanitization ([`sanitize`]), caller verification ([`caller`],
@@ -24,7 +24,7 @@ pub mod session;
 pub type DaemonClient = dm_ipc::IpcClient;
 
 /// Standard or portable mode of this host process, resolved exactly like the daemon and CLI
-/// (`.portable` next to the executable, `--portable`/`EZDL_PORTABLE` do not apply: Native Messaging
+/// (`.portable` next to the executable, `--portable`/`DOWNDECK_PORTABLE` do not apply: Native Messaging
 /// cannot pass arguments).
 #[must_use]
 pub fn host_is_portable() -> bool {

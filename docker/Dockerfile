@@ -1,7 +1,7 @@
-# EASY DOWNLOAD daemon image: ezdl-daemon (remote + embedded Web UI) and the thin `ezdl` CLI on a
+# Downdeck daemon image: downdeck-daemon (remote + embedded Web UI) and the thin `downdeck` CLI on a
 # distroless, non-root runtime. Build from the repository root:
 #
-#   docker build -f docker/Dockerfile -t easy-download .
+#   docker build -f docker/Dockerfile -t downdeck .
 #
 # Every base image is pinned by content digest (the multi-arch index digest, so the same pin builds
 # linux/amd64 and linux/arm64). Re-pin procedure: docs/deployment/docker-and-systemd.md.
@@ -27,12 +27,12 @@ COPY crates ./crates
 COPY benches ./benches
 COPY --from=web-builder /src/apps/web/dist ./apps/web/dist
 RUN cargo build --locked --profile dist -p dm-daemon --features remote,web-ui \
- && install -D target/dist/ezdl-daemon /out/usr/local/bin/ezdl-daemon \
+ && install -D target/dist/downdeck-daemon /out/usr/local/bin/downdeck-daemon \
  && cargo build --locked --profile dist -p dm-cli --no-default-features \
- && install -D target/dist/ezdl /out/usr/local/bin/ezdl
+ && install -D target/dist/downdeck /out/usr/local/bin/downdeck
 # The runtime image has libc / libm and the copied libgcc_s / libz only: refuse any other shared library, and any symbol
 # newer than the runtime's glibc (2.41).
-RUN for b in /out/usr/local/bin/ezdl-daemon /out/usr/local/bin/ezdl; do \
+RUN for b in /out/usr/local/bin/downdeck-daemon /out/usr/local/bin/downdeck; do \
       extra="$(ldd "$b" | awk '{print $1}' | grep -vE '^(linux-vdso|ld-linux|libc\.so|libm\.so|libgcc_s\.so|libdl\.so|libpthread\.so|librt\.so|libutil\.so|/lib)' || true)"; \
       [ -z "$extra" ] || { echo "unexpected shared libraries in $b: $extra"; exit 1; }; \
       max="$(objdump -T "$b" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n1)"; \
@@ -67,24 +67,24 @@ RUN set -eu; \
 
 # ---- Stage 4: runtime (distroless, no shell, no package manager, no OpenSSL, non-root) -----------
 FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b AS runtime
-LABEL org.opencontainers.image.title="EASY DOWNLOAD" \
-      org.opencontainers.image.description="Headless EASY DOWNLOAD daemon (remote API + Web UI) on distroless, non-root" \
-      org.opencontainers.image.source="https://github.com/MFayizE/easy-download" \
+LABEL org.opencontainers.image.title="Downdeck" \
+      org.opencontainers.image.description="Headless Downdeck daemon (remote API + Web UI) on distroless, non-root" \
+      org.opencontainers.image.source="https://github.com/MFayizE/downdeck" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
-      org.opencontainers.image.vendor="EASY DOWNLOAD"
+      org.opencontainers.image.vendor="Downdeck"
 COPY --from=runtime-libs /out/ /
-COPY --from=rust-builder /out/usr/local/bin/ezdl-daemon /usr/local/bin/ezdl-daemon
-COPY --from=rust-builder /out/usr/local/bin/ezdl /usr/local/bin/ezdl
+COPY --from=rust-builder /out/usr/local/bin/downdeck-daemon /usr/local/bin/downdeck-daemon
+COPY --from=rust-builder /out/usr/local/bin/downdeck /usr/local/bin/downdeck
 COPY --from=rust-builder --chown=65532:65532 /out/data /data
 COPY --from=rust-builder --chown=65532:65532 /out/downloads /downloads
-ENV EZDL_PORTABLE=/data
+ENV DOWNDECK_PORTABLE=/data
 USER 65532:65532
 EXPOSE 8443
 STOPSIGNAL SIGTERM
 VOLUME ["/data", "/downloads"]
 # Exec forms only: PID 1 is the daemon itself (it receives SIGTERM directly) and no shell exists.
-ENTRYPOINT ["/usr/local/bin/ezdl-daemon"]
+ENTRYPOINT ["/usr/local/bin/downdeck-daemon"]
 CMD ["--foreground", "--portable", "/data"]
 # Local health probe over the daemon's OS-secured IPC socket: no TCP port, no credential, no curl.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD ["/usr/local/bin/ezdl", "--portable", "/data", "--no-autostart", "daemon", "status"]
+  CMD ["/usr/local/bin/downdeck", "--portable", "/data", "--no-autostart", "daemon", "status"]

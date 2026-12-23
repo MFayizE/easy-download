@@ -3,12 +3,12 @@
 // Uses Firefox's built-in Remote Debugging Protocol (RDP) over loopback TCP — zero extra npm deps.
 //
 // Proves:
-//   - S8: Real Firefox MV3 extension loads with gecko ID `ezdl@easy-download.dev`, calls
-//         `browser.runtime.connectNative("dev.easydownload.native_host")` -> `hello` (offline) ->
+//   - S8: Real Firefox MV3 extension loads with gecko ID `downdeck@mfayize.github.io`, calls
+//         `browser.runtime.connectNative("io.github.mfayize.downdeck.native_host")` -> `hello` (offline) ->
 //         `start_daemon` -> `hello` (online, portable) -> `status` -> SSRF `127.0.0.1` rejected ->
 //         daemon killed -> `hello` (offline).
-//   - S1: Positive control confirms `ezdl-native-host` is alive while the port is open; after
-//         closing the port AND after the extension's `20 s` idle disconnect, `0` `ezdl-native-host`
+//   - S1: Positive control confirms `downdeck-native-host` is alive while the port is open; after
+//         closing the port AND after the extension's `20 s` idle disconnect, `0` `downdeck-native-host`
 //         processes remain alive (Firefox does not pin an orphaned native host).
 //
 // Run from apps/extension:
@@ -28,13 +28,13 @@ import net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const GECKO_ID = "ezdl@easy-download.dev";
+const GECKO_ID = "downdeck@mfayize.github.io";
 const EXT_DIR = resolve(".output/firefox-mv3");
 const REPO_ROOT = resolve("../..");
-const BIN_DIR = process.env.EZDL_BIN_DIR ? resolve(process.env.EZDL_BIN_DIR) : join(REPO_ROOT, "target", "debug");
-const FIREFOX_EXE = process.env.EZDL_FIREFOX_EXE || "firefox";
+const BIN_DIR = process.env.DOWNDECK_BIN_DIR ? resolve(process.env.DOWNDECK_BIN_DIR) : join(REPO_ROOT, "target", "debug");
+const FIREFOX_EXE = process.env.DOWNDECK_FIREFOX_EXE || "firefox";
 
-for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
+for (const bin of ["downdeck", "downdeck-daemon", "downdeck-native-host"]) {
   assert.ok(existsSync(join(BIN_DIR, bin)), `Missing ${bin} in ${BIN_DIR}`);
 }
 assert.ok(existsSync(join(EXT_DIR, "manifest.json")), "Run `npm run build:firefox` first");
@@ -187,7 +187,7 @@ async function evalInActor(rdp, consoleActor, expr, timeoutMs = 30_000) {
 }
 
 async function evalAsyncInActor(rdp, consoleActor, asyncFnExpr, timeoutMs = 30_000) {
-  const slot = `__ezdlEval_${++evalSeq}`;
+  const slot = `__downdeckEval_${++evalSeq}`;
   await evalInActor(
     rdp,
     consoleActor,
@@ -231,19 +231,19 @@ function listPidsMatching(needle) {
   }
 }
 
-const tmp = mkdtempSync(join(tmpdir(), "ezdl-ff-e2e-"));
+const tmp = mkdtempSync(join(tmpdir(), "downdeck-ff-e2e-"));
 const portableDir = join(tmp, "portable");
 const profileDir = join(tmp, "profile");
 mkdirSync(portableDir, { recursive: true });
 mkdirSync(profileDir, { recursive: true });
 writeFileSync(join(portableDir, ".portable"), "");
-for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
+for (const bin of ["downdeck", "downdeck-daemon", "downdeck-native-host"]) {
   copyFileSync(join(BIN_DIR, bin), join(portableDir, bin));
 }
-const ezdlBin = join(portableDir, "ezdl");
-const hostBin = join(portableDir, "ezdl-native-host");
-const daemonBin = join(portableDir, "ezdl-daemon");
-const manifestPath = join(homedir(), ".mozilla/native-messaging-hosts/dev.easydownload.native_host.json");
+const downdeckBin = join(portableDir, "downdeck");
+const hostBin = join(portableDir, "downdeck-native-host");
+const daemonBin = join(portableDir, "downdeck-daemon");
+const manifestPath = join(homedir(), ".mozilla/native-messaging-hosts/io.github.mfayize.downdeck.native_host.json");
 
 writeFileSync(
   join(profileDir, "user.js"),
@@ -267,9 +267,9 @@ let rdp;
 let exitCode = 0;
 
 try {
-  // 1. Register Firefox native host manifest (`allowed_extensions: ["ezdl@easy-download.dev"]`).
+  // 1. Register Firefox native host manifest (`allowed_extensions: ["downdeck@mfayize.github.io"]`).
   const installOut = execFileSync(
-    ezdlBin,
+    downdeckBin,
     ["--portable", portableDir, "native-host", "install", "--browser", "firefox", "--yes", "--json"],
     { encoding: "utf8" },
   );
@@ -280,7 +280,7 @@ try {
 
   const statusRows = JSON.parse(
     execFileSync(
-      ezdlBin,
+      downdeckBin,
       ["--portable", portableDir, "native-host", "status", "--browser", "firefox", "--json"],
       { encoding: "utf8" },
     ),
@@ -352,7 +352,7 @@ try {
       const api = globalThis.browser ?? globalThis.chrome;
       const call = (rid, op, extra = {}) =>
         new Promise((res, rej) => {
-          const p = api.runtime.connectNative("dev.easydownload.native_host");
+          const p = api.runtime.connectNative("io.github.mfayize.downdeck.native_host");
           const t = setTimeout(() => { try { p.disconnect(); } catch {} rej(new Error(op + " timeout")); }, 7000);
           p.onMessage.addListener((m) => { clearTimeout(t); p.disconnect(); res(m); });
           p.onDisconnect.addListener(() => { clearTimeout(t); rej(new Error(p.error?.message ?? api.runtime.lastError?.message ?? "disconnected")); });
@@ -406,7 +406,7 @@ try {
       };
       const call = (rid, op) =>
         new Promise((res, rej) => {
-          const p = api.runtime.connectNative("dev.easydownload.native_host");
+          const p = api.runtime.connectNative("io.github.mfayize.downdeck.native_host");
           const t = setTimeout(() => { try { p.disconnect(); } catch {} rej(new Error(op + " timeout")); }, 7000);
           p.onMessage.addListener((m) => { clearTimeout(t); p.disconnect(); res(m); });
           p.postMessage({ v: 1, rid, op, url: "http://127.0.0.1:9/a.m3u8", consent: { cookies: false, authorization: false } });
@@ -428,7 +428,7 @@ try {
       // A new address drops the streams of that tab, and the background page stores its own list
       // within 200 ms. The entries are written after that, and a read makes it take them over.
       await pause(600);
-      await api.storage.session.set({ ezdl_streams_v1: { entries: [entry("a.m3u8"), entry("b.m3u8")] } });
+      await api.storage.session.set({ downdeck_streams_v1: { entries: [entry("a.m3u8"), entry("b.m3u8")] } });
       const taken = await picker().browser.runtime.sendMessage({ type: "get_tab_streams", tabId: video.id });
       if (taken?.length !== 2) throw new Error("streams not taken over: " + JSON.stringify(taken));
       await api.tabs.reload(page.id);
@@ -447,7 +447,7 @@ try {
         return text;
       };
       const badges = [await badge(other, ""), await badge(video, "2"), await badge(other, "")];
-      await api.storage.session.remove("ezdl_streams_v1");
+      await api.storage.session.remove("downdeck_streams_v1");
       await api.tabs.remove([other.id, video.id]);
       return JSON.stringify({ refused, shortcut: command?.shortcut, choices, failure, buttons, badges });
     }`,
@@ -463,7 +463,7 @@ try {
 
   // Kill the daemon process started by `start_daemon` and verify `offline`.
   const daemonPids = listPidsMatching(daemonBin);
-  assert.ok(daemonPids.length >= 1, "expected running ezdl-daemon PID started by start_daemon");
+  assert.ok(daemonPids.length >= 1, "expected running downdeck-daemon PID started by start_daemon");
   for (const pid of daemonPids) {
     try {
       process.kill(pid, "SIGKILL");
@@ -479,7 +479,7 @@ try {
     `async () => {
       const api = globalThis.browser ?? globalThis.chrome;
       const reply = await new Promise((res, rej) => {
-        const p = api.runtime.connectNative("dev.easydownload.native_host");
+        const p = api.runtime.connectNative("io.github.mfayize.downdeck.native_host");
         const t = setTimeout(() => { try { p.disconnect(); } catch {} rej(new Error("timeout")); }, 5000);
         p.onMessage.addListener((m) => { clearTimeout(t); p.disconnect(); res(m); });
         p.onDisconnect.addListener(() => { clearTimeout(t); rej(new Error(p.error?.message ?? api.runtime.lastError?.message ?? "disconnected")); });
@@ -496,26 +496,26 @@ try {
   for (let i = 0; i < 250 && listPidsMatching(hostBin).length > 0; i++) {
     await new Promise((r) => setTimeout(r, 100));
   }
-  assert.deepEqual(listPidsMatching(hostBin), [], "S1 FAIL: ezdl-native-host still alive after the picker was closed");
+  assert.deepEqual(listPidsMatching(hostBin), [], "S1 FAIL: downdeck-native-host still alive after the picker was closed");
   await evalInActor(
     rdp,
     consoleActor,
     `(() => {
       const api = globalThis.browser ?? globalThis.chrome;
-      globalThis.__ezdlS1Port = api.runtime.connectNative("dev.easydownload.native_host");
-      globalThis.__ezdlS1Port.postMessage({ v: 1, rid: 300, op: "hello", client: { kind: "firefox", ext_version: "0.1.0" } });
+      globalThis.__downdeckS1Port = api.runtime.connectNative("io.github.mfayize.downdeck.native_host");
+      globalThis.__downdeckS1Port.postMessage({ v: 1, rid: 300, op: "hello", client: { kind: "firefox", ext_version: "0.1.0" } });
       return "opened";
     })()`,
   );
   await new Promise((r) => setTimeout(r, 400));
   const openHostPids = listPidsMatching(hostBin);
-  assert.ok(openHostPids.length >= 1, "S1 positive control: expected ezdl-native-host running while port is open");
+  assert.ok(openHostPids.length >= 1, "S1 positive control: expected downdeck-native-host running while port is open");
 
   const tDisc = Date.now();
   await evalInActor(
     rdp,
     consoleActor,
-    `(() => { globalThis.__ezdlS1Port?.disconnect(); delete globalThis.__ezdlS1Port; return "closed"; })()`,
+    `(() => { globalThis.__downdeckS1Port?.disconnect(); delete globalThis.__downdeckS1Port; return "closed"; })()`,
   );
   let disconnectExitMs = -1;
   for (let i = 0; i < 40; i++) {
@@ -525,7 +525,7 @@ try {
     }
     await new Promise((r) => setTimeout(r, 100));
   }
-  assert.ok(disconnectExitMs >= 0, `S1 FAIL: ezdl-native-host still alive after disconnect: ${listPidsMatching(hostBin)}`);
+  assert.ok(disconnectExitMs >= 0, `S1 FAIL: downdeck-native-host still alive after disconnect: ${listPidsMatching(hostBin)}`);
 
   // Also prove real background.ts 20 s idle disconnect drops the host to 0 PIDs.
   await evalAsyncInActor(
@@ -541,7 +541,7 @@ try {
   );
   await new Promise((r) => setTimeout(r, 22_000));
   const postIdlePids = listPidsMatching(hostBin);
-  assert.deepEqual(postIdlePids, [], `S1 FAIL: ezdl-native-host pinned after 20 s idle disconnect: ${postIdlePids}`);
+  assert.deepEqual(postIdlePids, [], `S1 FAIL: downdeck-native-host pinned after 20 s idle disconnect: ${postIdlePids}`);
 
   console.log(
     JSON.stringify({
@@ -588,7 +588,7 @@ try {
   }
   if (installed) {
     execFileSync(
-      ezdlBin,
+      downdeckBin,
       ["--portable", portableDir, "native-host", "uninstall", "--browser", "firefox", "--yes"],
       { stdio: "ignore" },
     );

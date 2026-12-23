@@ -1,4 +1,4 @@
-# cargo-deny policy for EASY DOWNLOAD (MIT OR Apache-2.0)
+# cargo-deny policy for Downdeck (MIT OR Apache-2.0)
 # Enforces permissive licensing, RustSec advisories, and banned-crate hygiene.
 
 [graph]

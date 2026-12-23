@@ -7,7 +7,7 @@ use crate::error::CoreError;
 /// Maximum safe single-component filename length on ext4 / APFS / NTFS.
 pub const MAX_FS_FILENAME_BYTES: usize = 255;
 
-/// Suffix budget reserved for `.edpart` (`7` bytes) + collision suffix `" (999)"` (`6` bytes).
+/// Suffix budget reserved for `.ddpart` (`7` bytes) + collision suffix `" (999)"` (`6` bytes).
 pub const RESERVED_SUFFIX_BYTES: usize = 7 + 6;
 
 /// Maximum sanitized final filename byte budget (`255 - 13 = 242` bytes).
@@ -57,7 +57,7 @@ impl SafeDestPath {
         self.dest_dir.join(&self.relative_path)
     }
 
-    /// Full in-progress partial path (`<final_path>.edpart`, guaranteed `<= 255` filename bytes).
+    /// Full in-progress partial path (`<final_path>.ddpart`, guaranteed `<= 255` filename bytes).
     pub fn partial_path(&self) -> PathBuf {
         let mut p = self.final_path().into_os_string();
         p.push(".");

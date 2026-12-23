@@ -1,4 +1,4 @@
-//! `ezdl remote cert generate`: self-signed ECDSA P-256 TLS leaf for `ezdl-daemon --listen-remote`.
+//! `downdeck remote cert generate`: self-signed ECDSA P-256 TLS leaf for `downdeck-daemon --listen-remote`.
 //!
 //! Compiled only with the `remote` feature. Uses `rcgen` on its `aws_lc_rs` backend (never
 //! `ring`). The private key is written through `dm_platform::write_secret_file_user_only`
@@ -96,7 +96,7 @@ pub fn generate(
             });
     }
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, "EASY DOWNLOAD remote");
+    dn.push(DnType::CommonName, "Downdeck remote");
     params.distinguished_name = dn;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn generates_pem_files_and_refuses_overwrite() {
-        let dir = std::env::temp_dir().join(format!("ezdl-cert-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("downdeck-cert-test-{}", std::process::id()));
         let cert = dir.join("c.pem");
         let key = dir.join("k.pem");
         let fp = generate(

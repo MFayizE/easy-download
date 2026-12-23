@@ -8,17 +8,17 @@ import { pathToFileURL } from "node:url";
 import { checkVersion, readArgs, runCli } from "./common.mjs";
 
 export const sampleNames = (version) => [
-  `EASY-DOWNLOAD_${version}_x64-setup.exe`,
-  `EASY-DOWNLOAD_${version}_arm64-setup.exe`,
-  `EASY-DOWNLOAD_${version}_x64_en-US.msi`,
-  `EASY-DOWNLOAD_${version}_aarch64.dmg`,
-  `EASY-DOWNLOAD_${version}_x64.dmg`,
-  `EASY-DOWNLOAD_${version}_amd64.deb`,
-  `EASY-DOWNLOAD_${version}_arm64.deb`,
-  `EASY-DOWNLOAD-${version}-1.x86_64.rpm`,
-  "easy-download-portable-windows-x86_64.zip",
-  "easy-download-portable-windows-aarch64.zip",
-  "easy-download-portable-linux-x86_64.tar.gz",
+  `Downdeck_${version}_x64-setup.exe`,
+  `Downdeck_${version}_arm64-setup.exe`,
+  `Downdeck_${version}_x64_en-US.msi`,
+  `Downdeck_${version}_aarch64.dmg`,
+  `Downdeck_${version}_x64.dmg`,
+  `Downdeck_${version}_amd64.deb`,
+  `Downdeck_${version}_arm64.deb`,
+  `Downdeck-${version}-1.x86_64.rpm`,
+  "downdeck-portable-windows-x86_64.zip",
+  "downdeck-portable-windows-aarch64.zip",
+  "downdeck-portable-linux-x86_64.tar.gz",
   "latest.json",
 ];
 export const sampleHash = (name) => createHash("sha256").update(name).digest("hex");

@@ -1,6 +1,6 @@
 {
-  "name": "EASY DOWNLOAD",
-  "short_name": "EASY DOWNLOAD",
+  "name": "Downdeck",
+  "short_name": "Downdeck",
   "description": "Manage downloads on this daemon.",
   "start_url": "./",
   "scope": "./",

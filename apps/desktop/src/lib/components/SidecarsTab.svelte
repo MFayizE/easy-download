@@ -135,7 +135,7 @@
 
 <div class="sidecars-panel">
   <p class="hint">
-    Optional external tools are never bundled in EASY DOWNLOAD. Every binary is SHA-256 pinned and
+    Optional external tools are never bundled in Downdeck. Every binary is SHA-256 pinned and
     verified before execution.
   </p>
 

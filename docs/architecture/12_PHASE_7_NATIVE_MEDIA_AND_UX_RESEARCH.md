@@ -17,7 +17,7 @@
 3. **A ~250-line TS demuxer is not enough.** Apple's reference stream does not align PES packets to video frames, so the simple approach fails on the first segment. Reassembling frames from the elementary stream recovered 1,080 of 1,080 frames. Our estimate for a hardened version is 450–600 lines.
 4. **The `arm64` image has a real size lever, but not `opt-level = "z"`.** `opt-level = "z"` on `shiguredo_mp4` saves 336 bytes. Changing the base image from `cc-debian13` to `base-nossl-debian13` plus two copied libraries saves **11,803,047 B** and raises headroom from 1.27 MB to 13.07 MB.
 5. **`rmcp` would use 96.5 % of today's `arm64` headroom** (+1,222,208 B, 10 crates new to our lockfile). It pulls in no banned crate. A thin server costs +21,936 B and no crates.
-6. **MCP changed its handshake.** Revision `2026-07-28` removed `initialize`. A server written only against the older flow will not work with clients that speak only the new revision, so `ezdl mcp` should support both.
+6. **MCP changed its handshake.** Revision `2026-07-28` removed `initialize`. A server written only against the older flow will not work with clients that speak only the new revision, so `downdeck mcp` should support both.
 7. **Deno needs installer work.** It ships only as a `.zip` of about 40–44 MB, and its Windows checksum file is PowerShell text that our checksum parser cannot read.
 8. **Without an explicit path, `yt-dlp` on Windows looks for `deno.exe` in the current directory before `PATH`.** We must always pass an absolute, verified path.
 9. **`windows-sys` has no `INetworkCostManager`.** A small hand-written COM interface works: a live call returned in 2.8 ms.
@@ -177,7 +177,7 @@ Neither runtime is bundled, so installer size is unaffected.
 - **macOS `[SRC]`:** read from SDK headers. Not executed (`S7.6`).
 - **`block2` check (`OD-7.3`) `[SRC]`:** its only mandatory dependency is `objc2 >=0.6.2, <0.8.0`, which needs only `objc2-encode`. All three are MIT with MSRV `1.71` and have no RustSec advisory. The desktop lockfile already contains the same versions. `objc2-exception-helper`, which compiles C code, is optional and must stay off in the daemon. A hand-built block would avoid the crates, but then the block memory layout would have to be maintained in our own `unsafe` code.
 - **Unknown must mean "not metered".** Otherwise every server and container without NetworkManager would stop downloading.
-- **Boundary finding `[REPO]`:** `dm-platform` is a dependency of `ezdl`, the native host and the desktop app. `zbus` is currently in none of the first two. The probe must be a `dm-platform` feature enabled only by `dm-daemon`, with a CI check.
+- **Boundary finding `[REPO]`:** `dm-platform` is a dependency of `downdeck`, the native host and the desktop app. `zbus` is currently in none of the first two. The probe must be a `dm-platform` feature enabled only by `dm-daemon`, with a CI check.
 
 ---
 
@@ -209,14 +209,14 @@ The thin probe implements message framing and tool listing only, so the finished
 
 `draft-ietf-httpbis-rfc6265bis-22` is approved and in the RFC Editor queue; it is not yet an RFC. It requires `__Host-` cookies to be `Secure`, have `Path=/` and have no `Domain`. `__Secure-` requires only `Secure`. It also states that the `Path` attribute "cannot be relied upon for security".
 
-| | Keep `__Host-ezdl_session; Path=/` | `__Secure-ezdl_session; Path=/ezdl` |
+| | Keep `__Host-downdeck_session; Path=/` | `__Secure-downdeck_session; Path=/downdeck` |
 | :--- | :--- | :--- |
 | Another subdomain can overwrite the cookie | **No** | **Yes** |
 | Sent to other apps on the same host | Yes | No, on ordinary requests |
 | Protects against a malicious app on the same host | No | **No** (same origin: it can call our path directly) |
-| Two EASY DOWNLOAD instances on one host | Names collide | Separate |
+| Two Downdeck instances on one host | Names collide | Separate |
 
-The only real gain from path scoping is less accidental exposure to neighbouring apps' logs. `__Host-` closes an actual attack. An instance suffix (`__Host-ezdl_session_<id>`) resolves the collision. The documentation should recommend a dedicated hostname, because no cookie setting separates apps that share an origin.
+The only real gain from path scoping is less accidental exposure to neighbouring apps' logs. `__Host-` closes an actual attack. An instance suffix (`__Host-downdeck_session_<id>`) resolves the collision. The documentation should recommend a dedicated hostname, because no cookie setting separates apps that share an origin.
 
 ### 8.2 Base path
 
@@ -281,7 +281,7 @@ Built for `aarch64-unknown-linux-musl` with the `dist` profile settings. The shi
 | :--- | ---: | ---: |
 | MP4, TS, playlist planning, segment engine, AES, DTOs | 0.45 MB | 0.75 MB |
 | curl, metered, diagnostics, minisign, receipts, space check, base path, icons, hand-off | 0.20 MB | 0.35 MB |
-| `ezdl` additions without `mcp` | 0.03 MB | 0.10 MB |
+| `downdeck` additions without `mcp` | 0.03 MB | 0.10 MB |
 | **Total (rounded)** | **0.70 MB** | **1.20 MB** |
 | **Image** | **59.43 MB** | **59.93 MB** |
 
@@ -310,9 +310,9 @@ Built for `aarch64-unknown-linux-musl` with the `dist` profile settings. The shi
 
 | Artifact | Now | Limit | Expected after Phase 7 `[EST]` |
 | :--- | ---: | ---: | ---: |
-| `ezdl-daemon`, default, Linux x64 | 21,196,792 | 23,000,000 | ≤ 22.3 MB |
-| `ezdl-daemon`, remote + web UI | 21,999,096 | 24,000,000 | ≤ 23.1 MB |
-| `ezdl` | 6,740,016 | 8,000,000 | ≤ 6.9 MB |
+| `downdeck-daemon`, default, Linux x64 | 21,196,792 | 23,000,000 | ≤ 22.3 MB |
+| `downdeck-daemon`, remote + web UI | 21,999,096 | 24,000,000 | ≤ 23.1 MB |
+| `downdeck` | 6,740,016 | 8,000,000 | ≤ 6.9 MB |
 | Largest installer sampled (arm64 `.deb`) | 12,895,728 | 20,000,000 | ≤ 13.6 MB |
 
 ---

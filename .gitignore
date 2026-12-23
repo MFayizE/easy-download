@@ -4,7 +4,7 @@
 **/*.rs.bk
 
 # Partial downloads, portable runtime state & SQLite WAL artifacts
-*.edpart
+*.ddpart
 data/
 *.db
 *.db-wal
@@ -41,3 +41,6 @@ __pycache__/
 
 test-results/
 playwright-report/
+
+# The raw brand kit. Only the normalized assets are committed.
+/Downdeck-Brand-Kit.zip

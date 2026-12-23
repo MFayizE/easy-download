@@ -1,4 +1,4 @@
-//! `ezdl mcp`: a Model Context Protocol server on standard input and output (`ADR-037`, `T49`).
+//! `downdeck mcp`: a Model Context Protocol server on standard input and output (`ADR-037`, `T49`).
 //!
 //! It lets an AI assistant inspect downloads and, only with `--allow-write`, add, pause or resume
 //! them. Text that comes from web pages reaches the assistant, so the limits that matter are
@@ -130,7 +130,7 @@ where
             let reply = match line {
                 Line::Text(text) => server.handle(&text, &connect).await,
                 Line::TooLong => {
-                    eprintln!("ezdl mcp: skipped a message longer than 1 MiB");
+                    eprintln!("downdeck mcp: skipped a message longer than 1 MiB");
                     Some(protocol::too_long())
                 }
             };

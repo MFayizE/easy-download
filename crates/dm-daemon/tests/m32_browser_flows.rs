@@ -2,7 +2,7 @@
 //! - G-P3-1 live daemon HTTP 400 rejection of denied headers / control bytes + positive Cookie regression
 //! - G-P3-2 same-origin Cookie delivery + cross-origin 302 strips Cookie and trims Referer to origin only
 //! - `AwaitingRefresh` -> `refresh` success (`etag` and `block0_blake3`) + `409 RefreshIdentityMismatch`
-//!   leaving `.edpart` untouched
+//!   leaving `.ddpart` untouched
 //! - `abort_handoff` sequence (`cancel { delete_partial: true }` + `delete_download(true)`) removes
 //!   partial file and history row cleanly.
 
@@ -317,7 +317,7 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
         "G-P3-2: cross-origin 302 must trim Referer to origin only"
     );
 
-    // 2. AwaitingRefresh -> 409 RefreshIdentityMismatch preserves `.edpart`, then block0_blake3 succeeds.
+    // 2. AwaitingRefresh -> 409 RefreshIdentityMismatch preserves `.ddpart`, then block0_blake3 succeeds.
     let exp = client
         .enqueue(&EnqueueRequest {
             url: format!("http://{src_addr}/expiring.bin"),
@@ -351,8 +351,8 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
     }
     assert!(awaiting, "download did not reach AwaitingRefresh");
 
-    let part_path = dirs.root_dir.join("downloads").join("expiring.bin.edpart");
-    let part_bytes_before = std::fs::read(&part_path).expect("edpart exists");
+    let part_path = dirs.root_dir.join("downloads").join("expiring.bin.ddpart");
+    let part_bytes_before = std::fs::read(&part_path).expect("ddpart exists");
 
     let mismatch = client
         .refresh(
@@ -369,10 +369,10 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
         matches!(mismatch, IpcError::Api { status: 409, .. }),
         "{mismatch:?}"
     );
-    let part_bytes_after = std::fs::read(&part_path).expect("edpart untouched");
+    let part_bytes_after = std::fs::read(&part_path).expect("ddpart untouched");
     assert_eq!(
         part_bytes_before, part_bytes_after,
-        ".edpart must be untouched on 409"
+        ".ddpart must be untouched on 409"
     );
 
     // Valid refresh with NO ETag -> verified via Block-0 BLAKE3.
@@ -443,7 +443,7 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
         !dirs
             .root_dir
             .join("downloads")
-            .join("aborted.bin.edpart")
+            .join("aborted.bin.ddpart")
             .exists()
     );
 

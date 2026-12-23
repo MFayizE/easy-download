@@ -94,7 +94,7 @@ fn listening_tcp_sockets(pid: u32) -> Result<Vec<String>, String> {
 async fn daemon_without_listen_remote_opens_no_tcp_listening_socket() {
     let dir = TempDir::new().expect("tempdir");
     let portable: PathBuf = dir.path().join("portable");
-    let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon")))
+    let child = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_downdeck-daemon")))
         .arg("--portable")
         .arg(&portable)
         .stdin(Stdio::null())

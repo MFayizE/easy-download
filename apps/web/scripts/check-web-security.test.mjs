@@ -45,7 +45,7 @@ function good() {
       { path: "src/main.ts", text: 'import { mount } from "svelte"; mount(App, { target: document.body });' },
       {
         path: "src/lib/api.ts",
-        text: 'const CSRF = "X-EZDL-CSRF"; export const call = (p: string) => fetch(p, { credentials: "same-origin", headers: { [CSRF]: "x" } });',
+        text: 'const CSRF = "X-Downdeck-CSRF"; export const call = (p: string) => fetch(p, { credentials: "same-origin", headers: { [CSRF]: "x" } });',
       },
       { path: "src/app.css", text: "body { color: var(--text-primary); }" },
     ],
@@ -234,7 +234,7 @@ describe("negative fixtures: every rule fails on its own violation", () => {
     noCsrf.sources.find((s) => s.path === "src/lib/api.ts").text = 'fetch("/v1/x", { credentials: "same-origin" })';
     expect(rules(noCsrf)).toContain("W-9");
     const noCreds = good();
-    noCreds.sources.find((s) => s.path === "src/lib/api.ts").text = 'const h = "X-EZDL-CSRF"; fetch("/v1/x")';
+    noCreds.sources.find((s) => s.path === "src/lib/api.ts").text = 'const h = "X-Downdeck-CSRF"; fetch("/v1/x")';
     expect(rules(noCreds)).toContain("W-9");
     const urlKey = good();
     urlKey.sources.find((s) => s.path === "src/lib/api.ts").text += ' const u = "/v1/events?token=abc";';

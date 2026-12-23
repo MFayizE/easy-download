@@ -32,15 +32,15 @@ Ephemeral `Authorization`, `Cookie`, and `Proxy-Authorization` headers SHALL be 
 - **THEN** the history record MUST remain searchable in FTS5, verify matching `computed_blake3`, and update `file_presence = Relocated` with the new `final_path`
 
 ### Requirement: Block-Aligned Checkpoints and `W1–W6` Crash-Consistency Reconciliation
-`verified_cursor` MUST advance ONLY at completed `1 MiB` block boundaries (plus EOF block) after `sync_data(.edpart)`. `computed_blake3` MUST be persisted in the `Verifying -> Finalizing` SQLite transaction BEFORE atomic rename. On `dirty = 1` or `Finalizing` recovery, the reconciler SHALL verify boundary `download_block_hashes` and reconcile `W1–W6` with zero silent corruption and `<= 8–16 MiB` rollback.
+`verified_cursor` MUST advance ONLY at completed `1 MiB` block boundaries (plus EOF block) after `sync_data(.ddpart)`. `computed_blake3` MUST be persisted in the `Verifying -> Finalizing` SQLite transaction BEFORE atomic rename. On `dirty = 1` or `Finalizing` recovery, the reconciler SHALL verify boundary `download_block_hashes` and reconcile `W1–W6` with zero silent corruption and `<= 8–16 MiB` rollback.
 
 #### Scenario: Repeated SIGKILL crash loop produces bit-exact output
-- **WHEN** `ezdl-daemon` is hard-killed (`SIGKILL` / `TerminateProcess`) repeatedly during active multi-segment downloads and during `Finalizing`, then restarted and resumed to completion
+- **WHEN** `downdeck-daemon` is hard-killed (`SIGKILL` / `TerminateProcess`) repeatedly during active multi-segment downloads and during `Finalizing`, then restarted and resumed to completion
 - **THEN** the finalized file's SHA-256 and BLAKE3 MUST match the reference fixture bit-for-bit with zero silent corruptions and rollback `<= 8–16 MiB` per crash
 
 ### Requirement: True Portable Mode Isolation
-When `.portable` exists alongside the executable or `--portable <dir>` is passed, `ezdl-daemon` and `ezdl` MUST store SQLite DB, WAL/SHM, config, logs, lockfile, and bearer token exclusively inside `<portable_root>/data/` with zero writes to `%APPDATA%`/`%LOCALAPPDATA%`/`~/.config`.
+When `.portable` exists alongside the executable or `--portable <dir>` is passed, `downdeck-daemon` and `downdeck` MUST store SQLite DB, WAL/SHM, config, logs, lockfile, and bearer token exclusively inside `<portable_root>/data/` with zero writes to `%APPDATA%`/`%LOCALAPPDATA%`/`~/.config`.
 
 #### Scenario: Portable mode writes zero files outside portable data root
-- **WHEN** `ezdl-daemon --portable <tmp_dir>` runs a full download lifecycle
-- **THEN** all DB, config, log, and runtime artifacts MUST reside strictly under `<tmp_dir>/data/` (except Unix `sun_path` > 96-byte fallback socket in `/tmp/ed-<uid>-<hash>/`)
+- **WHEN** `downdeck-daemon --portable <tmp_dir>` runs a full download lifecycle
+- **THEN** all DB, config, log, and runtime artifacts MUST reside strictly under `<tmp_dir>/data/` (except Unix `sun_path` > 96-byte fallback socket in `/tmp/dd-<uid>-<hash>/`)

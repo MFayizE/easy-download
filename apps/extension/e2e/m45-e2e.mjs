@@ -2,7 +2,7 @@
 //   1. Stream Sniffer + DRM Fail-Closed UI:
 //      - Verifies closed native-host `inspect_stream` RPC rejects loopback SSRF (`127.0.0.1`).
 //      - Seeds clean HLS `.m3u8`, FairPlay `#EXT-X-SESSION-KEY` `.m3u8`, and Widevine DASH `.mpd`
-//        into `chrome.storage.session` (`ezdl_streams_v1`), opens the real `popup.html`, asserts
+//        into `chrome.storage.session` (`downdeck_streams_v1`), opens the real `popup.html`, asserts
 //        FairPlay & Widevine render `DRM — Unsupported` with ZERO `Send` CTA, asserts clean
 //        HLS keeps its `Send` CTA, and confirms `send_stream` refuses DRM streams fail-closed.
 //   2. LinkGrabber v2 Nested Packages & Gallery Pagination Helper:
@@ -35,20 +35,20 @@ const IS_WIN = process.platform === "win32";
 const BROWSER_ARG = (process.argv[2] ?? (IS_WIN ? "edge" : "chromium")).toLowerCase();
 const EXT_DIR = resolve(".output/chrome-mv3-dev");
 const REPO_ROOT = resolve("../..");
-const BIN_DIR = process.env.EZDL_BIN_DIR
-  ? resolve(process.env.EZDL_BIN_DIR)
+const BIN_DIR = process.env.DOWNDECK_BIN_DIR
+  ? resolve(process.env.DOWNDECK_BIN_DIR)
   : join(REPO_ROOT, "target", "debug");
 const EXT = IS_WIN ? ".exe" : "";
 
-for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
+for (const bin of ["downdeck", "downdeck-daemon", "downdeck-native-host"]) {
   assert.ok(existsSync(join(BIN_DIR, `${bin}${EXT}`)), `Missing ${bin}${EXT} in ${BIN_DIR}`);
 }
 assert.ok(existsSync(join(EXT_DIR, "popup.html")), "Run `npm run build:chrome:dev` first");
 assert.ok(existsSync(join(EXT_DIR, "linkgrabber.html")), "Run `npm run build:chrome:dev` first");
 
 function resolveBrowserExe() {
-  if (process.env.EZDL_E2E_BROWSER && existsSync(process.env.EZDL_E2E_BROWSER)) {
-    return process.env.EZDL_E2E_BROWSER;
+  if (process.env.DOWNDECK_E2E_BROWSER && existsSync(process.env.DOWNDECK_E2E_BROWSER)) {
+    return process.env.DOWNDECK_E2E_BROWSER;
   }
   if (IS_WIN) {
     const winMap = {
@@ -65,7 +65,7 @@ function resolveBrowserExe() {
   return undefined;
 }
 
-const HOST_NAME = "dev.easydownload.native_host";
+const HOST_NAME = "io.github.mfayize.downdeck.native_host";
 
 function startLoopbackProbeServer() {
   const hits = [];
@@ -83,18 +83,18 @@ function startLoopbackProbeServer() {
 }
 
 async function main() {
-  const workDir = mkdtempSync(join(tmpdir(), "ezdl-m45-e2e-"));
+  const workDir = mkdtempSync(join(tmpdir(), "downdeck-m45-e2e-"));
   const portableDir = join(workDir, "portable");
   const profileDir = join(workDir, "profile");
   mkdirSync(portableDir, { recursive: true });
   mkdirSync(profileDir, { recursive: true });
   writeFileSync(join(portableDir, ".portable"), "");
-  for (const bin of ["ezdl", "ezdl-daemon", "ezdl-native-host"]) {
+  for (const bin of ["downdeck", "downdeck-daemon", "downdeck-native-host"]) {
     copyFileSync(join(BIN_DIR, `${bin}${EXT}`), join(portableDir, `${bin}${EXT}`));
   }
 
-  const ezdlBin = join(portableDir, `ezdl${EXT}`);
-  const daemonBin = join(portableDir, `ezdl-daemon${EXT}`);
+  const downdeckBin = join(portableDir, `downdeck${EXT}`);
+  const daemonBin = join(portableDir, `downdeck-daemon${EXT}`);
 
   const regKey = IS_WIN
     ? BROWSER_ARG === "edge"
@@ -105,7 +105,7 @@ async function main() {
     : "";
 
   const manifestDirOverride =
-    process.env.EZDL_NATIVE_MANIFEST_DIR ||
+    process.env.DOWNDECK_NATIVE_MANIFEST_DIR ||
     (!IS_WIN ? join(profileDir, "NativeMessagingHosts") : "");
   const unixManifestPath = IS_WIN
     ? ""
@@ -157,13 +157,13 @@ async function main() {
   const startedAt = Date.now();
 
   try {
-    execFileSync(ezdlBin, installArgs, { stdio: "ignore" });
+    execFileSync(downdeckBin, installArgs, { stdio: "ignore" });
     installed = true;
 
     const deadline = Date.now() + 8_000;
     while (Date.now() < deadline) {
       try {
-        execFileSync(ezdlBin, ["--portable", portableDir, "status"], { stdio: "ignore" });
+        execFileSync(downdeckBin, ["--portable", portableDir, "status"], { stdio: "ignore" });
         break;
       } catch {
         await new Promise((r) => setTimeout(r, 100));
@@ -243,7 +243,7 @@ async function main() {
     await sw.evaluate(async (tid) => {
       const now = Date.now();
       await globalThis.chrome.storage.session.set({
-        ezdl_streams_v1: {
+        downdeck_streams_v1: {
           entries: [
             {
               id: "clean-hls",
@@ -333,7 +333,7 @@ async function main() {
     assert.equal(drmSend.error, "refused");
 
     // 3. LinkGrabber v2 Nested Packages + Gallery Pagination Helper (zero background fetches!).
-    const captureKey = "ezdl_grab_m45e2e0123456789abcdef01";
+    const captureKey = "downdeck_grab_m45e2e0123456789abcdef01";
     await sw.evaluate(
       async ({ key, p }) => {
         await globalThis.chrome.storage.session.set({
@@ -413,7 +413,7 @@ async function main() {
     server.close();
     if (installed && !hadStateBefore) {
       try {
-        execFileSync(ezdlBin, uninstallArgs, { stdio: "ignore" });
+        execFileSync(downdeckBin, uninstallArgs, { stdio: "ignore" });
       } catch {
         // best-effort cleanup
       }

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how EASY DOWNLOAD saves on-demand HLS and DASH streams as a seekable `.mp4` without FFmpeg or `yt-dlp`: planning, parallel segments, clear-key decryption, remuxing, limits, recovery and the DRM boundary.
+Defines how Downdeck saves on-demand HLS and DASH streams as a seekable `.mp4` without FFmpeg or `yt-dlp`: planning, parallel segments, clear-key decryption, remuxing, limits, recovery and the DRM boundary.
 
 ## Requirements
 

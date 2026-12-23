@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Pure, I/O-free domain core for `EASY DOWNLOAD`.
+//! Pure, I/O-free domain core for `Downdeck`.
 //!
 //! Contains core architectural trait boundaries, `SafeDestPath` filename and
 //! template sanitization, `RuleRouter`, download lifecycle state machine,

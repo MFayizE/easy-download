@@ -59,7 +59,7 @@ fn expected(e: &Example) -> (Vec<u8>, Manifest) {
         name: e.name.into(),
         version: "1.0.0".into(),
         description: e.description.into(),
-        author: "EASY DOWNLOAD Contributors".into(),
+        author: "Downdeck Contributors".into(),
         wasm_file: "plugin.wasm".into(),
         wasm_sha256: sha_hex(&wasm),
         hooks: e.hooks.clone(),
@@ -77,7 +77,7 @@ fn expected(e: &Example) -> (Vec<u8>, Manifest) {
 
 #[test]
 fn checked_in_fixtures_match_their_wat_sources() {
-    let regen = std::env::var_os("EZDL_REGEN_FIXTURES").is_some();
+    let regen = std::env::var_os("DOWNDECK_REGEN_FIXTURES").is_some();
     for e in examples() {
         let (wasm, m) = expected(&e);
         let dir = examples_dir().join(e.dir);
@@ -92,7 +92,7 @@ fn checked_in_fixtures_match_their_wat_sources() {
         assert_eq!(
             std::fs::read(dir.join("plugin.wasm")).unwrap(),
             wasm,
-            "{}: plugin.wasm is stale (run with EZDL_REGEN_FIXTURES=1)",
+            "{}: plugin.wasm is stale (run with DOWNDECK_REGEN_FIXTURES=1)",
             e.dir
         );
         let on_disk = Manifest::parse(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();

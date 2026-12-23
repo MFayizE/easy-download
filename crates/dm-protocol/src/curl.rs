@@ -128,7 +128,7 @@ impl fmt::Display for CurlError {
                 let reason = match refusal {
                     Refusal::ReadsFile => "it reads or writes a local file",
                     Refusal::SendsData => "only downloads without a request body are supported",
-                    Refusal::ChoosesFolder => "choose the folder in EASY DOWNLOAD",
+                    Refusal::ChoosesFolder => "choose the folder in Downdeck",
                     Refusal::Credentials => {
                         "save the user name and password as a stored credential"
                     }

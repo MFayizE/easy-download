@@ -1,4 +1,4 @@
-/* EASY DOWNLOAD Semantic Design Tokens - extension subset (docs/design/MASTER.md §2–4, §6–7).
+/* Downdeck Semantic Design Tokens - extension subset (docs/design/MASTER.md §2–4, §6–7).
  * Every declaration here MUST match apps/desktop/src/styles/tokens.css verbatim (npm run tokens:parity).
  * Zero backdrop-filter, blur, gradients, glows, or remote fonts/CDNs.
  * Light defaults + dark emitted twice (`[data-theme="dark"]` and `prefers-color-scheme: dark`).

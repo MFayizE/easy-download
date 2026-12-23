@@ -105,8 +105,8 @@ function scoop(version, artifacts) {
       "64bit": arch("scoop 64bit", "windows-x86_64"),
       arm64: arch("scoop arm64", "windows-aarch64"),
     },
-    bin: "ezdl.exe",
-    shortcuts: [["ezdl-desktop.exe", PRODUCT]],
+    bin: "downdeck.exe",
+    shortcuts: [["downdeck-desktop.exe", PRODUCT]],
     persist: "data",
     checkver: { github: REPO },
     autoupdate: {
@@ -128,7 +128,7 @@ function homebrew(version, artifacts) {
   sha256 arm:   "${artifacts["homebrew arm"].sha256}",
          intel: "${artifacts["homebrew intel"].sha256}"
 
-  url "${REPO}/releases/download/v#{version}/EASY-DOWNLOAD_#{version}_#{arch}.dmg"
+  url "${REPO}/releases/download/v#{version}/Downdeck_#{version}_#{arch}.dmg"
   name "${PRODUCT}"
   desc "Daemon-first download manager"
   homepage "${REPO}"

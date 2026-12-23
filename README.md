@@ -1,4 +1,4 @@
-# EASY DOWNLOAD (`ezdl` / `ezdl-daemon`)
+# Downdeck (`downdeck` / `downdeck-daemon`)
 
 A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager written in Rust — engineered as a modern, high-reliability successor to Internet Download Manager (IDM).
 
@@ -12,7 +12,7 @@ A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manag
 - **Modern Secure Networking (`dm-net`):** HTTP/1.1 & HTTP/2 (`hyper` + `rustls` + `aws-lc-rs` + `rustls-platform-verifier`, zero `ring`, zero `reqwest`), isolated auto-fallback HTTP/3 (`quinn` + `h3`, `250 ms` Happy Eyeballs + circuit breaker), HTTP `CONNECT` & SOCKS5h proxies (`fast-socks5`), connect-time + proxy-mode SSRF defense, and manual per-hop redirect sanitization (`CVE-2026-64684`).
 - **Reduced-Copy Coalesced Disk I/O & Instant `O(1)` Completion:** Bounded `16 MiB` per-download write-back buffer, single-owner positioned disk writers, filesystem capability probing (NTFS unprivileged `FSCTL_SET_SPARSE`, APFS `F_PREALLOCATE`, ext4 `fallocate`, exFAT lazy growth, FAT32 `4 GiB` fail-fast), `< 1 ms` zero-reread BLAKE3 verification via `blake3::hazmat` Merkle folding, CRLF-safe OS Mark-of-the-Web (MOTW), and TOCTOU-safe non-clobbering atomic rename.
 - **Crash-Safe SQLite WAL Ledger & Portable Mode:** Bundled SQLite `3.55.0` (`rusqlite >= 0.44`, patching `RUSTSEC-2026-0459`), single-writer actor (`BEGIN IMMEDIATE`), sanitized FTS5 permanent history (*Relocated/Missing* tracking — never auto-purged), proven `W1–W6` crash recovery, and true portable mode (`./data/`).
-- **OS-Secured Local IPC & Multi-Client Architecture:** Unix Domain Sockets (`0700`/`0600`) and custom Windows Named Pipes (current-user SID DACL + `reject_remote_clients` + concurrent pipe rotation) layered with constant-time 256-bit bearer auth, serving `ezdl` CLI (Phase 1), Tauri v2 Desktop UI (Phase 2), WXT Browser Extensions (Phase 3), and Remote Web UI (Phase 6).
+- **OS-Secured Local IPC & Multi-Client Architecture:** Unix Domain Sockets (`0700`/`0600`) and custom Windows Named Pipes (current-user SID DACL + `reject_remote_clients` + concurrent pipe rotation) layered with constant-time 256-bit bearer auth, serving `downdeck` CLI (Phase 1), Tauri v2 Desktop UI (Phase 2), WXT Browser Extensions (Phase 3), and Remote Web UI (Phase 6).
 
 ---
 
@@ -20,21 +20,21 @@ A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manag
 
 Everything that listens on a network or runs third-party code is off by default.
 
-- **Remote daemon:** build `ezdl-daemon` with `--features remote,web-ui`, then opt in with `--listen-remote` (TLS, scoped API keys). The default daemon opens no TCP socket.
-- **Clients:** `ezdl --remote https://…` (key from `EZDL_REMOTE_TOKEN`, optional `--pin-sha256`), `ezdl tui`, and the same-origin Web UI.
+- **Remote daemon:** build `downdeck-daemon` with `--features remote,web-ui`, then opt in with `--listen-remote` (TLS, scoped API keys). The default daemon opens no TCP socket.
+- **Clients:** `downdeck --remote https://…` (key from `DOWNDECK_REMOTE_TOKEN`, optional `--pin-sha256`), `downdeck tui`, and the same-origin Web UI.
 - **Container and systemd:** [`docker/`](docker/), [`packaging/systemd/`](packaging/systemd/), [`docs/deployment/docker-and-systemd.md`](docs/deployment/docker-and-systemd.md).
-- **WASM plugins:** source builds only (`--features plugins` plus the `ezdl-plugin-host` binary); the release installers and the container image do not include them. See [`examples/plugins/`](examples/plugins/).
+- **WASM plugins:** source builds only (`--features plugins` plus the `downdeck-plugin-host` binary); the release installers and the container image do not include them. See [`examples/plugins/`](examples/plugins/).
 
 ---
 
 ## Streams, Hand-Off, MCP & Package Managers (Phase 7)
 
-- **HLS and DASH without extra programs:** `ezdl stream inspect <url>` and `ezdl stream add <url>` save a finished, unprotected stream as `.mp4`. Live and DRM-protected streams are refused. Other sites still need the optional `yt-dlp` sidecar.
-- **`curl` import:** paste a copied `curl` command into the desktop app or give it to `ezdl add`. The command is read as text and never run.
+- **HLS and DASH without extra programs:** `downdeck stream inspect <url>` and `downdeck stream add <url>` save a finished, unprotected stream as `.mp4`. Live and DRM-protected streams are refused. Other sites still need the optional `yt-dlp` sidecar.
+- **`curl` import:** paste a copied `curl` command into the desktop app or give it to `downdeck add`. The command is read as text and never run.
 - **Why is it slow?** Each download can explain what limits it, from the numbers the daemon already has.
 - **Metered connections:** an optional setting pauses downloads on a metered connection and resumes only those.
-- **Hand-off:** `ezdl handoff` moves a download to another EASY DOWNLOAD daemon.
-- **`ezdl mcp`:** a local MCP server over standard input and output, read-only unless started with `--allow-write`.
+- **Hand-off:** `downdeck handoff` moves a download to another Downdeck daemon.
+- **`downdeck mcp`:** a local MCP server over standard input and output, read-only unless started with `--allow-write`.
 - **After the download:** checksum files, minisign signatures, antivirus scan, extraction, hooks, webhooks and signed receipts, each only when you ask for it.
 - **Package managers:** each release build makes Winget, Scoop, Homebrew and AUR files ([`packaging/manifests/`](packaging/manifests/README.md)). Nothing is submitted automatically.
 
@@ -44,7 +44,7 @@ Everything that listens on a network or runs third-party code is off by default.
 
 | Metric | Target SLO |
 | :--- | :--- |
-| Headless `ezdl-daemon` idle RAM | `< 25 MB` RSS |
+| Headless `downdeck-daemon` idle RAM | `< 25 MB` RSS |
 | Desktop minimized-to-tray idle RAM (Phase 2) | `< 40 MB` combined RSS (`window.destroy()`) |
 | Desktop active window RAM (50k rows + 4 active) | `< 180 MB` combined RSS |
 | Desktop installer size (excl. optional sidecars) | `< 20 MB` |
@@ -68,10 +68,10 @@ Everything that listens on a network or runs third-party code is off by default.
 | `crates/dm-postproc` | Pure-Rust safe archive extractor (`CVE-2026-58052` + MOTW), `SecretVault`, opt-in media/RAR sidecars, AV/VT/hooks/webhooks |
 | `crates/dm-protocols` | Metalink (`.meta4`/`.metalink`), modular BitTorrent + BEP-19 WebSeed, pure-Rust SFTP (`russh` + TOFU), FTPS (`suppaftp`), zero-SDK S3 SigV4 / HF Hub / GitHub Releases & LFS |
 | `crates/dm-ipc` | Feature-gated (`server` / `client`) `axum` UDS/Named Pipe server and `hyper` + `tokio-tungstenite` client |
-| `crates/dm-daemon` | Composition root binary (`ezdl-daemon`) |
-| `crates/dm-cli` | Thin CLI binary (`ezdl`) with zero SQLite or server dependencies |
-| `crates/dm-native-host` | Native Messaging host (`ezdl-native-host`) & explicit opt-in per-user browser registrar (zero TLS/SQLite/GUI deps) |
-| `crates/dm-plugins` | Sandboxed WASM plugins (`wasmi`): the out-of-process `ezdl-plugin-host` and, behind `supervisor`, the daemon-side registry and supervisor |
+| `crates/dm-daemon` | Composition root binary (`downdeck-daemon`) |
+| `crates/dm-cli` | Thin CLI binary (`downdeck`) with zero SQLite or server dependencies |
+| `crates/dm-native-host` | Native Messaging host (`downdeck-native-host`) & explicit opt-in per-user browser registrar (zero TLS/SQLite/GUI deps) |
+| `crates/dm-plugins` | Sandboxed WASM plugins (`wasmi`): the out-of-process `downdeck-plugin-host` and, behind `supervisor`, the daemon-side registry and supervisor |
 
 ---
 

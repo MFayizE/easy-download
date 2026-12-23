@@ -1,6 +1,6 @@
 [package]
 name = "dm-db"
-description = "SQLite WAL single-writer actor, sanitized FTS5 permanent history, and W1-W6 crash recovery for EASY DOWNLOAD."
+description = "SQLite WAL single-writer actor, sanitized FTS5 permanent history, and W1-W6 crash recovery for Downdeck."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

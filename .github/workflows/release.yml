@@ -204,7 +204,7 @@ jobs:
             Write-Host "::warning::clang-cl not preinstalled on runner; relying on default toolchain"
           }
 
-      - name: Build ezdl-daemon (dist), ezdl CLI & ezdl-native-host (dist, no dev IDs)
+      - name: Build downdeck-daemon (dist), downdeck CLI & downdeck-native-host (dist, no dev IDs)
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -220,9 +220,9 @@ jobs:
           # passes small messages on.
           CARGO_PROFILE_DIST_OPT_LEVEL=s cargo build --locked --profile dist -p dm-native-host --target "$TARGET"
           cargo build --locked --profile dist -p dm-cli --target "$TARGET"
-          host_bin="target/$TARGET/dist/ezdl-native-host${BIN_EXT}"
+          host_bin="target/$TARGET/dist/downdeck-native-host${BIN_EXT}"
           if grep -c -F -- "$dev_id" "$host_bin" >/dev/null; then
-            echo "::error::dev extension ID leaked into release ezdl-native-host for $TARGET"
+            echo "::error::dev extension ID leaked into release downdeck-native-host for $TARGET"
             exit 1
           fi
           echo "OK: dev ID ${dev_id} absent from ${host_bin}"
@@ -237,8 +237,8 @@ jobs:
           fi
           echo "OK: dev origin refused (rc=3, 0 stdout bytes) on $TARGET"
           mkdir -p apps/desktop/src-tauri/binaries
-          cp "target/$TARGET/dist/ezdl-daemon${BIN_EXT}" "apps/desktop/src-tauri/binaries/ezdl-daemon-${TARGET}${BIN_EXT}"
-          cp "$host_bin" "apps/desktop/src-tauri/binaries/ezdl-native-host-${TARGET}${BIN_EXT}"
+          cp "target/$TARGET/dist/downdeck-daemon${BIN_EXT}" "apps/desktop/src-tauri/binaries/downdeck-daemon-${TARGET}${BIN_EXT}"
+          cp "$host_bin" "apps/desktop/src-tauri/binaries/downdeck-native-host-${TARGET}${BIN_EXT}"
 
       - name: Install frontend dependencies & build Tauri desktop installers
         working-directory: apps/desktop
@@ -246,7 +246,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
-          EZDL_MINISIGN_PUBKEY: ${{ vars.EZDL_MINISIGN_PUBKEY }}
+          DOWNDECK_MINISIGN_PUBKEY: ${{ vars.DOWNDECK_MINISIGN_PUBKEY }}
         run: |
           npm ci --ignore-scripts
           npx tauri build --target "${{ matrix.target }}" ${{ matrix.bundles_arg }}
@@ -282,11 +282,11 @@ jobs:
                 exit 1
               fi
             fi
-            before="$(awk -v p="$PLATFORM_KEY" -v e="${SAFE_NAME##*.}" '$1 == p && $2 == e { print $3 }' .github/ci/phase-6-installer-sizes.txt | tr -d '\r')"
-            [ -n "$before" ] || { echo "::error::no Phase 6 size for ${SAFE_NAME} on ${PLATFORM_KEY}"; exit 1; }
-            echo "Growth of ${SAFE_NAME} since Phase 6: ${before} -> ${SZ} bytes = $((SZ - before)) (limit 1000000)"
-            if [ $((SZ - before)) -gt 1000000 ]; then
-              echo "::error::${SAFE_NAME} grew by $((SZ - before)) bytes since Phase 6 (limit 1000000)"
+            before="$(awk -v p="$PLATFORM_KEY" -v e="${SAFE_NAME##*.}" '$1 == p && $2 == e { print $3 }' .github/ci/phase-7-installer-sizes.txt | tr -d '\r')"
+            [ -n "$before" ] || { echo "::error::no Phase 7 size for ${SAFE_NAME} on ${PLATFORM_KEY}"; exit 1; }
+            echo "Growth of ${SAFE_NAME} since Phase 7: ${before} -> ${SZ} bytes = $((SZ - before)) (limit 320000)"
+            if [ $((SZ - before)) -gt 320000 ]; then
+              echo "::error::${SAFE_NAME} grew by $((SZ - before)) bytes since Phase 7 (limit 320000)"
               exit 1
             fi
             cp "$f" "$OUT/${SAFE_NAME}"
@@ -298,19 +298,19 @@ jobs:
           fi
           echo "Verified ${INSTALLER_COUNT} installer(s) for ${PLATFORM_KEY}"
           # Portable bundle archive with .portable marker (Windows & Linux/macOS CLI+daemon)
-          PORT_DIR="portable-stage/easy-download-${PLATFORM_KEY}"
+          PORT_DIR="portable-stage/downdeck-${PLATFORM_KEY}"
           mkdir -p "$PORT_DIR"
           touch "$PORT_DIR/.portable"
-          cp "target/${TARGET}/dist/ezdl-daemon${BIN_EXT}" "$PORT_DIR/"
-          cp "target/${TARGET}/dist/ezdl${BIN_EXT}" "$PORT_DIR/"
-          cp "target/${TARGET}/dist/ezdl-native-host${BIN_EXT}" "$PORT_DIR/"
-          if [ -f "apps/desktop/src-tauri/target/${TARGET}/release/ezdl-desktop${BIN_EXT}" ]; then
-            cp "apps/desktop/src-tauri/target/${TARGET}/release/ezdl-desktop${BIN_EXT}" "$PORT_DIR/"
+          cp "target/${TARGET}/dist/downdeck-daemon${BIN_EXT}" "$PORT_DIR/"
+          cp "target/${TARGET}/dist/downdeck${BIN_EXT}" "$PORT_DIR/"
+          cp "target/${TARGET}/dist/downdeck-native-host${BIN_EXT}" "$PORT_DIR/"
+          if [ -f "apps/desktop/src-tauri/target/${TARGET}/release/downdeck-desktop${BIN_EXT}" ]; then
+            cp "apps/desktop/src-tauri/target/${TARGET}/release/downdeck-desktop${BIN_EXT}" "$PORT_DIR/"
           fi
           if [[ "$PLATFORM_KEY" == windows-* ]]; then
-            (cd portable-stage && 7z a -tzip "../${OUT}/easy-download-portable-${PLATFORM_KEY}.zip" "easy-download-${PLATFORM_KEY}" >/dev/null)
+            (cd portable-stage && 7z a -tzip "../${OUT}/downdeck-portable-${PLATFORM_KEY}.zip" "downdeck-${PLATFORM_KEY}" >/dev/null)
           else
-            tar -C portable-stage -czf "${OUT}/easy-download-portable-${PLATFORM_KEY}.tar.gz" "easy-download-${PLATFORM_KEY}"
+            tar -C portable-stage -czf "${OUT}/downdeck-portable-${PLATFORM_KEY}.tar.gz" "downdeck-${PLATFORM_KEY}"
           fi
           ls -la "$OUT"
 
@@ -355,11 +355,11 @@ jobs:
           cp apps/extension/.output/dist-chrome.zip release-artifacts/extension/
           cp apps/extension/.output/dist-firefox.zip release-artifacts/extension/
           # Deterministic source archive for AMO review (git archive HEAD + BUILD.md, zero node_modules/.output).
-          git archive --format=zip --prefix=easy-download-extension/ HEAD apps/extension -o /tmp/sources-base.zip
+          git archive --format=zip --prefix=downdeck-extension/ HEAD apps/extension -o /tmp/sources-base.zip
           python3 - <<'PY'
           import pathlib, textwrap, zipfile
           build_md = textwrap.dedent("""\
-              # Reproducing the EASY DOWNLOAD Firefox MV3 Extension
+              # Reproducing the Downdeck Firefox MV3 Extension
 
               Environment: Node.js 22.x, npm 10.x.
 
@@ -379,7 +379,7 @@ jobs:
                   zi.compress_type = zipfile.ZIP_DEFLATED
                   zi.external_attr = info.external_attr
                   zout.writestr(zi, zin.read(info.filename))
-              zi = zipfile.ZipInfo("easy-download-extension/BUILD.md", date_time=(1980, 1, 1, 0, 0, 0))
+              zi = zipfile.ZipInfo("downdeck-extension/BUILD.md", date_time=(1980, 1, 1, 0, 0, 0))
               zi.compress_type = zipfile.ZIP_DEFLATED
               zi.external_attr = 0o644 << 16
               zout.writestr(zi, build_md)
@@ -421,7 +421,7 @@ jobs:
           python3 - "$VERSION" "$DATE_UTC" <<'PY'
           import hashlib, json, pathlib, sys
           version, released_at = sys.argv[1], sys.argv[2]
-          repo_prefix = f"https://github.com/MFayizE/easy-download/releases/download/v{version}/"
+          repo_prefix = f"https://github.com/MFayizE/downdeck/releases/download/v{version}/"
           platforms = {}
           for pdir in sorted(pathlib.Path("collected").glob("release-*")):
               if not pdir.is_dir():
@@ -441,7 +441,7 @@ jobs:
                   if any(ch.isspace() for ch in chosen.name):
                       raise SystemExit(f"ERROR: artifact filename contains whitespace: {chosen.name!r}")
                   url = repo_prefix + chosen.name
-                  if not url.startswith("https://github.com/MFayizE/easy-download/releases/") or any(ch.isspace() for ch in url):
+                  if not url.startswith("https://github.com/MFayizE/downdeck/releases/") or any(ch.isspace() for ch in url):
                       raise SystemExit(f"ERROR: invalid manifest URL: {url!r}")
                   data = chosen.read_bytes()
                   platforms[key] = {
@@ -454,7 +454,7 @@ jobs:
           manifest = {
               "version": version,
               "released_at": released_at,
-              "notes": f"EASY DOWNLOAD {version} release",
+              "notes": f"Downdeck {version} release",
               "platforms": platforms,
           }
           pathlib.Path("dist-release/latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -565,7 +565,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/mfayize/easy-download
+          images: ghcr.io/mfayize/downdeck
           flavor: |
             latest=false
           tags: |
@@ -589,12 +589,12 @@ jobs:
       - name: Attest SLSA build provenance of the pushed digest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ghcr.io/mfayize/easy-download
+          subject-name: ghcr.io/mfayize/downdeck
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
       - name: Record the published digest
         run: |
-          echo "Published ghcr.io/mfayize/easy-download@${{ steps.build.outputs.digest }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Published ghcr.io/mfayize/downdeck@${{ steps.build.outputs.digest }}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   publish-draft-release:
     name: Create Draft GitHub Release
@@ -617,5 +617,5 @@ jobs:
           gh release create "$TAG" dist-release/* \
             --draft \
             --prerelease \
-            --title "EASY DOWNLOAD $TAG (Draft)" \
+            --title "Downdeck $TAG (Draft)" \
             --generate-notes

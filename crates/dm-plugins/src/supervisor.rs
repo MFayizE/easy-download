@@ -1,4 +1,4 @@
-//! Daemon-side supervisor: spawns `ezdl-plugin-host` inside a [`ProcessTreeGuard`], mediates its
+//! Daemon-side supervisor: spawns `downdeck-plugin-host` inside a [`ProcessTreeGuard`], mediates its
 //! two capability calls and enforces the wall-clock watchdog.
 //!
 //! Security properties (each covered by `tests/hostile_plugins.rs`):
@@ -133,7 +133,7 @@ pub struct InvokeResult {
     pub logs: Vec<(u8, String)>,
 }
 
-/// Spawns and supervises `ezdl-plugin-host`.
+/// Spawns and supervises `downdeck-plugin-host`.
 pub struct PluginSupervisor {
     host_exe: PathBuf,
     fetcher: Arc<dyn HttpFetcher>,
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn the_host_binary_is_never_looked_up_on_the_search_path() {
-        for bare in ["ezdl-plugin-host", "bin/ezdl-plugin-host", ""] {
+        for bare in ["downdeck-plugin-host", "bin/downdeck-plugin-host", ""] {
             assert_eq!(
                 checked_host_exe(std::path::Path::new(bare)).unwrap_err(),
                 PluginError::SpawnFailed,
@@ -559,7 +559,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("evil"), b"x").unwrap();
         std::fs::write(inside.join("real"), b"x").unwrap();
-        let link = inside.join("ezdl-plugin-host");
+        let link = inside.join("downdeck-plugin-host");
 
         std::os::unix::fs::symlink(outside.join("evil"), &link).unwrap();
         assert_eq!(

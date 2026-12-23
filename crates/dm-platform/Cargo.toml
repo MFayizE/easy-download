@@ -1,6 +1,6 @@
 [package]
 name = "dm-platform"
-description = "Isolated OS primitives (paths, lockfiles, FS probing, sparse/pre-alloc, MOTW, non-clobber rename, IPC ACLs) for EASY DOWNLOAD."
+description = "Isolated OS primitives (paths, lockfiles, FS probing, sparse/pre-alloc, MOTW, non-clobber rename, IPC ACLs) for Downdeck."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

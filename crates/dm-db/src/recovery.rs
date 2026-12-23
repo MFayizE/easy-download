@@ -54,14 +54,14 @@ pub struct RecoveryReport {
     pub rolled_back_blocks: usize,
 }
 
-/// Result of auditing a paused download's `.edpart` file (`W6`).
+/// Result of auditing a paused download's `.ddpart` file (`W6`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartialAuditResult {
     /// All stored block chaining values matched disk bytes.
     Healthy,
     /// One or more blocks were corrupted or truncated; invalid blocks rolled back.
     RolledBack { invalid_blocks: usize },
-    /// `.edpart` file is missing or completely unreadable on disk.
+    /// `.ddpart` file is missing or completely unreadable on disk.
     MissingPartialFile,
 }
 
@@ -99,7 +99,7 @@ pub fn reconcile_on_startup(
     Ok(report)
 }
 
-/// Audits a paused download's `.edpart` against all stored `download_block_hashes`
+/// Audits a paused download's `.ddpart` against all stored `download_block_hashes`
 /// rows (`W6`: external truncation or bit-flip corruption detection).
 pub fn audit_partial_file(
     conn: &mut Connection,
@@ -194,7 +194,7 @@ pub fn audit_partial_file(
             download_id,
             i64::try_from(recomputed_downloaded).unwrap_or(i64::MAX),
             format!(
-                "{} corrupted/truncated block(s) detected in .edpart",
+                "{} corrupted/truncated block(s) detected in .ddpart",
                 bad_blocks.len()
             ),
             now
@@ -238,7 +238,7 @@ fn reconcile_finalizing_row(
     mark_corrupted(
         conn,
         &cand.id,
-        "Finalizing row has ambiguous or missing .edpart and final_path",
+        "Finalizing row has ambiguous or missing .ddpart and final_path",
         now,
     )?;
     report.marked_corrupted.push(cand.id.clone());
@@ -317,7 +317,7 @@ fn reconcile_w4_pre_rename(
         mark_corrupted(
             conn,
             &cand.id,
-            "Partial .edpart failed W4 verification prior to rename",
+            "Partial .ddpart failed W4 verification prior to rename",
             now,
         )?;
         report.marked_corrupted.push(cand.id.clone());

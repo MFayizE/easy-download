@@ -25,7 +25,7 @@ The torrent engine MUST cap `.torrent` files and BEP-9 `ut_metadata` payloads at
 - **THEN** the metadata is rejected immediately and no output files are created
 
 ### Requirement: Safe Torrent Paths, Partial-Selection Pad Isolation, and OS MOTW
-Every file entry in a multi-file `.torrent` MUST pass `SafeDestPath` and archive-grade path sanitization (rejecting `..`, absolute/UNC paths, Windows reserved names, and `:`/ADS streams). Shared boundary-piece bytes belonging to unselected neighbor files MUST be written strictly to a hidden pad file inside `.edpart` staging and deleted on completion. OS Mark-of-the-Web (MOTW) MUST be applied unconditionally to every completed selected torrent file.
+Every file entry in a multi-file `.torrent` MUST pass `SafeDestPath` and archive-grade path sanitization (rejecting `..`, absolute/UNC paths, Windows reserved names, and `:`/ADS streams). Shared boundary-piece bytes belonging to unselected neighbor files MUST be written strictly to a hidden pad file inside `.ddpart` staging and deleted on completion. OS Mark-of-the-Web (MOTW) MUST be applied unconditionally to every completed selected torrent file.
 
 #### Scenario: Partial file selection never exposes unselected neighbor files
 - **WHEN** a user selects only file B from a multi-file torrent whose boundary piece overlaps unselected file A

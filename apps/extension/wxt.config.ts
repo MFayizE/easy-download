@@ -17,7 +17,7 @@ const CSP = [
 ].join("; ");
 
 /** Stable Firefox add-on ID (design Q1). */
-const GECKO_ID = "ezdl@easy-download.dev";
+const GECKO_ID = "downdeck@mfayize.github.io";
 
 /** Public half of the development keypair; its derived ID is `DEV_EXTENSION_IDS` in ids.rs. */
 function devPublicKey(): string {
@@ -31,8 +31,8 @@ export default defineConfig({
     artifactTemplate: "dist-{{browser}}.zip",
   },
   manifest: ({ browser, mode }) => ({
-    name: "EASY DOWNLOAD",
-    description: "Send downloads to your local EASY DOWNLOAD manager.",
+    name: "Downdeck",
+    description: "Send downloads to your local Downdeck manager.",
     permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms"],
     optional_permissions: ["webRequest", "cookies"],
     optional_host_permissions: ["<all_urls>"],

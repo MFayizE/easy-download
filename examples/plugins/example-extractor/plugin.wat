@@ -15,7 +15,7 @@
   (data (i32.const 96) "extract: scanning index")
   (global $bump (mut i32) (i32.const 1024))
 
-  (func (export "ezdl_alloc") (param $n i32) (result i32)
+  (func (export "downdeck_alloc") (param $n i32) (result i32)
     (local $p i32)
     (local.set $p (global.get $bump))
     (global.set $bump (i32.add (global.get $bump) (local.get $n)))
@@ -31,7 +31,7 @@
         (i32.or (i32.or (i32.eq (local.get $c) (i32.const 60)) (i32.eq (local.get $c) (i32.const 62)))
                 (i32.eq (local.get $c) (i32.const 39))))))
 
-  (func (export "ezdl_extract") (param $in_ptr i32) (param $in_len i32) (result i64)
+  (func (export "downdeck_extract") (param $in_ptr i32) (param $in_len i32) (result i64)
     (local $n i32) (local $i i32) (local $j i32) (local $o i32) (local $len i32) (local $count i32)
     (call $log (i32.const 1) (i32.const 96) (i32.const 23))
     (local.set $n (call $http (i32.const 16) (i32.const 35) (i32.const 0x10000) (i32.const 0x20000)))

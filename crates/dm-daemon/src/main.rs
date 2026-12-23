@@ -10,9 +10,9 @@ use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "ezdl-daemon",
+    name = "downdeck-daemon",
     version,
-    about = "Headless download engine daemon for EASY DOWNLOAD"
+    about = "Headless download engine daemon for Downdeck"
 )]
 #[allow(clippy::struct_excessive_bools)] // independent CLI switches
 struct DaemonCli {
@@ -73,7 +73,7 @@ struct DaemonCli {
     #[arg(long, value_name = "DIR")]
     remote_dest_root: Option<PathBuf>,
 
-    /// Serve the Web UI and the API below this path, for example `/ezdl`. Use it behind a reverse
+    /// Serve the Web UI and the API below this path, for example `/downdeck`. Use it behind a reverse
     /// proxy that forwards the path unchanged. `--public-origin` stays without a path.
     #[cfg(feature = "remote")]
     #[arg(long, value_name = "PATH")]
@@ -94,7 +94,7 @@ struct DaemonCli {
 #[derive(Debug, clap::Subcommand)]
 enum DaemonCommand {
     /// Create a remote API key directly in the local database (bootstrap before the first
-    /// `--listen-remote` start, e.g. `docker run --rm ... ezdl-daemon remote-key create`).
+    /// `--listen-remote` start, e.g. `docker run --rm ... downdeck-daemon remote-key create`).
     RemoteKey {
         #[command(subcommand)]
         action: RemoteKeyAction,
@@ -201,7 +201,7 @@ async fn async_main() {
     let runtime = match DaemonRuntime::start(cfg).await {
         Ok(rt) => rt,
         Err(err) => {
-            error!(error = %err, "failed starting ezdl-daemon");
+            error!(error = %err, "failed starting downdeck-daemon");
             std::process::exit(1);
         }
     };
@@ -209,7 +209,7 @@ async fn async_main() {
     info!(
         endpoint = ?runtime.endpoint,
         foreground = args.foreground,
-        "ezdl-daemon is ready"
+        "downdeck-daemon is ready"
     );
 
     let shutdown = runtime.shutdown.clone();

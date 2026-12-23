@@ -132,7 +132,7 @@ mod enabled {
                 "-p",
                 "dm-plugins",
                 "--bin",
-                "ezdl-plugin-host",
+                "downdeck-plugin-host",
                 "--message-format=json",
             ])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -148,11 +148,12 @@ mod enabled {
             .lines()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .find_map(|v| {
-                (v["reason"] == "compiler-artifact" && v["target"]["name"] == "ezdl-plugin-host")
+                (v["reason"] == "compiler-artifact"
+                    && v["target"]["name"] == "downdeck-plugin-host")
                     .then(|| v["executable"].as_str().map(PathBuf::from))
                     .flatten()
             })
-            .expect("ezdl-plugin-host path")
+            .expect("downdeck-plugin-host path")
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -341,8 +342,8 @@ mod enabled {
         let echo = tmp.path().join("echo");
         let wasm = wat::parse_str(
             r#"(module (memory (export "memory") 2)
-                 (func (export "ezdl_alloc") (param i32) (result i32) (i32.const 1024))
-                 (func (export "ezdl_post_hook") (param $p i32) (param $n i32) (result i64)
+                 (func (export "downdeck_alloc") (param i32) (result i32) (i32.const 1024))
+                 (func (export "downdeck_post_hook") (param $p i32) (param $n i32) (result i64)
                    (i64.or (i64.shl (i64.extend_i32_u (local.get $p)) (i64.const 32))
                            (i64.extend_i32_u (local.get $n)))))"#,
         )
@@ -396,7 +397,7 @@ mod enabled {
             PluginService::with_transport(tmp.path().join("plugins"), host_binary(), &transport);
         install(&service, &example("example-extractor"), false);
         transport.set_network_binding(NetworkBindingPolicy {
-            bind_interface: Some(NetworkInterface::by_name("ezdl-no-such-nic0")),
+            bind_interface: Some(NetworkInterface::by_name("downdeck-no-such-nic0")),
             vpn_kill_switch: true,
         });
         let result = service
@@ -417,7 +418,7 @@ mod enabled {
     impl Cli {
         fn run(&self, args: &[&str]) -> std::process::Output {
             Command::new(&self.bin)
-                .env("EZDL_DAEMON_BIN", &self.daemon)
+                .env("DOWNDECK_DAEMON_BIN", &self.daemon)
                 .arg("--portable")
                 .arg(self.portable.path())
                 .args(args)
@@ -429,7 +430,7 @@ mod enabled {
             let out = self.run(args);
             assert!(
                 out.status.success(),
-                "ezdl {args:?}: {}{}",
+                "downdeck {args:?}: {}{}",
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr)
             );
@@ -443,19 +444,23 @@ mod enabled {
         }
     }
 
-    /// The shipped path end to end: real `ezdl`, real `ezdl-daemon` (which must find the host
+    /// The shipped path end to end: real `downdeck`, real `downdeck-daemon` (which must find the host
     /// binary next to itself), real sandbox. `cdn.example.test` never resolves, so the plugin's
     /// one fetch fails and it reports no candidates.
     #[test]
     fn cli_installs_enables_and_runs_the_example_extractor() {
-        let daemon = PathBuf::from(env!("CARGO_BIN_EXE_ezdl-daemon"));
+        let daemon = PathBuf::from(env!("CARGO_BIN_EXE_downdeck-daemon"));
         let dir = daemon.parent().unwrap();
         assert_eq!(
             host_binary().parent().unwrap(),
             dir,
             "the daemon looks for the host binary next to itself"
         );
-        let bin = dir.join(if cfg!(windows) { "ezdl.exe" } else { "ezdl" });
+        let bin = dir.join(if cfg!(windows) {
+            "downdeck.exe"
+        } else {
+            "downdeck"
+        });
         assert!(bin.is_file(), "run `cargo build -p dm-cli` first");
         let cli = Cli {
             bin,

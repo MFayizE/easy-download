@@ -37,6 +37,8 @@ jobs:
           # Reads the cache that the Ubuntu test-matrix job writes, and writes none.
           shared-key: test-x86_64-unknown-linux-gnu-test-matrix
           save-if: false
+      - name: Assert no former product name is left (content and paths, with deliberate violations)
+        run: bash .github/ci/check-old-names.sh
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy (-D warnings)
@@ -222,15 +224,15 @@ jobs:
             done
           done
           echo "OK: shiguredo_mp4 is in dm-protocols and absent from dm-core, dm-cli, dm-native-host and dm-plugins on all 6 Tier-1 targets"
-      - name: Assert metered-connection detection stays in ezdl-daemon (6 targets, with deliberate violations)
+      - name: Assert metered-connection detection stays in downdeck-daemon (6 targets, with deliberate violations)
         run: bash .github/ci/check-metered-boundary.sh
-      - name: Assert the default ezdl-daemon dependency tree is unchanged by the remote stack
+      - name: Assert the default downdeck-daemon dependency tree is unchanged by the remote stack
         run: |
           set -euo pipefail
           target=x86_64-unknown-linux-gnu
           cargo tree -p dm-daemon --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u > /tmp/default-crates.txt
           diff -u .github/ci/dm-daemon-default-crates.txt /tmp/default-crates.txt \
-            || { echo "::error::default ezdl-daemon dependency set changed (baseline: .github/ci/dm-daemon-default-crates.txt)"; exit 1; }
+            || { echo "::error::default downdeck-daemon dependency set changed (baseline: .github/ci/dm-daemon-default-crates.txt)"; exit 1; }
           cargo tree -p dm-daemon --features remote --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u > /tmp/remote-crates.txt
           added="$(comm -13 /tmp/default-crates.txt /tmp/remote-crates.txt | tr '\n' ' ' | sed 's/ $//')"
           echo "crates added by --features remote: ${added}"
@@ -263,12 +265,12 @@ jobs:
                 fi
               done
             done
-            # 2. The `ezdl-plugin-host` sandbox (dm-plugins without `supervisor`).
+            # 2. The `downdeck-plugin-host` sandbox (dm-plugins without `supervisor`).
             names="$(tree -p dm-plugins --target "$target")"
             grep -qx wasmi <<<"$names" || { echo "::error::vacuous dm-plugins tree on $target"; exit 1; }
             for c in dm-net dm-db dm-storage dm-postproc dm-protocols dm-ipc dm-platform dm-core dm-protocol rusqlite axum hyper rustls tokio aws-lc-rs ring reqwest openssl openssl-sys native-tls; do
               if grep -qx "$c" <<<"$names"; then
-                echo "::error::'$c' is linked into the ezdl-plugin-host sandbox on $target"
+                echo "::error::'$c' is linked into the downdeck-plugin-host sandbox on $target"
                 exit 1
               fi
             done
@@ -288,7 +290,7 @@ jobs:
       - name: Assert dm-cli thin-client boundary (released CLI = remote client enabled, and the thin build)
         run: |
           set -euo pipefail
-          # The released `ezdl` enables the `remote` feature by default (`--remote`, `--pin-sha256`); the
+          # The released `downdeck` enables the `remote` feature by default (`--remote`, `--pin-sha256`); the
           # `--no-default-features` build is the pre-Phase-6 thin client. Both must stay thin on every target.
           for target in \
             x86_64-pc-windows-msvc \
@@ -433,7 +435,7 @@ jobs:
       - name: Run workspace test suite
         env:
           # A test on Windows writes one entry to the credential store of the runner and removes it.
-          EZDL_TEST_OS_KEYRING: "1"
+          DOWNDECK_TEST_OS_KEYRING: "1"
         run: cargo test --workspace --locked
       - name: Show what this system answers about metered connections (S7.6 on macOS, S7.7 on Linux)
         # Part of the suite above; here its measurements are printed.
@@ -466,12 +468,12 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
-      - name: Build ezdl-daemon and ezdl with the remote features
+      - name: Build downdeck-daemon and downdeck with the remote features
         run: cargo build -p dm-daemon -p dm-cli --features dm-daemon/remote,dm-cli/remote --locked
       - name: Test the remote stack (route policy, P1 auth, sessions, TLS, hostile suite, resume, remote client)
         env:
-          # The live `ezdl --remote` tests must run (not skip) against the remote-capable daemon built above.
-          EZDL_REQUIRE_REMOTE_E2E: "1"
+          # The live `downdeck --remote` tests must run (not skip) against the remote-capable daemon built above.
+          DOWNDECK_REQUIRE_REMOTE_E2E: "1"
         run: |
           set -euo pipefail
           cargo test -p dm-ipc --features remote,remote-client --locked
@@ -491,67 +493,67 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked --profile dist -p dm-daemon
-          default_size="$(stat -c %s target/dist/ezdl-daemon)"
-          echo "default ezdl-daemon (dist): ${default_size} bytes"
+          default_size="$(stat -c %s target/dist/downdeck-daemon)"
+          echo "default downdeck-daemon (dist): ${default_size} bytes"
           if [ "$default_size" -gt 23000000 ]; then
-            echo "::error::default ezdl-daemon is ${default_size} B, over the 23,000,000 B Phase 5 budget"
+            echo "::error::default downdeck-daemon is ${default_size} B, over the 23,000,000 B Phase 5 budget"
             exit 1
           fi
-          cp target/dist/ezdl-daemon /tmp/ezdl-daemon-default
+          cp target/dist/downdeck-daemon /tmp/downdeck-daemon-default
           cargo build --locked --profile dist -p dm-daemon --features remote
-          remote_size="$(stat -c %s target/dist/ezdl-daemon)"
-          echo "remote-enabled ezdl-daemon (dist): ${remote_size} bytes (delta $((remote_size - default_size)))"
+          remote_size="$(stat -c %s target/dist/downdeck-daemon)"
+          echo "remote-enabled downdeck-daemon (dist): ${remote_size} bytes (delta $((remote_size - default_size)))"
           if [ "$remote_size" -gt 24000000 ]; then
-            echo "::error::remote-enabled ezdl-daemon is ${remote_size} B, over the 24,000,000 B Phase 6 ceiling"
+            echo "::error::remote-enabled downdeck-daemon is ${remote_size} B, over the 24,000,000 B Phase 6 ceiling"
             exit 1
           fi
           # The default binary must contain none of the remote-only surface.
-          for needle in "__Host-ezdl_session" "remote-key" "listen-remote" "ratatui" "crossterm"; do
-            if grep -c -F -- "$needle" /tmp/ezdl-daemon-default >/dev/null; then
-              echo "::error::default ezdl-daemon contains remote-only string '${needle}'"
+          for needle in "__Host-downdeck_session" "remote-key" "listen-remote" "ratatui" "crossterm"; do
+            if grep -c -F -- "$needle" /tmp/downdeck-daemon-default >/dev/null; then
+              echo "::error::default downdeck-daemon contains remote-only string '${needle}'"
               exit 1
             fi
           done
           echo "OK: default build carries no remote strings"
           # Phase 6 M6.3: remote + embedded Web UI stays inside the same ceiling.
           cargo build --locked --profile dist -p dm-daemon --features remote,web-ui
-          webui_size="$(stat -c %s target/dist/ezdl-daemon)"
-          echo "remote+web-ui ezdl-daemon (dist): ${webui_size} bytes (delta vs remote $((webui_size - remote_size)))"
+          webui_size="$(stat -c %s target/dist/downdeck-daemon)"
+          echo "remote+web-ui downdeck-daemon (dist): ${webui_size} bytes (delta vs remote $((webui_size - remote_size)))"
           if [ "$webui_size" -gt 24000000 ]; then
-            echo "::error::remote+web-ui ezdl-daemon is ${webui_size} B, over the 24,000,000 B ceiling"
+            echo "::error::remote+web-ui downdeck-daemon is ${webui_size} B, over the 24,000,000 B ceiling"
             exit 1
           fi
-          grep -c -F -- "default-src 'none'; script-src 'self'" target/dist/ezdl-daemon >/dev/null \
+          grep -c -F -- "default-src 'none'; script-src 'self'" target/dist/downdeck-daemon >/dev/null \
             || { echo "::error::web-ui daemon does not embed the locked CSP"; exit 1; }
           # Phase 6 M6.2: the released thin client (remote client enabled) stays small.
           cargo build --locked --profile dist -p dm-cli
-          ezdl_size="$(stat -c %s target/dist/ezdl)"
-          echo "released ezdl (dist, remote + tui): ${ezdl_size} bytes"
-          if [ "$ezdl_size" -gt 8000000 ]; then
-            echo "::error::ezdl is ${ezdl_size} B, over the 8,000,000 B Phase 6 budget (remote + tui)"
+          downdeck_size="$(stat -c %s target/dist/downdeck)"
+          echo "released downdeck (dist, remote + tui): ${downdeck_size} bytes"
+          if [ "$downdeck_size" -gt 8000000 ]; then
+            echo "::error::downdeck is ${downdeck_size} B, over the 8,000,000 B Phase 6 budget (remote + tui)"
             exit 1
           fi
           cargo build --locked --profile dist -p dm-cli --no-default-features
-          thin_size="$(stat -c %s target/dist/ezdl)"
-          echo "thin ezdl (dist, --no-default-features): ${thin_size} bytes"
+          thin_size="$(stat -c %s target/dist/downdeck)"
+          echo "thin downdeck (dist, --no-default-features): ${thin_size} bytes"
           # The thin binary carries no terminal-UI code at all.
           for needle in "ratatui" "crossterm"; do
-            if grep -c -F -- "$needle" target/dist/ezdl >/dev/null; then
-              echo "::error::thin ezdl contains '${needle}'"
+            if grep -c -F -- "$needle" target/dist/downdeck >/dev/null; then
+              echo "::error::thin downdeck contains '${needle}'"
               exit 1
             fi
           done
           # The daemon sizes above were measured with `-p dm-daemon` alone; re-assert nothing leaked in.
           cargo build --locked --profile dist -p dm-daemon
-          final_default="$(stat -c %s target/dist/ezdl-daemon)"
-          [ "$final_default" -le 23000000 ] || { echo "::error::default ezdl-daemon grew to ${final_default} B"; exit 1; }
-          for program in ezdl ezdl-daemon; do
+          final_default="$(stat -c %s target/dist/downdeck-daemon)"
+          [ "$final_default" -le 23000000 ] || { echo "::error::default downdeck-daemon grew to ${final_default} B"; exit 1; }
+          for program in downdeck downdeck-daemon; do
             if readelf -SW "target/dist/$program" | grep -q ' \.symtab '; then
               echo "::error::$program has a symbol table; see the note on package profiles in Cargo.toml"
               exit 1
             fi
           done
-          echo "OK: ezdl (remote + tui) ${ezdl_size} B <= 8,000,000 B; thin ${thin_size} B; default ezdl-daemon ${final_default} B <= 23,000,000 B"
+          echo "OK: downdeck (remote + tui) ${downdeck_size} B <= 8,000,000 B; thin ${thin_size} B; default downdeck-daemon ${final_default} B <= 23,000,000 B"
 
   # ---------------------------------------------------------------------------
   # Phase 6 — Milestone 6.3: remote Web UI (`apps/web`), fork-PR safe (no secrets, read-only token)
@@ -630,7 +632,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
-      - name: Build ezdl-daemon (remote + web-ui) and ezdl
+      - name: Build downdeck-daemon (remote + web-ui) and downdeck
         run: cargo build -p dm-daemon -p dm-cli --features dm-daemon/web-ui --locked
       - name: Install Playwright (lockfile-exact, no lifecycle scripts) and browsers
         working-directory: apps/web/e2e
@@ -639,14 +641,14 @@ jobs:
           npx playwright install --with-deps chromium firefox
       - name: Playwright Chromium + Firefox at /, behind a prefix-keeping and a prefix-stripping proxy (S6.6, S7.8)
         working-directory: apps/web/e2e
-        run: node run.mjs --daemon "$GITHUB_WORKSPACE/target/debug/ezdl-daemon" --ezdl "$GITHUB_WORKSPACE/target/debug/ezdl"
+        run: node run.mjs --daemon "$GITHUB_WORKSPACE/target/debug/downdeck-daemon" --downdeck "$GITHUB_WORKSPACE/target/debug/downdeck"
       # ffmpeg only makes the test fixtures: the script starts the daemon with an empty PATH, so no
       # sidecar or other program takes part in saving the streams (Phase 7, task 1.14).
       - name: Install ffmpeg to generate HLS fixtures
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Save HLS streams with no sidecar and decode them in Chromium (Phase 7, M7.1)
         working-directory: apps/web/e2e
-        run: node streams.mjs --daemon "$GITHUB_WORKSPACE/target/debug/ezdl-daemon" --ezdl "$GITHUB_WORKSPACE/target/debug/ezdl"
+        run: node streams.mjs --daemon "$GITHUB_WORKSPACE/target/debug/downdeck-daemon" --downdeck "$GITHUB_WORKSPACE/target/debug/downdeck"
       # Phase 7 M7.3: `GET /v1/downloads/{id}/diagnostics` with 16 active downloads.
       - name: Diagnostics with sixteen downloads (Phase 7, M7.3)
         run: cargo test -p dm-daemon --locked --test m73 speed::sixteen -- --nocapture
@@ -681,13 +683,13 @@ jobs:
         run: cargo test -p dm-daemon --release --locked --test m73 speed::polling -- --ignored --nocapture
       - name: Idle memory of the default daemon (Phase 7, M7.6)
         run: |
-          cargo build -p dm-daemon --release --locked --bin ezdl-daemon
-          target/release/ezdl-daemon --portable "$RUNNER_TEMP/idle" &
+          cargo build -p dm-daemon --release --locked --bin downdeck-daemon
+          target/release/downdeck-daemon --portable "$RUNNER_TEMP/idle" &
           pid=$!
           sleep 10
           rss=$(awk '/^VmRSS:/ { print $2 * 1024 }' "/proc/$pid/status")
           kill "$pid"
-          echo "idle memory of ezdl-daemon after 10 s: $rss B"
+          echo "idle memory of downdeck-daemon after 10 s: $rss B"
           test "$rss" -gt 0
           test "$rss" -lt 25000000
 
@@ -728,7 +730,7 @@ jobs:
           grep -Eq '^ENTRYPOINT \["' "$f"          || { echo "::error::ENTRYPOINT must be exec form"; exit 1; }
           grep -Eq '^CMD \["' "$f"                 || { echo "::error::CMD must be exec form"; exit 1; }
           grep -Eq '^HEALTHCHECK ' "$f"            || { echo "::error::HEALTHCHECK missing"; exit 1; }
-          grep -Eq '^  CMD \["/usr/local/bin/ezdl"' "$f" || { echo "::error::HEALTHCHECK must be exec form (no shell, no curl)"; exit 1; }
+          grep -Eq '^  CMD \["/usr/local/bin/downdeck"' "$f" || { echo "::error::HEALTHCHECK must be exec form (no shell, no curl)"; exit 1; }
           # ADR-039: the runtime base carries no OpenSSL or libstdc++.
           grep -Eq '^FROM gcr\.io/distroless/base-nossl-debian13:nonroot@sha256:[0-9a-f]{64} AS runtime$' "$f" \
             || { echo "::error::runtime base must be the digest-pinned base-nossl-debian13:nonroot"; exit 1; }
@@ -750,18 +752,18 @@ jobs:
           load: true
           push: false
           provenance: false
-          tags: ezdl:ci
+          tags: downdeck:ci
           cache-from: type=gha,scope=container-ci-${{ matrix.arch }}
           cache-to: type=gha,scope=container-ci-${{ matrix.arch }},mode=min
-      - name: The image has no `ezdl mcp`
+      - name: The image has no `downdeck mcp`
         run: |
           set -euo pipefail
-          run() { docker run --rm --network none --entrypoint /usr/local/bin/ezdl ezdl:ci "$@"; }
+          run() { docker run --rm --network none --entrypoint /usr/local/bin/downdeck downdeck:ci "$@"; }
           run --version
           code=0
           run mcp --help >/tmp/mcp.out 2>&1 || code=$?
           cat /tmp/mcp.out
-          [ "$code" -eq 2 ] || { echo "::error::\`ezdl mcp\` ended with ${code} instead of 2"; exit 1; }
+          [ "$code" -eq 2 ] || { echo "::error::\`downdeck mcp\` ended with ${code} instead of 2"; exit 1; }
           grep -qF "unrecognized subcommand 'mcp'" /tmp/mcp.out || { echo "::error::unexpected answer"; exit 1; }
           run --help >/tmp/help.out
           grep -qE '^  add ' /tmp/help.out || { echo "::error::no command list"; exit 1; }
@@ -772,12 +774,12 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          arch="$(docker image inspect ezdl:ci --format '{{.Architecture}}')"
+          arch="$(docker image inspect downdeck:ci --format '{{.Architecture}}')"
           echo "S6.9 runner: $(uname -m), image architecture: ${arch}"
           [ "$arch" = "$EXPECTED_ARCH" ] || { echo "::error::image is ${arch}, expected ${EXPECTED_ARCH}"; exit 1; }
           # `.Size` is the compressed size under the containerd image store and the unpacked size
           # under overlay2, so sum the file sizes of the exported root filesystem instead.
-          cid="$(docker create ezdl:ci)"
+          cid="$(docker create downdeck:ci)"
           size="$(docker export "$cid" | tar -tv | awk '{ s += $3 } END { printf "%d", s }')"
           docker rm "$cid" >/dev/null
           echo "S6.8 image size: ${size} bytes (uncompressed, sum of file sizes)"
@@ -787,26 +789,26 @@ jobs:
           if [ "$EXPECTED_ARCH" = arm64 ] && [ "$size" -gt 48504871 ]; then
             echo "::error::arm64 image is ${size} B, over the 48,504,871 B limit of Phase 7"; exit 1
           fi
-          user="$(docker image inspect ezdl:ci --format '{{.Config.User}}')"
+          user="$(docker image inspect downdeck:ci --format '{{.Config.User}}')"
           echo "S6.8 Config.User: ${user}"
           [ "$user" = "65532:65532" ] || { echo "::error::Config.User is '${user}'"; exit 1; }
-          if docker run --rm --entrypoint /bin/sh ezdl:ci -c true >/tmp/sh.out 2>&1; then
+          if docker run --rm --entrypoint /bin/sh downdeck:ci -c true >/tmp/sh.out 2>&1; then
             echo "::error::a shell exists in the runtime image"; exit 1
           fi
           echo "S6.8 /bin/sh: $(tr -d '\n' </tmp/sh.out | cut -c1-160)"
           grep -qiE 'no such file|not found|executable file' /tmp/sh.out || { echo "::error::unexpected failure: $(cat /tmp/sh.out)"; exit 1; }
           for sh in /bin/bash /busybox/sh /usr/bin/sh; do
-            if docker run --rm --entrypoint "$sh" ezdl:ci -c true >/dev/null 2>&1; then echo "::error::$sh exists"; exit 1; fi
+            if docker run --rm --entrypoint "$sh" downdeck:ci -c true >/dev/null 2>&1; then echo "::error::$sh exists"; exit 1; fi
           done
-          meta="$(docker image inspect ezdl:ci; docker history --no-trunc ezdl:ci)"
-          if grep -Eq 'ezdl_[A-Za-z0-9]{8}_[A-Za-z0-9_-]{20}|BEGIN (RSA |EC )?PRIVATE KEY|password|secret' <<<"$meta"; then
+          meta="$(docker image inspect downdeck:ci; docker history --no-trunc downdeck:ci)"
+          if grep -Eq 'ddk_[A-Za-z0-9]{8}_[A-Za-z0-9_-]{20}|BEGIN (RSA |EC )?PRIVATE KEY|password|secret' <<<"$meta"; then
             echo "::error::secret-looking text in image metadata/history"; exit 1
           fi
           echo "OK: image <= 60 MB, user 65532:65532, no shell, no secret in inspect/history"
       - name: Runtime libraries, package inventory and sidecars under a noexec /tmp (S7.5, RF-4)
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
-        run: bash docker/check-runtime-image.sh ezdl:ci "$EXPECTED_ARCH"
+        run: bash docker/check-runtime-image.sh downdeck:ci "$EXPECTED_ARCH"
       - name: Hardened runtime E2E (read-only, cap-drop ALL, no-new-privileges, SIGTERM)
         run: |
           set -euo pipefail
@@ -820,18 +822,18 @@ jobs:
           sudo chmod 0700 "$work/data"
           hard=(--read-only --cap-drop=ALL --security-opt=no-new-privileges:true --tmpfs /tmp:size=64m,noexec,nosuid,nodev --user 65532:65532 --pids-limit 256 --memory 512m)
           # Bootstrap the first API key (printed once; only its Argon2id verifier is stored).
-          key="$(docker run --rm "${hard[@]}" -v "$work/data:/data" --entrypoint /usr/local/bin/ezdl-daemon ezdl:ci \
+          key="$(docker run --rm "${hard[@]}" -v "$work/data:/data" --entrypoint /usr/local/bin/downdeck-daemon downdeck:ci \
                    --portable /data remote-key create --label ci --scope control)"
           echo "::add-mask::$key"
           [ -n "$key" ] || { echo "::error::no key printed"; exit 1; }
-          docker run -d --name ezdl "${hard[@]}" \
+          docker run -d --name downdeck "${hard[@]}" \
             --health-interval 3s --health-start-period 3s --health-retries 10 \
             -p 127.0.0.1:18443:8443 \
             -v "$work/data:/data" -v "$work/downloads:/downloads" -v "$work/certs:/certs:ro" \
-            ezdl:ci --foreground --portable /data --dest-dir /downloads \
+            downdeck:ci --foreground --portable /data --dest-dir /downloads \
               --listen-remote 0.0.0.0:8443 --tls-cert /certs/server.crt --tls-key /certs/server.key \
               --public-origin https://localhost:18443 --remote-dest-root /downloads >/dev/null
-          cleanup() { docker logs --tail 60 ezdl 2>&1 | sed 's/ezdl_[A-Za-z0-9_]*/ezdl_<redacted>/g' || true; docker rm -f ezdl >/dev/null 2>&1 || true; }
+          cleanup() { docker logs --tail 60 downdeck 2>&1 | sed 's/ddk_[A-Za-z0-9_]*/ddk_<redacted>/g' || true; docker rm -f downdeck >/dev/null 2>&1 || true; }
           trap 'status=$?; [ $status -eq 0 ] || cleanup' EXIT
           ca=(--cacert "$work/certs/server.crt")
           for _ in $(seq 1 60); do
@@ -841,11 +843,11 @@ jobs:
           [ "$code" = "200" ] || { echo "::error::Web UI never answered 200 (last: $code)"; exit 1; }
           # Docker HEALTHCHECK (exec form, over the local socket) turns healthy.
           for _ in $(seq 1 60); do
-            h="$(docker inspect --format '{{.State.Health.Status}}' ezdl)"; [ "$h" = "healthy" ] && break; sleep 1
+            h="$(docker inspect --format '{{.State.Health.Status}}' downdeck)"; [ "$h" = "healthy" ] && break; sleep 1
           done
           echo "S6.8 HEALTHCHECK status: $h"; [ "$h" = "healthy" ] || { echo "::error::container never became healthy"; exit 1; }
-          docker exec ezdl /usr/local/bin/ezdl --portable /data --no-autostart daemon status
-          echo "S6.8 docker exec ezdl daemon status: exit 0"
+          docker exec downdeck /usr/local/bin/downdeck --portable /data --no-autostart daemon status
+          echo "S6.8 docker exec downdeck daemon status: exit 0"
           hdr="$(curl -s -D - -o /dev/null "${ca[@]}" https://localhost:18443/)"
           csp="$(grep -i '^content-security-policy:' <<<"$hdr" | tr -d '\r' | cut -d' ' -f2-)"
           want="default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -858,47 +860,47 @@ jobs:
           [ "$anon" = "401" ] && [ "$auth" = "200" ] || { echo "::error::unexpected /v1/health statuses"; exit 1; }
           # Idle memory (cgroup, as reported by docker).
           sleep 5
-          mem="$(docker stats --no-stream --format '{{.MemUsage}}' ezdl | awk '{print $1}')"
+          mem="$(docker stats --no-stream --format '{{.MemUsage}}' downdeck | awk '{print $1}')"
           bytes="$(awk -v m="$mem" 'BEGIN{ match(m,/[A-Za-z]+/); n=substr(m,1,RSTART-1)+0; u=substr(m,RSTART); f=(u=="KiB")?1024:(u=="MiB")?1048576:(u=="GiB")?1073741824:(u=="kB")?1000:(u=="MB")?1000000:1; printf "%d", n*f }')"
           echo "S6.8 idle container memory: ${mem} (${bytes} B)"
           [ "$bytes" -lt 31457280 ] || { echo "::error::idle memory ${mem} is not under 30 MiB"; exit 1; }
           # SIGTERM: graceful exit 0, fast.
           t0="$(date +%s%N)"
-          docker kill --signal=TERM ezdl >/dev/null
-          rc="$(docker wait ezdl)"
+          docker kill --signal=TERM downdeck >/dev/null
+          rc="$(docker wait downdeck)"
           t1="$(date +%s%N)"
           ms=$(( (t1 - t0) / 1000000 ))
           echo "S6.8 SIGTERM: exit code ${rc} after ${ms} ms"
           [ "$rc" = "0" ] || { echo "::error::exit code ${rc} after SIGTERM"; exit 1; }
           [ "$ms" -lt 2000 ] || { echo "::error::SIGTERM took ${ms} ms (limit 2000 ms)"; exit 1; }
-          docker rm ezdl >/dev/null
+          docker rm downdeck >/dev/null
           trap - EXIT
           echo "OK: hardened container served HTTPS + the Web UI, healthy, idle ${mem}, SIGTERM exit 0 in ${ms} ms"
       - name: systemd units (syntax, mandatory hardening, offline exposure score)
         if: matrix.arch == 'amd64'
         run: |
           set -euo pipefail
-          sys=packaging/systemd/ezdl-daemon.service
-          usr=packaging/systemd/ezdl-daemon-user.service
-          for d in NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes PrivateTmp=yes PrivateDevices=yes ProtectKernelTunables=yes ProtectKernelModules=yes ProtectControlGroups=yes ProtectClock=yes ProtectHostname=yes RestrictNamespaces=yes RestrictRealtime=yes RestrictSUIDSGID=yes LockPersonality=yes MemoryDenyWriteExecute=yes SystemCallArchitectures=native SystemCallFilter=@system-service CapabilityBoundingSet= AmbientCapabilities= UMask=0077 StateDirectory=ezdl StateDirectoryMode=0700 RuntimeDirectory=ezdl RuntimeDirectoryMode=0700 ConfigurationDirectory=ezdl ConfigurationDirectoryMode=0700 User=ezdl Group=ezdl TimeoutStopSec=15 Restart=on-failure; do
+          sys=packaging/systemd/downdeck-daemon.service
+          usr=packaging/systemd/downdeck-daemon-user.service
+          for d in NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes PrivateTmp=yes PrivateDevices=yes ProtectKernelTunables=yes ProtectKernelModules=yes ProtectControlGroups=yes ProtectClock=yes ProtectHostname=yes RestrictNamespaces=yes RestrictRealtime=yes RestrictSUIDSGID=yes LockPersonality=yes MemoryDenyWriteExecute=yes SystemCallArchitectures=native SystemCallFilter=@system-service CapabilityBoundingSet= AmbientCapabilities= UMask=0077 StateDirectory=downdeck StateDirectoryMode=0700 RuntimeDirectory=downdeck RuntimeDirectoryMode=0700 ConfigurationDirectory=downdeck ConfigurationDirectoryMode=0700 User=downdeck Group=downdeck TimeoutStopSec=15 Restart=on-failure; do
             grep -Eq "^${d}\$" "$sys" || { echo "::error::$sys lacks ${d}"; exit 1; }
           done
-          grep -Eq '^ReadWritePaths=/var/lib/ezdl ' "$sys" || { echo "::error::ReadWritePaths"; exit 1; }
+          grep -Eq '^ReadWritePaths=/var/lib/downdeck ' "$sys" || { echo "::error::ReadWritePaths"; exit 1; }
           for unit in "$sys" "$usr"; do
             grep -Eq '^RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK$' "$unit" || { echo "::error::$unit lacks RestrictAddressFamilies"; exit 1; }
           done
-          grep -Eq '^EnvironmentFile=-/etc/ezdl/daemon.env$' "$sys" || { echo "::error::EnvironmentFile"; exit 1; }
+          grep -Eq '^EnvironmentFile=-/etc/downdeck/daemon.env$' "$sys" || { echo "::error::EnvironmentFile"; exit 1; }
           for d in NoNewPrivileges=yes ProtectSystem=full PrivateTmp=yes ProtectKernelTunables=yes ProtectControlGroups=yes RestrictSUIDSGID=yes LockPersonality=yes MemoryDenyWriteExecute=yes UMask=0077; do
             grep -Eq "^${d}\$" "$usr" || { echo "::error::$usr lacks ${d}"; exit 1; }
           done
           # No secret may ever be placed in a unit or in the env template.
-          if grep -Eiq 'ezdl_[A-Za-z0-9]{8}_|BEGIN .*PRIVATE KEY|token=|password' packaging/systemd/*; then
+          if grep -Eiq 'ddk_[A-Za-z0-9]{8}_|BEGIN .*PRIVATE KEY|token=|password' packaging/systemd/*; then
             echo "::error::secret-looking text in packaging/systemd"; exit 1
           fi
-          sudo useradd --system --no-create-home --shell /usr/sbin/nologin ezdl 2>/dev/null || true
-          sudo install -m 0755 /bin/true /usr/local/bin/ezdl-daemon
-          mkdir -p "$HOME/.local/bin" && install -m 0755 /bin/true "$HOME/.local/bin/ezdl-daemon"
-          sudo mkdir -p /etc/ezdl /srv/ezdl-downloads
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin downdeck 2>/dev/null || true
+          sudo install -m 0755 /bin/true /usr/local/bin/downdeck-daemon
+          mkdir -p "$HOME/.local/bin" && install -m 0755 /bin/true "$HOME/.local/bin/downdeck-daemon"
+          sudo mkdir -p /etc/downdeck /srv/downdeck-downloads
           systemd-analyze verify --man=no "$PWD/$sys"
           # (`--user` needs a live user manager; the unit file itself is checked in system mode.)
           systemd-analyze verify --man=no "$PWD/$usr"
@@ -906,7 +908,7 @@ jobs:
           out="$(systemd-analyze security --offline=true --no-pager "$PWD/$sys" 2>&1 || true)"
           tail -4 <<<"$out"
           level="$(grep -oE 'exposure level for [^:]+: [0-9.]+' <<<"$out" | grep -oE '[0-9.]+$' | tail -n1)"
-          echo "S6.8 systemd exposure level of ezdl-daemon.service: ${level:-unknown}"
+          echo "S6.8 systemd exposure level of downdeck-daemon.service: ${level:-unknown}"
           awk -v l="${level:-}" 'BEGIN{ exit !(l != "" && l + 0 <= 3.0) }' \
             || { echo "::error::systemd exposure level '${level:-unknown}' is not <= 3.0"; exit 1; }
           echo "OK: systemd units verified"
@@ -938,20 +940,20 @@ jobs:
           cargo clippy --locked -p dm-daemon --features plugins --all-targets -- -D warnings
       - name: Test dm-plugins (hostile WASM containment suite, signed examples)
         run: cargo test --locked -p dm-plugins
-      - name: Test ezdl-daemon with plugins (local-only routes, sandboxed post_hook)
+      - name: Test downdeck-daemon with plugins (local-only routes, sandboxed post_hook)
         run: |
           set -euo pipefail
-          # The daemon E2E drives the real `ezdl` CLI, which `-p dm-daemon` alone does not build.
+          # The daemon E2E drives the real `downdeck` CLI, which `-p dm-daemon` alone does not build.
           cargo build --locked -p dm-cli
           cargo test --locked -p dm-daemon --features plugins
-      - name: Build dist ezdl-plugin-host and enforce the 4 MB budget
+      - name: Build dist downdeck-plugin-host and enforce the 4 MB budget
         run: |
           set -euo pipefail
-          cargo build --locked --profile dist -p dm-plugins --bin ezdl-plugin-host
-          size="$(stat -c %s target/dist/ezdl-plugin-host)"
-          echo "dist ezdl-plugin-host: ${size} bytes"
+          cargo build --locked --profile dist -p dm-plugins --bin downdeck-plugin-host
+          size="$(stat -c %s target/dist/downdeck-plugin-host)"
+          echo "dist downdeck-plugin-host: ${size} bytes"
           if [ "$size" -gt 4000000 ]; then
-            echo "::error::ezdl-plugin-host is ${size} B, over the 4,000,000 B budget"
+            echo "::error::downdeck-plugin-host is ${size} B, over the 4,000,000 B budget"
             exit 1
           fi
       - name: Assert the sandbox binary links no daemon, network, database or TLS code
@@ -962,11 +964,11 @@ jobs:
           grep -qx wasmi <<<"$names" || { echo "::error::vacuous tree"; exit 1; }
           for c in dm-net dm-db dm-storage dm-postproc dm-protocols dm-ipc rusqlite axum hyper rustls tokio aws-lc-rs ring reqwest openssl openssl-sys native-tls; do
             if grep -qx "$c" <<<"$names"; then
-              echo "::error::'$c' is linked into ezdl-plugin-host"
+              echo "::error::'$c' is linked into downdeck-plugin-host"
               exit 1
             fi
           done
-          echo "OK: ezdl-plugin-host has zero dm-net/dm-db/rusqlite/axum/ring/reqwest/openssl"
+          echo "OK: downdeck-plugin-host has zero dm-net/dm-db/rusqlite/axum/ring/reqwest/openssl"
 
   fuzz-compile:
     name: Fuzz Targets Build Check
@@ -1070,8 +1072,8 @@ jobs:
           ext=""
           if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
           mkdir -p binaries ../dist
-          : > "binaries/ezdl-daemon-${triple}${ext}"
-          : > "binaries/ezdl-native-host-${triple}${ext}"
+          : > "binaries/downdeck-daemon-${triple}${ext}"
+          : > "binaries/downdeck-native-host-${triple}${ext}"
           echo '<!doctype html><title>ci</title>' > ../dist/index.html
       - name: Format
         run: cargo fmt --check
@@ -1140,15 +1142,15 @@ jobs:
             aarch64-unknown-linux-gnu \
             aarch64-apple-darwin \
             x86_64-apple-darwin; do
-            names="$(cargo tree --locked -p ezdl-desktop --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
-            for must in ezdl-desktop dm-native-host dm-ipc dm-protocol dm-platform; do
-              grep -qx "$must" <<<"$names" || { echo "::error::expected ${must} in ezdl-desktop tree on ${target} (vacuous or missing)"; exit 1; }
+            names="$(cargo tree --locked -p downdeck-desktop --target "$target" --color never -e normal,build --prefix none | awk '{print $1}' | sort -u)"
+            for must in downdeck-desktop dm-native-host dm-ipc dm-protocol dm-platform; do
+              grep -qx "$must" <<<"$names" || { echo "::error::expected ${must} in downdeck-desktop tree on ${target} (vacuous or missing)"; exit 1; }
             done
             # Note: `flate2` is reached solely through `tauri-macros -> tauri-codegen -> png/ico`
             # (compile-time icon embedding, NOT via dm-postproc).
             for forbidden in shiguredo_mp4 dm-plugins wasmi ratatui crossterm dm-core dm-db dm-net dm-storage dm-postproc dm-protocols roxmltree librqbit librqbit-bencode librqbit-core librqbit-dht librqbit-peer-protocol librqbit-utp librqbit-tracker-comms russh russh-sftp suppaftp hickory-resolver ssh2 libssh2-sys axum-extra zip sevenz-rust2 tar bzip2 ruzstd lzma-rust2 keyring-core tauri-plugin-http tauri-plugin-updater; do
               if grep -qx "$forbidden" <<<"$names"; then
-                echo "::error::Forbidden dependency '${forbidden}' leaked into ezdl-desktop on ${target}"
+                echo "::error::Forbidden dependency '${forbidden}' leaked into downdeck-desktop on ${target}"
                 exit 1
               fi
             done
@@ -1217,9 +1219,9 @@ jobs:
           dev_id="$(grep -E '^pub const DEV_EXTENSION_IDS' crates/dm-native-host/src/ids.rs | grep -oE '"[a-p]{32}"' | tr -d '"' | head -n1)"
           [ -n "$dev_id" ] || { echo "::error::could not read the dev extension ID from ids.rs"; exit 1; }
           cargo build --profile dist -p dm-native-host --locked
-          bin=target/dist/ezdl-native-host
+          bin=target/dist/downdeck-native-host
           size="$(stat -c %s "$bin")"
-          echo "dist ezdl-native-host: ${size} bytes"
+          echo "dist downdeck-native-host: ${size} bytes"
           # M3.1 stub was 987 KB; M3.2 links dm-ipc (hyper + tokio-tungstenite) -> ~1.99 MB Linux / ~2.21 MB Windows raw.
           # Tracked in docs/benchmarks/phase-3-browser-baseline.md; compressed installer growth target remains <= 1 MB (M3.4).
           if [ "$size" -gt 2500000 ]; then
@@ -1337,7 +1339,7 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: apps/extension/package-lock.json
-      - name: Build ezdl, ezdl-daemon, and dev ezdl-native-host
+      - name: Build downdeck, downdeck-daemon, and dev downdeck-native-host
         run: |
           cargo build -p dm-cli -p dm-daemon --locked
           cargo build -p dm-native-host --features dev-extension-ids --locked
@@ -1392,7 +1394,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends firefox
           which firefox
           firefox --version
-      - name: Build ezdl, ezdl-daemon, and ezdl-native-host
+      - name: Build downdeck, downdeck-daemon, and downdeck-native-host
         run: cargo build -p dm-cli -p dm-daemon -p dm-native-host --locked
       - name: Install extension deps and build firefox-mv3
         working-directory: apps/extension

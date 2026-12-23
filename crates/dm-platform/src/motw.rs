@@ -81,12 +81,12 @@ pub fn format_windows_zone_identifier(meta: &OriginMetadata) -> String {
 }
 
 /// Formats the Gatekeeper-recognized macOS `com.apple.quarantine` ASCII xattr:
-/// `0081;<unix_ts_hex>;EASY DOWNLOAD;` (strictly omitting the `0x0040`
+/// `0081;<unix_ts_hex>;Downdeck;` (strictly omitting the `0x0040`
 /// user-approved bit).
 pub fn format_macos_quarantine(meta: &OriginMetadata) -> String {
     debug_assert_eq!(MACOS_QUARANTINE_FLAGS & 0x0040, 0);
     format!(
-        "{:04x};{:x};EASY DOWNLOAD;",
+        "{:04x};{:x};Downdeck;",
         MACOS_QUARANTINE_FLAGS, meta.timestamp_secs
     )
 }
@@ -370,7 +370,7 @@ mod tests {
         };
 
         let attr = format_macos_quarantine(&meta);
-        assert_eq!(attr, "0081;6789abcd;EASY DOWNLOAD;");
+        assert_eq!(attr, "0081;6789abcd;Downdeck;");
 
         let flag_hex = attr.split(';').next().expect("flags prefix");
         let parsed_flags = u16::from_str_radix(flag_hex, 16).expect("valid hex flags");

@@ -28,7 +28,7 @@ impl ReceiptSigner {
         data_dir.join("keys").join("receipt-ed25519.pk8")
     }
 
-    /// Public key beside it, so `ezdl receipt verify` can recognise this installation.
+    /// Public key beside it, so `downdeck receipt verify` can recognise this installation.
     pub fn public_key_path(data_dir: &Path) -> PathBuf {
         data_dir.join("keys").join("receipt-ed25519.pub")
     }

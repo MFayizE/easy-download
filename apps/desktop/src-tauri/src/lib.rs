@@ -1,4 +1,4 @@
-//! EASY DOWNLOAD desktop shell (Milestone 2.2): a thin Tauri v2 client of `ezdl-daemon`.
+//! Downdeck desktop shell (Milestone 2.2): a thin Tauri v2 client of `downdeck-daemon`.
 //!
 //! * All daemon access happens in this Rust backend via `dm-ipc` (`client`). The WebView never
 //!   receives the bearer token, pipe/socket names, or filesystem access ([`commands`]).
@@ -78,7 +78,7 @@ pub fn apply_portable_override<R: tauri::Runtime>(context: &mut tauri::Context<R
 /// Never panics on expected failures; unrecoverable start-up errors print to stderr and exit `1`.
 pub fn run() {
     if let Err(err) = try_run() {
-        eprintln!("ezdl-desktop: fatal start-up error: {err}");
+        eprintln!("downdeck-desktop: fatal start-up error: {err}");
         std::process::exit(1);
     }
 }
@@ -89,7 +89,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
     let exe = std::env::current_exe().ok();
     let env_portable = std::env::var_os(PORTABLE_ENV_VAR);
 
-    // Same resolver as `ezdl` / `ezdl-daemon` (dm-platform): shell and daemon never disagree.
+    // Same resolver as `downdeck` / `downdeck-daemon` (dm-platform): shell and daemon never disagree.
     let dirs = portable::resolve_dirs(args.clone(), exe.as_deref(), env_portable.as_deref())?;
     let bench_cfg = bench_ui::parse_args(&args);
     let launch_urls = window::validate_forwarded_args(
