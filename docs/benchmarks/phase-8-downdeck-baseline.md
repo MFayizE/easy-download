@@ -193,7 +193,7 @@ The seven open suggestions:
 - **macOS:** the window in WKWebView, the template icon in the menu bar on light and dark, the notarisation prompt.
 - **Linux:** the window in WebKitGTK, the tray icon in GNOME, KDE and others, Wayland.
 - **Windows on ARM**, more than one monitor, and scaling other than 100 %.
-- **Installers:** none was installed. The contents were opened, and the programs of the portable archive were started.
+- **Installers:** none was installed before the sign-off. The contents were opened, and the programs of the portable archive were started. Since then the Windows `.exe` was installed, see §10; the `.msi` and the packages for macOS and Linux were not.
 - **Screen readers:** names and roles were read from the accessibility tree, not heard.
 - **Phones:** the Web UI was tested at 390 px in a desktop browser. It was not installed on an Android phone.
 
@@ -205,6 +205,7 @@ The seven open suggestions:
 
 **Behaviour**
 
+- The Windows `.exe` installer does not stop a running daemon (§10). Uninstalling then leaves `downdeck-daemon.exe` behind, and an update keeps the old one.
 - A paused download that is resumed while no place is free is still shown as "Paused", not as "Queued" (daemon, older than Phase 8).
 - `F1` does nothing while another dialog is open.
 - After the first-steps card is closed, the focus goes to the page, not to a control.
@@ -216,3 +217,23 @@ The seven open suggestions:
 - The notices inside the installers were looked up by hand for §3. CI checks the portable archives for Windows, the extension zips, the image and the files of the Web UI.
 - The memory of a list with 50,000 downloads was not measured again since Phase 2.
 - CI compares the names of crates, not their versions; the unchanged lock files cover the versions.
+
+## 10. After the archive: programs and data shared one folder
+
+The first real installation on Windows, after the sign-off, showed a defect of the rename in Milestone 8.1. The `.exe` installer puts the programs into `%LOCALAPPDATA%\Downdeck`, and the daemon kept its data in `%LOCALAPPDATA%\downdeck`. Windows ignores the case of names, so both were one folder. Under the former product name the two names were different.
+
+**Fix:** on Windows the data is now in `%LOCALAPPDATA%\downdeck-data`. `ui-state.json` moved there too; before, it was in the folder of the WebView2 profile, which the uninstaller can delete. macOS, Linux, portable mode and the installer template are unchanged. There was no release, so nothing is migrated.
+
+Checked with a real installation (debug build of the fix, stock Tauri template, Windows 11):
+
+| Step | Programs `Downdeck\` | Data `downdeck-data\` |
+| :--- | :--- | :--- |
+| Install | 3 programs, 2 licences, `uninstall.exe` | does not exist yet |
+| Start, download a file, close, quit | unchanged, compared by SHA-256 | database, token while the daemon runs, `ui-state.json` |
+| Uninstall, daemon stopped | gone | unchanged, compared by SHA-256 |
+| Install again and start | as before | the download is still in the list |
+| Uninstall with "Delete the application data" | gone, and the WebView2 profile too | unchanged, compared by SHA-256 |
+| Uninstall while the daemon runs (after "Quit") | `downdeck-daemon.exe` stays | stays |
+| Install another build while the daemon runs | the old `downdeck-daemon.exe` stays, exit code `0` | stays |
+
+The last two rows are not caused by the folders. The stock template looks only for a running `downdeck-desktop.exe`. This is open.

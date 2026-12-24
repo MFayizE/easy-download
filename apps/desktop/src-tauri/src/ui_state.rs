@@ -1,7 +1,6 @@
 //! Schema-versioned `ui-state.json` persistence and monitor-validated window geometry.
 //!
-//! The file lives in `app_local_data_dir()` (portable-aware: `./data/` under
-//! `AppDirectoriesOverride::Root`). Writes are atomic (temp file + `sync_all` + rename). Geometry is
+//! [`file_path`] says where the file lives. Writes are atomic (temp file + `sync_all` + rename). Geometry is
 //! stored as a *logical* size plus a *physical* position and the scale factor it was captured at,
 //! so it can be re-validated against whatever monitors are attached at the next launch.
 
@@ -10,12 +9,28 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use dm_platform::AppDirs;
 use serde::{Deserialize, Serialize};
 
 /// Current on-disk schema version. A file with any other version is ignored (defaults used).
 pub const SCHEMA_VERSION: u32 = 1;
-/// File name inside the app local data directory.
+/// Name of the file.
 pub const FILE_NAME: &str = "ui-state.json";
+
+/// Path of the file: on Windows in the data folder of the daemon, elsewhere in Tauri's
+/// `app_local_data_dir()`. In portable mode both are `./data/`.
+///
+/// On Windows, `app_local_data_dir()` is the folder of the WebView2 profile, which the uninstaller
+/// deletes when the user ticks "Delete the application data".
+#[must_use]
+pub fn file_path(dirs: &AppDirs, app_local_data_dir: &Path) -> PathBuf {
+    let dir = if cfg!(windows) {
+        &dirs.root_dir
+    } else {
+        app_local_data_dir
+    };
+    dir.join(FILE_NAME)
+}
 
 /// Default window size in logical pixels (matches `docs/design/MASTER.md` section 4).
 pub const DEFAULT_SIZE: (f64, f64) = (1100.0, 680.0);
@@ -734,6 +749,25 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn file_is_with_the_daemon_data_on_windows_and_in_the_tauri_folder_elsewhere() {
+        let dir = TempDir::new().expect("tempdir");
+        let dirs = dm_platform::resolve_app_dirs_with_env(Some(dir.path()), None, None)
+            .expect("portable dirs");
+        let tauri = dir.path().join("io.github.mfayize.downdeck");
+        let expected = if cfg!(windows) {
+            &dirs.root_dir
+        } else {
+            &tauri
+        };
+        assert_eq!(file_path(&dirs, &tauri), expected.join("ui-state.json"));
+        // Portable mode: Tauri's folder is `./data/` too, on every system.
+        assert_eq!(
+            file_path(&dirs, &dirs.root_dir),
+            dir.path().join("data").join("ui-state.json")
+        );
+    }
 
     fn monitor(x: i32, y: i32, w: u32, h: u32, scale: f64) -> MonitorRect {
         MonitorRect {

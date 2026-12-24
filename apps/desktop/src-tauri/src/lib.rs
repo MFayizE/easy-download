@@ -204,7 +204,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::quit_and_stop_daemon,
         ])
         .setup(move |app| {
-            let ui_path = app.path().app_local_data_dir()?.join(ui_state::FILE_NAME);
+            let ui_path = ui_state::file_path(&setup_dirs, &app.path().app_local_data_dir()?);
 
             let handle = app.handle().clone();
             let supervisor = Arc::new(Supervisor::new(

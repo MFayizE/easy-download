@@ -8,6 +8,12 @@ use crate::error::PlatformError;
 /// Canonical marker filename next to the executable activating portable mode.
 pub const PORTABLE_MARKER_FILE: &str = ".portable";
 
+/// Name of the data folder under `%LOCALAPPDATA%` on Windows.
+///
+/// Not `downdeck`: the installer puts the programs into `%LOCALAPPDATA%\Downdeck`, and Windows
+/// ignores the case of names, so programs and data would share one folder.
+pub const WINDOWS_DATA_DIR_NAME: &str = "downdeck-data";
+
 /// Maximum safe Unix domain socket path byte length before falling back to
 /// `/tmp/dd-<uid>-<hash>/daemon.sock` (macOS `sun_path` limit is 104 bytes).
 pub const MAX_SAFE_UNIX_SOCKET_PATH_BYTES: usize = 96;
@@ -137,7 +143,7 @@ fn resolve_standard_os_dirs() -> Result<AppDirs, PlatformError> {
             .ok_or_else(|| {
                 PlatformError::InvalidInput("LOCALAPPDATA environment variable is unset".to_owned())
             })?
-            .join("downdeck");
+            .join(WINDOWS_DATA_DIR_NAME);
         Ok(AppDirs {
             mode: AppMode::Standard,
             db_dir: base.join("db"),
@@ -338,7 +344,48 @@ mod tests {
         let fake_exe = dir.path().join("downdeck-daemon.exe");
         let resolved = resolve_app_dirs(None, Some(&fake_exe)).expect("resolve standard");
         assert!(!resolved.is_portable());
-        assert_eq!(resolved.root_dir.file_name(), Some(OsStr::new("downdeck")));
+        let expected = if cfg!(windows) {
+            "downdeck-data"
+        } else {
+            "downdeck"
+        };
+        assert_eq!(resolved.root_dir.file_name(), Some(OsStr::new(expected)));
+    }
+
+    /// `a` is `b` or lies inside it, for a file system that ignores case.
+    #[cfg(windows)]
+    fn is_same_or_inside(a: &Path, b: &Path) -> bool {
+        let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        lower(a).starts_with(lower(b))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_data_is_apart_from_the_programs_and_the_web_view() {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"));
+        let dirs = resolve_app_dirs_with_env(None, None, None).expect("resolve standard");
+        assert_eq!(dirs.root_dir, local.join("downdeck-data"));
+
+        // The programs (NSIS installer), and the WebView2 profile, which the uninstaller can delete.
+        for other in ["Downdeck", "io.github.mfayize.downdeck"] {
+            let other = local.join(other);
+            assert!(!is_same_or_inside(&dirs.root_dir, &other), "{other:?}");
+            assert!(!is_same_or_inside(&other, &dirs.root_dir), "{other:?}");
+        }
+        // The check sees the former collision.
+        assert!(is_same_or_inside(
+            &local.join("downdeck"),
+            &local.join("Downdeck")
+        ));
+
+        for dir in [
+            &dirs.db_dir,
+            &dirs.config_dir,
+            &dirs.logs_dir,
+            &dirs.run_dir,
+        ] {
+            assert!(dir.starts_with(&dirs.root_dir), "{dir:?}");
+        }
     }
 
     #[test]

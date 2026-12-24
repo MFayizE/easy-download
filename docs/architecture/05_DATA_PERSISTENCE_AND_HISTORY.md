@@ -242,10 +242,19 @@ Portable mode activates if **any** of these hold (priority order): `--portable <
 
 | Artifact | Standard OS Mode | True Portable Mode (`./data/` next to exe or `<dir>`) |
 | :--- | :--- | :--- |
-| **SQLite DB + WAL/SHM** | Windows: `%LOCALAPPDATA%\downdeck\db\`<br>macOS: `~/Library/Application Support/downdeck/db/`<br>Linux: `$XDG_DATA_HOME/downdeck/db/` | `<portable_root>/data/db/downdeck.db` |
-| **Config & Logs** | OS Config/Cache dirs | `<portable_root>/data/config/` & `<portable_root>/data/logs/` |
-| **Runtime IPC & Token** | Windows: Named Pipe + `%LOCALAPPDATA%\downdeck\run\daemon.token`<br>Unix: `$XDG_RUNTIME_DIR/downdeck/` (`0700`) | Windows: Named Pipe (mode-scoped name) + `<portable_root>/data/run/daemon.token`<br>Unix: `<portable_root>/data/run/daemon.sock` *(fallback `/tmp/dd-<uid>-<hash>/daemon.sock` if portable path exceeds 104-byte Unix `sun_path` limit!)* |
-| **WebView Profile (Phase 2)** | Default OS WebView dir | `<portable_root>/data/` (Windows: `EBWebView/`) via Tauri `AppDirectoriesOverride` *(macOS WKWebView cache caveat documented in ADR-005)* |
+| **SQLite DB + WAL/SHM** | Windows: `%LOCALAPPDATA%\downdeck-data\db\`<br>macOS: `~/Library/Application Support/downdeck/db/`<br>Linux: `$XDG_DATA_HOME/downdeck/db/` | `<portable_root>/data/db/downdeck.db` |
+| **Config & Logs** | Windows: `%LOCALAPPDATA%\downdeck-data\config\` & `…\logs\`<br>macOS, Linux: OS Config/Cache dirs | `<portable_root>/data/config/` & `<portable_root>/data/logs/` |
+| **Runtime IPC & Token** | Windows: Named Pipe + `%LOCALAPPDATA%\downdeck-data\run\daemon.token`<br>Unix: `$XDG_RUNTIME_DIR/downdeck/` (`0700`) | Windows: Named Pipe (mode-scoped name) + `<portable_root>/data/run/daemon.token`<br>Unix: `<portable_root>/data/run/daemon.sock` *(fallback `/tmp/dd-<uid>-<hash>/daemon.sock` if portable path exceeds 104-byte Unix `sun_path` limit!)* |
+| **Window state** (`ui-state.json`) | Windows: `%LOCALAPPDATA%\downdeck-data\`<br>macOS, Linux: Tauri's `app_local_data_dir()` | `<portable_root>/data/ui-state.json` |
+| **WebView Profile (Phase 2)** | Default OS WebView dir (Windows: `%LOCALAPPDATA%\io.github.mfayize.downdeck\`) | `<portable_root>/data/` (Windows: `EBWebView/`) via Tauri `AppDirectoriesOverride` *(macOS WKWebView cache caveat documented in ADR-005)* |
+
+**Windows: three separate folders under `%LOCALAPPDATA%`.** They must never contain one another, also when the case of names is ignored; unit tests in `dm-platform` and in the desktop shell check this.
+
+| Folder | Contents | Removed by the uninstaller |
+| :--- | :--- | :--- |
+| `Downdeck\` | Programs and licences, written by the `.exe` installer (the `.msi` uses `Program Files`) | yes; `downdeck-daemon.exe` stays if the daemon still runs |
+| `io.github.mfayize.downdeck\` | WebView2 profile and cache, cached update files | only if the user ticks "Delete the application data" |
+| `downdeck-data\` | Database, receipt keys, token, logs, `ui-state.json`, registered copy of the native host | never |
 
 ### 5.2 Permanent History & *Relocated / Missing* Detection
 Unlike download managers (such as FDM) that silently delete history rows when users move downloaded files externally:

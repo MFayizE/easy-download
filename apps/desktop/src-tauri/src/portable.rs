@@ -115,6 +115,28 @@ mod tests {
         assert_eq!(ours.root_dir, dir.path().join("data"));
     }
 
+    /// The installer uses `productName` for the folder of the programs, and Tauri uses `identifier`
+    /// for the `WebView2` profile. A new name in `tauri.conf.json` must not bring data and programs
+    /// together again.
+    #[cfg(windows)]
+    #[test]
+    fn data_folder_is_none_of_the_folders_that_tauri_names() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let dirs = resolve_dirs(argv(&["downdeck-desktop"]), None, None).expect("standard");
+        assert!(!dirs.is_portable());
+        let local = dirs.root_dir.parent().expect("LOCALAPPDATA");
+        let ours = dirs.root_dir.file_name().expect("name").to_string_lossy();
+        for key in ["productName", "identifier"] {
+            let theirs = conf[key].as_str().expect(key);
+            assert!(!ours.eq_ignore_ascii_case(theirs), "{key} {theirs}");
+        }
+        assert_eq!(
+            crate::ui_state::file_path(&dirs, &local.join("io.github.mfayize.downdeck")),
+            dirs.root_dir.join("ui-state.json")
+        );
+    }
+
     #[test]
     fn undotted_marker_is_not_a_portable_marker() {
         let dir = TempDir::new().expect("tempdir");

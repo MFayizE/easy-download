@@ -361,12 +361,14 @@ pub fn standard_host_dir(home_dir: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(local).join("downdeck").join("native-host");
+            return PathBuf::from(local)
+                .join(dm_platform::WINDOWS_DATA_DIR_NAME)
+                .join("native-host");
         }
         home_dir
             .join("AppData")
             .join("Local")
-            .join("downdeck")
+            .join(dm_platform::WINDOWS_DATA_DIR_NAME)
             .join("native-host")
     }
     #[cfg(target_os = "macos")]
@@ -1029,6 +1031,17 @@ mod tests {
         fn delete_key(&self, subkey: &str) -> Result<bool, RegisterError> {
             Ok(self.values.lock().unwrap().remove(subkey).is_some())
         }
+    }
+
+    /// The registered copy of the host belongs to the data of the daemon, not to the programs.
+    #[cfg(windows)]
+    #[test]
+    fn standard_host_dir_is_in_the_data_folder_of_the_daemon() {
+        let dirs = dm_platform::resolve_app_dirs_with_env(None, None, None).unwrap();
+        assert_eq!(
+            standard_host_dir(Path::new("unused")),
+            dirs.root_dir.join("native-host")
+        );
     }
 
     #[test]

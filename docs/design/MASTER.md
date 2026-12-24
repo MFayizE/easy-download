@@ -238,7 +238,7 @@ This is the Downdeck palette. `check-tokens.test.mjs` computes 24 pairs in both 
 - **Adaptive Smart Throttling panel:** master switch (`Adaptive RTT / bufferbloat throttling`), target ceiling (`MB/s`), sensitivity (`Gentle / Balanced / Aggressive` mapping to RTT-inflation thresholds), live readout (mono): `RTT base 18 ms · RTT now 24 ms · inflation 1.33× · limit 94 MB/s · state Holding`, and a 60-second sparkline (canvas, ≤ 2 Hz). Copy explains the mechanism in one sentence: backs off when measured RTT inflates; never inspects other apps or windows.
 
 ### 5.9 Remembered Window Geometry
-- Persist `{x, y, width, height, maximized, monitorId, scaleFactor, sidebarCollapsed, sidebarWidth, drawerHeight, drawerDock, columns[], sort, theme, density}` as `ui-state.json` in the app's local data dir (portable-aware: under `./data/` in portable mode). Saved debounced (500 ms) on move/resize and synchronously **before** `window.destroy()` on tray-minimize.
+- Persist `{x, y, width, height, maximized, monitorId, scaleFactor, sidebarCollapsed, sidebarWidth, drawerHeight, drawerDock, columns[], sort, theme, density}` as `ui-state.json` in the app's local data dir (Windows: `%LOCALAPPDATA%\downdeck-data\`; portable mode: `./data/`). Saved debounced (500 ms) on move/resize and synchronously **before** `window.destroy()` on tray-minimize.
 - Restore via `WebviewWindowBuilder` using saved geometry after validating it intersects a currently attached monitor (≥ 64 × 64 px visible); otherwise center on primary at default size. Scale-factor changes recompute logical size. Never restore a window larger than the monitor work-area.
 
 ### 5.10 Settings

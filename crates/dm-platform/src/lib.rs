@@ -42,8 +42,8 @@ pub use net::{
     resolve_interface_indices, windows_ipv4_unicast_if_value, windows_ipv6_unicast_if_value,
 };
 pub use paths::{
-    AppDirs, AppMode, PORTABLE_ENV_VAR, PORTABLE_MARKER_FILE, resolve_app_dirs,
-    resolve_app_dirs_with_env, unix_socket_path, windows_pipe_name,
+    AppDirs, AppMode, PORTABLE_ENV_VAR, PORTABLE_MARKER_FILE, WINDOWS_DATA_DIR_NAME,
+    resolve_app_dirs, resolve_app_dirs_with_env, unix_socket_path, windows_pipe_name,
 };
 pub use process::{
     ProcessTreeGuard, SystemPowerAction, configure_command_process_group,
