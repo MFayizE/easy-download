@@ -244,8 +244,8 @@ Portable mode activates if **any** of these hold (priority order): `--portable <
 | :--- | :--- | :--- |
 | **SQLite DB + WAL/SHM** | Windows: `%LOCALAPPDATA%\downdeck\db\`<br>macOS: `~/Library/Application Support/downdeck/db/`<br>Linux: `$XDG_DATA_HOME/downdeck/db/` | `<portable_root>/data/db/downdeck.db` |
 | **Config & Logs** | OS Config/Cache dirs | `<portable_root>/data/config/` & `<portable_root>/data/logs/` |
-| **Runtime IPC & Token** | Windows: Named Pipe + `%LOCALAPPDATA%\downdeck\run\token`<br>Unix: `$XDG_RUNTIME_DIR/downdeck/` (`0700`) | Windows: Named Pipe (mode-scoped name) + `<portable_root>/data/run/token`<br>Unix: `<portable_root>/data/run/daemon.sock` *(fallback `/tmp/dd-<uid>-<hash>/daemon.sock` if portable path exceeds 104-byte Unix `sun_path` limit!)* |
-| **WebView Profile (Phase 2)** | Default OS WebView dir | `<portable_root>/data/webview/` via Tauri `AppDirectoriesOverride` *(macOS WKWebView cache caveat documented in ADR-005)* |
+| **Runtime IPC & Token** | Windows: Named Pipe + `%LOCALAPPDATA%\downdeck\run\daemon.token`<br>Unix: `$XDG_RUNTIME_DIR/downdeck/` (`0700`) | Windows: Named Pipe (mode-scoped name) + `<portable_root>/data/run/daemon.token`<br>Unix: `<portable_root>/data/run/daemon.sock` *(fallback `/tmp/dd-<uid>-<hash>/daemon.sock` if portable path exceeds 104-byte Unix `sun_path` limit!)* |
+| **WebView Profile (Phase 2)** | Default OS WebView dir | `<portable_root>/data/` (Windows: `EBWebView/`) via Tauri `AppDirectoriesOverride` *(macOS WKWebView cache caveat documented in ADR-005)* |
 
 ### 5.2 Permanent History & *Relocated / Missing* Detection
 Unlike download managers (such as FDM) that silently delete history rows when users move downloaded files externally:

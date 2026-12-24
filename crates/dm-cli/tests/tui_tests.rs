@@ -301,6 +301,8 @@ fn every_mode(theme: Theme) -> Vec<TuiApp> {
             DownloadState::Running,
             DownloadState::Paused,
             DownloadState::AwaitingRefresh,
+            DownloadState::Verifying,
+            DownloadState::Finalizing,
             DownloadState::Completed,
             DownloadState::Failed,
             DownloadState::Cancelled,

@@ -335,9 +335,25 @@ fn a_receipt_detects_every_change_and_names_its_signer() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), "mine");
     std::fs::write(path, &text).unwrap();
 
+    // The Desktop app asks the daemon program, with these arguments. Its verdict must be the same.
+    let own: Receipt = serde_json::from_str(&text).unwrap();
+    let app_accepts = |receipt: &str, file: Option<&std::path::Path>, signer: &str| {
+        let mut command = Command::new(daemon_bin());
+        command.args(["verify-receipt", "--json"]);
+        if let Some(file) = file {
+            command.arg(format!("--file={}", file.display()));
+        }
+        command.args([&format!("--signer={signer}"), "--", receipt]);
+        let out = command.output().unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["ok"], out.status.success(), "{report}");
+        out.status.success()
+    };
+
     let whole = ["receipt", "verify", path, "--file", file.to_str().unwrap()];
     let (out, all) = run(local.downdeck(&whole));
     assert!(out.status.success(), "{all}");
+    assert!(app_accepts(path, Some(&file), &own.signer_pubkey_b64));
     assert!(all.contains("this installation"), "{all}");
 
     // Every field of the file is signed.
@@ -361,6 +377,11 @@ fn a_receipt_detects_every_change_and_names_its_signer() {
             run(local.downdeck(&["receipt", "verify", changed_path.to_str().unwrap()]));
         assert!(!out.status.success(), "{field}: {all}");
         assert!(all.contains("the receipt is not valid"), "{field}: {all}");
+        assert!(!app_accepts(
+            changed_path.to_str().unwrap(),
+            None,
+            &own.signer_pubkey_b64
+        ));
     }
 
     // Another installation can sign anything; its receipt is intact but its signer is unknown.
@@ -374,6 +395,8 @@ fn a_receipt_detects_every_change_and_names_its_signer() {
     let (out, all) = run(local.downdeck(&["receipt", "verify", changed]));
     assert!(!out.status.success(), "{all}");
     assert!(all.contains("the signer is unknown"), "{all}");
+    assert!(!app_accepts(changed, None, &own.signer_pubkey_b64));
+    assert!(app_accepts(changed, None, &foreign.signer_pubkey_b64));
     let fingerprint = all
         .split("Key fingerprint: ")
         .nth(1)
@@ -392,4 +415,5 @@ fn a_receipt_detects_every_change_and_names_its_signer() {
     let (out, all) = run(local.downdeck(&whole));
     assert!(!out.status.success(), "{all}");
     assert!(all.contains("does not match the receipt"), "{all}");
+    assert!(!app_accepts(path, Some(&file), &own.signer_pubkey_b64));
 }

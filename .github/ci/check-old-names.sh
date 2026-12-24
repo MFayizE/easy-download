@@ -26,7 +26,12 @@ count="$(git ls-files -- . "${ALLOWED[@]}" | wc -l)"
 
 bad=0
 # `--text`: a name inside a binary file (for example a WebAssembly module) counts too.
-if git grep --text -niE "$OLD" -- . "${ALLOWED[@]}" | cut -c1-200; then
+# Exit code 1 means "nothing found"; anything higher is a failed search, which proves nothing.
+rc=0
+found="$(git grep --text -niE "$OLD" -- . "${ALLOWED[@]}" | tr -d '\0' | cut -c1-200)" || rc=$?
+[ "$rc" -le 1 ] || { echo "::error::git grep failed with exit code ${rc}"; exit 1; }
+if [ -n "$found" ]; then
+  echo "$found"
   bad=1
 fi
 if git ls-files -- . "${ALLOWED[@]}" | grep -iE "$OLD"; then

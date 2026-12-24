@@ -271,8 +271,8 @@ async fn m55_phase5_network_vault_tofu_metalink_torrent_and_kill_switch_e2e() {
         })
         .await;
     assert!(
-        conflict.is_err(),
-        "overwriting pinned SSH host key with a different key must fail"
+        matches!(conflict, Err(dm_ipc::IpcError::Api { status: 409, .. })),
+        "overwriting pinned SSH host key with a different key must fail: {conflict:?}"
     );
 
     // 4. Metalink XXE rejected; valid inline Metalink downloads cleanly from loopback mirror.

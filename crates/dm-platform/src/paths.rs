@@ -338,6 +338,7 @@ mod tests {
         let fake_exe = dir.path().join("downdeck-daemon.exe");
         let resolved = resolve_app_dirs(None, Some(&fake_exe)).expect("resolve standard");
         assert!(!resolved.is_portable());
+        assert_eq!(resolved.root_dir.file_name(), Some(OsStr::new("downdeck")));
     }
 
     #[test]

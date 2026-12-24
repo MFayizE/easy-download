@@ -12,7 +12,7 @@
 
 ### 1.1 Unix Transport (Linux & macOS — Unix Domain Sockets)
 - **Socket Path:**
-  - Standard Linux: `$XDG_RUNTIME_DIR/downdeck/daemon.sock` (fallback `/tmp/downdeck-<uid>/daemon.sock` with strict owner + `0700` verification).
+  - Standard Linux: `$XDG_RUNTIME_DIR/downdeck/daemon.sock` (without `XDG_RUNTIME_DIR`: `<data folder>/run/daemon.sock`).
   - Standard macOS: `~/Library/Application Support/downdeck/run/daemon.sock`.
   - Portable Mode: `<portable_root>/data/run/daemon.sock` — **Path-Length Guard:** Unix `sockaddr_un.sun_path` is limited to `104` bytes on macOS (`108` on Linux). If the portable path exceeds `96` bytes, deterministically hash the canonical portable root into `/tmp/dd-<uid>-<sha256_12>/daemon.sock` (`0700` dir).
 - **OS Permissions:** Parent directory created with `0700`; socket file set to `0600` immediately upon bind.
@@ -319,7 +319,7 @@ Canonical binary names (locked in Stage 0B review to avoid POSIX `/bin/ed` colli
 | `downdeck mcp [--allow-write] [--allow-host <HOST>…]` | *(Phase 7, `M7.4b`, local IPC only; refused with exit `2` under `--remote`)* MCP server on standard input and output (see §5.3). `--allow-host` needs `--allow-write`. |
 | `downdeck stream inspect <URL>` / `downdeck stream add <URL>` | *(Phase 7, `M7.1`)* Inspect or save an HLS or DASH stream with the native engine. Both take `-H/--header`, `--referer`, `--proxy`, `--allow-private-network`; `add` also takes `--variant <ID>`, `--audio <ID>`, `-o/--dir`, `-f/--filename` and `--wait`. |
 | `downdeck why <ID>` | *(Phase 7, `M7.3`)* Explain the current speed of a download, with the measurements and at most one action. `--json` prints the raw response. Works with `--remote`. |
-| `downdeck receipt export <ID> <PATH>` / `receipt verify <RECEIPT> [--file <PATH>] [--signer <HEX>]` | *(Phase 7, `M7.5`)* Signed receipts. `export` never replaces a file. `verify` needs no daemon; it exits with an error if the receipt or the file was changed, or if its signer is neither this installation nor the fingerprint given with `--signer`. |
+| `downdeck receipt export <ID> <PATH>` / `receipt verify <RECEIPT> [--file <PATH>] [--signer <HEX>]` | *(Phase 7, `M7.5`)* Signed receipts. `export` never replaces a file. `verify` needs no daemon; it exits with an error if the receipt or the file was changed, or if its signer is neither this installation nor the fingerprint given with `--signer`. The desktop app runs the same check with `downdeck-daemon verify-receipt --json [--file=<PATH>] [--signer=<PUBLIC KEY>] -- <RECEIPT>`, which opens no database and no port. |
 | `downdeck signing-key list` / `add <NAME> <KEY>\|--file <PATH>` / `remove <ID>` | *(Phase 7, `M7.5`, local IPC only; refused with exit `2` under `--remote`)* Approved minisign keys. `downdeck verify <ID> --signature` or `--minisig <PATH>` checks a signature. |
 | `downdeck remotes list\|add\|remove` / `handoff <ID> <REMOTE> [--send-headers]` | *(Phase 7, `M7.4b`, local IPC only; refused with exit `2` under `--remote`)* Saved remotes and hand-off. `add <LABEL> <URL>` reads the API key from `--key-env <NAME>` or `--key-stdin`, never from an argument, and pins a self-signed certificate with `--cert-sha256 <HEX>`. |
 | `downdeck sidecar check-update\|update\|rollback <NAME>` | *(Phase 7, `M7.3`, local IPC only; refused with exit `2` under `--remote`)* Explicit sidecar updates. `update` shows the version and size and asks first; `--yes` skips the question, and without a terminal it is required. |

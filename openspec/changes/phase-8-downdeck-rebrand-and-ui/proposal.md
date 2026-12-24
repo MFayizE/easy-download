@@ -36,6 +36,7 @@ No `/v1` route is added, removed or reclassified. `POLICY_ROWS` stays at 72.
 - `stream-sniffer-and-linkgrabber-v2`: a popup with real switches and setup guidance.
 - `cli-remote-and-tui`: terminal theme and `NO_COLOR`.
 - `signature-and-provenance`: `downdeck-daemon verify-receipt`.
+- `container-and-systemd-packaging`: image name, folders and image size limits.
 
 ## Impact
 

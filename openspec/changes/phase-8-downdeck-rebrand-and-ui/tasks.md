@@ -87,7 +87,7 @@ The left column lists every control of the interface at commit `cdb9590` (end of
 | **Add dialog** | |
 | URL, one or several | Smart field, which also accepts magnet links, `curl` commands and streams |
 | Import of a copied `curl` command | Smart field; the command is recognized and read there |
-| File name, destination folder, *Browse…*, recent folders, request headers | Add dialog: folder and recent folders below the links, name and headers under *Advanced* |
+| File name, destination folder, *Browse…*, recent folders, request headers | Add dialog: folder, recent folders and file name below the links, headers under *Advanced* |
 | *Start paused* | Add dialog, *Advanced*. A note says that a magnet link always starts at once |
 | **Inspector** | |
 | *Open*, *Reveal*, *Verify*, *Smart Refresh*, *Relink*, *Pause*, *Resume*, *Restart from 0*, *Hand off…*, *Preview in player*, *Extract*, *Cancel*, *Delete…*, *Delete record* | Header: the first four that apply, the rest under *More*. *Reveal* is now *Show in folder*, *Delete…* is *Delete file…*, *Delete record* is *Remove from list* |

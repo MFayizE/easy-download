@@ -4,7 +4,7 @@
 #   bash docker/check-runtime-image.sh <image> <amd64|arm64>
 #
 # 1. The image has no OpenSSL or libstdc++, and has the two copied libraries with their package
-#    status and license files.
+#    status and license files, and the licences of the font and the icons of the Web UI.
 # 2. Prints the unpacked size (sum of file sizes in the exported root filesystem).
 # 3. Runs the official yt-dlp and Deno builds in the hardened container with /tmp mounted noexec,
 #    with and without TMPDIR on the data volume, and prints all four outcomes. The documented setting
@@ -66,7 +66,9 @@ for f in \
   var/lib/dpkg/status.d/gcc-14-base \
   var/lib/dpkg/status.d/zlib1g \
   usr/share/doc/gcc-14-base/copyright \
-  usr/share/doc/zlib1g/copyright; do
+  usr/share/doc/zlib1g/copyright \
+  usr/share/doc/downdeck/licenses/Manrope-OFL.txt \
+  usr/share/doc/downdeck/licenses/Feather-MIT.txt; do
   grep -qxF "$f" <<<"$files" || fail "missing from the image: $f"
 done
 for pkg in libgcc-s1 zlib1g; do

@@ -296,6 +296,12 @@ jobs:
             echo "::error::No installers were produced for ${PLATFORM_KEY} in ${BUNDLE_DIR}"
             exit 1
           fi
+          # A kind of installer that is no longer built would escape the comparison above.
+          EXPECTED="$(grep -c "^${PLATFORM_KEY} " .github/ci/phase-7-installer-sizes.txt)"
+          if [ "$INSTALLER_COUNT" -ne "$EXPECTED" ]; then
+            echo "::error::${INSTALLER_COUNT} installers for ${PLATFORM_KEY}, expected ${EXPECTED} as in Phase 7"
+            exit 1
+          fi
           echo "Verified ${INSTALLER_COUNT} installer(s) for ${PLATFORM_KEY}"
           # Portable bundle archive with .portable marker (Windows & Linux/macOS CLI+daemon)
           PORT_DIR="portable-stage/downdeck-${PLATFORM_KEY}"

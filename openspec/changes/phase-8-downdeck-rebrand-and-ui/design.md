@@ -11,7 +11,7 @@ Phases 0 to 7 are complete and no release was ever tagged. The rename is therefo
 | ID | Decision |
 | :--- | :--- |
 | `R-8.1` | The project does not own a `downdeck` domain and MUST NOT claim one. Reverse-DNS identifiers use the owner's GitHub Pages name `mfayize.github.io`. |
-| `R-8.2` | Desktop verifies receipts with one short run of its bundled daemon: `downdeck-daemon verify-receipt --json <receipt> [--file <file>]`. No crate and no route is added. The web view sends no path. |
+| `R-8.2` | Desktop verifies receipts with one short run of its bundled daemon: `downdeck-daemon verify-receipt --json <receipt> [--file <file>] [--signer <public key>]`. No crate and no route is added. The web view sends no path. |
 | `R-8.3` | Light status colours are `#0f7050`, `#945700` and `#bd2f25`. The brand kit's own values fail WCAG AA on selected rows or on white. |
 | `R-8.4` | Installers may grow by at most `320,000 B` over Phase 7. The ceilings of `20,000,000 B` (nine native installers) and `120,000,000 B` (two AppImages) stay. |
 | `R-8.5` | `Manrope` is bundled as a Latin subset of at most `40,000 B` in Desktop and Web. The extension keeps system fonts. |

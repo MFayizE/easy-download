@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: One-Shot Receipt Verification by the Daemon
-`downdeck-daemon verify-receipt --json <receipt> [--file <file>]` SHALL check a receipt with the same code as `downdeck receipt verify`, print one JSON object and exit. It MUST NOT open the database for writing, listen on any address or start a download.
+`downdeck-daemon verify-receipt --json <receipt> [--file <file>] [--signer <public key>]` SHALL check a receipt with the same code as `downdeck receipt verify`, print one JSON object and exit. Without `--signer`, only a receipt of this installation is valid. It MUST NOT open the database for writing, listen on any address or start a download.
 
 #### Scenario: Same result as the CLI
 - **WHEN** both programs check the same receipt and file
