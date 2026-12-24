@@ -218,6 +218,7 @@ pub async fn run(client: IpcClient, origin: Origin) -> Result<(), TuiError> {
 
     let stream_task = tokio::spawn(event_stream(client.clone(), tx.clone()));
     let mut app = TuiApp::new(origin);
+    app.theme = ui::Theme::from_env();
     let mut dirty = true;
     let mut last_resync = Instant::now()
         .checked_sub(RESYNC_MIN_GAP)

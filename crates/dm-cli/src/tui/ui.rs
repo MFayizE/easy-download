@@ -5,9 +5,11 @@
 //! / `Cell` only through [`safe`] (= [`sanitize_clamped`]). The few literals drawn directly are
 //! compile-time constants of this file.
 
+use std::ffi::OsStr;
+
 use dm_protocol::v1::{DownloadState, DownloadSummary};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
@@ -18,6 +20,85 @@ use super::sanitize::sanitize_clamped;
 /// Below this width the detail pane goes under the table and the table drops ETA / Size.
 const WIDE: u16 = 100;
 const BAR_CELLS: usize = 10;
+/// The text mark of the brand kit. Only the help overlay shows it.
+const LOGO: &str = include_str!("downdeck-ascii.txt");
+/// The height at which the mark, all keys and the frame of the help overlay fit.
+const HELP_WITH_LOGO: u16 = 24;
+
+/// Every style of the UI that has a meaning. Nothing below names a colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Theme {
+    /// The brand, progress and running downloads.
+    pub accent: Style,
+    /// Frames, labels and hints.
+    pub chrome: Style,
+    pub success: Style,
+    pub warning: Style,
+    pub danger: Style,
+}
+
+impl Theme {
+    /// Cobalt on slate. The indexed colours have a contrast of at least 3:1 on light and on dark
+    /// backgrounds, which the 16 basic colours do not promise.
+    #[must_use]
+    pub const fn downdeck() -> Self {
+        const fn fg(index: u8) -> Style {
+            Style::new().fg(Color::Indexed(index))
+        }
+        Self {
+            accent: fg(33),
+            chrome: fg(243),
+            success: fg(28),
+            warning: fg(136),
+            danger: fg(196),
+        }
+    }
+
+    /// No colour at all. Bold and reversed text and the labels carry the meaning.
+    #[must_use]
+    pub const fn no_color() -> Self {
+        const PLAIN: Style = Style::new();
+        Self {
+            accent: PLAIN,
+            chrome: PLAIN,
+            success: PLAIN,
+            warning: PLAIN,
+            danger: PLAIN,
+        }
+    }
+
+    /// The theme for a value of `NO_COLOR` (<https://no-color.org>): only a value that is not empty
+    /// turns the colours off.
+    #[must_use]
+    pub fn for_no_color(value: Option<&OsStr>) -> Self {
+        if value.is_some_and(|v| !v.is_empty()) {
+            Self::no_color()
+        } else {
+            Self::downdeck()
+        }
+    }
+
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::for_no_color(std::env::var_os("NO_COLOR").as_deref())
+    }
+
+    const fn state(&self, state: DownloadState) -> Style {
+        match state {
+            DownloadState::Completed => self.success,
+            DownloadState::Failed | DownloadState::Cancelled => self.danger,
+            DownloadState::Paused | DownloadState::AwaitingRefresh => self.warning,
+            DownloadState::Queued => self.chrome,
+            _ => self.accent,
+        }
+    }
+
+    fn frame(&self) -> Block<'static> {
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(self.chrome)
+    }
+}
 
 /// Sanitizes untrusted text for display.
 fn safe(raw: &str, max: usize) -> String {
@@ -66,26 +147,15 @@ fn percent(row: &RowView) -> u64 {
     }
 }
 
-fn bar(pct: u64) -> String {
+fn bar(theme: &Theme, pct: u64) -> Line<'static> {
     let filled = usize::try_from(pct / 10)
         .unwrap_or(BAR_CELLS)
         .min(BAR_CELLS);
-    format!(
-        "{}{} {pct:>3}%",
-        "\u{2588}".repeat(filled),
-        "\u{2591}".repeat(BAR_CELLS - filled)
-    )
-}
-
-const fn state_style(state: DownloadState) -> Style {
-    let color = match state {
-        DownloadState::Completed => Color::Green,
-        DownloadState::Failed | DownloadState::Cancelled => Color::Red,
-        DownloadState::Paused | DownloadState::AwaitingRefresh => Color::Yellow,
-        DownloadState::Queued => Color::Gray,
-        _ => Color::Cyan,
-    };
-    Style::new().fg(color)
+    Line::from(vec![
+        Span::styled("\u{2588}".repeat(filled), theme.accent),
+        Span::styled("\u{2591}".repeat(BAR_CELLS - filled), theme.chrome),
+        Span::raw(format!(" {pct:>3}%")),
+    ])
 }
 
 /// Fixed vocabulary: never daemon text.
@@ -141,6 +211,7 @@ pub fn render(frame: &mut Frame<'_>, app: &TuiApp) {
         Mode::AddUrl(input) => render_input(
             frame,
             area,
+            &app.theme,
             "Add URL (http/https)",
             input,
             "Enter: add   Esc: cancel",
@@ -148,30 +219,29 @@ pub fn render(frame: &mut Frame<'_>, app: &TuiApp) {
         Mode::Search(input) => render_input(
             frame,
             area,
+            &app.theme,
             "Search history",
             input,
             "Enter: search   Esc: cancel",
         ),
-        Mode::ConfirmDelete { name, .. } => render_confirm(frame, area, name),
-        Mode::Help => render_help(frame, area),
+        Mode::ConfirmDelete { name, .. } => render_confirm(frame, area, &app.theme, name),
+        Mode::Help => render_help(frame, area, &app.theme),
     }
 }
 
 fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
+    let theme = &app.theme;
     let (origin, origin_style) = match &app.origin {
-        Origin::Local => ("local".to_owned(), Style::new().fg(Color::Green)),
-        Origin::Remote(host) => (
-            format!("remote {}", safe(host, 60)),
-            Style::new().fg(Color::Yellow),
-        ),
+        Origin::Local => ("local".to_owned(), theme.success),
+        Origin::Remote(host) => (format!("remote {}", safe(host, 60)), theme.warning),
     };
     let (link, link_style) = match app.link {
-        Link::Live => ("live", Style::new().fg(Color::Green)),
-        Link::Connecting => ("connecting", Style::new().fg(Color::Yellow)),
-        Link::Reconnecting => ("reconnecting", Style::new().fg(Color::Red)),
+        Link::Live => ("live", theme.success),
+        Link::Connecting => ("connecting", theme.warning),
+        Link::Reconnecting => ("reconnecting", theme.danger),
     };
     let first = Line::from(vec![
-        Span::styled("Downdeck", Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled("Downdeck", theme.accent.add_modifier(Modifier::BOLD)),
         Span::raw("  "),
         Span::styled(origin, origin_style),
         Span::raw(" \u{b7} "),
@@ -207,7 +277,7 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     } else {
         " Downloads ".to_owned()
     };
-    let block = Block::default().borders(Borders::ALL).title(title);
+    let block = app.theme.frame().title(title);
 
     let mut header = vec!["Name", "State", "Progress", "Speed"];
     if wide {
@@ -224,9 +294,9 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                 Cell::from(safe(&r.summary.filename, 120)),
                 Cell::from(Span::styled(
                     state_label(r.summary.state),
-                    state_style(r.summary.state),
+                    app.theme.state(r.summary.state),
                 )),
-                Cell::from(bar(percent(r))),
+                Cell::from(bar(&app.theme, percent(r))),
                 Cell::from(speed_text(r.speed_bps)),
             ];
             if wide {
@@ -279,9 +349,10 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
 
 #[allow(clippy::too_many_lines)]
 fn detail_lines(app: &TuiApp, summary: &DownloadSummary) -> Vec<Line<'static>> {
+    let theme = &app.theme;
     let kv = |k: &str, v: String| {
         Line::from(vec![
-            Span::styled(format!("{k:<9}"), Style::new().fg(Color::Gray)),
+            Span::styled(format!("{k:<9}"), theme.chrome),
             Span::raw(v),
         ])
     };
@@ -308,7 +379,7 @@ fn detail_lines(app: &TuiApp, summary: &DownloadSummary) -> Vec<Line<'static>> {
         }
         if let Some(e) = &d.error_message {
             lines.push(Line::from(vec![
-                Span::styled(format!("{:<9}", "Error"), Style::new().fg(Color::Red)),
+                Span::styled(format!("{:<9}", "Error"), theme.danger),
                 Span::raw(safe(e, 400)),
             ]));
         }
@@ -337,13 +408,10 @@ fn detail_lines(app: &TuiApp, summary: &DownloadSummary) -> Vec<Line<'static>> {
     }
     lines.push(Line::raw(""));
     match &app.peers {
-        None => lines.push(Line::styled(
-            "Peers: loading\u{2026}",
-            Style::new().fg(Color::Gray),
-        )),
+        None => lines.push(Line::styled("Peers: loading\u{2026}", theme.chrome)),
         Some(p) if !p.is_torrent => lines.push(Line::styled(
             "Peers: not a BitTorrent download",
-            Style::new().fg(Color::Gray),
+            theme.chrome,
         )),
         Some(p) => {
             lines.push(Line::styled(
@@ -358,7 +426,7 @@ fn detail_lines(app: &TuiApp, summary: &DownloadSummary) -> Vec<Line<'static>> {
             if p.peers_redacted {
                 lines.push(Line::styled(
                     "Peer IPs are visible to local clients only.",
-                    Style::new().fg(Color::Yellow),
+                    theme.warning,
                 ));
             }
             for w in &p.webseeds {
@@ -383,9 +451,7 @@ fn detail_lines(app: &TuiApp, summary: &DownloadSummary) -> Vec<Line<'static>> {
 }
 
 fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Details \u{b7} Peers ");
+    let block = app.theme.frame().title(" Details \u{b7} Peers ");
     let Some(row) = app.selected() else {
         frame.render_widget(Paragraph::new("Nothing selected.").block(block), area);
         return;
@@ -407,9 +473,9 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         |n| safe(n, 300),
     );
     let style = if app.notice.is_some() {
-        Style::new().fg(Color::Yellow)
+        app.theme.warning
     } else {
-        Style::new().fg(Color::Gray)
+        app.theme.chrome
     };
     frame.render_widget(Paragraph::new(Line::styled(text, style)), area);
 }
@@ -425,7 +491,14 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     )
 }
 
-fn render_input(frame: &mut Frame<'_>, area: Rect, title: &str, input: &str, hint: &str) {
+fn render_input(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: &Theme,
+    title: &str,
+    input: &str,
+    hint: &str,
+) {
     let r = centered(area, 70, 5);
     frame.render_widget(Clear, r);
     let shown = safe(input, 200);
@@ -439,33 +512,31 @@ fn render_input(frame: &mut Frame<'_>, area: Rect, title: &str, input: &str, hin
     };
     let lines = vec![
         Line::from(format!("{tail}\u{2588}")),
-        Line::styled(hint.to_owned(), Style::new().fg(Color::Gray)),
+        Line::styled(hint.to_owned(), theme.chrome),
     ];
     frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" {title} ")),
-        ),
+        Paragraph::new(lines).block(theme.frame().title(format!(" {title} "))),
         r,
     );
 }
 
-fn render_confirm(frame: &mut Frame<'_>, area: Rect, name: &str) {
+fn render_confirm(frame: &mut Frame<'_>, area: Rect, theme: &Theme, name: &str) {
     let r = centered(area, 60, 5);
     frame.render_widget(Clear, r);
     let lines = vec![
         Line::from(format!("Remove \"{}\" from the list?", safe(name, 40))),
-        Line::styled("y: remove   n / Esc: cancel", Style::new().fg(Color::Gray)),
+        Line::styled("y: remove   n / Esc: cancel", theme.chrome),
     ];
     frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" Confirm ")),
+        Paragraph::new(lines).block(theme.frame().title(" Confirm ")),
         r,
     );
 }
 
-fn render_help(frame: &mut Frame<'_>, area: Rect) {
-    let r = centered(area, 56, 18);
+fn render_help(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
+    // On a smaller screen the keys are worth more than the mark.
+    let logo = area.height >= HELP_WITH_LOGO;
+    let r = centered(area, 56, if logo { HELP_WITH_LOGO } else { 13 });
     frame.render_widget(Clear, r);
     let rows = [
         "j / k, \u{2191} / \u{2193}    move",
@@ -480,13 +551,21 @@ fn render_help(frame: &mut Frame<'_>, area: Rect) {
         "?                   this help",
         "q / Ctrl+C          quit",
     ];
-    let lines: Vec<Line<'_>> = rows.iter().map(|s| Line::from((*s).to_owned())).collect();
+    let mut lines = Vec::new();
+    if logo {
+        let style = theme.accent.add_modifier(Modifier::BOLD);
+        // Each line gets the same indent: centring them one by one would bend the mark.
+        let width = LOGO.lines().map(str::len).max().unwrap_or(0);
+        let indent = usize::from(r.width.saturating_sub(2)).saturating_sub(width) / 2;
+        lines.extend(
+            LOGO.lines()
+                .map(|l| Line::styled(format!("{:indent$}{l}", ""), style)),
+        );
+        lines.push(Line::raw(""));
+    }
+    lines.extend(rows.into_iter().map(Line::from));
     frame.render_widget(
-        Paragraph::new(lines).alignment(Alignment::Left).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Help \u{b7} any key closes "),
-        ),
+        Paragraph::new(lines).block(theme.frame().title(" Help \u{b7} any key closes ")),
         r,
     );
 }

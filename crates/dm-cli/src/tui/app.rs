@@ -9,6 +9,8 @@ use dm_protocol::v1::{
     DownloadSummary,
 };
 
+use super::ui::Theme;
+
 /// Longest URL accepted by the Add dialog.
 pub const MAX_URL_CHARS: usize = 2048;
 /// Longest search query.
@@ -80,6 +82,7 @@ pub enum Action {
 /// All state of the terminal UI.
 #[derive(Debug, Clone)]
 pub struct TuiApp {
+    pub theme: Theme,
     pub origin: Origin,
     pub link: Link,
     pub rows: Vec<RowView>,
@@ -103,6 +106,7 @@ impl TuiApp {
     #[must_use]
     pub const fn new(origin: Origin) -> Self {
         Self {
+            theme: Theme::downdeck(),
             origin,
             link: Link::Connecting,
             rows: Vec::new(),

@@ -25,6 +25,7 @@ use common::{downdeck, remote_daemon, run};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use dm_cli::tui::app::{Action, Link, Mode, Origin, TuiApp};
 use dm_cli::tui::sanitize::{is_bidi_control, sanitize_terminal_text};
+use dm_cli::tui::ui::Theme;
 use dm_cli::tui::{load_snapshot, ui};
 use dm_protocol::v1::{
     ChecksumAlgo, ChecksumSpec, DownloadDetail, DownloadPeersResponse, DownloadState,
@@ -33,6 +34,8 @@ use dm_protocol::v1::{
 use proptest::prelude::*;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::style::{Color, Modifier};
 
 // ---------------------------------------------------------------------------------------------
 // Hostile data
@@ -146,13 +149,16 @@ fn hostile_app(origin: Origin, redacted: bool) -> TuiApp {
     app
 }
 
-/// Renders `app` and returns the whole screen as text, panicking on any non-printable cell.
-fn render_checked(app: &TuiApp, width: u16, height: u16) -> String {
+fn draw(app: &TuiApp, width: u16, height: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
     terminal.draw(|f| ui::render(f, app)).expect("draw");
-    let buffer = terminal.backend().buffer().clone();
+    terminal.backend().buffer().clone()
+}
+
+/// Renders `app` and returns the whole screen as text, panicking on any non-printable cell.
+fn render_checked(app: &TuiApp, width: u16, height: u16) -> String {
     let mut screen = String::new();
-    for (i, cell) in buffer.content().iter().enumerate() {
+    for (i, cell) in draw(app, width, height).content().iter().enumerate() {
         for c in cell.symbol().chars() {
             assert!(
                 !c.is_control(),
@@ -166,6 +172,17 @@ fn render_checked(app: &TuiApp, width: u16, height: u16) -> String {
         screen.push_str(cell.symbol());
     }
     screen
+}
+
+/// The text mark of the brand kit.
+const MARK: &str = include_str!("../src/tui/downdeck-ascii.txt");
+
+/// Whether any line of the mark that is not a plain word or frame is in `text`.
+fn shows_mark(text: &str) -> bool {
+    [r"\  \ /  /", "=========", "DOWNDECK"].iter().any(|part| {
+        assert!(MARK.contains(part), "the mark changed: {part}");
+        text.contains(part)
+    })
 }
 
 fn assert_no_payload_leaked(screen: &str, what: &str) {
@@ -267,6 +284,212 @@ fn the_screen_shows_the_state_the_user_needs() {
         screen.contains("local") && screen.contains("reconnecting"),
         "{screen}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Theme (`NO_COLOR`) and the help overlay
+// ---------------------------------------------------------------------------------------------
+
+/// One app for each mode, with every state in the list.
+fn every_mode(theme: Theme) -> Vec<TuiApp> {
+    let mut base = hostile_app(Origin::Remote("nas.example".to_owned()), true);
+    base.theme = theme;
+    base.set_rows(
+        [
+            DownloadState::Queued,
+            DownloadState::Probing,
+            DownloadState::Running,
+            DownloadState::Paused,
+            DownloadState::AwaitingRefresh,
+            DownloadState::Completed,
+            DownloadState::Failed,
+            DownloadState::Cancelled,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, state)| summary(&i.to_string(), "file.bin", state))
+        .collect(),
+    );
+    [
+        Mode::Normal,
+        Mode::Help,
+        Mode::AddUrl("https://example.com/typed".to_owned()),
+        Mode::Search("query".to_owned()),
+        Mode::ConfirmDelete {
+            id: "a".to_owned(),
+            name: "file.bin".to_owned(),
+        },
+    ]
+    .into_iter()
+    .map(|mode| {
+        let mut app = base.clone();
+        app.mode = mode;
+        app
+    })
+    .collect()
+}
+
+#[test]
+fn only_a_no_color_that_is_not_empty_turns_the_colours_off() {
+    let theme = |v: Option<&str>| Theme::for_no_color(v.map(std::ffi::OsStr::new));
+    assert_eq!(theme(None), Theme::downdeck());
+    assert_eq!(theme(Some("")), Theme::downdeck());
+    for value in ["1", "0", "false"] {
+        assert_eq!(theme(Some(value)), Theme::no_color(), "NO_COLOR={value}");
+    }
+}
+
+#[test]
+fn without_colour_no_cell_has_one_and_bold_reversed_and_labels_remain() {
+    let theme = Theme::for_no_color(Some("1".as_ref()));
+    for app in every_mode(theme) {
+        for (w, h) in [(120, 36), (80, 24)] {
+            let buffer = draw(&app, w, h);
+            for cell in buffer.content() {
+                assert_eq!(
+                    (cell.fg, cell.bg),
+                    (Color::Reset, Color::Reset),
+                    "{:?} {w}x{h}: {cell:?}",
+                    app.mode
+                );
+            }
+            let has = |m| buffer.content().iter().any(|c| c.modifier.contains(m));
+            assert!(has(Modifier::BOLD), "{:?} {w}x{h}: bold", app.mode);
+            if app.mode == Mode::Normal {
+                assert!(has(Modifier::REVERSED), "{w}x{h}: the selected row");
+            }
+        }
+    }
+    let screen = render_checked(&every_mode(theme)[0], 120, 36);
+    for label in [
+        "Queued",
+        "Probing",
+        "Running",
+        "Paused",
+        "Refresh?",
+        "Done",
+        "Failed",
+        "Cancelled",
+    ] {
+        assert!(screen.contains(label), "missing `{label}` in:\n{screen}");
+    }
+}
+
+#[test]
+fn the_normal_theme_is_used_with_an_empty_no_color() {
+    let app = &every_mode(Theme::for_no_color(Some("".as_ref())))[0];
+    let buffer = draw(app, 120, 36);
+    let theme = Theme::downdeck();
+    for style in [
+        theme.accent,
+        theme.chrome,
+        theme.success,
+        theme.warning,
+        theme.danger,
+    ] {
+        let fg = style.fg.expect("a colour");
+        assert!(buffer.content().iter().any(|c| c.fg == fg), "{fg:?}");
+    }
+    let brand = &buffer[(0, 0)];
+    assert_eq!(brand.symbol(), "D");
+    assert_eq!(Some(brand.fg), theme.accent.fg);
+    assert!(brand.modifier.contains(Modifier::BOLD));
+}
+
+/// Relative luminance (WCAG 2.2) of an 8-bit sRGB colour.
+fn luminance(rgb: [u8; 3]) -> f64 {
+    let linear = rgb.map(|v| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    linear[2].mul_add(0.0722, linear[0].mul_add(0.2126, linear[1] * 0.7152))
+}
+
+/// The RGB value that terminals use for the indexed colours from 16 to 255.
+fn indexed(i: u8) -> [u8; 3] {
+    if i >= 232 {
+        return [8 + 10 * (i - 232); 3];
+    }
+    let level = |v: u8| if v == 0 { 0 } else { 55 + 40 * v };
+    let i = i - 16;
+    [level(i / 36), level(i / 6 % 6), level(i % 6)]
+}
+
+#[test]
+fn every_theme_colour_is_legible_on_light_and_on_dark_terminals() {
+    let theme = Theme::downdeck();
+    for style in [
+        theme.accent,
+        theme.chrome,
+        theme.success,
+        theme.warning,
+        theme.danger,
+    ] {
+        let Some(Color::Indexed(i)) = style.fg else {
+            panic!("not an indexed colour: {style:?}");
+        };
+        assert!(i >= 16, "the first 16 colours differ on each terminal");
+        let own = luminance(indexed(i));
+        // White, black, and the backgrounds of VS Code and of both Solarized themes.
+        for background in [
+            [255; 3],
+            [0; 3],
+            [0x1e; 3],
+            [0xfd, 0xf6, 0xe3],
+            [0x00, 0x2b, 0x36],
+        ] {
+            let other = luminance(background);
+            let ratio = (own.max(other) + 0.05) / (own.min(other) + 0.05);
+            assert!(ratio >= 3.0, "colour {i} on {background:02x?}: {ratio:.2}");
+        }
+    }
+}
+
+#[test]
+fn only_the_help_overlay_shows_the_mark_and_never_instead_of_the_keys() {
+    for app in every_mode(Theme::downdeck()) {
+        let help = app.mode == Mode::Help;
+        for (w, h) in [(120, 36), (80, 24)] {
+            let screen = render_checked(&app, w, h);
+            assert_eq!(
+                shows_mark(&screen),
+                help,
+                "{:?} {w}x{h}:\n{screen}",
+                app.mode
+            );
+            if help {
+                // The whole mark, line below line, above the first key.
+                let rows: Vec<String> = screen
+                    .chars()
+                    .collect::<Vec<_>>()
+                    .chunks(usize::from(w))
+                    .map(|c| c.iter().collect())
+                    .collect();
+                let first = MARK.lines().next().unwrap();
+                let top = rows.iter().position(|r| r.contains(first)).expect("mark");
+                let column = rows[top].find(first).unwrap();
+                let left = rows[top][..column].chars().count();
+                for (i, line) in MARK.lines().enumerate() {
+                    let row: String = rows[top + i].chars().skip(left).collect();
+                    assert!(row.starts_with(line), "line {i}: {row:?}");
+                }
+                assert!(rows[top + MARK.lines().count() + 1].contains("j / k"));
+                assert!(screen.contains("q / Ctrl+C"), "{screen}");
+            }
+        }
+        if help {
+            let small = render_checked(&app, 80, 23);
+            assert!(!shows_mark(&small));
+            assert!(
+                small.contains("j / k") && small.contains("q / Ctrl+C"),
+                "{small}"
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -648,6 +871,8 @@ impl LocalDaemon {
 }
 
 fn json_of(out: &std::process::Output) -> serde_json::Value {
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains(ESC_CHAR) && !shows_mark(&text), "{text}");
     serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("json: {e}: {}", String::from_utf8_lossy(&out.stdout)))
 }
@@ -818,28 +1043,29 @@ fn the_tui_data_path_over_local_ipc_fills_a_real_screen() {
 // Real pseudo-terminal (Linux): the terminal is restored on quit
 // ---------------------------------------------------------------------------------------------
 
+/// Runs the TUI in a real pty, presses `q`, and returns everything it wrote. `None`: not possible here.
 #[cfg(target_os = "linux")]
-#[test]
-fn tui_in_a_real_pty_enters_and_leaves_the_alternate_screen_and_quits_on_q() {
+fn pty_session(d: &LocalDaemon, no_color: Option<&str>) -> Option<String> {
     use std::io::Write as _;
-    let Some(daemon) = remote_daemon() else {
-        return;
-    };
     if Command::new("script").arg("--version").output().is_err() {
         assert!(
             std::env::var("DOWNDECK_REQUIRE_REMOTE_E2E").as_deref() != Ok("1"),
             "`script` (util-linux) is required for the pty test"
         );
         eprintln!("SKIPPED pty test: `script` is not installed");
-        return;
+        return None;
     }
-    let d = LocalDaemon::start(&daemon);
     let inner = format!(
         // A pty created without a parent terminal has size 0x0: give it one first.
         "stty rows 36 cols 120; exec {DOWNDECK} --portable '{}' --no-autostart tui",
         d.portable.to_string_lossy()
     );
-    let mut child = Command::new("script")
+    let mut command = Command::new("script");
+    command.env_remove("NO_COLOR");
+    if let Some(value) = no_color {
+        command.env("NO_COLOR", value);
+    }
+    let mut child = command
         .args(["-qefc", &inner, "/dev/null"])
         .env("TERM", "xterm-256color")
         .stdin(Stdio::piped())
@@ -899,6 +1125,34 @@ fn tui_in_a_real_pty_enters_and_leaves_the_alternate_screen_and_quits_on_q() {
     reader.join().unwrap();
     let screen = snapshot();
     assert!(status.success(), "exit {status:?}: {screen:?}");
+    Some(screen)
+}
+
+/// Whether a colour was set: SGR parameters 30-38, 40-48, 90-97 or 100-107.
+#[cfg(target_os = "linux")]
+fn sets_a_colour(screen: &str) -> bool {
+    screen.split("\u{1b}[").skip(1).any(|rest| {
+        let end = rest.find(|c: char| !(c.is_ascii_digit() || c == ';'));
+        end.is_some_and(|end| {
+            rest[end..].starts_with('m')
+                && rest[..end]
+                    .split(';')
+                    .filter_map(|p| p.parse::<u8>().ok())
+                    .any(|p| matches!(p, 30..=38 | 40..=48 | 90..=97 | 100..=107))
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tui_in_a_real_pty_enters_and_leaves_the_alternate_screen_and_quits_on_q() {
+    let Some(daemon) = remote_daemon() else {
+        return;
+    };
+    let d = LocalDaemon::start(&daemon);
+    let Some(screen) = pty_session(&d, None) else {
+        return;
+    };
     assert!(screen.contains("\u{1b}[?1049h"), "alternate screen entered");
     assert!(
         screen.contains("\u{1b}[?1049l"),
@@ -908,6 +1162,15 @@ fn tui_in_a_real_pty_enters_and_leaves_the_alternate_screen_and_quits_on_q() {
     let enter = screen.rfind("\u{1b}[?1049h").unwrap();
     let leave = screen.rfind("\u{1b}[?1049l").unwrap();
     assert!(leave > enter, "restore must come after the last enter");
+    assert!(!shows_mark(&screen), "the mark is for the help overlay");
+
+    // `NO_COLOR` as a person sets it, through the real binary and the real terminal backend.
+    assert!(sets_a_colour(&screen), "the normal theme has colours");
+    let empty = pty_session(&d, Some("")).expect("the same pty");
+    assert!(sets_a_colour(&empty), "an empty NO_COLOR changes nothing");
+    let plain = pty_session(&d, Some("1")).expect("the same pty");
+    assert!(!sets_a_colour(&plain), "NO_COLOR=1: {plain:?}");
+    assert!(plain.contains("\u{1b}[1m"), "bold text stays: {plain:?}");
 }
 
 #[test]

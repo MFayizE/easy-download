@@ -15,6 +15,12 @@
       if (!found.cancelled) result = found;
     });
 
+  /** The daemon words this one for the command line, where `--signer` names another installation. */
+  const explain = (problem: NonNullable<ReceiptCheckView["problem"]>) =>
+    problem.code === "unknown_signer"
+      ? "This receipt was signed by a different Downdeck installation. This one cannot confirm who made it."
+      : problem.message;
+
   const date = (ms: number) => new Date(ms).toLocaleString();
 </script>
 
@@ -34,7 +40,7 @@
     <strong>{result.valid ? "Valid" : "Not valid"}</strong>
     <span>
       {#if result.problem}
-        {result.problem.message}
+        {explain(result.problem)}
       {:else if result.fileMatches}
         This installation signed the receipt, nobody changed it, and the file is the same.
       {:else}

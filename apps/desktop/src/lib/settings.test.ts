@@ -295,6 +295,24 @@ describe("settings", () => {
     });
     await fireEvent.click(button("Verify receipt…"));
     expect(await screen.findByText("Not valid")).toBeTruthy();
+    expect(screen.getByText("The receipt was changed.")).toBeTruthy();
+    expect(screen.queryByText("https://example.com/a.iso")).toBeNull();
+  });
+
+  it("explains a receipt of another installation without words of the command line", async () => {
+    vi.spyOn(api, "verifyReceiptFile").mockResolvedValue({
+      ...valid,
+      valid: false,
+      problem: {
+        code: "unknown_signer",
+        message: "another installation signed this receipt, not the one named with --signer",
+      },
+    });
+    await open("receipt");
+    await fireEvent.click(button("Verify receipt…"));
+    const status = (await screen.findByText("Not valid")).closest('[role="status"]')!;
+    expect(status.textContent).toContain("This receipt was signed by a different Downdeck installation.");
+    expect(status.textContent).not.toContain("--signer");
     expect(screen.queryByText("https://example.com/a.iso")).toBeNull();
   });
 

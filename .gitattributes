@@ -15,5 +15,8 @@ apps/desktop/src/assets/** text=auto eol=lf
 apps/desktop/src/lib/brand/** text=auto eol=lf
 *.woff2 binary
 
+# The text mark of the brand kit, byte for byte.
+crates/dm-cli/src/tui/downdeck-ascii.txt text eol=lf
+
 # Signature fixtures are exact bytes.
 crates/dm-postproc/tests/fixtures/** -text

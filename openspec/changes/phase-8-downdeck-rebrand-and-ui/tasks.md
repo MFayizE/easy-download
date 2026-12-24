@@ -133,7 +133,7 @@ New in this milestone: *Resume all* and *Hand off* in the toolbar, *Open*, *Show
 
 - [x] 4.1 Web layout below 720 px, confirmation before removal, slow-download explanation and receipt export. Verify: `web-e2e` in Chromium and Firefox behind all three proxy styles.
 - [x] 4.2 Extension popup, options page and LinkGrabber. Verify: `R-1` to `R-14` and both browser suites.
-- [ ] 4.3 Terminal theme with `NO_COLOR`. Verify: the `T40` sanitizer tests still pass.
+- [x] 4.3 Terminal theme with `NO_COLOR`. Verify: the `T40` sanitizer tests still pass.
 - **Exit 8.3:** 27 of 27 CI jobs green, Architect sign-off.
 
   ```bash
