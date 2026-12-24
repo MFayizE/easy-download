@@ -1,5 +1,11 @@
 import type { IconName } from "./brand/icons";
-import type { DownloadRow } from "./types";
+
+/** What the icon of a download depends on. */
+export interface FileLike {
+  url: string;
+  filename: string;
+  category: string;
+}
 
 const EXTENSIONS: Partial<Record<IconName, string>> = {
   video: "mp4 mkv webm mov avi m4v mpg mpeg wmv flv ts",
@@ -28,11 +34,11 @@ const BY_CATEGORY: Record<string, IconName> = {
 };
 
 /** The daemon gives a torrent this category and a made-up address with its info hash. */
-export const isTorrent = (row: Pick<DownloadRow, "url" | "category">): boolean =>
-  row.category === "torrent" || row.url.startsWith("https://torrent.local/");
+export const isTorrent = (row: Pick<FileLike, "url" | "category">): boolean =>
+  row.category === "torrent" || /^https:\/\/torrent\.local\//.test(row.url);
 
 /** The icon for the type of a download: torrent, then file name, then category. */
-export function fileIcon(row: Pick<DownloadRow, "url" | "filename" | "category">): IconName {
+export function fileIcon(row: FileLike): IconName {
   if (isTorrent(row)) return "torrent";
   const extension = /\.([a-z\d]+)$/i.exec(row.filename)?.[1]?.toLowerCase() ?? "";
   return BY_EXTENSION.get(extension) ?? BY_CATEGORY[row.category.toLowerCase()] ?? "file";

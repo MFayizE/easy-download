@@ -28,6 +28,7 @@ export interface DownloadSummary {
   created_at: number;
   updated_at: number;
   completed_at?: number;
+  pause_reason?: "metered";
 }
 
 /** A row as shown in the table: the summary plus live telemetry patched from `ProgressBatch`. */
@@ -105,6 +106,50 @@ export interface DownloadPeers {
   bytes_from_peers: number;
   bytes_from_webseeds: number;
   webseeds: WebSeedStatus[];
+}
+
+export type SlowCause =
+  | "user_speed_limit"
+  | "schedule_speed_limit"
+  | "rtt_bufferbloat"
+  | "server_per_conn_cap"
+  | "server_throttling"
+  | "disk_backpressure"
+  | "metered_paused"
+  | "retries"
+  | "low_peer_count"
+  | "not_slow"
+  | "unknown";
+
+export type SlowAction =
+  | "change_speed_limit"
+  | "change_schedule"
+  | "wait_for_server"
+  | "use_faster_disk"
+  | "resume_anyway";
+
+/** `GET /v1/downloads/{id}/diagnostics`. Only measured numbers are present. */
+export interface DownloadDiagnostics {
+  id: string;
+  state: DownloadState;
+  cause: SlowCause;
+  action?: SlowAction;
+  evidence: {
+    speed_bps?: number;
+    limit_bps?: number;
+    network_wait_pct?: number;
+    limit_wait_pct?: number;
+    disk_wait_pct?: number;
+    connections?: number;
+    max_connections?: number;
+    bps_per_connection?: number;
+    latency_ms?: number;
+    best_latency_ms?: number;
+    http_status?: number;
+    retry_in_secs?: number;
+    retries?: number;
+    peers?: number;
+  };
 }
 
 export interface ProgressItem {

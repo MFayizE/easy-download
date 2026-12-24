@@ -6,6 +6,7 @@
 //   node run.mjs --daemon <downdeck-daemon> --downdeck <downdeck> [--project chromium|firefox] [--mode root|keep|strip]
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { get } from "node:https";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -42,6 +43,51 @@ const run = (cmd, argv) => {
   return r.stdout.trim();
 };
 
+/** Like `run`, but this process can serve the files that the command waits for. */
+const runAsync = (cmd, argv) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(cmd, argv, { stdio: ["ignore", "ignore", "pipe"], timeout: 60_000 });
+    let stderr = "";
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", reject);
+    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} ${argv.join(" ")} failed: ${stderr}`))));
+  });
+
+const DONE = "e2e-done.bin";
+const SLOW = "e2e-slow.bin";
+
+/** One small file, and one that trickles for longer than the suite runs. */
+function serveFiles() {
+  const sizes = { [`/${DONE}`]: 65_536, [`/${SLOW}`]: 256 * 1024 * 1024 };
+  const server = createHttpServer((req, res) => {
+    const size = sizes[req.url];
+    if (!size) return void res.writeHead(404).end();
+    const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
+    const start = range ? Number(range[1]) : 0;
+    const end = Math.min(range?.[2] ? Number(range[2]) : size - 1, size - 1);
+    res.writeHead(range ? 206 : 200, {
+      "content-type": "application/octet-stream",
+      "accept-ranges": "bytes",
+      "content-length": end - start + 1,
+      ...(range ? { "content-range": `bytes ${start}-${end}/${size}` } : {}),
+    });
+    if (req.method === "HEAD") return void res.end();
+    if (req.url === `/${DONE}`) return void res.end(Buffer.alloc(end - start + 1, 7));
+    let left = end - start + 1;
+    const timer = setInterval(() => {
+      const n = Math.min(left, 16_384);
+      left -= n;
+      res.write(Buffer.alloc(n, 7));
+      if (left === 0) {
+        clearInterval(timer);
+        res.end();
+      }
+    }, 250);
+    res.on("close", () => clearInterval(timer));
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
+}
+
 const PREFIX = "/downdeck";
 
 /** Runs the suite in one place and returns whether it passed. Output is printed at the end. */
@@ -49,6 +95,7 @@ async function runMode(mode) {
   const dir = mkdtempSync(join(tmpdir(), `downdeck-e2e-${mode}-`));
   let child = null;
   let proxy = null;
+  let files = null;
   let log = "";
   let output = "";
   let ok = false;
@@ -91,6 +138,13 @@ async function runMode(mode) {
       await new Promise((r) => setTimeout(r, 200));
     }
 
+    // Only a local client may add an address on this computer, so these two do not come from the page.
+    files = await serveFiles();
+    const dest = join(dir, "dest-root");
+    const add = (name, ...more) =>
+      runAsync(downdeck, ["--portable", portable, "--no-autostart", "add", `http://127.0.0.1:${files.address().port}/${name}`, "--allow-private-network", "--dir", dest, ...more]);
+    await Promise.all([add(DONE, "--wait"), add(SLOW, "--max-conns", "2")]);
+
     const env = {
       ...process.env,
       E2E_URL: url,
@@ -98,6 +152,10 @@ async function runMode(mode) {
       E2E_COOKIE: ["__Host-downdeck_session", ...suffix.slice(1)].join("_"),
       E2E_KEY: control,
       E2E_READ_KEY: read,
+      E2E_DONE: join(dest, DONE),
+      E2E_SLOW: SLOW,
+      E2E_DOWNDECK: downdeck,
+      E2E_PORTABLE: portable,
     };
     const cli = join(import.meta.dirname, "node_modules", "@playwright", "test", "cli.js");
     const pw = spawn(
@@ -122,6 +180,8 @@ async function runMode(mode) {
       child.kill();
       await gone;
     }
+    files?.closeAllConnections();
+    files?.close();
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {

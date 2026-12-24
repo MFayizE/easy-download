@@ -254,6 +254,12 @@ This is the Downdeck palette. `check-tokens.test.mjs` computes 24 pairs in both 
 - **Tooltips:** 500 ms delay, never the only carrier of essential info, dismissible with `Esc` (WCAG 1.4.13).
 - **Icons:** one inline SVG set on a `24 × 24` grid, `currentColor`, round caps and joins. Default size `20 px` with stroke `1.75`; at `16 px` the stroke is `2.25`, so that lines stay about `1.5 px` wide. No icon font, no remote assets, no emoji or text glyphs as icons, no hexadecimal colour in an icon, and no drawing that imitates another company's mark.
 
+### 5.12 Web Interface (`apps/web`)
+- **Shared files:** the colours, the brand folder, the font, `controls.css`, `Dialog.svelte`, `WhySlow.svelte`, `focusTrap.ts`, `fileKind.ts` and `slowness.ts` are the same files as in `apps/desktop`. `npm run tokens:parity` fails when one copy changes.
+- **Below `720 px`:** the sidebar becomes a strip of filter chips that scrolls sideways; each download takes two lines (name and state, then progress and speed); the page itself never scrolls sideways.
+- **Touch:** below `720 px`, or with a coarse pointer, each control is at least `40 px` high.
+- **Remove** always asks first, and says that the file on the server's disk stays.
+
 ---
 
 ## 6. Motion

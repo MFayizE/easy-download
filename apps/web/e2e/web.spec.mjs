@@ -1,5 +1,8 @@
 // Phase 6 M6.3 `3.5` / `3.6` (S6.6): the real Web UI against a real daemon, Chromium and Firefox.
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { expect, request as pwRequest, test } from "@playwright/test";
 
 // Where the page is, with its final slash: `https://localhost:<port>/` or `.../downdeck/`. `ORIGIN` is
@@ -24,6 +27,38 @@ async function signIn(page, key = KEY) {
   await page.getByRole("button", { name: "Sign in" }).click();
 }
 
+/** Collects what the Content-Security-Policy refused, and errors of the page. */
+function watchCsp(page) {
+  const violations = [];
+  page.on("console", (m) => {
+    if (/content security policy|violates the following/i.test(m.text())) violations.push(m.text());
+  });
+  page.on("pageerror", (e) => violations.push(String(e)));
+  return violations;
+}
+
+const rowOf = (page, name) => page.getByRole("row", { name: new RegExp(name.replaceAll(".", "\\.")) });
+
+/** Adds a paused download, which needs no network, and returns its row. */
+async function addPaused(page, name) {
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByLabel(/One URL per line/).fill(`https://example.com/${name}`);
+  await page.getByLabel("Add paused").check();
+  await page.getByRole("dialog", { name: "Add downloads" }).getByRole("button", { name: "Add", exact: true }).click();
+  const row = rowOf(page, name);
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("Paused");
+  return row;
+}
+
+/** Answers the question that "Remove" asks, and returns the status of the request. */
+async function confirmRemove(page) {
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  const removed = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/v1/downloads/"));
+  await page.getByRole("alertdialog", { name: "Remove this download?" }).getByRole("button", { name: "Remove from list" }).click();
+  return (await removed).status();
+}
+
 /** A browser-less API client that logs in like the UI does and keeps its cookie + CSRF value. */
 async function apiSession(key = KEY) {
   const ctx = await pwRequest.newContext({ baseURL: PAGE, ignoreHTTPSErrors: true });
@@ -41,11 +76,7 @@ async function apiSession(key = KEY) {
 // -------------------------------------------------------------------------------------------
 
 test("the shell carries the locked CSP and headers, and runs without a single CSP violation", async ({ page, browserName }) => {
-  const violations = [];
-  page.on("console", (m) => {
-    if (/content security policy|violates the following/i.test(m.text())) violations.push(m.text());
-  });
-  page.on("pageerror", (e) => violations.push(String(e)));
+  const violations = watchCsp(page);
   const res = await page.goto("./");
   expect(res.status()).toBe(200);
   const h = res.headers();
@@ -109,14 +140,7 @@ test("add, resume and cancel work through CSRF-protected POSTs and the list upda
   await expect(page.getByRole("status", { name: /Live updates: live/ })).toBeVisible();
 
   // Add (paused, so the test needs no network).
-  const name = `e2e-${browserName}-${Date.now()}.bin`;
-  await page.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByLabel(/One URL per line/).fill(`https://example.com/${name}`);
-  await page.getByLabel("Add paused").check();
-  await page.getByRole("dialog", { name: "Add downloads" }).getByRole("button", { name: "Add", exact: true }).click();
-  const row = page.getByRole("row", { name: new RegExp(name.replace(".", "\\.")) });
-  await expect(row).toBeVisible();
-  await expect(row).toContainText("Paused");
+  const row = await addPaused(page, `e2e-${browserName}-${Date.now()}.bin`);
 
   // Resume: a CSRF-protected POST answered 204, and the row leaves "Paused" without a reload.
   await row.click();
@@ -126,33 +150,133 @@ test("add, resume and cancel work through CSRF-protected POSTs and the list upda
   await expect(row).not.toContainText("Paused", { timeout: 20_000 });
 
   // Remove: another CSRF-protected request (always offered, whatever state the transfer reached).
-  const removed = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/v1/downloads/"));
-  await page.getByRole("button", { name: "Remove", exact: true }).click();
-  expect((await removed).status()).toBe(204);
+  expect(await confirmRemove(page)).toBe(204);
   await expect(row).toHaveCount(0);
 
   // Cancel on a paused download (a stable state: the button does not vanish under the click).
-  const name2 = `e2e-cancel-${browserName}-${Date.now()}.bin`;
-  await page.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByLabel(/One URL per line/).fill(`https://example.com/${name2}`);
-  await page.getByLabel("Add paused").check();
-  await page.getByRole("dialog", { name: "Add downloads" }).getByRole("button", { name: "Add", exact: true }).click();
-  const row2 = page.getByRole("row", { name: new RegExp(name2.replace(".", "\\.")) });
-  await expect(row2).toBeVisible();
+  const row2 = await addPaused(page, `e2e-cancel-${browserName}-${Date.now()}.bin`);
   await row2.click();
   const cancelled = page.waitForResponse((r) => r.url().includes("/cancel") && r.request().method() === "POST");
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   expect((await cancelled).status()).toBe(204);
   await expect(row2).toContainText("Cancelled");
-  const removed2 = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/v1/downloads/"));
-  await page.getByRole("button", { name: "Remove", exact: true }).click();
-  expect((await removed2).status()).toBe(204);
+  expect(await confirmRemove(page)).toBe(204);
 
   // Every state-changing request the UI made (login excepted) carried the CSRF header.
   const state = mutations.filter((m) => !m.url.endsWith("/v1/auth/session"));
   expect(state.length).toBeGreaterThanOrEqual(6);
   for (const m of state) expect(m.csrf, `${m.method} ${m.url}`).toBeTruthy();
   console.log(`S7.8 ${MODE} ${browserName}: ${state.length} state-changing requests all carried X-Downdeck-CSRF; WSS ${sockets[0].url()}`);
+});
+
+test("Remove asks first: the question sends nothing, keeps the focus inside, and names the file", async ({ page, browserName }) => {
+  const violations = watchCsp(page);
+  const deletes = [];
+  page.on("request", (r) => r.method() === "DELETE" && r.url().includes("/v1/downloads/") && deletes.push(r.url()));
+  await signIn(page);
+  const name = `e2e-remove-${browserName}-${Date.now()}.bin`;
+  const row = await addPaused(page, name);
+  await row.click();
+  const remove = page.getByRole("button", { name: "Remove", exact: true });
+  await remove.click();
+  const question = page.getByRole("alertdialog", { name: "Remove this download?" });
+  await expect(question).toContainText(name);
+  await expect(question).toContainText("Files on the server's disk are not deleted.");
+  await expect(question.getByRole("button", { name: "Keep" })).toBeFocused();
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press("Tab");
+    expect(await question.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  await expect(remove).toBeFocused();
+  expect(deletes).toEqual([]);
+  await expect(row).toBeVisible();
+
+  expect(await confirmRemove(page)).toBe(204);
+  await expect(row).toHaveCount(0);
+  await expect(page.getByRole("grid", { name: "Downloads" })).toBeFocused();
+  expect(deletes).toHaveLength(1);
+  expect(violations).toEqual([]);
+});
+
+test("a running download is explained with measured numbers", async ({ page }) => {
+  const violations = watchCsp(page);
+  await signIn(page);
+  await rowOf(page, process.env.E2E_SLOW).click();
+  const why = page.getByRole("region", { name: "Why is this slow?" });
+  await expect(why).toBeVisible();
+  await expect(why).toContainText(/Measured: .*\d of 2 connections/, { timeout: 30_000 });
+  await expect(why.getByRole("button")).toHaveCount(0);
+  // A finished download has nothing to explain.
+  await rowOf(page, basename(process.env.E2E_DONE)).click();
+  await expect(why).toHaveCount(0);
+  expect(violations).toEqual([]);
+});
+
+test("an exported receipt is the daemon's own, and the command line accepts it with the file", async ({ page, browserName }) => {
+  const violations = watchCsp(page);
+  await signIn(page);
+  const file = basename(process.env.E2E_DONE);
+  await rowOf(page, file).click();
+  await expect(page.getByText("Signed by this installation — detects later changes; does not prove origin to third parties")).toBeVisible();
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export receipt" }).click()]);
+  expect(download.suggestedFilename()).toBe(`${file}.downdeck-receipt.json`);
+  const saved = await download.path();
+  expect(JSON.parse(readFileSync(saved, "utf8")).filename).toBe(file);
+  const report = JSON.parse(
+    execFileSync(process.env.E2E_DOWNDECK, ["--portable", process.env.E2E_PORTABLE, "--json", "receipt", "verify", saved, "--file", process.env.E2E_DONE], { encoding: "utf8" }),
+  );
+  expect(report).toMatchObject({ receipt: "unchanged", signer: "this_installation", file_matches: true });
+  expect(violations).toEqual([]);
+  console.log(`M8.3 ${MODE} ${browserName}: ${download.suggestedFilename()} verified: receipt ${report.receipt}, signer ${report.signer}, file matches`);
+});
+
+test("on a phone the filters stay usable, targets are large enough and nothing overflows", async ({ page, browserName }) => {
+  const violations = watchCsp(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  await page.goto("./");
+  expect(await overflow()).toBe(0);
+  await signIn(page);
+  const slow = rowOf(page, process.env.E2E_SLOW);
+  const done = rowOf(page, basename(process.env.E2E_DONE));
+  await expect(slow).toBeVisible();
+  expect(await overflow()).toBe(0);
+
+  const filters = page.getByRole("navigation", { name: "Filters" });
+  await expect(filters).toBeInViewport({ ratio: 1 });
+  const completed = filters.getByRole("button", { name: /^Completed\s*\d+$/ });
+  await completed.click();
+  await expect(completed).toBeInViewport({ ratio: 1 });
+  await expect(completed).toHaveAttribute("aria-current", "true");
+  await expect(done).toBeVisible();
+  await expect(slow).toHaveCount(0);
+  await filters.getByRole("button", { name: /^All/ }).click();
+  await expect(slow).toBeVisible();
+  // The strip scrolls to the categories; the page itself does not move.
+  const category = filters.getByRole("list", { name: "Categories" }).getByRole("button").last();
+  await category.scrollIntoViewIfNeeded();
+  await category.click();
+  await expect(category).toHaveAttribute("aria-pressed", "true");
+  await category.click();
+
+  await done.click();
+  await expect(page.getByRole("button", { name: "Export receipt" })).toBeInViewport();
+  expect(await overflow()).toBe(0);
+  const small = await page.evaluate(() =>
+    [...document.querySelectorAll("button, input:not([type=checkbox])")]
+      .filter((el) => el.checkVisibility())
+      .map((el) => ({ name: el.getAttribute("aria-label") ?? el.textContent.trim(), height: el.getBoundingClientRect().height }))
+      .filter((el) => el.height < 36),
+  );
+  expect(small).toEqual([]);
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(page.getByRole("alertdialog")).toBeInViewport({ ratio: 1 });
+  expect(await overflow()).toBe(0);
+  await page.keyboard.press("Escape");
+  expect(violations).toEqual([]);
+  console.log(`M8.3 ${MODE} ${browserName}: 390x844, no horizontal overflow, every target at least 36 px high`);
 });
 
 test("a read-only key sees the list but gets no control surface", async ({ page }) => {
@@ -298,10 +422,7 @@ test("the Peers tab in the UI shows the redaction notice for a torrent", async (
 const pngSize = (raw) => (raw.readUInt32BE(0) === 0x89504e47 ? `${raw.readUInt32BE(16)}x${raw.readUInt32BE(20)}` : null);
 
 test("the manifest and its icons load beside the page and there is no service worker", async ({ page, browserName }) => {
-  const violations = [];
-  page.on("console", (m) => {
-    if (/content security policy|violates the following/i.test(m.text())) violations.push(m.text());
-  });
+  const violations = watchCsp(page);
   await page.goto("./");
   const href = await page.evaluate(() => document.querySelector('link[rel="manifest"]').href);
   expect(href).toBe(`${PAGE}manifest.webmanifest`);

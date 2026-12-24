@@ -9,7 +9,8 @@
   }: {
     id: string;
     load: (id: string) => Promise<DownloadDiagnostics>;
-    onAction: (action: SlowAction) => void;
+    /** Without it there is no button: the Web interface cannot change what the button would open. */
+    onAction?: (action: SlowAction) => void;
   } = $props();
 
   const POLL_MS = 2000;
@@ -22,14 +23,17 @@
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
-      try {
-        const next = await fetchFor(current);
-        if (stopped) return;
-        found = next;
-        failed = false;
-      } catch {
-        if (stopped) return;
-        failed = true;
+      // Nobody reads it in a hidden window or browser tab.
+      if (!document.hidden) {
+        try {
+          const next = await fetchFor(current);
+          if (stopped) return;
+          found = next;
+          failed = false;
+        } catch {
+          if (stopped) return;
+          failed = true;
+        }
       }
       timer = setTimeout(() => void tick(), POLL_MS);
     };
@@ -61,12 +65,12 @@
     <p class="evidence">Measured: {evidence.join(" · ")}</p>
   {/if}
   {#if !failed && action && shown?.action}
-    {#if "button" in action}
-      <button type="button" onclick={() => shown?.action && onAction(shown.action)}>
+    {#if "advice" in action}
+      <p>{action.advice}</p>
+    {:else if onAction}
+      <button type="button" class="btn small" onclick={() => shown?.action && onAction(shown.action)}>
         {action.button}
       </button>
-    {:else}
-      <p>{action.advice}</p>
     {/if}
   {/if}
 </section>
@@ -90,15 +94,7 @@
   .evidence {
     color: var(--text-secondary);
   }
-  button {
+  .btn {
     margin-top: var(--sp-1);
-    min-height: 24px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--radius-sm);
-    border: var(--hairline) solid var(--line-strong);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    font-size: var(--fs-xs);
-    cursor: pointer;
   }
 </style>

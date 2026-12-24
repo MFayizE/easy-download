@@ -123,6 +123,14 @@ export class Workspace {
     return this.scope === "admin";
   }
 
+  /** How many downloads a filter shows, from the daemon's counts (the list may be longer than the page). */
+  count(filter: StateFilter): number {
+    return Object.entries(this.stats?.counts_by_state ?? {}).reduce(
+      (sum, [state, n]) => (GROUPS[filter]?.includes(state as DownloadState) ?? true ? sum + n : sum),
+      0,
+    );
+  }
+
   visible = $derived.by(() => {
     const base = this.searchHits ?? this.rows;
     return base.filter((r) => matchesFilter(r, this.filter, this.category));

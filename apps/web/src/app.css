@@ -1,4 +1,5 @@
 @import "./styles/tokens.css";
+@import "./styles/controls.css";
 
 *,
 *::before,
@@ -21,7 +22,8 @@ body,
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -31,81 +33,33 @@ select {
   outline-offset: 2px;
 }
 
-.num {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum" 1, "zero" 1;
-  text-align: right;
-}
-
-.mono {
-  font-family: var(--font-mono);
-}
-
 .muted {
   color: var(--text-muted);
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-.btn {
-  height: 28px;
-  padding: 0 var(--sp-3);
-  border-radius: var(--radius-sm);
-  border: var(--hairline) solid var(--line-strong);
-  background: var(--bg-subtle);
-  color: var(--text-primary);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
-}
-.btn.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-}
-.btn.danger {
-  background: var(--status-danger);
-  border-color: var(--status-danger);
-  color: var(--on-danger);
-}
-.btn.icon-only {
-  width: 28px;
-  padding: 0;
-  justify-content: center;
-}
-
-input[type="text"],
-input[type="password"],
-input[type="search"],
-input[type="number"],
-select {
-  height: 28px;
-  padding: 0 var(--sp-2);
-  border-radius: var(--radius-sm);
-  border: var(--hairline) solid var(--line-strong);
-  background: var(--bg-surface);
+/* Phones, and every screen that is used with a finger. */
+@media (max-width: 719px), (pointer: coarse) {
+  .btn,
+  .btn.small,
+  .input,
+  .field :is(input:not([type="checkbox"]), select) {
+    min-width: 40px;
+    height: 40px;
+  }
+  .btn.icon-only,
+  .btn.icon-only.small {
+    width: 40px;
+  }
+  /* A smaller text makes iOS zoom into the field. */
+  .input,
+  .field :is(input:not([type="checkbox"]), select, textarea) {
+    font-size: 16px;
+  }
+  .check {
+    min-height: 40px;
+  }
+  .check input {
+    width: 20px;
+    height: 20px;
+  }
 }

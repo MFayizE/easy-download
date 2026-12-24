@@ -2,6 +2,7 @@
 // CSRF value held in this module's memory (never in a browser storage API, never in a URL).
 import type {
   AuthSession,
+  DownloadDiagnostics,
   DownloadPeers,
   EnqueueResponse,
   Health,
@@ -34,6 +35,8 @@ interface CallOptions {
   body?: unknown;
   /** Login is the one state-changing call that cannot carry a CSRF value yet. */
   withCsrf?: boolean;
+  /** The body as it was sent, for a file that must not change by one byte. */
+  asFile?: boolean;
 }
 
 /** `path` has no leading slash: it is relative to the page, which may be below a base path. */
@@ -71,7 +74,7 @@ async function call<T>(method: string, path: string, opts: CallOptions = {}): Pr
     throw new ApiError(res.status, code, message, Number.isFinite(retry) && retry > 0 ? retry : null);
   }
   if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  return (opts.asFile ? await res.blob() : await res.json()) as T;
 }
 
 const enc = encodeURIComponent;
@@ -108,6 +111,9 @@ export const api = {
   search: (q: string, limit = 200) =>
     call<SearchResponse>("GET", `v1/history/search?q=${enc(q)}&limit=${limit}`),
   peers: (id: string) => call<DownloadPeers>("GET", `v1/downloads/${enc(id)}/peers`),
+  diagnostics: (id: string) => call<DownloadDiagnostics>("GET", `v1/downloads/${enc(id)}/diagnostics`),
+  /** The signed receipt of a completed download. Parsing it here could round its numbers. */
+  receipt: (id: string) => call<Blob>("GET", `v1/downloads/${enc(id)}/receipt`, { asFile: true }),
   settings: () => call<SettingsView>("GET", "v1/settings"),
 
   add: (url: string, paused: boolean) =>

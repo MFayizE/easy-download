@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "./api";
   import BrandMark from "./brand/BrandMark.svelte";
+  import Icon from "./brand/Icon.svelte";
   import { explainLoginError as explain } from "./explain";
   import type { Scope } from "./types";
 
@@ -29,30 +30,37 @@
 
 <main class="login">
   <form class="card" onsubmit={submit}>
-    <h1><BrandMark wordmark size={36} /></h1>
-    <p class="muted">Sign in with a remote API key. It is sent once and never stored by this page.</p>
+    <div class="lockup">
+      <BrandMark size={64} />
+      <h1>Downdeck</h1>
+      <p class="subtitle">Sign in to manage the downloads of this server.</p>
+    </div>
     {#if banner}
-      <p class="banner" role="status">{banner}</p>
+      <p class="message warn" role="status">{banner}</p>
     {/if}
     <!-- Password managers save an entry under this name. It is not sent. -->
     <input type="text" name="username" autocomplete="username" value="Downdeck" readonly hidden />
-    <label for="api-key">API key</label>
-    <input
-      id="api-key"
-      name="password"
-      type="password"
-      bind:value={key}
-      autocomplete="current-password"
-      spellcheck="false"
-      placeholder="ddk_xxxxxxxx_…"
-      aria-describedby={error ? "login-error" : undefined}
-    />
+    <div class="field">
+      <label for="api-key">API key</label>
+      <input
+        id="api-key"
+        name="password"
+        type="password"
+        class="mono"
+        bind:value={key}
+        autocomplete="current-password"
+        spellcheck="false"
+        placeholder="ddk_xxxxxxxx_…"
+        aria-describedby={error ? "login-error" : undefined}
+      />
+    </div>
     {#if error}
-      <p id="login-error" class="error" role="alert">{error}</p>
+      <p id="login-error" class="message err" role="alert">{error}</p>
     {/if}
     <button class="btn primary" type="submit" disabled={busy || key.trim() === ""}>
       {busy ? "Signing in…" : "Sign in"}
     </button>
+    <p class="hint note"><Icon name="lock" size={16} /> The key is sent once. This page never stores it.</p>
   </form>
 </main>
 
@@ -60,44 +68,48 @@
   .login {
     height: 100%;
     display: grid;
-    place-items: center;
+    /* Centred, but never cut off at the top on a low screen. */
+    align-items: safe center;
+    justify-items: center;
     padding: var(--sp-4);
+    overflow-y: auto;
   }
   .card {
-    width: min(420px, 100%);
+    width: min(380px, 100%);
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
+    gap: var(--sp-4);
     padding: var(--sp-5);
     background: var(--bg-surface);
     border: var(--hairline) solid var(--line-hairline);
     border-radius: var(--radius-md);
   }
+  .lockup {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
   h1 {
-    margin: 0;
-    font-size: var(--fs-xl);
-    font-weight: var(--fw-semibold);
+    margin: var(--sp-3) 0 var(--sp-1);
+    font-size: 24px;
+    font-weight: 800;
+    line-height: 32px;
   }
   p {
     margin: 0;
   }
-  label {
-    margin-top: var(--sp-2);
-    font-weight: var(--fw-medium);
+  .subtitle {
+    color: var(--text-secondary);
   }
-  input {
-    width: 100%;
-    height: 32px;
-  }
-  .error {
-    color: var(--status-danger);
-  }
-  .banner {
-    color: var(--status-warning);
-  }
+  .field input,
   .btn {
-    margin-top: var(--sp-2);
+    height: 40px;
+  }
+  .note {
+    display: flex;
+    align-items: center;
     justify-content: center;
-    height: 32px;
+    gap: var(--sp-1);
   }
 </style>

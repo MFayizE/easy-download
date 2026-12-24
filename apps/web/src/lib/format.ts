@@ -53,8 +53,9 @@ export function formatProtocol(proto: string | undefined): string {
   return "—";
 }
 
-export function formatStateLabel(state: string): string {
-  if (state === "AwaitingRefresh") return "Awaiting Refresh";
+export function formatStateLabel(state: string, pauseReason?: string | null): string {
+  if (state === "AwaitingRefresh") return "Link expired";
+  if (state === "Paused" && pauseReason === "metered") return "Metered pause";
   return state;
 }
 

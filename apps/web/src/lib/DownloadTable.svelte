@@ -2,7 +2,11 @@
   import { createVirtualizer } from "@tanstack/svelte-virtual";
   import { get } from "svelte/store";
   import { untrack } from "svelte";
-  import { formatBytes, formatEta, formatPercent, formatSpeed } from "./format";
+  import Icon from "./brand/Icon.svelte";
+  import type { IconName } from "./brand/icons";
+  import { fileIcon } from "./fileKind";
+  import { formatBytes, formatEta, formatPercent, formatSpeed, formatStateLabel, stateTone } from "./format";
+  import { narrow } from "./media";
   import type { Row } from "./types";
 
   let {
@@ -17,13 +21,14 @@
     emptyMessage: string;
   } = $props();
 
-  const ROW_H = 36;
+  // One line, or two on a phone.
+  let rowHeight = $derived(narrow.current ? 60 : 36);
   let scrollEl = $state<HTMLDivElement | null>(null);
 
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: 0,
     getScrollElement: () => scrollEl,
-    estimateSize: () => ROW_H,
+    estimateSize: () => 36,
     overscan: 10,
     initialRect: { width: 1000, height: 600 },
   });
@@ -31,12 +36,13 @@
   $effect(() => {
     const list = rows;
     const el = scrollEl;
+    const height = rowHeight;
     untrack(() => {
       const v = get(virtualizer);
       v.setOptions({
         count: list.length,
         getScrollElement: () => el,
-        estimateSize: () => ROW_H,
+        estimateSize: () => height,
         overscan: 10,
         initialRect: { width: 1000, height: 600 },
         getItemKey: (i) => list[i]?.id ?? i,
@@ -45,13 +51,14 @@
     });
   });
 
-  function tone(state: string): string {
-    if (state === "Completed") return "success";
-    if (state === "Failed" || state === "Cancelled") return "danger";
-    if (state === "Paused" || state === "AwaitingRefresh") return "warning";
-    if (state === "Queued") return "muted";
-    return "info";
-  }
+  const STATE_ICONS: Record<string, IconName> = {
+    Queued: "clock",
+    Paused: "pause",
+    AwaitingRefresh: "refresh",
+    Completed: "check",
+    Failed: "alert",
+    Cancelled: "ban",
+  };
 
   function move(e: KeyboardEvent) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -66,18 +73,18 @@
   }
 </script>
 
-<div class="table" role="grid" aria-label="Downloads" aria-rowcount={rows.length} tabindex="0" onkeydown={move}>
+<div class="table" role="grid" aria-label="Downloads" aria-rowcount={rows.length} tabindex="0" data-focus-fallback onkeydown={move}>
   <div class="head" role="row">
-    <span role="columnheader">Name</span>
-    <span role="columnheader" class="r">Size</span>
-    <span role="columnheader">Progress</span>
-    <span role="columnheader" class="r">Speed</span>
-    <span role="columnheader" class="r">ETA</span>
-    <span role="columnheader">State</span>
+    <span role="columnheader" class="name">Name</span>
+    <span role="columnheader" class="size r">Size</span>
+    <span role="columnheader" class="progress">Progress</span>
+    <span role="columnheader" class="speed r">Speed</span>
+    <span role="columnheader" class="eta r">Time left</span>
+    <span role="columnheader" class="state">State</span>
   </div>
   <div class="scroll" bind:this={scrollEl} role="rowgroup">
     {#if rows.length === 0}
-      <div class="empty muted">{emptyMessage}</div>
+      <div class="empty"><Icon name="download" /><p>{emptyMessage}</p></div>
     {:else}
       <div class="body" style={`height:${$virtualizer.getTotalSize()}px;`}>
         {#each $virtualizer.getVirtualItems() as v (v.key)}
@@ -95,17 +102,23 @@
               onclick={() => onSelect(row)}
               onkeydown={(e) => e.key === "Enter" && onSelect(row)}
             >
-              <span class="name" role="gridcell" title={row.filename}>{row.filename}</span>
-              <span class="num" role="gridcell">{formatBytes(row.total_bytes ?? null)}</span>
-              <span role="gridcell" class="progress">
+              <span class="name" role="gridcell" title={row.filename}>
+                <Icon name={fileIcon({ url: row.original_url, filename: row.filename, category: row.category })} size={16} />
+                <span class="ellipsis">{row.filename}</span>
+              </span>
+              <span class="size num" role="gridcell">{formatBytes(row.total_bytes ?? null)}</span>
+              <span class="progress" role="gridcell">
                 <span class="bar" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin="0" aria-valuemax="100" aria-label={`${row.filename} progress`}>
                   <span class="fill" style={`width:${pct}%`}></span>
                 </span>
                 <span class="num pct">{pct.toFixed(0)}%</span>
               </span>
-              <span class="num" role="gridcell">{formatSpeed(row.speed_bps)}</span>
-              <span class="num" role="gridcell">{formatEta(row.eta_secs)}</span>
-              <span role="gridcell" class={`state ${tone(row.state)}`}>{row.state}</span>
+              <span class="speed num" role="gridcell">{formatSpeed(row.speed_bps)}</span>
+              <span class="eta num" role="gridcell">{formatEta(row.eta_secs)}</span>
+              <span class={`state ${stateTone(row.state)}`} role="gridcell">
+                <Icon name={STATE_ICONS[row.state] ?? "download"} size={16} />
+                <span class="ellipsis">{formatStateLabel(row.state, row.pause_reason)}</span>
+              </span>
             </div>
           {/if}
         {/each}
@@ -122,19 +135,24 @@
     flex: 1;
     background: var(--bg-surface);
   }
+  .table:focus-visible {
+    outline-offset: -2px;
+  }
   .head,
   .row {
     display: grid;
-    grid-template-columns: minmax(160px, 1fr) 90px minmax(120px, 200px) 90px 80px 110px;
+    grid-template-columns: minmax(160px, 1fr) 90px minmax(120px, 200px) 90px 80px 124px;
     align-items: center;
     column-gap: var(--sp-3);
     padding: 0 var(--sp-3);
   }
   .head {
     height: var(--header-h);
-    border-bottom: var(--hairline) solid var(--line-strong);
+    flex-shrink: 0;
+    border-bottom: var(--hairline) solid var(--line-hairline);
     color: var(--text-secondary);
-    font-weight: var(--fw-medium);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
     background: var(--bg-subtle);
   }
   .r {
@@ -143,7 +161,7 @@
   .scroll {
     flex: 1;
     min-height: 0;
-    overflow: auto;
+    overflow: hidden auto;
     position: relative;
   }
   .body {
@@ -164,22 +182,34 @@
   .row.selected {
     background: var(--bg-selected);
   }
-  .name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .row .name,
+  .row .state {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .row .name > :global(.icon) {
+    color: var(--text-secondary);
+  }
+  .row .state {
+    gap: var(--sp-1);
+    font-size: var(--fs-sm);
+  }
+  .row .num {
+    font-size: var(--fs-sm);
   }
   .progress {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    min-width: 0;
   }
   .bar {
     flex: 1;
     height: 6px;
-    background: var(--bg-subtle);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
+    background: var(--line-hairline);
+    border-radius: 3px;
     overflow: hidden;
   }
   .fill {
@@ -206,21 +236,73 @@
     color: var(--text-muted);
   }
   .empty {
-    padding: var(--sp-5);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 48px var(--sp-5);
     text-align: center;
+    color: var(--text-secondary);
   }
-  @media (max-width: 720px) {
+  .empty p {
+    margin: 0;
+  }
+  @media (forced-colors: active) {
+    .bar {
+      border: 1px solid CanvasText;
+    }
+    .fill {
+      background: Highlight;
+      forced-color-adjust: none;
+    }
+  }
+  .row.selected .bar {
+    background: var(--bg-surface);
+  }
+  /* Beside the filters there is no room for every column. The details have the rest. */
+  @media (max-width: 979px) {
     .head,
     .row {
-      grid-template-columns: minmax(120px, 1fr) 100px 90px;
+      grid-template-columns: minmax(120px, 1fr) minmax(90px, 160px) 84px 116px;
     }
-    .head span:nth-child(2),
-    .head span:nth-child(4),
-    .head span:nth-child(5),
-    .row > span:nth-child(2),
-    .row > span:nth-child(4),
-    .row > span:nth-child(5) {
+    .size,
+    .eta {
       display: none;
+    }
+  }
+  /* Two lines: name and state, then progress and speed. */
+  @media (max-width: 719px) {
+    .row {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        "name state"
+        "progress speed";
+      align-content: center;
+      row-gap: var(--sp-1);
+    }
+    .row .name {
+      grid-area: name;
+    }
+    .row .state {
+      grid-area: state;
+      justify-content: flex-end;
+    }
+    .row .progress {
+      grid-area: progress;
+    }
+    .row .speed {
+      grid-area: speed;
+      min-width: 72px;
+    }
+    /* The names of the columns stay for screen readers. */
+    .head {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      border: 0;
     }
   }
 </style>

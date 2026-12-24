@@ -1,17 +1,18 @@
 <script lang="ts">
   import { api } from "./api";
+  import Dialog from "./components/Dialog.svelte";
   import type { SettingsView } from "./types";
 
   let { onClose, onError }: { onClose: () => void; onError: (e: unknown) => string } = $props();
 
   let settings = $state<SettingsView | null>(null);
-  let message = $state<string | null>(null);
+  let message = $state<{ text: string; ok: boolean } | null>(null);
   let busy = $state(false);
 
   $effect(() => {
     void api.settings().then(
       (s) => (settings = s),
-      (e) => (message = onError(e)),
+      (e) => (message = { text: onError(e), ok: false }),
     );
   });
 
@@ -25,78 +26,43 @@
         default_max_conns_per_download: settings.default_max_conns_per_download,
         overwrite_existing: settings.overwrite_existing,
       });
-      message = "Saved.";
+      message = { text: "Saved.", ok: true };
     } catch (err) {
-      message = onError(err);
+      message = { text: onError(err), ok: false };
     } finally {
       busy = false;
     }
   }
 </script>
 
-<div class="overlay" role="presentation" onclick={onClose} onkeydown={(e) => e.key === "Escape" && onClose()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-label="Settings" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-    <form class="stack" onsubmit={save}>
-    <h2>Settings</h2>
+<Dialog title="Settings" width={420} {onClose}>
+  <form class="stack" onsubmit={save}>
     {#if settings}
-      <p class="muted">Destination: <span class="mono">{settings.default_dest_dir}</span> (set on the server)</p>
-      <label for="s-conc">Maximum concurrent downloads</label>
-      <input id="s-conc" type="number" min="1" max="32" bind:value={settings.max_concurrent_downloads} />
-      <label for="s-conns">Connections per download</label>
-      <input id="s-conns" type="number" min="1" max="16" bind:value={settings.default_max_conns_per_download} />
+      <p class="hint">Destination: <span class="mono">{settings.default_dest_dir}</span> (set on the server)</p>
+      <div class="grid2">
+        <label class="field">
+          Downloads at the same time
+          <input type="number" min="1" max="32" required bind:value={settings.max_concurrent_downloads} />
+        </label>
+        <label class="field">
+          Connections per download
+          <input type="number" min="1" max="16" required bind:value={settings.default_max_conns_per_download} />
+        </label>
+      </div>
       <label class="check"><input type="checkbox" bind:checked={settings.overwrite_existing} /> Overwrite existing files</label>
     {:else if !message}
-      <p class="muted">Loading…</p>
+      <p class="hint">Loading…</p>
     {/if}
-    {#if message}<p role="status">{message}</p>{/if}
+    {#if message}<p class="message" class:ok={message.ok} class:err={!message.ok} role="status">{message.text}</p>{/if}
     <div class="actions">
       <button type="button" class="btn" onclick={onClose}>Close</button>
       <button type="submit" class="btn primary" disabled={!settings || busy}>Save</button>
     </div>
-    </form>
-  </div>
-</div>
+  </form>
+</Dialog>
 
 <style>
-  .stack {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-  }
-  .overlay {
-    position: fixed;
-    inset: 0;
-    background: var(--bg-overlay);
-    display: grid;
-    place-items: center;
-    z-index: 10;
-  }
-  .dialog {
-    width: min(420px, calc(100vw - 24px));
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    padding: var(--sp-4);
-    background: var(--bg-surface);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-popover);
-  }
-  h2,
-  p {
-    margin: 0;
-  }
-  h2 {
-    font-size: var(--fs-lg);
-  }
-  .check {
-    display: flex;
-    gap: var(--sp-2);
-    align-items: center;
-  }
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--sp-2);
+  .hint {
+    overflow-wrap: anywhere;
   }
 </style>

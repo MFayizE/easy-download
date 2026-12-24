@@ -1,7 +1,8 @@
 // Design-token parity: apps/web/src/styles/tokens.css MUST equal apps/desktop/src/styles/tokens.css
 // byte for byte (modulo line endings), so the web UI inherits the same WCAG AA light / dark /
 // high-contrast / forced-colors / reduced-motion behaviour that the desktop gate already proves.
-// The icon set, the brand mark, the font and the licence texts are shared in the same way.
+// The icon set, the brand mark, the font, the licence texts and the controls below are shared in the
+// same way.
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -22,6 +23,16 @@ export function compareTokens(web, desktop) {
 
 /** Folders with the same files in both apps. Tests live in the desktop app only. */
 export const SHARED = ["src/lib/brand", "src/assets/fonts", "public/licenses"];
+
+/** Files with the same content in both apps. */
+export const SHARED_FILES = [
+  "src/styles/controls.css",
+  "src/lib/focusTrap.ts",
+  "src/lib/fileKind.ts",
+  "src/lib/slowness.ts",
+  "src/lib/components/Dialog.svelte",
+  "src/lib/components/WhySlow.svelte",
+];
 
 /** Returns the differences between two `{ name: Buffer }` folders. */
 export function compareFolders(web, desktop) {
@@ -55,5 +66,13 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       process.exit(1);
     }
   }
-  console.log(`Shared files PASSED: ${SHARED.join(", ")}`);
+  for (const file of SHARED_FILES) {
+    const [a, b] = ["web", "desktop"].map((app) => readFileSync(new URL(`../../${app}/${file}`, import.meta.url), "utf8"));
+    const difference = compareTokens(a, b);
+    if (difference) {
+      console.error(`Shared files FAILED: ${file}: ${difference}`);
+      process.exit(1);
+    }
+  }
+  console.log(`Shared files PASSED: ${[...SHARED, ...SHARED_FILES].join(", ")}`);
 }
