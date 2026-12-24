@@ -39,6 +39,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { chromium } from "@playwright/test";
+import { closeWelcomePage } from "./welcome.mjs";
 
 const execFileAsync = (file, args, opts = {}) =>
   promisify(execFile)(file, args, { timeout: 15_000, ...opts });
@@ -293,6 +294,7 @@ try {
   let [sw] = ctx.serviceWorkers();
   if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15_000 });
   const extId = new URL(sw.url()).host;
+  await closeWelcomePage(ctx);
   assert.equal(extId, "hcmpakifffgclonoljanhkdlilldcknd");
 
   // 1. Measure popup first paint (cold & warm).

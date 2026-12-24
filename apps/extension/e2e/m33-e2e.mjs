@@ -20,6 +20,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
+import { closeWelcomePage } from "./welcome.mjs";
 
 const EXT_DIR = resolve(".output/chrome-mv3-dev");
 assert.ok(existsSync(join(EXT_DIR, "manifest.json")), "Run `npm run build:chrome:dev` before E2E");
@@ -117,6 +118,7 @@ try {
   let [sw] = ctx.serviceWorkers();
   if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15_000 });
   const extId = new URL(sw.url()).host;
+  await closeWelcomePage(ctx);
   assert.equal(extId, "hcmpakifffgclonoljanhkdlilldcknd", "Dev extension ID must match ids.rs");
 
   // Confirm popup & options pages render with zero CSP / console errors.
@@ -175,12 +177,12 @@ try {
   });
   await page.waitForTimeout(150);
 
-  // Confirm manual-mode manifest permissions are NOT pre-granted.
+  // Confirm that the access to sites and the cookies are NOT pre-granted.
   const perms = await sw.evaluate(async () => ({
-    wr: await globalThis.chrome.permissions.contains({ permissions: ["webRequest"] }),
+    sites: await globalThis.chrome.permissions.contains({ origins: ["<all_urls>"] }),
     ck: await globalThis.chrome.permissions.contains({ permissions: ["cookies"] }),
   }));
-  assert.equal(perms.wr, false, "webRequest must start ungranted (Q3 opt-in)");
+  assert.equal(perms.sites, false, "the access to sites must start ungranted (Q3 opt-in)");
   assert.equal(perms.ck, false, "cookies must start ungranted (Q3 opt-in)");
 
   console.log(

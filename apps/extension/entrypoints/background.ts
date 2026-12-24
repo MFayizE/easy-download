@@ -1,10 +1,11 @@
 import { defineBackground } from "wxt/utils/define-background";
 import { browser } from "wxt/browser";
 import { NOT_DONE } from "../src/lib/ask";
-import { computeBadge, type BadgeMark } from "../src/lib/badge";
+import { badgeTitle, computeBadge, type BadgeMark } from "../src/lib/badge";
 import { classify, parseHttpUrl } from "../src/lib/classify";
 import { collectLinksFromDocument, makeSessionCaptureKey } from "../src/lib/collector";
 import { readConsentedHeaders } from "../src/lib/credentials";
+import { reloadIfOutdated } from "../src/lib/freshCode";
 import { executeHandoff } from "../src/lib/handoff";
 import { sendLinkGrabberBatches, type GrabberItem } from "../src/lib/linkgrabber";
 import {
@@ -13,7 +14,7 @@ import {
   recordBeforeRedirect,
   recordBeforeRequest,
 } from "../src/lib/methodCache";
-import { NativeClientError, NativePortClient, type NativeEventMessage } from "../src/lib/nativePort";
+import { NativeClientError, NativePortClient, type NativeEventMessage, type NativeReply } from "../src/lib/nativePort";
 import {
   BYPASS_NEXT_KEY,
   defaultSettings,
@@ -35,12 +36,14 @@ import {
   attachStreamInspection,
   canSendStream,
   classifyStreamResponse,
+  describeVideo,
   emptyStreamStore,
   evictTabStreams,
   getTabStreams,
   isSegmented,
   recordStreamEntry,
   STREAM_CACHE_KEY,
+  type DetectedStream,
   type StreamStoreState,
 } from "../src/lib/streamSniffer";
 import {
@@ -51,8 +54,10 @@ import {
   OPEN_PICKER_COMMAND,
   OPEN_PICKER_KEY,
   readInspection,
+  STREAM_FAILURE_TEXT,
   STREAM_REQUEST_TIMEOUT_MS,
   streamFailure,
+  type StreamFailure,
 } from "../src/lib/streamPicker";
 import type {
   AttentionSummary,
@@ -65,6 +70,14 @@ import type {
   RecentHandoff,
   StatusSummary,
 } from "../src/lib/types";
+import {
+  offerVideo,
+  readVideoMessage,
+  VIDEO_SCRIPT_EXCLUDED,
+  VIDEO_SCRIPT_FILE,
+  VIDEO_SCRIPT_ID,
+  type VideoMessage,
+} from "../src/lib/videoOffer";
 
 const ALARM_NAME = "downdeck_status_tick";
 const MAX_LOG_ENTRIES = 50;
@@ -72,6 +85,9 @@ const MAX_RECENT_ITEMS = 5;
 const HANDOFF_LOG_KEY = "downdeck_handoff_log_v1";
 const RECENT_KEY = "downdeck_recent_v1";
 const PENDING_TRUST_KEY = "downdeck_pending_trust_host";
+const PAUSED_KEY = "downdeck_paused_v1";
+const AUTO_START_KEY = "downdeck_auto_start_v1";
+const AUTO_START_EVERY_MS = 60_000;
 const MENU_DOWNLOAD = "downdeck_menu_download";
 const MENU_DOWNLOAD_CREDS = "downdeck_menu_download_creds";
 const MENU_CAPTURE_PAGE = "downdeck_menu_capture_page";
@@ -93,9 +109,12 @@ let cachedStatus: StatusSummary = {
   globalBps: 0,
   awaitingRefresh: 0,
 };
-let webRequestRegistered = false;
 let cacheWriteChain: Promise<void> = Promise.resolve();
+let pausedChain: Promise<void> = Promise.resolve();
+let autoStarting: Promise<boolean> | null = null;
+let videoButtonChain: Promise<void> = Promise.resolve();
 let memoryMethodCache: MethodCacheState = emptyMethodCache();
+let methodCacheReady: Promise<void> = Promise.resolve();
 let memoryStreamStore: StreamStoreState = emptyStreamStore();
 let streamStoreSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let streamStoreReady: Promise<unknown> = Promise.resolve();
@@ -140,24 +159,54 @@ async function loadBypassNextUntil(): Promise<number> {
   }
 }
 
-async function loadMethodCache(): Promise<MethodCacheState> {
+async function loadMethodCache(): Promise<void> {
   try {
     const res = await browser.storage.session.get(METHOD_CACHE_KEY);
     const raw = res[METHOD_CACHE_KEY] as MethodCacheState | undefined;
     if (raw && typeof raw === "object" && raw.entries && Array.isArray(raw.order)) {
       memoryMethodCache = raw;
-      return raw;
     }
   } catch {
-    // Use in-memory cache if storage.session unavailable.
+    // Start with an empty cache if storage.session is unavailable.
   }
-  return memoryMethodCache;
 }
 
-function persistMethodCache(): void {
-  const snapshot = memoryMethodCache;
-  cacheWriteChain = cacheWriteChain
-    .then(() => browser.storage.session.set({ [METHOD_CACHE_KEY]: snapshot }))
+/** A worker that has just started reads the stored entries first, so that no request gets lost. */
+function updateMethodCache(change: (state: MethodCacheState) => MethodCacheState): void {
+  void methodCacheReady.then(() => {
+    const snapshot = (memoryMethodCache = change(memoryMethodCache));
+    cacheWriteChain = cacheWriteChain
+      .then(() => browser.storage.session.set({ [METHOD_CACHE_KEY]: snapshot }))
+      .catch(() => {});
+  });
+}
+
+async function loadPausedIds(): Promise<number[]> {
+  const res = await browser.storage.session.get(PAUSED_KEY).catch(() => ({}) as Record<string, unknown>);
+  const ids = res[PAUSED_KEY];
+  return Array.isArray(ids) ? ids.filter((id): id is number => typeof id === "number") : [];
+}
+
+/** Notes which browser downloads this extension has paused, for `resumeLeftBehind`. */
+function notePaused(id: number, paused: boolean): Promise<void> {
+  pausedChain = pausedChain
+    .then(async () => {
+      const others = (await loadPausedIds()).filter((other) => other !== id);
+      await browser.storage.session.set({ [PAUSED_KEY]: paused ? [...others, id] : others });
+    })
+    .catch(() => {});
+  return pausedChain;
+}
+
+/** The browser can end the worker during a hand-off. A download that it had paused goes on. */
+function resumeLeftBehind(): void {
+  pausedChain = pausedChain
+    .then(async () => {
+      const ids = await loadPausedIds();
+      if (ids.length === 0) return;
+      await browser.storage.session.remove(PAUSED_KEY);
+      await Promise.all(ids.map((id) => browser.downloads.resume(id).catch(() => {})));
+    })
     .catch(() => {});
 }
 
@@ -196,17 +245,57 @@ async function appendRecent(item: RecentHandoff): Promise<void> {
   await browser.storage.session.set({ [RECENT_KEY]: next }).catch(() => {});
 }
 
-async function hasOptionalPermissions(): Promise<{ webRequest: boolean; allUrls: boolean; cookies: boolean }> {
+async function hasOptionalPermissions(): Promise<{ allUrls: boolean; cookies: boolean }> {
   try {
-    const [wr, urls, ck] = await Promise.all([
-      browser.permissions.contains({ permissions: ["webRequest"] }),
+    const [allUrls, cookies] = await Promise.all([
       browser.permissions.contains({ origins: ["<all_urls>"] }),
       browser.permissions.contains({ permissions: ["cookies"] }),
     ]);
-    return { webRequest: wr, allUrls: urls, cookies: ck };
+    return { allUrls, cookies };
   } catch {
-    return { webRequest: false, allUrls: false, cookies: false };
+    return { allUrls: false, cookies: false };
   }
+}
+
+/** Puts the button script into the pages, or takes it out, as the setting and the site access say. */
+function syncVideoButton(): Promise<void> {
+  videoButtonChain = videoButtonChain
+    .then(async () => {
+      const [settings, { allUrls }, registered] = await Promise.all([
+        loadSettings(),
+        hasOptionalPermissions(),
+        browser.scripting.getRegisteredContentScripts({ ids: [VIDEO_SCRIPT_ID] }),
+      ]);
+      const wanted = settings.videoButton && allUrls;
+      if (wanted === registered.length > 0) return;
+      if (!wanted) {
+        // A page that is open keeps the script, but it gets no offer any more.
+        await browser.scripting.unregisterContentScripts({ ids: [VIDEO_SCRIPT_ID] });
+        return;
+      }
+      await browser.scripting.registerContentScripts([
+        {
+          id: VIDEO_SCRIPT_ID,
+          js: [VIDEO_SCRIPT_FILE],
+          matches: ["<all_urls>"],
+          excludeMatches: VIDEO_SCRIPT_EXCLUDED,
+          allFrames: true,
+          runAt: "document_idle",
+          persistAcrossSessions: true,
+        },
+      ]);
+      const open = await browser.tabs.query({ url: "<all_urls>", discarded: false });
+      await Promise.all(
+        open.map(({ id }) =>
+          // Some pages, such as those of the extension store, refuse every script.
+          browser.scripting
+            .executeScript({ target: { tabId: id ?? -1, allFrames: true }, files: [`/${VIDEO_SCRIPT_FILE}`] })
+            .catch(() => {}),
+        ),
+      );
+    })
+    .catch(() => {});
+  return videoButtonChain;
 }
 
 /** Shows a capture result, or clears the last one. */
@@ -237,13 +326,15 @@ async function renderBadge(): Promise<void> {
   ]);
   // A newer run has read newer values.
   if (mine !== badgeRun) return;
-  const view = computeBadge({
+  const input = {
     mark: badgeMark,
     connection: cachedConnection,
     captureEnabled: settings.captureEnabled,
     streamCount: tabId >= 0 ? getTabStreams(store, tabId).length : 0,
     awaitingRefresh: cachedStatus.awaitingRefresh,
-  });
+  };
+  const view = computeBadge(input);
+  await browser.action.setTitle({ title: badgeTitle(input) }).catch(() => {});
   await browser.action.setBadgeText({ text: view.text }).catch(() => {});
   if (view.color) {
     await browser.action.setBadgeBackgroundColor({ color: view.color }).catch(() => {});
@@ -349,6 +440,55 @@ async function probeHostStatus(withSubscribe = false): Promise<void> {
   await updateBadge();
 }
 
+async function startDaemon(): Promise<boolean> {
+  await nativeClient.request("start_daemon", {}, 5_000);
+  return true;
+}
+
+/**
+ * Starts Downdeck when nobody asked for it, because after a start of the computer it does not run yet.
+ * Only for automatic capture, and at most once a minute: the person can have stopped it on purpose.
+ */
+function autoStart(): Promise<boolean> {
+  // Downloads that come at the same time wait for the same start.
+  autoStarting ??= (async () => {
+    if (!(await loadSettings()).captureEnabled) return false;
+    const now = Date.now();
+    const last = (await browser.storage.session.get(AUTO_START_KEY))[AUTO_START_KEY];
+    if (typeof last === "number" && now - last < AUTO_START_EVERY_MS) return false;
+    await browser.storage.session.set({ [AUTO_START_KEY]: now });
+    return await startDaemon();
+  })()
+    .catch(() => false)
+    .finally(() => (autoStarting = null));
+  return autoStarting;
+}
+
+async function startWithBrowser(): Promise<void> {
+  await probeHostStatus();
+  if (cachedConnection === "daemon_offline" && (await autoStart())) await probeHostStatus();
+}
+
+/**
+ * Sends a new download. When Downdeck does not run, it starts it and tries one more time. `start` is
+ * `startDaemon` for the menu and LinkGrabber, which work also while capture is off.
+ */
+async function requestStarting(
+  op: string,
+  payload: Record<string, unknown>,
+  timeoutMs: number,
+  onLate?: (reply: NativeReply) => void,
+  start: () => Promise<boolean> = autoStart,
+): Promise<NativeReply> {
+  try {
+    return await nativeClient.request(op, payload, timeoutMs, onLate);
+  } catch (err) {
+    const offline = err instanceof NativeClientError && err.code === "daemon_offline";
+    if (!offline || !(await start().catch(() => false))) throw err;
+    return await nativeClient.request(op, payload, timeoutMs, onLate);
+  }
+}
+
 async function buildSnapshot(): Promise<HostStatusSnapshot> {
   const [settings, perms, log, recent, bypassNextUntil, trustRes] = await Promise.all([
     loadSettings(),
@@ -382,57 +522,63 @@ async function syncAlarm(periodSecs: number): Promise<void> {
   await browser.alarms.create(ALARM_NAME, { periodInMinutes }).catch(() => {});
 }
 
-function registerWebRequestListeners(): void {
-  if (webRequestRegistered || !browser.webRequest) return;
-  webRequestRegistered = true;
-  const filter: Parameters<typeof browser.webRequest.onBeforeRequest.addListener>[1] = {
-    urls: ["<all_urls>"],
-    types: ["main_frame", "sub_frame", "other"],
-  };
-  browser.webRequest.onBeforeRequest.addListener((details) => {
-    memoryMethodCache = recordBeforeRequest(memoryMethodCache, {
-      url: details.url,
-      method: details.method,
-      tabId: details.tabId,
-      requestId: details.requestId,
-    });
-    persistMethodCache();
-  }, filter);
-  browser.webRequest.onBeforeRedirect.addListener((details) => {
-    memoryMethodCache = recordBeforeRedirect(memoryMethodCache, {
-      url: details.url,
-      redirectUrl: details.redirectUrl,
-      method: details.method,
-      tabId: details.tabId,
-      requestId: details.requestId,
-    });
-    persistMethodCache();
-  }, filter);
-  // Network-free tab-scoped stream sniffer (reuses existing optional webRequest + <all_urls>).
-  browser.webRequest.onHeadersReceived?.addListener(
-    (details) => {
-      const detected = classifyStreamResponse({
-        tabId: details.tabId,
-        url: details.url,
-        statusCode: details.statusCode,
-        responseHeaders: details.responseHeaders,
-        documentUrl: (details as { documentUrl?: string }).documentUrl,
-        initiator: (details as { initiator?: string }).initiator,
-      });
-      if (!detected) return;
-      // A worker that has just started reads the stored entries before it adds to them.
-      void streamStoreReady.then(() => {
-        memoryStreamStore = recordStreamEntry(memoryStreamStore, detected);
-        persistStreamStore();
-        void renderBadge();
-      });
-    },
-    {
-      urls: ["<all_urls>"],
-      types: ["xmlhttprequest", "media", "other", "sub_frame"],
-    },
+type RequestListener = Parameters<typeof browser.webRequest.onBeforeRequest.addListener>[0];
+type RedirectListener = Parameters<typeof browser.webRequest.onBeforeRedirect.addListener>[0];
+type HeadersListener = Parameters<typeof browser.webRequest.onHeadersReceived.addListener>[0];
+
+const onRequest: RequestListener = ({ url, method, tabId, requestId }) => {
+  const now = Date.now();
+  updateMethodCache((state) => recordBeforeRequest(state, { url, method, tabId, requestId }, now));
+  return undefined;
+};
+
+const onRedirect: RedirectListener = ({ url, redirectUrl, method, tabId, requestId }) => {
+  const now = Date.now();
+  updateMethodCache((state) =>
+    recordBeforeRedirect(state, { url, redirectUrl, method, tabId, requestId }, now),
+  );
+};
+
+/** Network-free tab-scoped stream sniffer. */
+const onHeaders: HeadersListener = (details) => {
+  const detected = classifyStreamResponse({
+    tabId: details.tabId,
+    url: details.url,
+    statusCode: details.statusCode,
+    responseHeaders: details.responseHeaders,
+    documentUrl: (details as { documentUrl?: string }).documentUrl,
+    initiator: (details as { initiator?: string }).initiator,
+  });
+  if (detected) addStream(detected);
+  return undefined;
+};
+
+/**
+ * The browser reports only requests to sites that the person allows. Listeners from before a new
+ * permission stay without events, so this removes them and adds them again.
+ */
+function listenToRequests(): void {
+  const { onBeforeRequest, onBeforeRedirect, onHeadersReceived } = browser.webRequest;
+  onBeforeRequest.removeListener(onRequest);
+  onBeforeRedirect.removeListener(onRedirect);
+  onHeadersReceived.removeListener(onHeaders);
+  const urls = ["<all_urls>"];
+  onBeforeRequest.addListener(onRequest, { urls, types: ["main_frame", "sub_frame", "other"] });
+  onBeforeRedirect.addListener(onRedirect, { urls, types: ["main_frame", "sub_frame", "other"] });
+  onHeadersReceived.addListener(
+    onHeaders,
+    { urls, types: ["xmlhttprequest", "media", "other", "sub_frame"] },
     ["responseHeaders"],
   );
+}
+
+function addStream(stream: DetectedStream): void {
+  // A worker that has just started reads the stored entries before it adds to them.
+  void streamStoreReady.then(() => {
+    memoryStreamStore = recordStreamEntry(memoryStreamStore, stream);
+    persistStreamStore();
+    void renderBadge();
+  });
 }
 
 function persistStreamStore(): void {
@@ -446,10 +592,12 @@ function persistStreamStore(): void {
 async function loadStreamStore(): Promise<StreamStoreState> {
   // Memory is newer than storage while a write is waiting.
   if (streamStoreSaveTimer) return memoryStreamStore;
+  const before = memoryStreamStore;
   try {
     const res = await browser.storage.session.get(STREAM_CACHE_KEY);
     const raw = res[STREAM_CACHE_KEY] as StreamStoreState | undefined;
-    if (raw && Array.isArray(raw.entries) && !streamStoreSaveTimer) {
+    // Also newer when it has changed during a slow read.
+    if (raw && Array.isArray(raw.entries) && memoryStreamStore === before) {
       memoryStreamStore = raw;
     }
   } catch {
@@ -529,15 +677,26 @@ async function inspectStream(tabId: number, rawUrl: string): Promise<Record<stri
   }
 }
 
-/** Sends one stream to the application: HLS and DASH to the stream engine, files as downloads. */
-async function sendStream(
+type SendResult = { ok: true; id: string } | { ok: false; error: StreamFailure };
+
+/** Sends one detected stream to the application. */
+async function sendTabStream(
   tabId: number,
   rawUrl: string,
   choice: { variantId?: number; audioId?: number },
-): Promise<Record<string, unknown>> {
-  const parsed = parseHttpUrl(rawUrl);
+): Promise<SendResult> {
   const entry = getTabStreams(await loadStreamStore(), tabId).find((s) => s.url === rawUrl);
-  if (!parsed || !entry) return { ok: false, error: "failed" };
+  return entry ? await sendStream(tabId, entry, choice) : { ok: false, error: "failed" };
+}
+
+/** HLS and DASH go to the stream engine, files as downloads. */
+async function sendStream(
+  tabId: number,
+  entry: DetectedStream,
+  choice: { variantId?: number; audioId?: number } = {},
+): Promise<SendResult> {
+  const parsed = parseHttpUrl(entry.url);
+  if (!parsed) return { ok: false, error: "failed" };
   if (!canSendStream(entry)) return { ok: false, error: "refused" };
   try {
     const creds = await streamCredentials(parsed, tabId);
@@ -546,7 +705,7 @@ async function sendStream(
     if (isSegmented(entry)) {
       const title = cleanTitle((await browser.tabs.get(tabId).catch(() => undefined))?.title);
       filename = title ?? entry.label;
-      const reply = await nativeClient.request(
+      const reply = await requestStarting(
         "enqueue_stream",
         enqueueStreamPayload({
           url: parsed.href,
@@ -561,7 +720,7 @@ async function sendStream(
       id = reply.id;
     } else {
       const hint = fileNameHint(entry.label);
-      const reply = await nativeClient.request(
+      const reply = await requestStarting(
         "enqueue",
         {
           source: "stream_sniffer",
@@ -594,11 +753,30 @@ async function sendStream(
   }
 }
 
-async function ensureOptionalListeners(): Promise<void> {
-  const perms = await hasOptionalPermissions();
-  if (perms.webRequest && perms.allUrls) {
-    registerWebRequestListeners();
+/** What the button on a video asks. `pageUrl` is the frame of the video. */
+async function answerVideo(
+  { type, src }: VideoMessage,
+  tab: { id: number },
+  pageUrl: string | undefined,
+): Promise<Record<string, unknown>> {
+  const [settings, { allUrls }, store] = await Promise.all([
+    loadSettings(),
+    hasOptionalPermissions(),
+    loadStreamStore(),
+  ]);
+  const offer =
+    settings.videoButton && allUrls ? offerVideo(src, getTabStreams(store, tab.id)) : null;
+  if (type === "video_offer") return { offer: offer?.kind ?? null };
+  if (!offer) return { text: STREAM_FAILURE_TEXT.refused };
+  if (offer.kind === "choose") {
+    // A video that was already there before the access was given is not in the list yet.
+    const found = src && classifyStreamResponse({ tabId: tab.id, url: src.href, documentUrl: pageUrl });
+    if (found) addStream(found);
+    openStreamPicker(tab);
+    return {};
   }
+  const sent = await sendStream(tab.id, offer.stream ?? describeVideo(tab.id, offer.url, pageUrl));
+  return { text: sent.ok ? "Sent to Downdeck" : STREAM_FAILURE_TEXT[sent.error] };
 }
 
 async function loadArmedRefresh(): Promise<ArmedRefreshState | null> {
@@ -750,10 +928,12 @@ async function enqueueContextMenuUrl(
     item.headers = creds.headers;
   }
   try {
-    const reply = await nativeClient.request(
+    const reply = await requestStarting(
       "enqueue",
       { source: "context_menu", items: [item] },
       3_000,
+      undefined,
+      startDaemon,
     );
     const accepted = Array.isArray(reply.accepted) ? reply.accepted : [];
     if (accepted.length > 0) {
@@ -775,13 +955,16 @@ async function enqueueContextMenuUrl(
   }
 }
 
-async function handleDownloadCreated(rawItem: DownloadLike): Promise<void> {
+/** `letGo` lets the browser go on with a download that it holds back until this extension has decided. */
+async function handleDownload(rawItem: DownloadLike, letGo: () => void): Promise<void> {
   if (nativeClient.hasVersionMismatch()) return;
   let current: DownloadLike;
   try {
     const found = await browser.downloads.search({ id: rawItem.id });
     if (found.length === 0) return;
     current = found[0] as unknown as DownloadLike;
+    // While the browser holds a download, only the event has the name of the file.
+    if (!current.filename) current = { ...current, filename: rawItem.filename };
   } catch {
     return;
   }
@@ -790,8 +973,8 @@ async function handleDownloadCreated(rawItem: DownloadLike): Promise<void> {
   // and this download matches by filename, route to `refresh` instead of a new enqueue.
   const armed = await loadArmedRefresh();
   if (armed && matchesArmedDownload(armed, current)) {
-    const [settings, cache] = await Promise.all([loadSettings(), loadMethodCache()]);
-    const entry = cache.entries[current.url];
+    const [settings] = await Promise.all([loadSettings(), methodCacheReady]);
+    const entry = memoryMethodCache.entries[current.url];
     const tabId = entry?.tabId ?? -1;
     inFlightHandoffs += 1;
     try {
@@ -819,18 +1002,17 @@ async function handleDownloadCreated(rawItem: DownloadLike): Promise<void> {
     return;
   }
 
-  const [settings, perms, bypassNextUntil, cache] = await Promise.all([
+  const [settings, bypassNextUntil] = await Promise.all([
     loadSettings(),
-    hasOptionalPermissions(),
     loadBypassNextUntil(),
-    loadMethodCache(),
+    methodCacheReady,
   ]);
+  const cache = memoryMethodCache;
 
   const verdict = classify({
     item: current,
     cache,
     settings,
-    permissionsGranted: perms.webRequest && perms.allUrls,
     bypassNextUntil,
     inFlightCount: inFlightHandoffs,
   });
@@ -841,10 +1023,25 @@ async function handleDownloadCreated(rawItem: DownloadLike): Promise<void> {
     const entry = cache.entries[verdict.effectiveUrl] ?? cache.entries[current.url];
     const tabId = entry?.tabId ?? -1;
     const res = await executeHandoff(current, verdict.host, {
-      request: (op, payload, timeoutMs) => nativeClient.request(op, payload, timeoutMs),
-      pauseBrowserDownload: (id) => browser.downloads.pause(id),
-      resumeBrowserDownload: (id) => browser.downloads.resume(id),
-      cancelBrowserDownload: (id) => browser.downloads.cancel(id),
+      request: (op, payload, timeoutMs, onLate) =>
+        op === "enqueue"
+          ? requestStarting(op, payload, timeoutMs, onLate)
+          : nativeClient.request(op, payload, timeoutMs),
+      pauseKeepsConnection: import.meta.env.BROWSER !== "firefox",
+      needsMatch: verdict.needsMatch,
+      pauseBrowserDownload: async (id) => {
+        await notePaused(id, true);
+        await browser.downloads.pause(id);
+      },
+      resumeBrowserDownload: async (id) => {
+        letGo();
+        await browser.downloads.resume(id);
+        await notePaused(id, false);
+      },
+      cancelBrowserDownload: async (id) => {
+        await browser.downloads.cancel(id);
+        await notePaused(id, false);
+      },
       eraseBrowserDownload: async (id) => {
         await browser.downloads.erase({ id });
       },
@@ -881,9 +1078,11 @@ function isTrustedSender(sender: { id?: string; url?: string }): boolean {
 }
 
 export default defineBackground(() => {
+  void reloadIfOutdated().catch(() => {});
   streamStoreReady = loadStreamStore();
-  void ensureOptionalListeners();
-  void loadMethodCache();
+  methodCacheReady = loadMethodCache();
+  resumeLeftBehind();
+  listenToRequests();
   void loadSettings().then((s) => syncAlarm(s.alarmPeriodSecs));
 
   browser.tabs?.onRemoved?.addListener((tabId) => {
@@ -895,11 +1094,19 @@ export default defineBackground(() => {
     if (changeInfo.url) void forgetTabStreams(tabId);
   });
 
-  browser.runtime.onInstalled.addListener(() => {
+  browser.runtime.onInstalled.addListener(({ reason }) => {
     void loadSettings().then((s) => saveSettings(s));
     void registerContextMenus();
     void updateBadge();
+    // The browser forgets registered scripts when the extension gets a new version.
+    void syncVideoButton();
+    if (reason === "install") {
+      void startWithBrowser();
+      void browser.tabs.create({ url: browser.runtime.getURL("/welcome.html") }).catch(() => {});
+    }
   });
+
+  browser.runtime.onStartup.addListener(() => void startWithBrowser());
 
   browser.contextMenus?.onClicked.addListener((info, tab) => {
     const tabId = tab?.id ?? -1;
@@ -918,13 +1125,15 @@ export default defineBackground(() => {
   });
 
   browser.permissions.onAdded.addListener(() => {
-    void ensureOptionalListeners();
+    listenToRequests();
+    void syncVideoButton();
   });
 
   // Without the permission nothing is detected, so what was found before goes as well.
   browser.permissions.onRemoved.addListener(() => {
+    void syncVideoButton();
     void browser.permissions
-      .contains({ permissions: ["webRequest"], origins: ["<all_urls>"] })
+      .contains({ origins: ["<all_urls>"] })
       .then((granted) => {
         if (granted) return;
         memoryStreamStore = emptyStreamStore();
@@ -934,9 +1143,25 @@ export default defineBackground(() => {
       .catch(() => {});
   });
 
-  browser.downloads.onCreated.addListener((item) => {
-    void handleDownloadCreated(item as unknown as DownloadLike);
-  });
+  if (import.meta.env.BROWSER === "firefox") {
+    browser.downloads.onCreated.addListener((item) => {
+      void handleDownload(item as unknown as DownloadLike, () => {});
+    });
+  } else {
+    // The browser asks for the name before it shows a download, and waits for the answer (Chromium: 15 s).
+    // So a download that Downdeck takes never appears in the browser.
+    browser.downloads.onDeterminingFilename.addListener((item, suggest) => {
+      let held = true;
+      const letGo = () => {
+        if (held) suggest();
+        held = false;
+      };
+      void handleDownload(item as unknown as DownloadLike, letGo)
+        .catch(() => {})
+        .finally(letGo);
+      return true;
+    });
+  }
 
   browser.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name !== ALARM_NAME) return;
@@ -977,6 +1202,16 @@ export default defineBackground(() => {
     }
   });
 
+  // The button on videos. Its script runs in pages, so it can ask for this and for nothing else.
+  browser.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
+    const tabId = sender.tab?.id;
+    if (sender.id !== browser.runtime.id || tabId === undefined || isTrustedSender(sender)) return false;
+    const video = readVideoMessage(msg);
+    if (!video) return false;
+    void answerVideo(video, { id: tabId }, sender.url).then(sendResponse, () => sendResponse({}));
+    return true;
+  });
+
   browser.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     if (!isTrustedSender(sender)) return false;
     if (!msg || typeof msg !== "object") return false;
@@ -991,14 +1226,19 @@ export default defineBackground(() => {
         }
         case "save_settings": {
           const next = await saveSettings(req.settings as ExtensionSettings);
-          await updateBadge();
+          await Promise.all([updateBadge(), syncVideoButton()]);
           return next;
         }
         case "toggle_capture": {
           const s = await loadSettings();
           const next = await saveSettings({ ...s, captureEnabled: Boolean(req.enabled) });
-          await ensureOptionalListeners();
           await updateBadge();
+          return next;
+        }
+        case "toggle_video_button": {
+          const s = await loadSettings();
+          const next = await saveSettings({ ...s, videoButton: Boolean(req.enabled) });
+          await syncVideoButton();
           return next;
         }
         case "toggle_site_bypass": {
@@ -1070,7 +1310,8 @@ export default defineBackground(() => {
               includeCookies: withCreds,
             },
             {
-              request: (op, payload, timeoutMs) => nativeClient.request(op, payload, timeoutMs),
+              request: (op, payload, timeoutMs) =>
+                requestStarting(op, payload, timeoutMs, undefined, startDaemon),
               readCookiesForUrl: async (url, host) => {
                 const creds = await readHeadersHelper(
                   url,
@@ -1173,7 +1414,7 @@ export default defineBackground(() => {
         }
         case "send_stream": {
           const tabId = typeof req.tabId === "number" ? req.tabId : -1;
-          return await sendStream(tabId, typeof req.url === "string" ? req.url : "", {
+          return await sendTabStream(tabId, typeof req.url === "string" ? req.url : "", {
             variantId: choiceId(req.variantId),
             audioId: choiceId(req.audioId),
           });

@@ -23,6 +23,7 @@
   } from "../../src/lib/streamSniffer";
   import Switch from "../../src/lib/Switch.svelte";
   import type { AttentionSummary, HostStatusSnapshot } from "../../src/lib/types";
+  import { allowVideoButton } from "../../src/lib/videoAccess";
   import StreamPicker from "./StreamPicker.svelte";
 
   let snap = $state<HostStatusSnapshot | null>(null);
@@ -52,14 +53,9 @@
   const usable = $derived(
     Boolean(snap && !["host_missing", "update_required"].includes(snap.connection)),
   );
-  const autoReady = $derived(
-    Boolean(
-      snap &&
-        usable &&
-        snap.settings.captureEnabled &&
-        snap.permissionsGranted.webRequest &&
-        snap.permissionsGranted.allUrls,
-    ),
+  const capturing = $derived(Boolean(usable && snap?.settings.captureEnabled));
+  const onVideos = $derived(
+    Boolean(usable && snap?.settings.videoButton && snap.permissionsGranted.allUrls),
   );
 
   const connection = $derived(describeConnection(snap?.connection, snap?.daemonVersion));
@@ -85,27 +81,33 @@
 
   async function onToggleCapture(): Promise<void> {
     if (!snap || busy) return;
-    const next = !snap.settings.captureEnabled;
-    if (next && (!snap.permissionsGranted.webRequest || !snap.permissionsGranted.allUrls)) {
-      let granted: boolean;
-      try {
-        granted = await browser.permissions.request({
-          permissions: ["webRequest"],
-          origins: ["<all_urls>"],
-        });
-      } catch {
-        granted = false;
-      }
-      if (!granted) {
-        announce("Without the permission, downloads are not captured. The context menu still works.");
-        return;
-      }
-    }
+    const next = !capturing;
     busy = true;
     try {
       await ask({ type: "toggle_capture", enabled: next });
       await refreshSnapshot();
       announce(next ? "Downloads are captured." : "Downloads are not captured.");
+    } catch {
+      announce(NOT_DONE);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function onToggleVideos(): Promise<void> {
+    if (!snap || busy) return;
+    const next = !onVideos;
+    busy = true;
+    try {
+      if (!next) {
+        await ask({ type: "toggle_video_button", enabled: false });
+        announce("Videos have no download button.");
+      } else if (await allowVideoButton()) {
+        announce("Videos have a download button.");
+      } else {
+        announce("Without the access to the sites, videos get no button.");
+      }
+      await refreshSnapshot();
     } catch {
       announce(NOT_DONE);
     } finally {
@@ -360,7 +362,8 @@
           activeTabId = tabs[0].id;
           await loadTabStreams(activeTabId);
         }
-        if (picker.open) pickerUrl = segmented[0]?.url ?? "";
+        // Plain files have no quality to choose. The list below offers them.
+        if (picker.open && (segmented.length > 0 || tabStreams.length === 0)) pickerUrl = segmented[0]?.url ?? "";
         const parsed = tabs[0]?.url ? parseHttpUrl(tabs[0].url) : null;
         if (parsed) activeHost = parsed.hostname.toLowerCase();
       } catch {
@@ -444,9 +447,16 @@
     <Switch
       id="sw-capture"
       label="Capture downloads"
-      checked={autoReady}
+      checked={capturing}
       disabled={busy || !usable}
       onToggle={() => void onToggleCapture()}
+    />
+    <Switch
+      id="sw-video"
+      label="Button on videos"
+      checked={onVideos}
+      disabled={busy || !usable}
+      onToggle={() => void onToggleVideos()}
     />
     {#if activeHost}
       <Switch
@@ -638,10 +648,14 @@
     <button type="button" class="btn ghost" onclick={onOpenOptions}><Icon name="settings" size={16} /> Settings</button>
   </footer>
 
-  <p class="sr-only" role="status" aria-live="polite">{liveMessage}</p>
+  <p class="hint live" role="status" aria-live="polite">{liveMessage}</p>
 </main>
 
 <style>
+  /* Empty, it takes no room. It stays in the page, because screen readers watch it. */
+  .live:empty {
+    position: absolute;
+  }
   .popup {
     display: flex;
     flex-direction: column;

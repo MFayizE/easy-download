@@ -267,28 +267,8 @@ let rdp;
 let exitCode = 0;
 
 try {
-  // 1. Register Firefox native host manifest (`allowed_extensions: ["downdeck@mfayize.github.io"]`).
-  const installOut = execFileSync(
-    downdeckBin,
-    ["--portable", portableDir, "native-host", "install", "--browser", "firefox", "--yes", "--json"],
-    { encoding: "utf8" },
-  );
-  installed = true;
-  const plan = JSON.parse(installOut);
-  assert.equal(plan.mode.mode, "portable");
-  assert.ok(existsSync(manifestPath), `Missing Firefox manifest at ${manifestPath}`);
-
-  const statusRows = JSON.parse(
-    execFileSync(
-      downdeckBin,
-      ["--portable", portableDir, "native-host", "status", "--browser", "firefox", "--json"],
-      { encoding: "utf8" },
-    ),
-  );
-  assert.equal(statusRows[0].status.state, "installed");
-  assert.equal(statusRows[0].status.mode, "portable");
-
-  // 2. Launch real non-Snap Firefox with Remote Debugging Protocol enabled.
+  // 1. Launch real non-Snap Firefox with Remote Debugging Protocol enabled. Nothing is registered
+  // yet: with a connector, the extension would start the daemon by itself.
   const rdpPort = await freePort();
   ffProc = spawn(
     FIREFOX_EXE,
@@ -331,7 +311,9 @@ try {
     const msg = await rdp.nextMessage(Math.max(500, targetDeadline - Date.now()));
     if (msg.from === watcherActor && msg.type === "target-available-form") {
       seenTargets.push({ url: msg.target?.url, hasConsole: Boolean(msg.target?.consoleActor) });
-      if (msg.target?.consoleActor && (!msg.target.url || msg.target.url.startsWith("moz-extension://"))) {
+      const url = msg.target?.url ?? "";
+      // The welcome page, which opens after the installation, is a target too.
+      if (msg.target?.consoleActor && (!url || (url.startsWith("moz-extension://") && !url.endsWith("/welcome.html")))) {
         consoleActor = msg.target.consoleActor;
         targetUrl = msg.target.url ?? "";
         break;
@@ -343,6 +325,27 @@ try {
   }
   console.error(`[firefox-e2e] attached target=${targetUrl || "(empty)"} seen=${JSON.stringify(seenTargets)}`);
   assert.ok(consoleActor, `Did not receive target-available-form consoleActor for ${GECKO_ID}; seen=${JSON.stringify(seenTargets)}`);
+
+  // 2. Register Firefox native host manifest (`allowed_extensions: ["downdeck@mfayize.github.io"]`).
+  const installOut = execFileSync(
+    downdeckBin,
+    ["--portable", portableDir, "native-host", "install", "--browser", "firefox", "--yes", "--json"],
+    { encoding: "utf8" },
+  );
+  installed = true;
+  const plan = JSON.parse(installOut);
+  assert.equal(plan.mode.mode, "portable");
+  assert.ok(existsSync(manifestPath), `Missing Firefox manifest at ${manifestPath}`);
+
+  const statusRows = JSON.parse(
+    execFileSync(
+      downdeckBin,
+      ["--portable", portableDir, "native-host", "status", "--browser", "firefox", "--json"],
+      { encoding: "utf8" },
+    ),
+  );
+  assert.equal(statusRows[0].status.state, "installed");
+  assert.equal(statusRows[0].status.mode, "portable");
 
   // 3. S8: Run hello (offline) -> start_daemon -> hello (online, portable) -> status -> SSRF rejected.
   const s8Raw = await evalAsyncInActor(
@@ -404,6 +407,9 @@ try {
         }
         throw new Error("timed out: " + what);
       };
+      const welcome = await until("the welcome page", () =>
+        api.extension.getViews({ type: "tab" }).find((w) => w.location.pathname === "/welcome.html"));
+      await api.tabs.remove((await welcome.browser.tabs.getCurrent()).id);
       const call = (rid, op) =>
         new Promise((res, rej) => {
           const p = api.runtime.connectNative("io.github.mfayize.downdeck.native_host");

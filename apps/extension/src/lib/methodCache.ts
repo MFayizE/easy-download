@@ -113,24 +113,24 @@ export function recordBeforeRedirect(
   );
 }
 
-/** Returns the live entry if valid positive all-GET evidence exists for this download; null otherwise. */
-export function lookupSafeGetEntry(
+/**
+ * How the browser asked for this download, as far as the cache shows it:
+ * - `get`: every known hop was a recent `GET`.
+ * - `not_get`: a hop was something else. Its age does not matter: a server can take minutes for an export.
+ * - `none`: nothing is known, for example because the extension may not see the requests.
+ */
+export function getEvidence(
   state: MethodCacheState,
   item: DownloadLike,
   nowMs = Date.now(),
-): MethodCacheEntry | null {
+): "get" | "not_get" | "none" {
   const cutoff = nowMs - METHOD_CACHE_TTL_MS;
   const eff = item.finalUrl && item.finalUrl.length > 0 ? item.finalUrl : item.url;
-  const orig = item.url;
-  const effEntry = state.entries[eff];
-  const origEntry = orig !== eff ? state.entries[orig] : undefined;
-
-  // If either URL in the chain is tainted or non-GET, fail closed (never intercept).
-  if (origEntry && (origEntry.tainted || origEntry.method !== "GET" || origEntry.ts < cutoff)) {
-    return null;
+  const hops = [...new Set([eff, item.url])]
+    .map((url) => state.entries[url])
+    .filter((hop) => hop !== undefined);
+  if (hops.some((hop) => hop.tainted || hop.method !== "GET" || state.requestTaint[hop.requestId])) {
+    return "not_get";
   }
-  if (!effEntry || effEntry.ts < cutoff) return null;
-  if (effEntry.tainted || effEntry.method !== "GET") return null;
-  if (state.requestTaint[effEntry.requestId]) return null;
-  return effEntry;
+  return state.entries[eff] && hops.every((hop) => hop.ts >= cutoff) ? "get" : "none";
 }

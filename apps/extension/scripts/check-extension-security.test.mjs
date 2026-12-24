@@ -24,8 +24,8 @@ const common = () => ({
   version: "0.1.0",
   icons: { ...ICONS },
   action: { default_icon: { ...ICONS } },
-  permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms"],
-  optional_permissions: ["webRequest", "cookies"],
+  permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms", "webRequest"],
+  optional_permissions: ["cookies"],
   optional_host_permissions: ["<all_urls>"],
   incognito: "not_allowed",
   content_security_policy: { extension_pages: EXPECTED_CSP },
@@ -42,7 +42,7 @@ const firefoxManifest = () => ({
 const repo = loadStatic();
 function loadStatic() {
   const real = loadInputs(".");
-  return { pkg: real.pkg, lock: real.lock, devPublicKey: real.devPublicKey, idsRs: real.idsRs };
+  return { pkg: real.pkg, lock: real.lock, devPublicKey: real.devPublicKey, manualPublicKey: real.manualPublicKey, idsRs: real.idsRs };
 }
 
 const base = () =>
@@ -111,6 +111,10 @@ describe("R-2 permission allow-list", () => {
   it("rejects a host pattern as a required permission", () =>
     failsWith((i) => chrome(i).permissions.push("https://example.com/*"), "R-2:"));
   it("rejects a missing required permission", () => failsWith((i) => chrome(i).permissions.pop(), "R-2:"));
+  it("rejects the cookies or the blocking requests as fixed permissions", () => {
+    failsWith((i) => chrome(i).permissions.push("cookies"), "R-2:");
+    failsWith((i) => firefox(i).permissions.push("webRequestBlocking"), "R-2:");
+  });
   it("rejects widened optional permissions", () => failsWith((i) => chrome(i).optional_permissions.push("history"), "R-2:"));
   it("rejects changed optional host permissions", () =>
     failsWith((i) => (chrome(i).optional_host_permissions = ["https://*/*"]), "R-2:"));
@@ -224,6 +228,22 @@ describe("R-8 extension-ID parity", () => {
     const i = base();
     i.manifests.push({ dir: "chrome-mv3-development", browser: "chrome", dev: true, manifest: { ...chromeManifest(), key: i.devPublicKey.trim() } });
     expect(checkAll(i)).toEqual([]);
+  });
+
+  const manual = (i, over = {}) =>
+    i.manifests.push({ dir: "chrome-mv3-manual", browser: "chrome", dev: true, manual: true, manifest: { ...chromeManifest(), key: i.manualPublicKey.trim(), ...over } });
+  it("accepts the copy for the desktop application: production build and manual key", () => {
+    const i = base();
+    manual(i);
+    expect(checkAll(i)).toEqual([]);
+  });
+  it("rejects that copy with another key or another manifest", () => {
+    failsWith((i) => manual(i, { key: i.devPublicKey.trim() }), "R-8: chrome-mv3-manual: manifest key");
+    failsWith((i) => manual(i, { version: "9.9.9" }), "R-8: chrome-mv3-manual: must be the production manifest");
+  });
+  it("rejects a manual ID that does not come from the manual key", () => {
+    failsWith((i) => (i.manualPublicKey = i.devPublicKey), "R-8: MANUAL_EXTENSION_IDS");
+    failsWith((i) => (i.manualPublicKey = ""), "R-8: manual/manual-public-key.txt is empty");
   });
 });
 

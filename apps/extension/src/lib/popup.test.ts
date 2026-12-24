@@ -34,11 +34,12 @@ const mockSnapshot: HostStatusSnapshot = {
   log: [],
   pendingTrustHost: "files.example.com",
   bypassNextUntil: 0,
-  permissionsGranted: { webRequest: true, allUrls: true, cookies: false },
+  permissionsGranted: { allUrls: true, cookies: false },
   settings: defaultSettings(),
 };
 
-const { sendMessage, tabsQuery, portDisconnect } = vi.hoisted(() => ({
+const { sendMessage, tabsQuery, portDisconnect, requestPermission } = vi.hoisted(() => ({
+  requestPermission: vi.fn(async () => true),
   sendMessage: vi.fn(),
   tabsQuery: vi.fn(async () => [{ url: "https://example.com/downloads" }]),
   portDisconnect: vi.fn(),
@@ -59,7 +60,7 @@ vi.mock("wxt/browser", () => ({
       query: tabsQuery,
     },
     permissions: {
-      request: vi.fn(async () => true),
+      request: requestPermission,
       contains: vi.fn(async () => true),
     },
   },
@@ -120,9 +121,10 @@ describe("Popup accessibility & controls", () => {
   it("has switches with a track and a thumb, a name from their label, and no state in words", async () => {
     render(PopupApp);
     const capture = await screen.findByRole("switch", { name: "Capture downloads" });
+    const videos = screen.getByRole("switch", { name: "Button on videos" });
     const site = await screen.findByRole("switch", { name: "Bypass example.com" });
-    expect([capture.id, site.id]).toEqual(["sw-capture", "sw-site"]);
-    for (const el of [capture, site]) {
+    expect([capture.id, videos.id, site.id]).toEqual(["sw-capture", "sw-video", "sw-site"]);
+    for (const el of [capture, videos, site]) {
       expect(el.querySelector(".track > .thumb")).toBeTruthy();
       expect(el.textContent).toBe("");
       expect(document.querySelector<HTMLLabelElement>(`label[for="${el.id}"]`)?.htmlFor).toBe(el.id);
@@ -170,6 +172,42 @@ describe("Popup accessibility & controls", () => {
     expect(screen.getByRole("button", { name: "Pause all" })).toHaveProperty("disabled", true);
   });
 
+  it("captures without a permission, and asks for the sites only for the button on videos", async () => {
+    requestPermission.mockClear();
+    sendMessage.mockImplementation(async () => ({
+      ...mockSnapshot,
+      permissionsGranted: { allUrls: false, cookies: false },
+    }));
+    render(PopupApp);
+    const capture = await screen.findByRole("switch", { name: "Capture downloads" });
+    const videos = screen.getByRole("switch", { name: "Button on videos" });
+    await waitFor(() => expect(capture).toHaveProperty("disabled", false));
+    expect([capture, videos].map((el) => el.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+    await fireEvent.click(capture);
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith({ type: "toggle_capture", enabled: false }));
+    expect(requestPermission).not.toHaveBeenCalled();
+
+    // The question can close the popup, so the setting does not wait for the answer.
+    let answer: (granted: boolean) => void = () => {};
+    requestPermission.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await waitFor(() => expect(videos).toHaveProperty("disabled", false));
+    await fireEvent.click(videos);
+    expect(requestPermission).toHaveBeenCalledWith({ origins: ["<all_urls>"] });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith({ type: "toggle_video_button", enabled: true }));
+    answer(false);
+    await waitFor(() => expect(document.querySelector('[aria-live="polite"]')?.textContent).toMatch(/Without the access/));
+  });
+
+  it("switches the button on videos off without a question", async () => {
+    requestPermission.mockClear();
+    render(PopupApp);
+    const videos = await screen.findByRole("switch", { name: "Button on videos" });
+    await waitFor(() => expect(videos.getAttribute("aria-checked")).toBe("true"));
+    await fireEvent.click(videos);
+    expect(sendMessage).toHaveBeenCalledWith({ type: "toggle_video_button", enabled: false });
+    expect(requestPermission).not.toHaveBeenCalled();
+  });
+
   it("shows capture as off, and cannot switch it, while the browser is not connected", async () => {
     sendMessage.mockImplementation(async () => ({ ...mockSnapshot, connection: "host_missing" }));
     render(PopupApp);
@@ -178,6 +216,7 @@ describe("Popup accessibility & controls", () => {
     expect(capture.getAttribute("aria-checked")).toBe("false");
     for (const control of [
       capture,
+      screen.getByRole("switch", { name: "Button on videos" }),
       await screen.findByRole("switch", { name: "Bypass example.com" }),
       screen.getByRole("button", { name: "Pause capture 10s" }),
     ]) {
@@ -189,6 +228,7 @@ describe("Popup accessibility & controls", () => {
     ["button", "Pause all"],
     ["button", "Pause capture 10s"],
     ["switch", "Capture downloads"],
+    ["switch", "Button on videos"],
     ["button", "Dismiss"],
     ["button", "Trust files.example.com"],
   ] as const)("does not report a success when it was not done: %s %s", async (role, name) => {

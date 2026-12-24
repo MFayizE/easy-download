@@ -25,8 +25,10 @@ export const REQUIRED_PERMISSIONS = [
   "nativeMessaging",
   "scripting",
   "storage",
+  // It has no install warning, and sees no request until the person allows the access to sites.
+  "webRequest",
 ];
-export const OPTIONAL_PERMISSIONS = ["cookies", "webRequest"];
+export const OPTIONAL_PERMISSIONS = ["cookies"];
 export const OPTIONAL_HOST_PERMISSIONS = ["<all_urls>"];
 export const GECKO_ID = "downdeck@mfayize.github.io";
 
@@ -192,7 +194,7 @@ function checkChromium(label, m, errors) {
 /** Pure gate. Returns an array of error strings (empty = pass). */
 export function checkAll(inputs) {
   const errors = [];
-  const { manifests = [], zips = [], sources = {}, pkg = {}, lock = {}, devPublicKey = "", idsRs = "" } = inputs;
+  const { manifests = [], zips = [], sources = {}, pkg = {}, lock = {}, devPublicKey = "", manualPublicKey = "", idsRs = "" } = inputs;
 
   if (manifests.length === 0) errors.push("R-1: no built manifests found (run npm run build:all first)");
   const hasBrowser = (b) => manifests.some((x) => x.browser === b && !x.dev);
@@ -201,12 +203,18 @@ export function checkAll(inputs) {
   }
 
   // ---- manifests (production + development outputs) -----------------------------------------
-  for (const { dir, browser, dev, manifest } of manifests) {
+  for (const { dir, browser, dev, manual, manifest } of manifests) {
     checkManifestCommon(dir, manifest, errors);
     if (browser === "firefox") checkFirefox(dir, manifest, errors);
     else checkChromium(dir, manifest, errors);
     if (!dev && "key" in manifest) errors.push(`R-13: ${dir}: production manifest must not contain "key"`);
-    if (dev && browser === "chrome" && manifest.key !== devPublicKey.trim())
+    if (manual) {
+      // Carried by the desktop application. It must be the production build with the manual key.
+      const { key, ...rest } = manifest;
+      const production = manifests.find((x) => x.browser === browser && !x.dev)?.manifest;
+      if (key !== manualPublicKey.trim()) errors.push(`R-8: ${dir}: manifest key must equal manual/manual-public-key.txt`);
+      if (JSON.stringify(rest) !== JSON.stringify(production)) errors.push(`R-8: ${dir}: must be the production manifest apart from "key"`);
+    } else if (dev && browser === "chrome" && manifest.key !== devPublicKey.trim())
       errors.push(`R-8: ${dir}: development manifest key must equal dev/dev-public-key.txt`);
   }
 
@@ -222,7 +230,7 @@ export function checkAll(inputs) {
       continue;
     }
     if ("key" in z.manifest) errors.push(`R-13: ${name}: store zip manifest must not contain "key"`);
-    if ((z.entries ?? []).some((e) => /dev-public-key|\.pem$/i.test(e)))
+    if ((z.entries ?? []).some((e) => /(dev|manual)-public-key|\.pem$/i.test(e)))
       errors.push(`R-13: ${name}: zip must not contain key material`);
     for (const icon of Object.values(ICONS)) {
       if (!(z.entries ?? []).includes(icon)) errors.push(`R-13: ${name}: declared icon ${icon} is missing from the zip`);
@@ -268,6 +276,11 @@ export function checkAll(inputs) {
   if (prodIds === null) errors.push("R-8: PRODUCTION_CHROMIUM_IDS not found in ids.rs");
   else if (prodIds.some((id) => !/^[a-p]{32}$/.test(id))) errors.push("R-8: PRODUCTION_CHROMIUM_IDS entry is not 32 chars of [a-p]");
   if (devIds && prodIds && devIds.some((d) => prodIds.includes(d))) errors.push("R-8: a dev ID must never be listed as production");
+  const manualIds = parseIdsRs(idsRs, "MANUAL_EXTENSION_IDS");
+  if (!manualPublicKey.trim()) errors.push("R-8: manual/manual-public-key.txt is empty");
+  else if (JSON.stringify(manualIds) !== JSON.stringify([deriveExtensionId(manualPublicKey)]))
+    errors.push("R-8: MANUAL_EXTENSION_IDS must be exactly the ID derived from the manual public key");
+  if (manualIds?.some((id) => devIds?.includes(id) || prodIds?.includes(id))) errors.push("R-8: the manual ID must differ from all other IDs");
 
   // ---- supply chain (R-9) ------------------------------------------------------------------------
   const scripts = pkg.scripts ?? {};
@@ -328,7 +341,7 @@ export function loadInputs(root = ".") {
       if (!d.isDirectory() || !m) continue;
       const file = join(out, d.name, "manifest.json");
       if (existsSync(file)) {
-        manifests.push({ dir: d.name, browser: m[1], dev: Boolean(m[3]), manifest: JSON.parse(readFileSync(file, "utf8")) });
+        manifests.push({ dir: d.name, browser: m[1], dev: Boolean(m[3]), manual: m[3] === "manual", manifest: JSON.parse(readFileSync(file, "utf8")) });
       }
     }
   }
@@ -359,6 +372,7 @@ export function loadInputs(root = ".") {
     pkg: JSON.parse(readFileSync(join(root, "package.json"), "utf8")),
     lock: JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")),
     devPublicKey: readFileSync(join(root, "dev", "dev-public-key.txt"), "utf8"),
+    manualPublicKey: readFileSync(join(root, "manual", "manual-public-key.txt"), "utf8"),
     idsRs: readFileSync(join(root, "..", "..", "crates", "dm-native-host", "src", "ids.rs"), "utf8"),
     popupJsGzipBytes: existsSync(join(chromeDir, "popup.html")) ? popupJsGzipBytes(chromeDir) : undefined,
   };

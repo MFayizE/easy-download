@@ -5,15 +5,15 @@ import { formatAge, formatBytes, formatSpeed } from "./format";
 import { executeHandoff, type HandoffDeps } from "./handoff";
 import {
   emptyMethodCache,
-  lookupSafeGetEntry,
+  getEvidence,
   METHOD_CACHE_MAX_ENTRIES,
   METHOD_CACHE_TTL_MS,
   recordBeforeRedirect,
   recordBeforeRequest,
 } from "./methodCache";
-import { computeBackoffMs, NativeClientError, NativePortClient, type NativePortLike } from "./nativePort";
+import { computeBackoffMs, NativeClientError, NativePortClient, type NativePortLike, type NativeReply } from "./nativePort";
 import { defaultSettings, hostMatchesRules, isOneShotBypassActive, normalizeHost, sanitizeSettings } from "./settings";
-import type { DownloadLike } from "./types";
+import type { DownloadLike, MethodCacheState } from "./types";
 
 function makeGetCache(url: string, nowMs = 1_000, tabId = 7) {
   return recordBeforeRequest(emptyMethodCache(), { url, method: "GET", tabId, requestId: "r1" }, nowMs);
@@ -59,10 +59,10 @@ describe("effectiveUrl & parsing", () => {
   });
 });
 
-describe("classify 9-rule truth table", () => {
+describe("classify 8-rule truth table", () => {
   const baseUrl = "https://cdn.example.com/archive.zip";
 
-  it("intercepts when all 9 rules pass and p95 stays well under 5 ms", () => {
+  it("intercepts when all 8 rules pass and p95 stays well under 5 ms", () => {
     const cache = makeGetCache(baseUrl, 1_000);
     const settings = defaultSettings();
     const timings: number[] = [];
@@ -70,7 +70,6 @@ describe("classify 9-rule truth table", () => {
       item: makeItem(),
       cache,
       settings,
-      permissionsGranted: true,
       bypassNextUntil: 0,
       inFlightCount: 0,
       nowMs: 2_000,
@@ -81,6 +80,7 @@ describe("classify 9-rule truth table", () => {
       effectiveUrl: baseUrl,
       host: "cdn.example.com",
       ext: "zip",
+      needsMatch: false,
     });
     for (let i = 0; i < 500; i++) {
       const t0 = performance.now();
@@ -88,7 +88,6 @@ describe("classify 9-rule truth table", () => {
         item: makeItem(),
         cache,
         settings,
-        permissionsGranted: true,
         bypassNextUntil: 0,
         inFlightCount: 0,
         nowMs: 2_000,
@@ -108,7 +107,6 @@ describe("classify 9-rule truth table", () => {
         item: makeItem(),
         cache,
         settings,
-        permissionsGranted: true,
         bypassNextUntil: 0,
         inFlightCount: 0,
         nowMs: 2_000,
@@ -139,6 +137,12 @@ describe("classify 9-rule truth table", () => {
         }),
       }),
     ).toEqual({ intercept: false, reason: "not_in_include_list" });
+    // Chrome and Edge report an unknown size as 0, not as -1.
+    expect(check({ item: makeItem({ totalBytes: 0, fileSize: 0 }) })).toMatchObject({ intercept: true });
+    expect(check({ item: makeItem({ totalBytes: 0, fileSize: 100 }) })).toEqual({
+      intercept: false,
+      reason: "below_size_threshold",
+    });
     expect(check({ settings: { ...settings, captureEnabled: false } })).toEqual({
       intercept: false,
       reason: "capture_disabled",
@@ -151,9 +155,29 @@ describe("classify 9-rule truth table", () => {
       reason: "excluded_extension",
     });
     expect(check({ bypassNextUntil: 5_000 })).toEqual({ intercept: false, reason: "one_shot_bypass" });
-    expect(check({ cache: emptyMethodCache() })).toEqual({ intercept: false, reason: "no_get_evidence" });
-    expect(check({ permissionsGranted: false })).toEqual({ intercept: false, reason: "permissions_missing" });
     expect(check({ inFlightCount: 4 })).toEqual({ intercept: false, reason: "handoff_limit_reached" });
+  });
+
+  it("captures without the access to sites when the size is known, and then asks for the same file", () => {
+    const check = (cache: MethodCacheState, over: Partial<DownloadLike> = {}) =>
+      classify({
+        item: makeItem(over),
+        cache,
+        settings: defaultSettings(),
+        bypassNextUntil: 0,
+        inFlightCount: 0,
+        nowMs: 2_000,
+      });
+    const none = emptyMethodCache();
+    const posted = recordBeforeRequest(none, { url: baseUrl, method: "POST", tabId: 1, requestId: "p" }, 1_000);
+
+    expect(check(makeGetCache(baseUrl))).toMatchObject({ intercept: true, needsMatch: false });
+    expect(check(makeGetCache(baseUrl), { totalBytes: 0 })).toMatchObject({ intercept: true, needsMatch: false });
+    expect(check(none)).toMatchObject({ intercept: true, needsMatch: true });
+    for (const totalBytes of [0, -1]) {
+      expect(check(none, { totalBytes })).toEqual({ intercept: false, reason: "no_get_evidence" });
+    }
+    expect(check(posted)).toEqual({ intercept: false, reason: "not_get" });
   });
 });
 
@@ -180,20 +204,13 @@ describe("methodCache taint, TTL, LRU", () => {
       { url: "https://bank.example/statement.pdf", method: "GET", tabId: 3, requestId: "req-9" },
       1_100,
     );
-    expect(
-      lookupSafeGetEntry(
-        c,
-        makeItem({ url: "https://bank.example/export", finalUrl: "https://bank.example/statement.pdf" }),
-        1_200,
-      ),
-    ).toBeNull();
-    expect(
-      lookupSafeGetEntry(
-        c,
-        makeItem({ url: "https://bank.example/statement.pdf", finalUrl: "" }),
-        1_200,
-      ),
-    ).toBeNull();
+    const whole = makeItem({ url: "https://bank.example/export", finalUrl: "https://bank.example/statement.pdf" });
+    const last = makeItem({ url: "https://bank.example/statement.pdf", finalUrl: "" });
+    // A server can take longer for an export than an entry is fresh.
+    for (const at of [1_200, 1_200 + METHOD_CACHE_TTL_MS]) {
+      expect(getEvidence(c, whole, at)).toBe("not_get");
+      expect(getEvidence(c, last, at)).toBe("not_get");
+    }
   });
 
   it("expires entries past TTL and caps LRU at 256", () => {
@@ -207,13 +224,10 @@ describe("methodCache taint, TTL, LRU", () => {
     }
     expect(c.order.length).toBe(METHOD_CACHE_MAX_ENTRIES);
     expect(c.entries["https://cdn.example.com/f0.bin"]).toBeUndefined();
-    expect(
-      lookupSafeGetEntry(
-        c,
-        makeItem({ url: `https://cdn.example.com/f${METHOD_CACHE_MAX_ENTRIES + 19}.bin`, finalUrl: "" }),
-        1_000 + METHOD_CACHE_MAX_ENTRIES + METHOD_CACHE_TTL_MS + 100,
-      ),
-    ).toBeNull();
+    const item = makeItem({ url: `https://cdn.example.com/f${METHOD_CACHE_MAX_ENTRIES + 19}.bin`, finalUrl: "" });
+    const at = 1_000 + METHOD_CACHE_MAX_ENTRIES + 19;
+    expect(getEvidence(c, item, at + METHOD_CACHE_TTL_MS)).toBe("get");
+    expect(getEvidence(c, item, at + METHOD_CACHE_TTL_MS + 1)).toBe("none");
   });
 });
 
@@ -229,6 +243,8 @@ describe("handoff commit-after-confirm & exhaustive fail-open table", () => {
         calls.push(`${op}:${String(payload.commit ?? "")}`);
         return handler(op, payload, timeoutMs);
       },
+      pauseKeepsConnection: false,
+      needsMatch: false,
       pauseBrowserDownload: async () => {
         calls.push("pause");
       },
@@ -249,6 +265,48 @@ describe("handoff commit-after-confirm & exhaustive fail-open table", () => {
     return { deps, calls, badges };
   }
 
+  it("stops the browser copy before it asks, and lets it run on when Downdeck does not take over", async () => {
+    // As Chromium reports a new download.
+    const fresh = makeItem({ canResume: false });
+    const queued = async (op: string) =>
+      op === "enqueue"
+        ? { v: 1, ok: true, accepted: [{ id: "id-1", state: "Queued", committable: false }], rejected: [] }
+        : { v: 1, ok: true };
+
+    const chromium = mockDeps(queued, { pauseKeepsConnection: true });
+    await executeHandoff(fresh, "cdn.example.com", chromium.deps);
+    expect(chromium.calls).toEqual(["pause", "enqueue:", "abort_handoff:", "resume"]);
+
+    const firefox = mockDeps(queued);
+    await executeHandoff(fresh, "cdn.example.com", firefox.deps);
+    expect(firefox.calls).toEqual(["enqueue:", "abort_handoff:"]);
+  });
+
+  it.each([
+    // [compared, a match is needed, result]
+    ["yes", true, "ok"],
+    ["yes", false, "ok"],
+    ["unknown", false, "ok"],
+    [undefined, false, "ok"],
+    ["unknown", true, "unverified"],
+    [undefined, true, "unverified"],
+    ["no", true, "different_file"],
+    ["no", false, "different_file"],
+  ])("with matches=%s and needsMatch=%s ends with %s", async (matches, needsMatch, reason) => {
+    const { deps, calls } = mockDeps(
+      async (op, payload) =>
+        op === "enqueue"
+          ? { v: 1, ok: true, accepted: [{ id: "id-1", state: "Running", committable: true }], rejected: [] }
+          : { v: 1, ok: true, state: "Running", committable: true, committed: payload.commit === true, matches },
+      { pauseKeepsConnection: true, needsMatch },
+    );
+    const result = await executeHandoff(makeItem(), "cdn.example.com", deps);
+    expect(result.reason).toBe(reason);
+    expect(calls.slice(3)).toEqual(
+      reason === "ok" ? ["confirm:true", "cancel", "erase"] : ["abort_handoff:", "resume"],
+    );
+  });
+
   it("commits only after confirm{commit:true} and cancels browser download last", async () => {
     const { deps, calls, badges } = mockDeps(async (op, payload) => {
       if (op === "enqueue") {
@@ -263,6 +321,36 @@ describe("handoff commit-after-confirm & exhaustive fail-open table", () => {
     expect(res.outcome).toBe("committed");
     expect(calls).toEqual(["pause", "enqueue:", "confirm:false", "confirm:true", "cancel", "erase"]);
     expect(badges).toEqual(["ok"]);
+  });
+
+  it("sends a name only when the browser knows it, so that Downdeck can take the one of the server", async () => {
+    for (const [filename, hint] of [[undefined, undefined], ["", undefined], ["C:\\Users\\a\\Downloads\\tool.zip", "tool.zip"]] as const) {
+      let sentItem: Record<string, unknown> | undefined;
+      const { deps } = mockDeps(async (op, payload) => {
+        if (op === "enqueue") {
+          sentItem = (payload.items as Array<Record<string, unknown>>)[0];
+          return { v: 1, ok: true, accepted: [{ id: "id-n", state: "Running", committable: true }], rejected: [] };
+        }
+        return { v: 1, ok: true, state: "Running", downloaded_bytes: 1024, committable: true, committed: true };
+      });
+      const url = "https://codeload.example.com/zip/refs/heads/main";
+      const r = await executeHandoff(makeItem({ url, finalUrl: url, filename }), "codeload.example.com", deps);
+      expect(sentItem?.filename_hint).toBe(hint);
+      // The popup still shows a name.
+      expect(r.filename).toBe(hint ?? "main");
+    }
+  });
+
+  it("sends a size only when the browser knows it", async () => {
+    for (const [totalBytes, hint] of [[4096, 4096], [0, undefined], [-1, undefined]] as const) {
+      let sentItem: Record<string, unknown> | undefined;
+      const { deps } = mockDeps(async (op, payload) => {
+        if (op === "enqueue") sentItem = (payload.items as Array<Record<string, unknown>>)[0];
+        return { v: 1, ok: true, accepted: [], rejected: [] };
+      });
+      await executeHandoff(makeItem({ totalBytes }), "cdn.example.com", deps);
+      expect(sentItem?.size_hint).toBe(hint);
+    }
   });
 
   it("omits non-HTTP referrers (about:blank, data:, chrome-extension:) so valid downloads succeed", async () => {
@@ -396,6 +484,46 @@ describe("handoff commit-after-confirm & exhaustive fail-open table", () => {
       expect(r.outcome).toBe("committed");
     }
   });
+
+  it("takes back a download that Downdeck accepts after the browser has gone on", async () => {
+    let answerLate: ((reply: NativeReply) => void) | undefined;
+    const aborted: unknown[] = [];
+    const { deps, calls } = mockDeps(async (op, payload) => {
+      if (op === "enqueue") throw new NativeClientError("timeout", "too late");
+      aborted.push(payload.id);
+      return { v: 1, ok: true };
+    });
+    const { request } = deps;
+    deps.request = (op, payload, timeoutMs, onLate) => {
+      if (op === "enqueue") answerLate = onLate;
+      return request(op, payload, timeoutMs);
+    };
+    const r = await executeHandoff(makeItem({ canResume: true }), "cdn.example.com", deps);
+    expect(r).toMatchObject({ outcome: "fail_open", reason: "timeout" });
+    expect(calls).toEqual(["pause", "enqueue:", "resume"]);
+
+    answerLate!({ v: 1, ok: true, accepted: [{ id: "id-late", state: "Probing" }], rejected: [] });
+    expect(aborted).toEqual(["id-late"]);
+    expect(() => answerLate!({ v: 1, ok: true })).not.toThrow();
+  });
+
+  it.each([
+    ["not_abortable", "committed", ["cancel", "erase"]],
+    [undefined, "fail_open", ["resume"]],
+  ])("finds out who has the download when the commit gets no answer (%s)", async (abortError, outcome, last) => {
+    const { deps, calls } = mockDeps(async (op, payload) => {
+      if (op === "enqueue") {
+        return { v: 1, ok: true, accepted: [{ id: "id-c", state: "Running", committable: true }], rejected: [] };
+      }
+      if (payload.commit) throw new NativeClientError("timeout", "too late");
+      if (op === "abort_handoff" && abortError) throw new NativeClientError(abortError, "no");
+      return { v: 1, ok: true, state: "Running", committable: true };
+    });
+    const r = await executeHandoff(makeItem({ canResume: true }), "cdn.example.com", deps);
+    expect(r.outcome).toBe(outcome);
+    expect(r.duplicatePossible ?? false).toBe(false);
+    expect(calls).toEqual(["pause", "enqueue:", "confirm:false", "confirm:true", "abort_handoff:", ...last]);
+  });
 });
 
 describe("credentials default-deny & storeId scoping", () => {
@@ -480,6 +608,35 @@ describe("nativePort, settings, format helpers", () => {
 
     expect(computeBackoffMs(0, () => 0)).toBe(1_000);
     expect(computeBackoffMs(10, () => 1)).toBe(30_000);
+  });
+
+  it("hands a late reply on once, and none after the port is closed", async () => {
+    vi.useFakeTimers();
+    const sent: Record<string, unknown>[] = [];
+    let answer: ((m: unknown) => void) | undefined;
+    const client = new NativePortClient({
+      connect: () => ({
+        postMessage: (m) => void sent.push(m),
+        disconnect: () => {},
+        onMessage: { addListener: (fn) => (answer = fn) },
+        onDisconnect: { addListener: () => {} },
+      }),
+      getLastError: () => undefined,
+    });
+    const onLate = vi.fn();
+    for (const round of [1, 2, 3]) {
+      const asked = client.request("enqueue", {}, 100, onLate);
+      const refused = expect(asked).rejects.toMatchObject({ code: "timeout" });
+      vi.advanceTimersByTime(101);
+      await refused;
+      // Closing the port ends the session, and the connector then takes everything back by itself.
+      if (round === 3) client.disconnect();
+      const reply = { v: 1, rid: sent.at(-1)!.rid, ok: round !== 2 };
+      answer!(reply);
+      answer!(reply);
+      expect(onLate).toHaveBeenCalledTimes(1);
+    }
+    vi.useRealTimers();
   });
 
   it("sanitizes settings and matches hosts/formatting", () => {

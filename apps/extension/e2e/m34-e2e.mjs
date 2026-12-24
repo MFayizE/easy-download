@@ -26,6 +26,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
+import { closeWelcomePage } from "./welcome.mjs";
 
 const IS_WIN = process.platform === "win32";
 const BROWSER_ARG = (process.argv[2] ?? (IS_WIN ? "edge" : "chromium")).toLowerCase();
@@ -141,19 +142,8 @@ let installedByUs = false;
 let exitCode = 0;
 
 try {
-  // 1. Register explicitly in portable mode (zero implicit writes).
-  const installOut = execFileSync(downdeckBin, installArgs, { encoding: "utf8" });
-  installedByUs = true;
-  const plan = JSON.parse(installOut);
-  assert.equal(plan.mode.mode, "portable");
-  assert.ok(installExists(), `Expected native host registration after install`);
-
-  const statusJson = execFileSync(downdeckBin, statusArgs, { encoding: "utf8" });
-  const rows = JSON.parse(statusJson);
-  assert.equal(rows[0].status.state, "installed");
-  assert.equal(rows[0].status.mode, "portable");
-
-  // 2. Launch browser with dev extension loaded.
+  // 1. Launch browser with dev extension loaded. Nothing is registered yet: with a connector, the
+  // extension would start the daemon by itself.
   ctx = await chromium.launchPersistentContext(profileDir, {
     ...(BROWSER_EXE ? { executablePath: BROWSER_EXE } : {}),
     headless: false,
@@ -169,7 +159,20 @@ try {
   let [sw] = ctx.serviceWorkers();
   if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15_000 });
   const extId = new URL(sw.url()).host;
+  await closeWelcomePage(ctx);
   assert.equal(extId, "hcmpakifffgclonoljanhkdlilldcknd");
+
+  // 2. Register explicitly in portable mode (zero implicit writes).
+  const installOut = execFileSync(downdeckBin, installArgs, { encoding: "utf8" });
+  installedByUs = true;
+  const plan = JSON.parse(installOut);
+  assert.equal(plan.mode.mode, "portable");
+  assert.ok(installExists(), `Expected native host registration after install`);
+
+  const statusJson = execFileSync(downdeckBin, statusArgs, { encoding: "utf8" });
+  const rows = JSON.parse(statusJson);
+  assert.equal(rows[0].status.state, "installed");
+  assert.equal(rows[0].status.mode, "portable");
 
   // 3. Round-trip hello while daemon is offline.
   const offlineHello = await sw.evaluate(async () => {

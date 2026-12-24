@@ -3,7 +3,9 @@ import { isAuthLikeError } from "./credentials";
 import { NativeClientError, type NativeReply } from "./nativePort";
 import type { DownloadLike } from "./types";
 
-export const ENQUEUE_DEADLINE_MS = 1_500;
+/** The browser waits meanwhile, so a busy computer gets some time. */
+export const ENQUEUE_DEADLINE_MS = 3_000;
+export const REPLY_DEADLINE_MS = 1_500;
 export const CONFIRM_POLL_INTERVAL_MS = 250;
 export const CONFIRM_WINDOW_MS = 5_000;
 
@@ -12,7 +14,13 @@ export interface HandoffDeps {
     op: string,
     payload: Record<string, unknown>,
     timeoutMs: number,
+    /** Gets the reply that comes after the time is over. */
+    onLate?: (reply: NativeReply) => void,
   ): Promise<NativeReply>;
+  /** Chromium keeps the connection of a paused download open. Firefox asks the server again. */
+  pauseKeepsConnection: boolean;
+  /** Take over only a file that Downdeck has compared with the one of the browser. */
+  needsMatch: boolean;
   pauseBrowserDownload(id: number): Promise<void>;
   resumeBrowserDownload(id: number): Promise<void>;
   cancelBrowserDownload(id: number): Promise<void>;
@@ -40,17 +48,21 @@ function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** The name that the browser has for the file. It is often still empty when a download starts. */
+function browserFilename(item: DownloadLike): string {
+  return (item.filename?.split(/[/\\]/).pop()?.trim() ?? "").slice(0, 255);
+}
+
+/** A name to show. Not for the daemon: it would use a guess instead of the name that the server gives. */
 function guessFilename(item: DownloadLike, eff: string): string {
-  if (item.filename) {
-    const base = item.filename.split(/[/\\]/).pop()?.trim();
-    if (base) return base.slice(0, 255);
-  }
+  const known = browserFilename(item);
+  if (known) return known;
   try {
     const u = new URL(eff);
     const seg = decodeURIComponent(u.pathname.split("/").pop() ?? "").trim();
     if (seg && seg !== "." && seg !== "..") return seg.slice(0, 255);
   } catch {
-    // Fall back to empty (no hint).
+    // Fall back to empty.
   }
   return "";
 }
@@ -69,12 +81,13 @@ export async function executeHandoff(
   const sleep = deps.sleep ?? defaultSleep;
   const now = deps.now ?? Date.now;
   const eff = effectiveUrl(item);
-  const filenameHint = guessFilename(item, eff);
+  const shownName = guessFilename(item, eff);
 
-  // Spike S4 verified `canResume` starts false in onCreated on Edge/Brave 159;
-  // only pause when the browser explicitly reports `canResume === true`.
+  // Otherwise both programs load the file until the hand-off is decided. `canResume` does not help
+  // to decide in Chromium: there it is true only for a download that is already paused. A new
+  // request, as Firefox makes one on resume, would lose a one-time link.
   let paused = false;
-  if (item.canResume === true) {
+  if (deps.pauseKeepsConnection || item.canResume === true) {
     try {
       await deps.pauseBrowserDownload(item.id);
       paused = true;
@@ -93,17 +106,23 @@ export async function executeHandoff(
     }
   };
 
+  /** Tells whether Downdeck has given the download up. `kept`: it was already committed. */
+  const takeBack = async (daemonId: string): Promise<"gone" | "kept" | "unknown"> => {
+    try {
+      await deps.request("abort_handoff", { id: daemonId }, REPLY_DEADLINE_MS);
+      return "gone";
+    } catch (err) {
+      return err instanceof NativeClientError && err.code === "not_abortable" ? "kept" : "unknown";
+    }
+  };
+
   const abortAndFailOpen = async (
     daemonId: string,
     reason: string,
     authPromptHost?: string,
+    result?: "gone" | "unknown",
   ): Promise<HandoffResult> => {
-    let duplicatePossible = false;
-    try {
-      await deps.request("abort_handoff", { id: daemonId }, ENQUEUE_DEADLINE_MS);
-    } catch {
-      duplicatePossible = true;
-    }
+    const duplicatePossible = (result ?? (await takeBack(daemonId))) !== "gone";
     await resumeIfPaused();
     deps.onBadge("error");
     return {
@@ -112,7 +131,7 @@ export async function executeHandoff(
       daemonId,
       duplicatePossible,
       authPromptHost,
-      filename: filenameHint || undefined,
+      filename: shownName || undefined,
     };
   };
 
@@ -124,8 +143,9 @@ export async function executeHandoff(
   if (item.referrer && parseHttpUrl(item.referrer) !== null) {
     itemPayload.referrer = item.referrer;
   }
-  if (filenameHint) itemPayload.filename_hint = filenameHint;
-  if (typeof item.totalBytes === "number" && item.totalBytes >= 0) {
+  const knownName = browserFilename(item);
+  if (knownName) itemPayload.filename_hint = knownName;
+  if (typeof item.totalBytes === "number" && item.totalBytes > 0) {
     itemPayload.size_hint = item.totalBytes;
   }
   if (item.mime) itemPayload.mime_hint = item.mime;
@@ -133,12 +153,29 @@ export async function executeHandoff(
     itemPayload.headers = creds.headers;
   }
 
+  const takenOver = async (daemonId: string): Promise<HandoffResult> => {
+    try {
+      await deps.cancelBrowserDownload(item.id);
+      await deps.eraseBrowserDownload(item.id);
+    } catch {
+      // Harmless duplicate if cancel fails after commit.
+    }
+    deps.onBadge("ok");
+    return { outcome: "committed", reason: "ok", daemonId, filename: shownName || undefined };
+  };
+
   let enqueueReply: NativeReply;
   try {
     enqueueReply = await deps.request(
       "enqueue",
       { source: "intercept", items: [itemPayload] },
       ENQUEUE_DEADLINE_MS,
+      // The browser has gone on with the file by then, so Downdeck must not load it as well.
+      (late) => {
+        for (const { id } of Array.isArray(late.accepted) ? (late.accepted as { id?: unknown }[]) : []) {
+          if (typeof id === "string") void takeBack(id);
+        }
+      },
     );
   } catch (err) {
     await resumeIfPaused();
@@ -187,7 +224,7 @@ export async function executeHandoff(
   while (now() <= deadline) {
     let reply: NativeReply;
     try {
-      reply = await deps.request("confirm", { id: daemonId, commit: false }, ENQUEUE_DEADLINE_MS);
+      reply = await deps.request("confirm", { id: daemonId, commit: false }, REPLY_DEADLINE_MS);
     } catch (err) {
       const code = err instanceof NativeClientError ? err.code : "confirm_failed";
       const authHost =
@@ -198,35 +235,32 @@ export async function executeHandoff(
     const state = typeof reply.state === "string" ? reply.state : "";
     const committable = Boolean(reply.committable);
 
+    // An older connector does not compare the files, and says nothing about it.
+    if (reply.matches === "no") return abortAndFailOpen(daemonId, "different_file");
+    if (committable && deps.needsMatch && reply.matches !== "yes") {
+      return abortAndFailOpen(daemonId, "unverified");
+    }
+
     if (committable) {
       let commitReply: NativeReply;
       try {
         commitReply = await deps.request(
           "confirm",
           { id: daemonId, commit: true },
-          ENQUEUE_DEADLINE_MS,
+          REPLY_DEADLINE_MS,
         );
       } catch (err) {
+        // Without an answer, only the attempt to take it back shows who has the download.
+        const left = await takeBack(daemonId);
+        if (left === "kept") return takenOver(daemonId);
         const code = err instanceof NativeClientError ? err.code : "commit_failed";
-        return abortAndFailOpen(daemonId, code);
+        return abortAndFailOpen(daemonId, code, undefined, left);
       }
       if (!commitReply.committed) {
         return abortAndFailOpen(daemonId, "commit_declined");
       }
       // Single commit point acknowledged: cancel and erase the browser download.
-      try {
-        await deps.cancelBrowserDownload(item.id);
-        await deps.eraseBrowserDownload(item.id);
-      } catch {
-        // Harmless duplicate if cancel fails after commit.
-      }
-      deps.onBadge("ok");
-      return {
-        outcome: "committed",
-        reason: "ok",
-        daemonId,
-        filename: filenameHint || undefined,
-      };
+      return takenOver(daemonId);
     }
 
     if (state === "Queued") {

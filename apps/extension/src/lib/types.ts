@@ -24,6 +24,8 @@ export interface ExtensionSettings {
   bypassHosts: BypassHostRule[];
   trustedHosts: TrustedHostRule[];
   alarmPeriodSecs: number;
+  /** A download button on videos. It needs the access to all sites as well. */
+  videoButton: boolean;
 }
 
 export interface MethodCacheEntry {
@@ -71,12 +73,20 @@ export type ClassifyReason =
   | "bypass_host"
   | "excluded_extension"
   | "one_shot_bypass"
+  | "not_get"
   | "no_get_evidence"
-  | "permissions_missing"
   | "handoff_limit_reached";
 
 export type ClassifyResult =
-  | { intercept: true; reason: "ok"; effectiveUrl: string; host: string; ext: string }
+  | {
+      intercept: true;
+      reason: "ok";
+      effectiveUrl: string;
+      host: string;
+      ext: string;
+      /** Nothing shows how the browser asked for the file, so Downdeck must get the same one. */
+      needsMatch: boolean;
+    }
   | { intercept: false; reason: ClassifyReason };
 
 export interface HandoffLogEntry {
@@ -127,7 +137,6 @@ export interface HostStatusSnapshot {
   pendingTrustHost?: string;
   bypassNextUntil: number;
   permissionsGranted: {
-    webRequest: boolean;
     allUrls: boolean;
     cookies: boolean;
   };

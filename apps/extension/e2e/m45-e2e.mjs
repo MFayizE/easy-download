@@ -30,6 +30,7 @@ import http from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
+import { closeWelcomePage } from "./welcome.mjs";
 
 const IS_WIN = process.platform === "win32";
 const BROWSER_ARG = (process.argv[2] ?? (IS_WIN ? "edge" : "chromium")).toLowerCase();
@@ -188,6 +189,7 @@ async function main() {
     let [sw] = context.serviceWorkers();
     if (!sw) sw = await context.waitForEvent("serviceworker", { timeout: 10_000 });
     const extId = new URL(sw.url()).host;
+    await closeWelcomePage(context);
 
     // 1. Verify native host `inspect_stream` rejects loopback SSRF (`127.0.0.1`).
     // The same holds for `enqueue_stream` (Phase 7).

@@ -25,7 +25,7 @@
   let newTrustedHost = $state<string>("");
   let newTrustedSub = $state<boolean>(false);
   let statusMsg = $state<string>("");
-  let permWebReq = $state<boolean>(false);
+  let permSites = $state<boolean>(false);
   let permCookies = $state<boolean>(false);
   let host = $state.raw<Pick<HostStatusSnapshot, "connection" | "daemonVersion"> | null>(null);
   const connection = $derived(describeConnection(host?.connection, host?.daemonVersion));
@@ -59,15 +59,12 @@
 
   async function refreshPerms(): Promise<void> {
     try {
-      const [wr, urls, ck] = await Promise.all([
-        browser.permissions.contains({ permissions: ["webRequest"] }),
+      [permSites, permCookies] = await Promise.all([
         browser.permissions.contains({ origins: ["<all_urls>"] }),
         browser.permissions.contains({ permissions: ["cookies"] }),
       ]);
-      permWebReq = wr && urls;
-      permCookies = ck;
     } catch {
-      permWebReq = false;
+      permSites = false;
       permCookies = false;
     }
   }
@@ -210,8 +207,8 @@
     </div>
     <p class="hint">Separate file types with commas, for example: zip, iso.</p>
     <p class="hint">
-      Permission to capture downloads: <strong>{permWebReq ? "granted" : "not granted"}</strong>. The switch in the popup
-      asks for it.
+      Access to all sites, for the button on videos: <strong>{permSites ? "granted" : "not granted"}</strong>. The switch
+      in the popup asks for it.
     </p>
     <button class="btn primary" type="button" onclick={() => save(settings)}>Save</button>
   </section>
@@ -268,7 +265,9 @@
     )}
   </section>
 
-  <p class="hint">No telemetry, no remote fonts, and no script that runs in the pages you visit.</p>
+  <p class="hint">
+    No telemetry and no remote fonts. A script runs in the pages you visit only while the button on videos is on.
+  </p>
   <p class="status" role="status" aria-live="polite">{statusMsg}</p>
 </main>
 

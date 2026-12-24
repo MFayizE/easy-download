@@ -76,7 +76,7 @@ beforeEach(() => {
       recent: [],
       log: [],
       bypassNextUntil: 0,
-      permissionsGranted: { webRequest: true, allUrls: true, cookies: false },
+      permissionsGranted: { allUrls: true, cookies: false },
       settings: defaultSettings(),
     };
   });
@@ -119,6 +119,16 @@ describe("stream picker (M7.2)", () => {
     expect(sessionRemove).toHaveBeenCalledWith(OPEN_PICKER_KEY);
     fetchSpy.mockRestore();
     xhrSpy.mockRestore();
+  });
+
+  it("shows the list instead when the tab has only plain files", async () => {
+    streams = [stream("clip.mp4", "video")];
+    sessionGet.mockResolvedValue({ [OPEN_PICKER_KEY]: Date.now() });
+    render(PopupApp);
+    const list = await screen.findByRole("region", { name: "Streams on this tab" });
+    expect(within(list).getByText("clip.mp4")).toBeTruthy();
+    expect(within(list).getByRole("button", { name: "Send" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Save stream" })).toBeNull();
   });
 
   it("offers no download for DRM, in the picker or in the list", async () => {

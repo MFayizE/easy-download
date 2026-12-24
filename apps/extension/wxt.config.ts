@@ -38,8 +38,8 @@ export default defineConfig({
     description: "Send downloads to your local Downdeck manager.",
     icons: ICONS,
     action: { default_icon: ICONS },
-    permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms"],
-    optional_permissions: ["webRequest", "cookies"],
+    permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms", "webRequest"],
+    optional_permissions: ["cookies"],
     optional_host_permissions: ["<all_urls>"],
     commands: {
       "toggle-capture": {

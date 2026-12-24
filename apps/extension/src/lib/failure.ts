@@ -14,6 +14,8 @@ const WHY: Record<string, string> = {
   header_rejected: "Downdeck did not accept the login data of this site.",
   awaitingrefresh: "The site wants a login, or the link has expired.",
   failed: "Downdeck could not load the file.",
+  different_file: "The site sent Downdeck another file than the browser.",
+  unverified: "Downdeck could not check that it gets the same file as the browser.",
   cancelled: "The download was cancelled in Downdeck.",
 };
 

@@ -150,6 +150,22 @@ export function classifyStreamResponse(details: {
   };
 }
 
+/** A video file that a page names itself, in the form of a detected one. */
+export function describeVideo(tabId: number, url: URL, pageUrl: string | undefined): DetectedStream {
+  const referrer = pageUrl ? parseHttpUrl(pageUrl) : null;
+  return {
+    id: `st-${tabId}-${url.href.length}-${hashShort(url.href)}`,
+    tabId,
+    url: url.href,
+    host: url.hostname.toLowerCase(),
+    label: deriveStreamLabel(url),
+    kind: "video",
+    contentType: "",
+    ...(referrer ? { referrer: referrer.href } : {}),
+    seenAt: Date.now(),
+  };
+}
+
 function hashShort(input: string): string {
   let h = 2166136261;
   for (let i = 0; i < input.length; i++) {

@@ -78,6 +78,8 @@ export class NativePortClient {
   private port: NativePortLike | null = null;
   private nextRid = 1;
   private pending = new Map<number, PendingCall>();
+  /** Requests whose time is over, but whose reply still matters. They end with the port. */
+  private late = new Map<number, (reply: NativeReply) => void>();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private versionMismatch = false;
   private readonly idleCloseMs: number;
@@ -102,6 +104,7 @@ export class NativePortClient {
     this.clearIdleTimer();
     const p = this.port;
     this.port = null;
+    this.late.clear();
     if (p) {
       try {
         p.disconnect();
@@ -141,6 +144,7 @@ export class NativePortClient {
       const lastErr = this.deps.getLastError() ?? "Native host disconnected.";
       this.clearIdleTimer();
       this.port = null;
+      this.late.clear();
       const code = /not found|forbidden|specified native messaging host/i.test(lastErr)
         ? "host_missing"
         : "host_disconnected";
@@ -184,7 +188,12 @@ export class NativePortClient {
       return;
     }
     const call = this.pending.get(rid);
-    if (!call) return;
+    if (!call) {
+      const onLate = this.late.get(rid);
+      this.late.delete(rid);
+      if (msg.ok) onLate?.(msg as unknown as NativeReply);
+      return;
+    }
     this.pending.delete(rid);
     clearTimeout(call.timer);
     if (msg.ok) {
@@ -220,6 +229,7 @@ export class NativePortClient {
     op: string,
     payload: Record<string, unknown> = {},
     timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    onLate?: (reply: NativeReply) => void,
   ): Promise<NativeReply> {
     if (this.versionMismatch && op !== "hello") {
       return Promise.reject(
@@ -243,6 +253,7 @@ export class NativePortClient {
     return new Promise<NativeReply>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(rid);
+        if (onLate) this.late.set(rid, onLate);
         this.armIdleTimer();
         reject(new NativeClientError("timeout", "Native host request timed out."));
       }, timeoutMs);

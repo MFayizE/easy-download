@@ -1,4 +1,4 @@
-import { lookupSafeGetEntry } from "./methodCache";
+import { getEvidence } from "./methodCache";
 import { hostMatchesRules, isOneShotBypassActive } from "./settings";
 import type { ClassifyResult, DownloadLike, ExtensionSettings, MethodCacheState } from "./types";
 
@@ -56,7 +56,6 @@ export interface ClassifyInput {
   item: DownloadLike;
   cache: MethodCacheState;
   settings: ExtensionSettings;
-  permissionsGranted: boolean;
   bypassNextUntil: number;
   inFlightCount: number;
   maxInFlight?: number;
@@ -64,15 +63,14 @@ export interface ClassifyInput {
 }
 
 /**
- * Pure 9-rule download interception classifier (ADR-013 §6.3).
- * Returns `{ intercept: true }` ONLY when EVERY rule passes (positive all-GET evidence required).
+ * Pure 8-rule download interception classifier (ADR-013 §6.3).
+ * Returns `{ intercept: true }` ONLY when EVERY rule passes.
  */
 export function classify(input: ClassifyInput): ClassifyResult {
   const {
     item,
     cache,
     settings,
-    permissionsGranted,
     bypassNextUntil,
     inFlightCount,
     maxInFlight = 4,
@@ -93,8 +91,9 @@ export function classify(input: ClassifyInput): ClassifyResult {
   const ext = extractExtension(eff, item.filename);
 
   // Rule 5: Size gate (>= minSizeBytes when known; include list when size unknown).
-  const size = typeof item.totalBytes === "number" ? item.totalBytes : (item.fileSize ?? -1);
-  if (size >= 0) {
+  // Unknown is -1 in Firefox and 0 in Chrome and Edge.
+  const size = [item.totalBytes, item.fileSize].find((n) => typeof n === "number" && n > 0);
+  if (size !== undefined) {
     if (size < settings.minSizeBytes) {
       return { intercept: false, reason: "below_size_threshold" };
     }
@@ -118,15 +117,14 @@ export function classify(input: ClassifyInput): ClassifyResult {
     return { intercept: false, reason: "one_shot_bypass" };
   }
 
-  // Rule 7: Positive all-GET evidence required from method cache.
-  const safeGet = lookupSafeGetEntry(cache, item, nowMs);
-  if (!safeGet) return { intercept: false, reason: "no_get_evidence" };
+  // Rule 7: Never after a request that was not a GET, because Downdeck could not repeat it. When nothing
+  // is known about the request, the size is needed to see later that Downdeck gets the same file.
+  const evidence = getEvidence(cache, item, nowMs);
+  if (evidence === "not_get") return { intercept: false, reason: "not_get" };
+  if (evidence === "none" && size === undefined) return { intercept: false, reason: "no_get_evidence" };
 
-  // Rule 8: Optional webRequest + <all_urls> permissions granted.
-  if (!permissionsGranted) return { intercept: false, reason: "permissions_missing" };
-
-  // Rule 9: Max concurrent in-flight handoffs (default 4).
+  // Rule 8: Max concurrent in-flight handoffs (default 4).
   if (inFlightCount >= maxInFlight) return { intercept: false, reason: "handoff_limit_reached" };
 
-  return { intercept: true, reason: "ok", effectiveUrl: eff, host, ext };
+  return { intercept: true, reason: "ok", effectiveUrl: eff, host, ext, needsMatch: evidence === "none" };
 }

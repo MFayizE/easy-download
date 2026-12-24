@@ -17,6 +17,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
+import { closeWelcomePage } from "./welcome.mjs";
 
 const EXT_DIR = resolve(".output/chrome-mv3-dev");
 assert.ok(existsSync(join(EXT_DIR, "popup.html")), "Run `npm run build:chrome:dev` first");
@@ -49,6 +50,7 @@ try {
   let [sw] = context.serviceWorkers();
   if (!sw) sw = await context.waitForEvent("serviceworker", { timeout: 10_000 });
   const extId = new URL(sw.url()).host;
+  await closeWelcomePage(context);
 
   // The scripted application: records every frame and answers as the current host does.
   await sw.evaluate((site) => {
@@ -104,6 +106,13 @@ try {
       const [tab] = await globalThis.chrome.tabs.query({ active: true, lastFocusedWindow: true });
       return tab?.id ?? -1;
     });
+
+  // At the installation no application answered, which the badge shows as "!". The popup asks again.
+  await badgeIs("!", "no application at the installation");
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extId}/popup.html`);
+  await badgeIs("", "the application answers");
+  await popup.close();
 
   // 1. Badge.
   const empty = await context.newPage();

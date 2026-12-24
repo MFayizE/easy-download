@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeBadge, type BadgeInput, type BadgeMark } from "./badge";
+import { badgeTitle, computeBadge, type BadgeInput, type BadgeMark } from "./badge";
 import type { ConnectionState } from "./types";
 
 const CONNECTIONS: ConnectionState[] = [
@@ -60,5 +60,20 @@ describe("badge precedence (M7.2)", () => {
     ].map((v) => v.color);
     expect(new Set(colors).size).toBe(5);
     expect(computeBadge(base)).toEqual({ text: "" });
+  });
+});
+
+describe("the words for the badge", () => {
+  it("say something whenever the badge shows something", () => {
+    for (const input of everyInput()) {
+      const { text } = computeBadge(input);
+      expect(badgeTitle(input) === "Downdeck", JSON.stringify(input)).toBe(text === "");
+    }
+  });
+
+  it("tell a missing connection from a failed download", () => {
+    const input = { captureEnabled: true, streamCount: 0, awaitingRefresh: 0 };
+    expect(badgeTitle({ ...input, mark: "error", connection: "host_missing" })).toMatch(/connect this browser/);
+    expect(badgeTitle({ ...input, mark: "error", connection: "connected" })).toMatch(/did not go to Downdeck/);
   });
 });

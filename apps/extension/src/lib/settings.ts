@@ -43,6 +43,7 @@ export function defaultSettings(): ExtensionSettings {
     bypassHosts: [],
     trustedHosts: [],
     alarmPeriodSecs: DEFAULT_ALARM_SECS,
+    videoButton: true,
   };
 }
 
@@ -106,6 +107,7 @@ export function sanitizeSettings(raw: unknown): ExtensionSettings {
     bypassHosts: normalizeHostRules(r.bypassHosts),
     trustedHosts: normalizeHostRules(r.trustedHosts),
     alarmPeriodSecs: alarm,
+    videoButton: typeof r.videoButton === "boolean" ? r.videoButton : d.videoButton,
   };
 }
 

@@ -86,7 +86,7 @@
 
   {#if streams.length === 0}
     <p class="hint">
-      No stream detected on this tab. Play the video first; detection needs “Capture downloads”.
+      No stream detected on this tab. Load the page again and play the video; detection needs “Button on videos”.
     </p>
   {:else}
     <label class="choice">
