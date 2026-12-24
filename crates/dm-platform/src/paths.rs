@@ -208,6 +208,44 @@ fn resolve_standard_os_dirs() -> Result<AppDirs, PlatformError> {
     }
 }
 
+/// The folder that browsers save to: "Downloads" of the current user, also when the user has moved
+/// it. `None` when there is no such folder, for example for a service account.
+#[must_use]
+pub fn user_downloads_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let dir = crate::windows::known_downloads_dir();
+    #[cfg(target_os = "macos")]
+    let dir = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Downloads"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let dir = std::env::var_os("HOME").map(|home| {
+        let home = PathBuf::from(home);
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| home.join(".config"), PathBuf::from);
+        std::fs::read_to_string(config.join("user-dirs.dirs"))
+            .ok()
+            .and_then(|text| xdg_download_dir(&text, &home))
+            .unwrap_or_else(|| home.join("Downloads"))
+    });
+    dir.filter(|dir| dir.is_absolute() && dir.is_dir())
+}
+
+/// Reads `XDG_DOWNLOAD_DIR="$HOME/…"` from `user-dirs.dirs`.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn xdg_download_dir(text: &str, home: &Path) -> Option<PathBuf> {
+    let value = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?
+        .trim()
+        .trim_matches('"');
+    let dir = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    // Set to the home folder itself, it means that there is no such folder.
+    (!value.is_empty() && dir != home).then_some(dir)
+}
+
 /// Computes the deterministic lowercase 12-hex-char SHA-256 prefix of `bytes`.
 pub fn sha256_hex_12(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
@@ -256,6 +294,29 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn the_downloads_folder_of_linux_is_read_from_its_file() {
+        let home = Path::new("/home/me");
+        let read = |text: &str| xdg_download_dir(text, home);
+        assert_eq!(
+            read("# x\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Laden\"\n"),
+            Some(home.join("Laden"))
+        );
+        assert_eq!(
+            read("XDG_DOWNLOAD_DIR=\"/data/dl\""),
+            Some(PathBuf::from("/data/dl"))
+        );
+        assert_eq!(read("XDG_DOWNLOAD_DIR=\"$HOME/\""), None);
+        assert_eq!(read("XDG_DESKTOP_DIR=\"$HOME/Desktop\""), None);
+    }
+
+    #[test]
+    fn the_downloads_folder_exists() {
+        if let Some(dir) = user_downloads_dir() {
+            assert!(dir.is_absolute() && dir.is_dir(), "{dir:?}");
+        }
+    }
 
     #[test]
     fn explicit_portable_flag_isolates_all_dirs_under_data() {

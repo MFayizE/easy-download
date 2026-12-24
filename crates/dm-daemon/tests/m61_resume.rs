@@ -5,7 +5,7 @@
 //!   completion, proving staged data is **re-used** (piece-verified or `.ddpart` offset) instead of
 //!   re-downloaded;
 //! * kill-switch pause -> interface recovery -> resume;
-//! * crash (process kill) -> restart reconciliation moves non-HTTP `Running` rows to `Paused`;
+//! * crash (process kill) -> after the restart non-HTTP downloads go on by themselves;
 //! * corrupt / missing / tampered descriptor or payload => `Failed` + `INTERNAL_ERROR`, no panic;
 //! * the descriptor, SQLite DB/WAL/SHM and `<data>/resume/` hold **zero** vault secrets, and are
 //!   scrubbed on Completed / Cancelled / DELETE.
@@ -897,11 +897,11 @@ async fn kill_switch_pause_then_interface_recovery_resume_completes() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Crash recovery: Running non-HTTP rows come back Paused and resume cleanly
+// Crash recovery: interrupted non-HTTP downloads go on by themselves
 // ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn crash_reconciliation_pauses_running_protocol_rows_and_resume_completes() {
+async fn an_interrupted_protocol_download_goes_on_after_a_crash() {
     let dir = TempDir::new().expect("tempdir");
     let dl_dir = dir.path().join("dl");
     let portable = dir.path().join("portable");
@@ -935,17 +935,6 @@ async fn crash_reconciliation_pauses_running_protocol_rows_and_resume_completes(
 
     let daemon = DaemonGuard::start(&portable).await;
     let c = &daemon.client;
-    let d = c.get_download(&id).await.expect("get after restart");
-    assert_eq!(
-        d.summary.state,
-        DownloadState::Paused,
-        "startup reconciliation must park a Running protocol row as Paused"
-    );
-    assert!(daemon.setting(&format!("dl_resume:{id}")).is_some());
-
-    c.resume(&id, ResumeRequest::default())
-        .await
-        .expect("resume after crash");
     wait_state(c, &id, DownloadState::Completed, 40).await;
     assert_eq!(
         std::fs::read(dl_dir.join("crash.bin")).expect("final"),

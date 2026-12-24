@@ -43,10 +43,11 @@ pub use net::{
 };
 pub use paths::{
     AppDirs, AppMode, PORTABLE_ENV_VAR, PORTABLE_MARKER_FILE, WINDOWS_DATA_DIR_NAME,
-    resolve_app_dirs, resolve_app_dirs_with_env, unix_socket_path, windows_pipe_name,
+    resolve_app_dirs, resolve_app_dirs_with_env, unix_socket_path, user_downloads_dir,
+    windows_pipe_name,
 };
 pub use process::{
-    ProcessTreeGuard, SystemPowerAction, configure_command_process_group,
+    ProcessTreeGuard, SystemPowerAction, configure_command_process_group, parent_programs,
     trigger_system_power_action,
 };
 
@@ -80,7 +81,9 @@ pub const fn is_fullscreen_or_meeting_active() -> bool {
 #[cfg(unix)]
 pub use unix_common::current_euid;
 #[cfg(windows)]
-pub use windows::{hkcu_delete_subkey, hkcu_get_default_string, hkcu_set_default_string};
+pub use windows::{
+    hkcu_delete_subkey, hkcu_get_default_string, hkcu_set_default_string, is_foreground_window,
+};
 
 /// Detected filesystem family for allocation and limit decisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

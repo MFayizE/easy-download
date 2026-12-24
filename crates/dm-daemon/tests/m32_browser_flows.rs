@@ -21,7 +21,7 @@ use dm_platform::resolve_app_dirs;
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
     CancelRequest, DownloadState, EnqueueRequest, PriorityMode, RefreshRequest,
-    RefreshVerificationMethod, ShutdownRequest,
+    RefreshVerificationMethod, RelinkRequest, ShutdownRequest,
 };
 use http::{HeaderMap, Method, Request, Response, StatusCode};
 use http_body_util::Full;
@@ -31,6 +31,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoServerBuilder;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
 fn parse_range(headers: &HeaderMap, total: usize) -> Option<(usize, usize)> {
@@ -479,4 +480,154 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
 
     let _ = client.shutdown(ShutdownRequest { timeout_ms: 2_000 }).await;
     runtime.wait_and_shutdown().await.expect("shutdown");
+}
+
+/// Serves `total` bytes at about 300 KB/s for each connection.
+async fn slow_file(listener: TcpListener, ranges: bool, total: usize) {
+    while let Ok((mut tcp, _)) = listener.accept().await {
+        tokio::spawn(async move {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                match tcp.read_u8().await {
+                    Ok(byte) => head.push(byte),
+                    Err(_) => return,
+                }
+            }
+            let head = String::from_utf8_lossy(&head).to_lowercase();
+            let range = head
+                .lines()
+                .find_map(|l| l.strip_prefix("range: bytes="))
+                .filter(|_| ranges)
+                .and_then(|r| r.split_once('-'))
+                .and_then(|(a, b)| {
+                    Some((a.parse::<usize>().ok()?, b.parse().unwrap_or(total - 1)))
+                });
+            let (status, len) = match range {
+                Some((a, b)) => (
+                    format!("206 Partial Content\r\ncontent-range: bytes {a}-{b}/{total}"),
+                    b - a + 1,
+                ),
+                None => ("200 OK".to_owned(), total),
+            };
+            let reply =
+                format!("HTTP/1.1 {status}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n");
+            if tcp.write_all(reply.as_bytes()).await.is_err() || head.starts_with("head") {
+                return;
+            }
+            let mut left = len;
+            while left > 0 {
+                let part = left.min(15_000);
+                if tcp.write_all(&vec![7u8; part]).await.is_err() {
+                    return;
+                }
+                left -= part;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+    }
+}
+
+/// The browser keeps its own copy until the daemon has received bytes. The stored count has only
+/// whole blocks of 1 MiB, which take a slow server longer than the browser waits.
+#[tokio::test]
+async fn received_bytes_are_reported_before_the_first_block_is_stored() {
+    let tmp = TempDir::new().expect("tempdir");
+    let dirs = resolve_app_dirs(Some(tmp.path()), None).expect("dirs");
+    let _runtime = DaemonRuntime::start(DaemonConfig::from_app_dirs(dirs.clone()))
+        .await
+        .expect("start daemon");
+    let client = IpcClient::from_app_dirs(&dirs).expect("client");
+    wait_for_health(&client).await;
+
+    for ranges in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(slow_file(listener, ranges, 20_000_000));
+        let request = serde_json::json!({
+            "url": format!("http://{addr}/slow-{ranges}.bin"),
+            "allow_private_network": true,
+        });
+        let request: EnqueueRequest = serde_json::from_value(request).expect("request");
+        let id = client.enqueue(&request).await.expect("enqueue").id;
+
+        let mut received = 0;
+        for _ in 0..30 {
+            let now = client.get_download(&id).await.expect("detail").summary;
+            assert_ne!(now.state, DownloadState::Failed, "{:?}", now.error_code);
+            if now.state == DownloadState::Running && now.downloaded_bytes > 0 {
+                received = now.downloaded_bytes;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(received > 0, "ranges={ranges}: no bytes after 1.5 s");
+        assert!(received < BLOCK_SIZE, "ranges={ranges}: {received}");
+        let request = CancelRequest {
+            delete_partial: true,
+        };
+        client.cancel(&id, request).await.expect("cancel");
+    }
+}
+
+/// The window that asks for the folder is still open while the file already loads.
+#[tokio::test]
+async fn a_folder_chosen_during_or_after_the_download_is_where_the_file_goes() {
+    let tmp = TempDir::new().expect("tempdir");
+    let dirs = resolve_app_dirs(Some(tmp.path()), None).expect("dirs");
+    let _runtime = DaemonRuntime::start(DaemonConfig::from_app_dirs(dirs.clone()))
+        .await
+        .expect("start daemon");
+    let client = IpcClient::from_app_dirs(&dirs).expect("client");
+    wait_for_health(&client).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(slow_file(listener, false, 450_000));
+    let request = serde_json::json!({
+        "url": format!("http://{addr}/first.bin"),
+        "allow_private_network": true,
+    });
+    let request: EnqueueRequest = serde_json::from_value(request).expect("request");
+    let id = client.enqueue(&request).await.expect("enqueue").id;
+
+    let videos = tmp.path().join("videos");
+    let save_as = |path: std::path::PathBuf| RelinkRequest {
+        new_path: path.to_string_lossy().into_owned(),
+        verify_blake3: false,
+        move_file: true,
+    };
+    let early = client
+        .relink(&id, &save_as(videos.join("holiday.bin")))
+        .await;
+    early.expect("choice while it runs");
+    let relative = client.relink(&id, &save_as("holiday.bin".into())).await;
+    assert!(relative.is_err());
+
+    let mut done = client.get_download(&id).await.expect("detail").summary;
+    assert_ne!(
+        done.state,
+        DownloadState::Completed,
+        "the choice came too late"
+    );
+    // It is complete a moment before it is moved to the chosen place.
+    for _ in 0..100 {
+        if done.state == DownloadState::Completed && done.filename == "holiday.bin" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        done = client.get_download(&id).await.expect("detail").summary;
+    }
+    let first_place = videos.join("holiday.bin");
+    assert_eq!(done.state, DownloadState::Completed);
+    assert_eq!(done.filename, "holiday.bin");
+    assert_eq!(done.dest_dir, videos.to_string_lossy());
+    assert_eq!(done.final_path.as_deref(), first_place.to_str());
+    assert_eq!(std::fs::read(&first_place).expect("file").len(), 450_000);
+
+    let second_place = tmp.path().join("other").join("again.bin");
+    let late = client.relink(&id, &save_as(second_place.clone())).await;
+    late.expect("choice afterwards");
+    let done = client.get_download(&id).await.expect("detail").summary;
+    assert_eq!(done.final_path.as_deref(), second_place.to_str());
+    assert_eq!(done.file_presence, dm_protocol::v1::FilePresence::Present);
+    assert!(second_place.is_file() && !first_place.exists());
 }

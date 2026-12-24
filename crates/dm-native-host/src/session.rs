@@ -1,11 +1,12 @@
 //! Complete Native Messaging protocol v1 session router, daemon adoption, hand-off safety,
 //! side-config trust verification (`start_daemon`), and single-WS event bridge (Milestone 3.2).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,10 +30,10 @@ use crate::frame::{self, FrameError, MAX_IN, MAX_OUT};
 use crate::protocol::{
     AbortOk, Accepted, AffectedOk, AttentionEvent, AttentionItem, ClientKind, ConfirmOk,
     DaemonInfo, DaemonState, DaemonStateEvent, DedupInfo, DrmStatus, EmptyOk, EnqueueOk,
-    EnqueueStreamOk, ErrorCode, ErrorFrame, HelloOk, InspectStreamOk, ListAttentionOk,
-    NATIVE_PROTOCOL_VERSION, RefreshOk, Rejected, Request, Source, StartDaemonOk, StatusOk,
-    StreamAudioOut, StreamItem, StreamVariantOut, SummaryEvent, VerifiedBy, parse_request,
-    to_frame_bytes, validate_inspect_stream, validate_refresh,
+    EnqueueStreamOk, ErrorCode, ErrorFrame, ExpectedFile, HelloOk, InspectStreamOk,
+    ListAttentionOk, Match, NATIVE_PROTOCOL_VERSION, RefreshOk, Rejected, Request, Source,
+    StartDaemonOk, StatusOk, StreamAudioOut, StreamItem, StreamVariantOut, SummaryEvent,
+    VerifiedBy, parse_request, to_frame_bytes, validate_inspect_stream, validate_refresh,
 };
 use crate::sanitize;
 
@@ -58,6 +59,12 @@ pub const MAX_STREAM_CHOICES: usize = 64;
 pub const MAX_STREAM_TEXT_CHARS: usize = 200;
 /// Connect / probe timeout for `hello`'s daemon check.
 pub const HELLO_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long an intercept `enqueue` waits for the scheduler to pick up the new download. The daemon
+/// stores every download as `Queued` and starts it a moment later; only a download that is still
+/// `Queued` after this time has no free place. The extension waits `1.5 s` for the whole reply.
+pub const FIRST_STATE_LIMIT: Duration = Duration::from_millis(500);
+/// Pause between two looks at that state.
+const FIRST_STATE_INTERVAL: Duration = Duration::from_millis(25);
 /// Maximum poll duration after `start_daemon` spawns `downdeck-daemon`.
 pub const START_DAEMON_POLL_LIMIT: Duration = Duration::from_secs(3);
 
@@ -119,6 +126,9 @@ pub trait DaemonApi: Send + Sync {
         interval_ms: u64,
     ) -> BoxFut<'_, Result<Box<dyn EventFeed>, IpcError>>;
     fn start_daemon(&self) -> BoxFut<'_, Result<DaemonState, ErrorCode>>;
+    /// Starts the desktop app in the tray, where it asks for the folder of a browser download. A
+    /// running app ignores this.
+    fn open_app(&self) {}
 }
 
 /// Side-by-side `downdeck-native-host.json` configuration schema (P5 trust boundary).
@@ -388,6 +398,36 @@ impl DaemonApi for LocalDaemonApi {
             Ok(DaemonState::Offline)
         })
     }
+
+    fn open_app(&self) {
+        let Some(daemon) = self
+            .side_config_path
+            .as_deref()
+            .and_then(|config| load_verified_daemon_exe(config).ok())
+        else {
+            return;
+        };
+        let app = app_beside(&daemon);
+        if !app.is_file() {
+            return;
+        }
+        let mut args: Vec<std::ffi::OsString> = vec!["--background".into()];
+        if let dm_platform::AppMode::Portable(ref portable_root) = self.dirs.mode {
+            args.push("--portable".into());
+            args.push(portable_root.clone().into_os_string());
+        }
+        let _ = dm_platform::spawn_detached_background(&app, &args);
+    }
+}
+
+/// The desktop app in the folder of the daemon. The web view does not accept the `\\?\` form of
+/// a canonical Windows path.
+fn app_beside(daemon: &Path) -> PathBuf {
+    let app = daemon.with_file_name(format!("downdeck-desktop{}", std::env::consts::EXE_SUFFIX));
+    app.to_str()
+        .and_then(|path| path.strip_prefix(r"\\?\"))
+        .filter(|path| !path.starts_with("UNC"))
+        .map_or_else(|| app.clone(), PathBuf::from)
 }
 
 /// Simple token bucket rate limiter for `enqueue` requests (`20/s`).
@@ -426,12 +466,21 @@ struct SessionState {
     api: Arc<dyn DaemonApi>,
     out_tx: mpsc::Sender<Vec<u8>>,
     client_kind: Mutex<ClientKind>,
-    uncommitted_handoffs: Mutex<HashSet<String>>,
+    /// Each with what the browser reported about its file.
+    uncommitted_handoffs: Mutex<HashMap<String, ExpectedFile>>,
     enqueue_limiter: Mutex<TokenBucket>,
     event_task: Mutex<Option<JoinHandle<()>>>,
+    /// Once is enough: a user who quits the app does not get it back with the next download.
+    app_opened: AtomicBool,
 }
 
 impl SessionState {
+    fn open_app_once(&self) {
+        if !self.app_opened.swap(true, Ordering::SeqCst) {
+            self.api.open_app();
+        }
+    }
+
     async fn send_json<T: serde::Serialize>(&self, value: &T) -> Result<(), FrameError> {
         let bytes = to_frame_bytes(value).map_err(|_| FrameError::InvalidJson)?;
         if bytes.len() > MAX_OUT {
@@ -670,6 +719,28 @@ impl SessionState {
         Ok(())
     }
 
+    /// State of a new download once the scheduler has seen it, see [`FIRST_STATE_LIMIT`].
+    async fn first_state(&self, id: &str, stored: DownloadState) -> (DownloadState, u64) {
+        let deadline = tokio::time::Instant::now() + FIRST_STATE_LIMIT;
+        while stored == DownloadState::Queued && tokio::time::Instant::now() < deadline {
+            match self.api.get_download(id).await {
+                Ok(d) if d.summary.state != DownloadState::Queued => {
+                    return (d.summary.state, d.summary.downloaded_bytes);
+                }
+                Ok(_) => tokio::time::sleep(FIRST_STATE_INTERVAL).await,
+                Err(_) => break,
+            }
+        }
+        (stored, 0)
+    }
+
+    fn client_tag(&self) -> &'static str {
+        match self.client_kind.lock().map_or(ClientKind::Chrome, |g| *g) {
+            ClientKind::Chrome => "browser:chrome",
+            ClientKind::Firefox => "browser:firefox",
+        }
+    }
+
     async fn handle_enqueue(
         &self,
         rid: u32,
@@ -693,10 +764,7 @@ impl SessionState {
             };
         }
 
-        let client_tag = match self.client_kind.lock().map_or(ClientKind::Chrome, |g| *g) {
-            ClientKind::Chrome => "browser:chrome",
-            ClientKind::Firefox => "browser:firefox",
-        };
+        let client_tag = self.client_tag();
         let paused = if source == Source::Intercept {
             false
         } else {
@@ -717,19 +785,25 @@ impl SessionState {
                 }
             };
             dropped_headers = dropped_headers.saturating_add(valid.dropped_headers);
+            let expected = valid.expected.clone();
             let req = build_enqueue_request(valid, client_tag, paused);
             match self.api.enqueue(&req).await {
                 Ok(resp) => {
                     if source == Source::Intercept
-                        && let Ok(mut set) = self.uncommitted_handoffs.lock()
+                        && let Ok(mut map) = self.uncommitted_handoffs.lock()
                     {
-                        set.insert(resp.id.clone());
+                        map.insert(resp.id.clone(), expected);
                     }
+                    let (state, bytes) = if source == Source::Intercept {
+                        self.first_state(&resp.id, resp.state).await
+                    } else {
+                        (resp.state, 0)
+                    };
                     accepted.push(Accepted {
                         index,
                         id: resp.id,
-                        state: format!("{:?}", resp.state),
-                        committable: is_committable(resp.state, 0),
+                        state: format!("{state:?}"),
+                        committable: is_committable(state, bytes),
                         dedup: resp.dedup_warning.map(|d| DedupInfo {
                             existing_id: d.existing_id,
                             kind: d.match_kind,
@@ -746,6 +820,9 @@ impl SessionState {
             }
         }
 
+        if !accepted.is_empty() {
+            self.open_app_once();
+        }
         self.send_json(&EnqueueOk {
             v: NATIVE_PROTOCOL_VERSION,
             rid,
@@ -762,14 +839,21 @@ impl SessionState {
             Ok(d) => d,
             Err(err) => return self.send_daemon_err(rid, &err).await,
         };
+        let matches = self
+            .uncommitted_handoffs
+            .lock()
+            .ok()
+            .and_then(|map| map.get(id).cloned())
+            .unwrap_or_default()
+            .compare(detail.summary.total_bytes, detail.content_type.as_deref());
         let committable = is_committable(detail.summary.state, detail.summary.downloaded_bytes);
-        let committed = if commit && committable {
-            self.uncommitted_handoffs
+        let committed = commit
+            && committable
+            && matches != Match::No
+            && self
+                .uncommitted_handoffs
                 .lock()
-                .is_ok_and(|mut set| set.remove(id))
-        } else {
-            false
-        };
+                .is_ok_and(|mut map| map.remove(id).is_some());
         self.send_json(&ConfirmOk {
             v: NATIVE_PROTOCOL_VERSION,
             rid,
@@ -778,6 +862,7 @@ impl SessionState {
             downloaded_bytes: detail.summary.downloaded_bytes,
             committable,
             committed,
+            matches,
         })
         .await
     }
@@ -786,26 +871,27 @@ impl SessionState {
         let owned = self
             .uncommitted_handoffs
             .lock()
-            .is_ok_and(|mut set| set.remove(id));
-        if !owned {
+            .ok()
+            .and_then(|mut map| map.remove(id));
+        let Some(expected) = owned else {
             return self.send_err(Some(rid), ErrorCode::NotAbortable).await;
-        }
+        };
         if let Err(err) = self.api.cancel(id, true).await {
             // `409 Conflict` means already terminal; still proceed to delete history row & partial.
             if !matches!(err, IpcError::Api { status: 409, .. }) {
                 if is_transient_ipc_err(&err)
-                    && let Ok(mut set) = self.uncommitted_handoffs.lock()
+                    && let Ok(mut map) = self.uncommitted_handoffs.lock()
                 {
-                    set.insert(id.to_owned());
+                    map.insert(id.to_owned(), expected);
                 }
                 return self.send_daemon_err(rid, &err).await;
             }
         }
         if let Err(err) = self.api.delete_download(id, true).await {
             if is_transient_ipc_err(&err)
-                && let Ok(mut set) = self.uncommitted_handoffs.lock()
+                && let Ok(mut map) = self.uncommitted_handoffs.lock()
             {
-                set.insert(id.to_owned());
+                map.insert(id.to_owned(), expected);
             }
             return self.send_daemon_err(rid, &err).await;
         }
@@ -951,9 +1037,11 @@ impl SessionState {
             filename: valid.filename,
             source_title: valid.source_title,
             start_paused: false,
+            tags: vec![self.client_tag().to_owned()],
         };
         match self.api.enqueue_stream(&req).await {
             Ok(resp) => {
+                self.open_app_once();
                 self.send_json(&EnqueueStreamOk {
                     v: NATIVE_PROTOCOL_VERSION,
                     rid,
@@ -1075,7 +1163,7 @@ impl SessionState {
     }
 
     async fn handle_unsubscribe(&self, rid: u32) -> Result<(), FrameError> {
-        self.stop_event_task();
+        self.stop_event_task().await;
         self.send_json(&EmptyOk {
             v: NATIVE_PROTOCOL_VERSION,
             rid,
@@ -1084,11 +1172,14 @@ impl SessionState {
         .await
     }
 
-    fn stop_event_task(&self) {
-        if let Ok(mut guard) = self.event_task.lock()
-            && let Some(h) = guard.take()
-        {
-            h.abort();
+    /// Waits until the task is gone: it owns a sender of the output channel, and the writer thread
+    /// ends only when all senders are gone. An aborted task that nobody polls would keep it, and
+    /// so the process, for ever.
+    async fn stop_event_task(&self) {
+        let task = self.event_task.lock().ok().and_then(|mut g| g.take());
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
         }
     }
 
@@ -1096,7 +1187,7 @@ impl SessionState {
         let ids: Vec<String> = self
             .uncommitted_handoffs
             .lock()
-            .map(|mut set| set.drain().collect())
+            .map(|mut map| map.drain().map(|(id, _)| id).collect())
             .unwrap_or_default();
         for id in ids {
             let _ = self.api.cancel(&id, true).await;
@@ -1292,9 +1383,10 @@ pub async fn run_session<R: AsyncRead + Unpin>(
         api,
         out_tx,
         client_kind: Mutex::new(ClientKind::Chrome),
-        uncommitted_handoffs: Mutex::new(HashSet::new()),
+        uncommitted_handoffs: Mutex::new(HashMap::new()),
         enqueue_limiter: Mutex::new(TokenBucket::new(ENQUEUE_RATE_PER_SEC, ENQUEUE_BURST)),
         event_task: Mutex::new(None),
+        app_opened: AtomicBool::new(false),
     });
     let sem = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let mut in_flight: Vec<JoinHandle<()>> = Vec::new();
@@ -1328,10 +1420,11 @@ pub async fn run_session<R: AsyncRead + Unpin>(
         }));
     };
 
-    state.stop_event_task();
     for h in in_flight {
         let _ = h.await;
     }
+    // Last, because a `subscribe` that was still in flight starts the task.
+    state.stop_event_task().await;
     state.abort_all_uncommitted().await;
     end
 }
@@ -1492,7 +1585,11 @@ mod tests {
         max_concurrent: AtomicU32,
         next_state: Mutex<DownloadState>,
         next_downloaded: Mutex<u64>,
+        /// A `Queued` download becomes `Probing` at this look at it (`0`: never).
+        starts_at_look: AtomicU32,
+        looks: AtomicU32,
         enqueue_calls: AtomicU32,
+        app_opened: AtomicU32,
         cancelled: Mutex<Vec<(String, bool)>>,
         deleted: Mutex<Vec<(String, bool)>>,
         downloads: Mutex<BTreeMap<String, DownloadDetail>>,
@@ -1515,7 +1612,10 @@ mod tests {
                 max_concurrent: AtomicU32::new(4),
                 next_state: Mutex::new(DownloadState::Running),
                 next_downloaded: Mutex::new(1024),
+                starts_at_look: AtomicU32::new(0),
+                looks: AtomicU32::new(0),
                 enqueue_calls: AtomicU32::new(0),
+                app_opened: AtomicU32::new(0),
                 cancelled: Mutex::new(Vec::new()),
                 deleted: Mutex::new(Vec::new()),
                 downloads: Mutex::new(BTreeMap::new()),
@@ -1557,6 +1657,7 @@ mod tests {
                 file_presence: FilePresence::Present,
                 computed_blake3: None,
                 error_code: None,
+                error_message: None,
                 created_at: 1_000,
                 updated_at: 1_000,
                 completed_at: None,
@@ -1675,7 +1776,15 @@ mod tests {
         }
 
         fn get_download(&self, id: &str) -> BoxFut<'_, Result<DownloadDetail, IpcError>> {
-            let detail = self.downloads.lock().unwrap().get(id).cloned();
+            let look = self.looks.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut downloads = self.downloads.lock().unwrap();
+            if look == self.starts_at_look.load(Ordering::SeqCst)
+                && let Some(d) = downloads.get_mut(id)
+            {
+                d.summary.state = DownloadState::Probing;
+            }
+            let detail = downloads.get(id).cloned();
+            drop(downloads);
             Box::pin(async move {
                 detail.ok_or_else(|| IpcError::Api {
                     status: 404,
@@ -1784,6 +1893,10 @@ mod tests {
         fn start_daemon(&self) -> BoxFut<'_, Result<DaemonState, ErrorCode>> {
             self.offline.store(false, Ordering::SeqCst);
             Box::pin(async { Ok(DaemonState::Online) })
+        }
+
+        fn open_app(&self) {
+            self.app_opened.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -1947,6 +2060,137 @@ mod tests {
             assert_eq!(out[0]["error"]["code"], "invalid_request", "{folder}");
         }
         assert_eq!(api.streams.lock().unwrap().len(), 2);
+    }
+
+    /// `main` waits for the writer thread, which ends when the last sender is gone. The runtime is
+    /// left first, as in `main`, so nothing cleans up afterwards.
+    #[test]
+    fn session_with_events_leaves_no_sender_behind() {
+        let sub = br#"{"v":1,"rid":1,"op":"subscribe"}"#;
+        let mut input = u32::try_from(sub.len()).unwrap().to_le_bytes().to_vec();
+        input.extend_from_slice(sub);
+        let (out_tx, mut out_rx) = mpsc::channel(64);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let api = Arc::new(MockDaemon::new());
+        let mut reader = input.as_slice();
+        let end = runtime.block_on(run_session(
+            &mut reader,
+            out_tx,
+            api,
+            Duration::from_secs(5),
+        ));
+        assert_eq!(end, SessionEnd::Eof);
+        while out_rx.try_recv().is_ok() {}
+        assert_eq!(
+            out_rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        );
+    }
+
+    #[tokio::test]
+    async fn intercept_reports_queued_only_when_the_scheduler_does_not_start_the_download() {
+        let enqueue = |rid: u32, source: &str| {
+            format!(
+                r#"{{"v":1,"rid":{rid},"op":"enqueue","source":"{source}","items":[{{"url":"https://cdn.example.com/a.mp4","consent":{{"cookies":false,"authorization":false}}}}]}}"#
+            )
+        };
+        // The daemon stores every download as `Queued`; here the scheduler starts it a moment later.
+        let api = Arc::new(MockDaemon::new());
+        *api.next_state.lock().unwrap() = DownloadState::Queued;
+        api.starts_at_look.store(3, Ordering::SeqCst);
+        let (_, out) = run_frames(Arc::clone(&api), &[&enqueue(1, "intercept")]).await;
+        assert_eq!(out[0]["accepted"][0]["state"], "Probing", "{}", out[0]);
+        assert_eq!(out[0]["accepted"][0]["committable"], false);
+
+        // No free place: it stays `Queued`, and the answer comes well inside the 1.5 s of the extension.
+        let api = Arc::new(MockDaemon::new());
+        *api.next_state.lock().unwrap() = DownloadState::Queued;
+        let start = std::time::Instant::now();
+        let (_, out) = run_frames(Arc::clone(&api), &[&enqueue(1, "intercept")]).await;
+        assert_eq!(out[0]["accepted"][0]["state"], "Queued", "{}", out[0]);
+        assert_eq!(out[0]["accepted"][0]["committable"], false);
+        assert!(start.elapsed() >= FIRST_STATE_LIMIT);
+        assert!(start.elapsed() < Duration::from_millis(1_400));
+
+        // Nobody waits for the state of a download that the browser does not hold.
+        let api = Arc::new(MockDaemon::new());
+        *api.next_state.lock().unwrap() = DownloadState::Queued;
+        let (_, out) = run_frames(Arc::clone(&api), &[&enqueue(1, "context_menu")]).await;
+        assert_eq!(out[0]["accepted"][0]["state"], "Queued", "{}", out[0]);
+        assert_eq!(api.looks.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn the_app_is_started_once_and_only_for_a_download() {
+        let api = Arc::new(MockDaemon::new());
+        let (_, _) = run_frames(Arc::clone(&api), &[r#"{"v":1,"rid":1,"op":"status"}"#]).await;
+        assert_eq!(api.app_opened.load(Ordering::SeqCst), 0);
+        let enqueue = r#"{"v":1,"rid":1,"op":"enqueue","source":"context_menu","items":[{"url":"https://cdn.example.com/a.mp4","consent":{"cookies":false,"authorization":false}}]}"#;
+        let (_, _) = run_frames(Arc::clone(&api), &[enqueue, enqueue]).await;
+        assert_eq!(api.enqueue_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(api.app_opened.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_app_gets_a_plain_path() {
+        let app = |daemon: &str| app_beside(Path::new(daemon));
+        assert_eq!(
+            app(r"\\?\C:\Downdeck\downdeck-daemon.exe"),
+            Path::new(r"C:\Downdeck\downdeck-desktop.exe")
+        );
+        let share = r"\\?\UNC\server\share\downdeck-desktop.exe";
+        assert_eq!(app(share), Path::new(share));
+    }
+
+    /// The mock's file has 10,000 bytes.
+    #[tokio::test]
+    async fn only_the_file_that_the_browser_reported_is_taken_over() {
+        async fn send(tx: &mut tokio::io::DuplexStream, s: String) {
+            let mut b = u32::try_from(s.len()).unwrap().to_le_bytes().to_vec();
+            b.extend_from_slice(s.as_bytes());
+            tx.write_all(&b).await.unwrap();
+        }
+        for (reported, matches, committed) in [
+            (r#","size_hint":10000"#, "yes", true),
+            (r#","size_hint":9999"#, "no", false),
+            ("", "unknown", true),
+        ] {
+            let api = Arc::new(MockDaemon::new());
+            let enqueue = format!(
+                r#"{{"v":1,"rid":1,"op":"enqueue","source":"intercept","items":[{{"url":"https://cdn.example.com/a.mp4"{reported},"consent":{{"cookies":false,"authorization":false}}}}]}}"#
+            );
+            let id = "0190a3f2-7b1c-7d2e-9a4b-000000000001";
+            let confirm = format!(r#"{{"v":1,"rid":2,"op":"confirm","id":"{id}","commit":true}}"#);
+            let (mut tx, mut rx) = tokio::io::duplex(64 * 1024);
+            let (out_tx, mut out_rx) = mpsc::channel(64);
+            tokio::spawn(
+                async move { run_session(&mut rx, out_tx, api, Duration::from_secs(5)).await },
+            );
+            send(&mut tx, enqueue).await;
+            let _ = out_rx.recv().await.unwrap();
+            send(&mut tx, confirm).await;
+            let reply: serde_json::Value =
+                serde_json::from_slice(&out_rx.recv().await.unwrap()).unwrap();
+            assert_eq!(reply["matches"], matches, "{reply}");
+            assert_eq!(reply["committed"], committed, "{reply}");
+        }
+
+        let zip = ExpectedFile {
+            size: None,
+            mime: Some("application/zip".to_owned()),
+        };
+        assert_eq!(
+            zip.compare(None, Some("text/html; charset=utf-8")),
+            Match::No
+        );
+        assert_eq!(
+            zip.compare(None, Some("application/octet-stream")),
+            Match::Unknown
+        );
     }
 
     #[tokio::test]

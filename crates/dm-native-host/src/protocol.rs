@@ -300,8 +300,39 @@ impl Item {
             filename,
             headers: headers.headers,
             dropped_headers: headers.dropped,
+            expected: ExpectedFile {
+                size: self.size_hint,
+                mime: self.mime_hint.clone(),
+            },
         })
     }
+}
+
+/// What the browser reported about the file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExpectedFile {
+    pub size: Option<u64>,
+    pub mime: Option<String>,
+}
+
+impl ExpectedFile {
+    /// The type decides only against a web page: browsers correct other types by themselves.
+    #[must_use]
+    pub fn compare(&self, size: Option<u64>, mime: Option<&str>) -> Match {
+        match (self.size, size) {
+            (Some(expected), Some(size)) if expected == size => Match::Yes,
+            (Some(_), Some(_)) => Match::No,
+            _ if mime.is_some_and(is_page) && !self.mime.as_deref().is_some_and(is_page) => {
+                Match::No
+            }
+            _ => Match::Unknown,
+        }
+    }
+}
+
+fn is_page(mime: &str) -> bool {
+    let kind = mime.split(';').next().unwrap_or_default().trim();
+    kind.eq_ignore_ascii_case("text/html") || kind.eq_ignore_ascii_case("application/xhtml+xml")
 }
 
 /// Validated `refresh` parameters (produced by [`validate_refresh`]).
@@ -439,6 +470,7 @@ pub struct ValidatedItem {
     pub filename: Option<String>,
     pub headers: BTreeMap<String, String>,
     pub dropped_headers: u32,
+    pub expected: ExpectedFile,
 }
 
 /// Why a request could not be decoded; carries the `rid` when it could be recovered.
@@ -679,6 +711,18 @@ pub struct ConfirmOk {
     pub downloaded_bytes: u64,
     pub committable: bool,
     pub committed: bool,
+    pub matches: Match,
+}
+
+/// Whether the daemon receives the file that the browser reported with the download. The browser
+/// may have sent a form, a login or a one-time link, for which the same address gives another file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Match {
+    Yes,
+    No,
+    /// One of the two does not know the size.
+    Unknown,
 }
 
 #[derive(Debug, Serialize)]

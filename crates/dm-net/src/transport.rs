@@ -403,8 +403,8 @@ impl SecureHttpTransport {
     /// Probes a URL with structured cancellation (`CancellationToken`).
     ///
     /// Executes `HEAD` through the manual per-hop redirect engine; if the
-    /// server responds with `405 Method Not Allowed` or `501 Not Implemented`,
-    /// falls back automatically to `GET` with `Range: bytes=0-0`.
+    /// server refuses that, falls back automatically to `GET` with
+    /// `Range: bytes=0-0`: many servers and nearly all signed links allow only `GET`.
     pub async fn probe_with_cancel(
         &self,
         req: ProbeRequest,
@@ -426,10 +426,14 @@ impl SecureHttpTransport {
             )
             .await?;
 
-        if matches!(
-            raw.status,
-            StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
-        ) {
+        // A busy server is not asked a second time at once.
+        let refused = raw.status.is_client_error() || raw.status.is_server_error();
+        if refused
+            && !matches!(
+                raw.status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            )
+        {
             let (fallback_url, fallback_raw) = self
                 .send_with_redirects(
                     Method::GET,

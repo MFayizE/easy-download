@@ -412,7 +412,12 @@ async fn real_hard_kill_crash_loop_recovers_bit_exact_across_multiple_kills() {
         assert!(
             matches!(
                 recovered.summary.state,
-                DownloadState::Paused | DownloadState::Completed | DownloadState::Finalizing
+                DownloadState::Queued
+                    | DownloadState::Probing
+                    | DownloadState::Running
+                    | DownloadState::Verifying
+                    | DownloadState::Finalizing
+                    | DownloadState::Completed
             ),
             "unexpected state after hard-kill recovery round {kill_round}: {:?}",
             recovered.summary.state
@@ -426,26 +431,12 @@ async fn real_hard_kill_crash_loop_recovers_bit_exact_across_multiple_kills() {
         prev_checkpoint_bytes = recovered.summary.downloaded_bytes;
 
         if recovered.summary.state == DownloadState::Completed {
-            completed = true;
             break;
         }
-        client_after
-            .resume(&enq.id, ResumeRequest::default())
-            .await
-            .expect("resume after hard kill");
     }
 
-    // 3. Final resume to 100% completion and bit-exact verification.
+    // 3. It has gone on by itself after every kill: completion and bit-exact verification.
     let final_client = wait_for_daemon_client(&portable).await;
-    if !completed {
-        let cur = final_client.get_download(&enq.id).await.expect("detail");
-        if cur.summary.state == DownloadState::Paused {
-            final_client
-                .resume(&enq.id, ResumeRequest::default())
-                .await
-                .expect("final resume");
-        }
-    }
     let done = wait_for_state(
         &final_client,
         &enq.id,

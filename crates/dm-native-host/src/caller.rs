@@ -308,9 +308,14 @@ mod tests {
 
     #[cfg(not(any(debug_assertions, feature = "dev-extension-ids")))]
     #[test]
-    fn release_allowlist_has_no_dev_ids_and_refuses_every_chromium_caller_until_store_ids_exist() {
+    fn release_allowlist_has_no_dev_ids_and_accepts_the_extension_of_the_application() {
         let l = AllowList::compiled();
-        assert_eq!(l.chromium.len(), ids::PRODUCTION_CHROMIUM_IDS.len());
+        assert_eq!(
+            l.chromium.len(),
+            ids::PRODUCTION_CHROMIUM_IDS.len() + ids::MANUAL_EXTENSION_IDS.len()
+        );
+        let manual = origin(ids::MANUAL_EXTENSION_IDS[0]);
+        assert!(verify_caller(&args(&[&manual]), &l, exists).is_ok());
         assert_eq!(
             verify_caller(&args(&[&origin(GOOD)]), &l, exists),
             Err(CallerError::Unknown)

@@ -6,13 +6,13 @@
 //! * Renders **two distinct JSON documents**: Chromium (`allowed_origins`) vs Firefox (`allowed_extensions`).
 //! * Never removes a `Foreign` same-name entry (marker description must match verbatim).
 //! * Arbitrary `--extension-id` values are accepted only when `dev-extension-ids` or `debug_assertions`
-//!   is compiled in; release builds strictly restrict to `PRODUCTION_CHROMIUM_IDS`.
+//!   is compiled in; release builds strictly restrict to `compiled_chromium_ids`.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{FIREFOX_GECKO_ID, HOST_NAME, PRODUCTION_CHROMIUM_IDS, is_valid_chromium_id};
+use crate::ids::{FIREFOX_GECKO_ID, HOST_NAME, compiled_chromium_ids, is_valid_chromium_id};
 
 /// Fixed manifest `"description"` identifying entries owned by Downdeck.
 pub const MARKER_DESCRIPTION: &str = "Downdeck native messaging host (managed by downdeck; remove with: downdeck native-host uninstall)";
@@ -324,19 +324,12 @@ pub fn render_firefox_manifest(host_path: &Path) -> Result<String, RegisterError
 }
 
 /// Validates and merges compiled-in Chromium IDs with optional `--extension-id` overrides.
-/// Release builds reject any ID not in `PRODUCTION_CHROMIUM_IDS`.
+/// Release builds reject any ID not in `compiled_chromium_ids`.
 pub fn resolve_chromium_ids(extra: &[String]) -> Result<Vec<String>, RegisterError> {
-    let mut ids: Vec<String> = PRODUCTION_CHROMIUM_IDS
-        .iter()
-        .map(|s| (*s).to_owned())
+    let mut ids: Vec<String> = compiled_chromium_ids()
+        .into_iter()
+        .map(str::to_owned)
         .collect();
-    #[cfg(any(debug_assertions, feature = "dev-extension-ids"))]
-    for d in crate::ids::DEV_EXTENSION_IDS {
-        let owned = (*d).to_owned();
-        if !ids.contains(&owned) {
-            ids.push(owned);
-        }
-    }
     for candidate in extra {
         if !is_valid_chromium_id(candidate) {
             return Err(RegisterError::InvalidInput(format!(
@@ -344,7 +337,7 @@ pub fn resolve_chromium_ids(extra: &[String]) -> Result<Vec<String>, RegisterErr
             )));
         }
         let allow_extra = cfg!(any(debug_assertions, feature = "dev-extension-ids"))
-            || PRODUCTION_CHROMIUM_IDS.contains(&candidate.as_str());
+            || compiled_chromium_ids().contains(&candidate.as_str());
         if !allow_extra {
             return Err(RegisterError::ExtensionIdDisallowed(candidate.clone()));
         }
@@ -729,12 +722,7 @@ pub fn apply_install(
                 if let Some(parent) = dst_path.parent() {
                     create_private_dir(parent)?;
                 }
-                std::fs::copy(src, dst_path)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt as _;
-                    std::fs::set_permissions(dst_path, std::fs::Permissions::from_mode(0o755))?;
-                }
+                replace_host(Path::new(src), dst_path)?;
             }
             PlanAction::WriteSideConfig { path, daemon_exe } => {
                 let p = Path::new(path);
@@ -769,6 +757,98 @@ pub fn apply_install(
         }
     }
     Ok(plan)
+}
+
+/// Puts the host at `dst`. Windows does not let go of a program that runs, and a browser can keep the
+/// host open for as long as it runs itself, so an old copy is moved aside. It is removed later.
+fn replace_host(src: &Path, dst: &Path) -> std::io::Result<()> {
+    remove_old_hosts(dst);
+    let fresh = dst.with_extension("new");
+    std::fs::copy(src, &fresh)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755))?;
+    }
+    if std::fs::rename(&fresh, dst).is_ok() {
+        return Ok(());
+    }
+    let aside = (0..MAX_OLD_HOSTS)
+        .map(|n| old_host(dst, n))
+        .find(|path| !path.exists())
+        .ok_or(std::io::ErrorKind::AlreadyExists)?;
+    std::fs::rename(dst, &aside)?;
+    std::fs::rename(&fresh, dst).inspect_err(|_| {
+        let _ = std::fs::rename(&aside, dst);
+    })
+}
+
+const MAX_OLD_HOSTS: u8 = 16;
+
+fn old_host(host: &Path, n: u8) -> PathBuf {
+    host.with_extension(format!("old{n}"))
+}
+
+/// Removes what [`replace_host`] had to leave. A copy that still runs stays until the next time.
+fn remove_old_hosts(host: &Path) {
+    for n in 0..MAX_OLD_HOSTS {
+        let _ = std::fs::remove_file(old_host(host, n));
+    }
+}
+
+/// Brings the registered copy of the host and the lists of allowed extensions to the version of the
+/// application, because an update of the application does not touch them. Does nothing when no browser was
+/// connected, or when the copy belongs to another installation. Returns whether the copy was replaced.
+pub fn update_host(
+    app_dir: &Path,
+    home_dir: &Path,
+    reg: &dyn RegistryBackend,
+) -> Result<bool, RegisterError> {
+    let host_dir = standard_host_dir(home_dir);
+    if !belongs_to(&host_dir, app_dir)? {
+        return Ok(false);
+    }
+    let rows = inspect_status(&BrowserKind::ALL, home_dir, None, reg);
+    update_manifests(&rows, &host_dir.join(host_binary_name()))?;
+    Ok(update_host_in(&host_dir, app_dir)?)
+}
+
+/// A newer application can accept more extensions. Browsers read the list from the manifest.
+fn update_manifests(rows: &[BrowserStatusRow], host: &Path) -> Result<(), RegisterError> {
+    let content = render_chromium_manifest(host, &resolve_chromium_ids(&[])?)?;
+    for row in rows.iter().filter(|row| !row.browser.is_firefox()) {
+        if let TargetStatus::Installed { host_path, .. } = &row.status
+            && Path::new(host_path) == host
+            && let Some(path) = &row.manifest_path
+            && std::fs::read(path)? != content.as_bytes()
+        {
+            std::fs::write(path, &content)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the host in `host_dir` was registered by the application in `app_dir`.
+fn belongs_to(host_dir: &Path, app_dir: &Path) -> std::io::Result<bool> {
+    let side = host_dir.join("downdeck-native-host.json");
+    let Ok(daemon) = crate::session::load_verified_daemon_exe(&side) else {
+        return Ok(false);
+    };
+    Ok(daemon.parent() == Some(std::fs::canonicalize(app_dir)?.as_path()))
+}
+
+fn update_host_in(host_dir: &Path, app_dir: &Path) -> std::io::Result<bool> {
+    if !belongs_to(host_dir, app_dir)? {
+        return Ok(false);
+    }
+    let host = host_dir.join(host_binary_name());
+    remove_old_hosts(&host);
+    let ours = app_dir.join(host_binary_name());
+    if std::fs::read(&host).ok() == Some(std::fs::read(&ours)?) {
+        return Ok(false);
+    }
+    replace_host(&ours, &host)?;
+    Ok(true)
 }
 
 fn collect_kept_resources(
@@ -929,6 +1009,8 @@ pub fn apply_uninstall(
     reg: &dyn RegistryBackend,
 ) -> Result<(Vec<PlanAction>, Vec<String>), RegisterError> {
     let (actions, skipped) = plan_uninstall(browsers, home_dir, manifest_dir_override, reg);
+    let connected = || inspect_status(&BrowserKind::ALL, home_dir, manifest_dir_override, reg);
+    let before = connected();
     for action in &actions {
         match action {
             PlanAction::DeleteManifest { path, .. } => {
@@ -945,8 +1027,22 @@ pub fn apply_uninstall(
                 if p.is_file() {
                     let _ = std::fs::remove_file(p);
                 }
+                remove_old_hosts(p);
             }
             _ => {}
+        }
+    }
+    // Browsers can share an entry, and one can use the entry of another. So every browser that is not
+    // connected now is forgotten, not only those that were asked for.
+    let after = connected();
+    for old in &before {
+        let TargetStatus::Installed { host_path, .. } = &old.status else {
+            continue;
+        };
+        for new in &after {
+            if !matches!(new.status, TargetStatus::Installed { .. }) {
+                crate::browsers::forget_contact(Path::new(host_path), new.browser);
+            }
         }
     }
     Ok((actions, skipped))
@@ -1045,6 +1141,116 @@ mod tests {
     }
 
     #[test]
+    fn an_update_of_the_application_reaches_the_registered_host() {
+        let tmp = TempDir::new().unwrap();
+        let (app, other, hosts) = (
+            tmp.path().join("app"),
+            tmp.path().join("other"),
+            tmp.path().join("native-host"),
+        );
+        for dir in [&app, &other, &hosts] {
+            create_private_dir(dir).unwrap();
+        }
+        for dir in [&app, &other] {
+            std::fs::write(dir.join(daemon_binary_name()), b"daemon").unwrap();
+            std::fs::write(dir.join(host_binary_name()), b"version 2").unwrap();
+        }
+        let host = hosts.join(host_binary_name());
+
+        // No browser is connected.
+        assert!(!update_host_in(&hosts, &app).unwrap());
+        assert!(!host.exists());
+
+        std::fs::write(&host, b"version 1").unwrap();
+        let daemon = std::fs::canonicalize(app.join(daemon_binary_name())).unwrap();
+        let side = serde_json::json!({ "schema": 1, "daemon_exe": daemon }).to_string();
+        write_file_restricted(&hosts.join("downdeck-native-host.json"), side.as_bytes()).unwrap();
+
+        // Another installation, for example one that was built from the sources.
+        assert!(!update_host_in(&hosts, &other).unwrap());
+        assert_eq!(std::fs::read(&host).unwrap(), b"version 1");
+
+        assert!(update_host_in(&hosts, &app).unwrap());
+        assert_eq!(std::fs::read(&host).unwrap(), b"version 2");
+        assert!(!update_host_in(&hosts, &app).unwrap());
+        assert_eq!(std::fs::read_dir(&hosts).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn an_update_of_the_application_reaches_the_list_of_extensions() {
+        let tmp = TempDir::new().unwrap();
+        let host = tmp.path().join(host_binary_name());
+        std::fs::write(&host, b"host").unwrap();
+        let row = |browser, name: &str, content: &str| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            BrowserStatusRow {
+                browser,
+                status: TargetStatus::Installed {
+                    host_path: host.to_string_lossy().into_owned(),
+                    mode: "standard".to_owned(),
+                    version_ok: true,
+                },
+                manifest_path: Some(path.to_string_lossy().into_owned()),
+                registry_key: None,
+            }
+        };
+        let mut other = row(BrowserKind::Edge, "other.json", "other");
+        other.status = TargetStatus::Foreign {
+            description: "other".to_owned(),
+        };
+        let rows = [
+            row(BrowserKind::Chrome, "chromium.json", "old"),
+            row(BrowserKind::Firefox, "firefox.json", "old"),
+            other,
+        ];
+        update_manifests(&rows, &host).unwrap();
+        let read = |name: &str| std::fs::read_to_string(tmp.path().join(name)).unwrap();
+        for id in compiled_chromium_ids() {
+            assert!(read("chromium.json").contains(id));
+        }
+        assert_eq!(read("firefox.json"), "old");
+        assert_eq!(read("other.json"), "other");
+    }
+
+    /// A browser that is open keeps the host running.
+    #[cfg(windows)]
+    #[test]
+    fn a_host_that_runs_is_replaced() {
+        let tmp = TempDir::new().unwrap();
+        let host = tmp.path().join(host_binary_name());
+        let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap();
+        std::fs::copy(system.join(r"System32\ping.exe"), &host).unwrap();
+        let start = || {
+            std::process::Command::new(&host)
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let new = tmp.path().join("new-host");
+        std::fs::copy(system.join(r"System32\ping.exe"), &new).unwrap();
+
+        // Twice, because the first old copy still runs at the second update.
+        let mut old = Vec::new();
+        for round in 0..2 {
+            old.push(start());
+            assert!(
+                std::fs::copy(&new, &host).is_err(),
+                "the test needs a file in use"
+            );
+            replace_host(&new, &host).unwrap();
+            assert!(old_host(&host, round).exists());
+        }
+        for child in &mut old {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        remove_old_hosts(&host);
+        assert!(!old_host(&host, 0).exists() && !old_host(&host, 1).exists());
+    }
+
+    #[test]
     fn golden_manifest_schema_split_chromium_vs_firefox() {
         let host = Path::new("/opt/downdeck/downdeck-native-host");
         let id = "hcmpakifffgclonoljanhkdlilldcknd".to_owned();
@@ -1115,11 +1321,15 @@ mod tests {
             TargetStatus::Installed { ref mode, .. } if mode == "portable"
         ));
 
-        // Uninstall removes our managed manifest.
+        // Uninstall removes our managed manifest, and what the browser has left.
+        let contact = portable.join("data/native-host/last-contact-chrome");
+        std::fs::create_dir_all(contact.parent().unwrap()).unwrap();
+        std::fs::write(&contact, b"1").unwrap();
         let (removed, skipped) =
             apply_uninstall(&[BrowserKind::Chrome], &home, Some(&mdir), &reg).unwrap();
         assert_eq!(skipped, [] as [String; 0]);
         assert_ne!(removed, [] as [PlanAction; 0]);
+        assert!(!contact.exists());
         assert!(!mdir.join(format!("{HOST_NAME}.json")).exists());
 
         // Foreign entry must NEVER be removed by uninstall.

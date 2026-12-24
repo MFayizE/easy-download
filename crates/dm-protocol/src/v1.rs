@@ -201,6 +201,9 @@ pub struct DownloadSummary {
     pub computed_blake3: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<ErrorCode>,
+    /// Why it failed or waits, in a sentence for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -350,6 +353,10 @@ pub struct RelinkRequest {
     pub new_path: String,
     #[serde(default = "default_true")]
     pub verify_blake3: bool,
+    /// The daemon moves the file to `new_path`; an unfinished download goes there at its end. A
+    /// name that is taken gets a number. Local callers only.
+    #[serde(default)]
+    pub move_file: bool,
 }
 
 /// Response payload for `POST /v1/downloads/{id}/relink`.
@@ -1152,6 +1159,9 @@ pub struct StreamEnqueueRequest {
     /// Create the download `Paused`; nothing but playlists and keys is fetched until resumed.
     #[serde(default)]
     pub start_paused: bool,
+    /// Added to the tag `stream`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

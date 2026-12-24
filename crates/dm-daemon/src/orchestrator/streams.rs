@@ -605,7 +605,9 @@ impl DownloadManager {
                 priority_mode: PriorityMode::NormalSegmented,
                 expected_checksum: None,
                 category: CATEGORY.to_owned(),
-                tags: vec!["stream".to_owned()],
+                tags: std::iter::once("stream".to_owned())
+                    .chain(req.tags.iter().cloned())
+                    .collect(),
                 notes: String::new(),
             })
             .await;
@@ -848,15 +850,18 @@ impl DownloadManager {
         // Before the row says `Completed`, so that a client never sees a finished job with
         // leftovers. A crash in between is still completed by recovery from the renamed file.
         self.remove_stream_staging(id, planned.dest_dir()).await;
+        let place_lock = self.place_locks.lock(id).await;
         self.store
             .mark_completed(id, &finalized.0, finalized.1, &finalized.2)
             .await
             .map_err(|e| internal(&e))?;
+        let final_path = self.settle_place(id, finalized.0).await;
+        drop(place_lock);
         self.emit_state_change(id, DownloadState::Finalizing, DownloadState::Completed);
         *state = DownloadState::Completed;
         self.emit(DownloadEvent::Completed {
             id: id.to_owned(),
-            final_path: finalized.0,
+            final_path,
             total_bytes: finalized.1,
             blake3_hex: finalized.2,
         });

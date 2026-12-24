@@ -200,9 +200,11 @@ async fn async_main(args: DaemonCli) {
     }
 
     let mut cfg = DaemonConfig::from_app_dirs(app_dirs);
-    if let Some(dest) = args.dest_dir {
-        cfg.default_dest_dir = dest;
-    }
+    #[cfg(feature = "remote")]
+    let shared = args.listen_remote.is_some();
+    #[cfg(not(feature = "remote"))]
+    let shared = false;
+    cfg.choose_dest_dir(args.dest_dir, shared);
     #[cfg(feature = "remote")]
     if let Some(listen) = args.listen_remote {
         cfg.remote = Some(dm_ipc::remote::RemoteArgs {

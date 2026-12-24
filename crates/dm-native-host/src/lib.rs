@@ -11,6 +11,7 @@
 #![deny(clippy::print_stdout)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod browsers;
 pub mod caller;
 pub mod frame;
 pub mod ids;

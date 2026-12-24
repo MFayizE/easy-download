@@ -11,6 +11,34 @@ use std::process::Child;
 
 use crate::error::PlatformError;
 
+/// The programs that started this process, the nearest first, at most `levels`. A hint and no proof:
+/// a parent that has ended is not found, or another process has its number. On macOS and Linux only the
+/// direct parent is looked up.
+#[must_use]
+pub fn parent_programs(levels: usize) -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        crate::windows::parent_programs(levels)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let link = format!("/proc/{}/exe", std::os::unix::process::parent_id());
+        std::fs::read_link(link).into_iter().take(levels).collect()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::program_of(std::os::unix::process::parent_id())
+            .into_iter()
+            .take(levels)
+            .collect()
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    {
+        let _ = levels;
+        Vec::new()
+    }
+}
+
 /// RAII handle binding a spawned subprocess tree for deterministic termination.
 #[derive(Debug)]
 pub struct ProcessTreeGuard {
@@ -188,5 +216,16 @@ pub fn trigger_system_power_action(action: SystemPowerAction) -> Result<(), Plat
         Err(PlatformError::Io(std::io::Error::other(format!(
             "power action `{exe}` exited with {status}"
         ))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_program_that_started_the_tests_is_found() {
+        let programs = super::parent_programs(1);
+        assert_eq!(programs.len(), 1);
+        assert!(programs[0].is_absolute(), "{programs:?}");
+        assert_eq!(super::parent_programs(0).len(), 0);
     }
 }

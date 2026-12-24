@@ -161,6 +161,15 @@ impl DownloadManager {
             .unwrap_or_default()
     }
 
+    /// The stored count has only whole blocks and is seconds old; without ranges it stays `0` to
+    /// the end. A browser hands its download over once this one has received bytes, so it needs
+    /// the count of now.
+    pub(super) fn add_live_bytes(&self, summary: &mut DownloadSummary) {
+        let received = self.meter(&summary.id).received();
+        let live = summary.total_bytes.map_or(received, |t| received.min(t));
+        summary.downloaded_bytes = summary.downloaded_bytes.max(live);
+    }
+
     /// `GET /v1/downloads/{id}/diagnostics`: reads memory and one row, and contacts nobody.
     pub(super) async fn diagnose(&self, id: String) -> Result<DownloadDiagnostics, ApiError> {
         let state = self
@@ -320,10 +329,10 @@ impl DownloadManager {
                 return;
             };
             if let Ok(mut queue) = self.pending_queue.lock() {
-                queue.retain(|(id, _)| {
-                    let keep = self.metered.is_overridden(id);
+                queue.retain(|w| {
+                    let keep = self.metered.is_overridden(&w.id);
                     if !keep {
-                        waiting.push(id.clone());
+                        waiting.push(w.id.clone());
                     }
                     keep
                 });
@@ -359,6 +368,11 @@ impl DownloadManager {
         let mut finished = Vec::new();
         for (id, entry) in taken {
             let _ = tokio::time::timeout(Duration::from_secs(3), entry.handle).await;
+            // The run that just ended may have put it in the line after a network failure.
+            if self.remove_from_queue(&id) {
+                waiting.push(id);
+                continue;
+            }
             let state = self.store.get_download(&id).await.map(|d| d.summary.state);
             if matches!(
                 state,
@@ -412,7 +426,7 @@ impl DownloadManager {
         self.save_metered().await;
     }
 
-    async fn kill_switch_is_tripped(&self) -> bool {
+    pub(super) async fn kill_switch_is_tripped(&self) -> bool {
         let binding = self.transport.network_binding();
         if !binding.vpn_kill_switch || binding.bind_interface.is_none() {
             return false;

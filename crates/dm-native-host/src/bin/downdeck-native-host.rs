@@ -8,6 +8,7 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use dm_native_host::browsers::note_contact;
 use dm_native_host::caller::{AllowList, verify_caller};
 use dm_native_host::frame::DEFAULT_STALL;
 use dm_native_host::session::{LocalDaemonApi, SessionEnd, run_stdio};
@@ -28,9 +29,10 @@ fn main() -> ExitCode {
         }
     }
     let allow = AllowList::compiled();
-    if verify_caller(&args, &allow, |p| std::path::Path::new(p).is_file()).is_err() {
+    let Ok(caller) = verify_caller(&args, &allow, |p| std::path::Path::new(p).is_file()) else {
         return refused();
-    }
+    };
+    note_contact(&caller);
 
     let Ok(api) = LocalDaemonApi::from_current_exe() else {
         return ExitCode::from(EXIT_INTERNAL);

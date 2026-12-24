@@ -53,8 +53,27 @@ pub struct DaemonConfig {
 }
 
 impl DaemonConfig {
+    /// The folder inside the data of Downdeck.
+    fn private_downloads_dir(dirs: &AppDirs) -> PathBuf {
+        dirs.root_dir.join("downloads")
+    }
+
+    /// Uses the folder from the command line. Without one, `shared` keeps other computers out of
+    /// the user's own folder.
+    pub fn choose_dest_dir(&mut self, given: Option<PathBuf>, shared: bool) {
+        if let Some(dir) = given {
+            self.default_dest_dir = dir;
+        } else if shared {
+            self.default_dest_dir = Self::private_downloads_dir(&self.dirs);
+        }
+    }
+
     pub fn from_app_dirs(dirs: AppDirs) -> Self {
-        let default_dest_dir = dirs.root_dir.join("downloads");
+        // A portable copy keeps its files with it, and a service account has no such folder.
+        let default_dest_dir = Some(&dirs)
+            .filter(|dirs| !dirs.is_portable())
+            .and_then(|_| dm_platform::user_downloads_dir())
+            .unwrap_or_else(|| Self::private_downloads_dir(&dirs));
         Self {
             dirs,
             default_dest_dir,
@@ -185,6 +204,10 @@ impl DaemonRuntime {
             shutdown.clone(),
         );
 
+        manager
+            .continue_unfinished(&rec_report.paused_recovered)
+            .await;
+
         let endpoint = IpcEndpoint::from_app_dirs(&config.dirs)
             .map_err(|e| format!("failed resolving IPC endpoint: {e}"))?;
         let token = BearerToken::generate()
@@ -261,5 +284,36 @@ impl DaemonRuntime {
         }
         let _ = std::fs::remove_file(&self.token_path);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use dm_platform::{AppMode, resolve_app_dirs};
+
+    #[test]
+    fn new_files_go_to_the_downloads_folder_of_the_user() {
+        let root = tempfile::tempdir().unwrap();
+        let portable = resolve_app_dirs(Some(root.path()), None).unwrap();
+        let private = portable.root_dir.join("downloads");
+        let mut installed = portable.clone();
+        installed.mode = AppMode::Standard;
+
+        assert_eq!(
+            DaemonConfig::from_app_dirs(portable).default_dest_dir,
+            private
+        );
+        let mut config = DaemonConfig::from_app_dirs(installed);
+        let expected = dm_platform::user_downloads_dir().unwrap_or_else(|| private.clone());
+        assert_eq!(config.default_dest_dir, expected);
+        config.choose_dest_dir(None, false);
+        assert_eq!(config.default_dest_dir, expected);
+        // Other computers never get the user's own folder without being told to.
+        config.choose_dest_dir(None, true);
+        assert_eq!(config.default_dest_dir, private);
+        config.choose_dest_dir(Some(root.path().to_path_buf()), true);
+        assert_eq!(config.default_dest_dir, root.path());
     }
 }

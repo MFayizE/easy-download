@@ -10,7 +10,7 @@ use dm_core::refresh::{
     evaluate_smart_refresh, validate_resume_probe, verify_smart_refresh_sample,
 };
 use dm_core::router::RuleRouter;
-use dm_core::sanitize::resolve_safe_dest;
+use dm_core::sanitize::{SafeDestPath, resolve_safe_dest};
 use dm_core::scheduler::{
     AdaptiveController, BLOCK_SIZE, HEDGE_MAX_REM_BYTES, HEDGE_SPEED_RATIO, HEDGE_STALL_MS,
     SchedulerAction, SegmentPlan,
@@ -52,9 +52,12 @@ use crate::resume::{self, ResumeDescriptor, ResumeKind};
 
 mod after_download;
 mod handoff;
+mod place;
 mod policies;
 pub use policies::spawn_speed_governor;
+mod queue;
 mod streams;
+mod target;
 
 const SETTINGS_DB_KEY: &str = "global_settings_v1";
 const SCHEDULE_DB_KEY: &str = "schedule_config_v1";
@@ -118,6 +121,8 @@ struct EphemeralJobConfig {
 
 /// Settings key prefix of a job's host list (JSON).
 const HOSTS_KEY: &str = "dl_hosts";
+/// Settings key prefix of the name that the user gave a download.
+const NAME_KEY: &str = "dl_name";
 
 /// Every settings-table key prefix that holds data of one download (`prefix:id`). The rows go with
 /// the download; the resume descriptor has its own cleanup in [`crate::resume`].
@@ -127,6 +132,8 @@ const DOWNLOAD_KEYS: &[&str] = &[
     "dl_motw",
     "dl_proto",
     HOSTS_KEY,
+    NAME_KEY,
+    place::PLACE_KEY,
     MEDIA_DB_KEY,
     streams::DESCRIPTOR_KEY,
     handoff::VAULT_JOB_KEY,
@@ -165,7 +172,11 @@ pub struct DownloadManager {
     /// [`Self::commit_refresh`] writes both and [`Self::job_snapshot`] reads both under it.
     refresh_lock: tokio::sync::Mutex<()>,
     running: Mutex<HashMap<String, RunningTaskEntry>>,
-    pending_queue: Mutex<VecDeque<(String, bool)>>,
+    pending_queue: Mutex<VecDeque<queue::Waiting>>,
+    /// Failed tries of downloads that wait after a network failure.
+    tries: Mutex<HashMap<String, queue::Tries>>,
+    /// Makes choosing a partial file and storing the choice one unit.
+    target_lock: tokio::sync::Mutex<()>,
     shutdown_token: CancellationToken,
     started_at: Instant,
     portable: bool,
@@ -191,6 +202,7 @@ pub struct DownloadManager {
     receipt_key_lock: tokio::sync::Mutex<()>,
     /// Checks and actions after a download, by download.
     actions: Mutex<HashMap<String, after_download::ActionTask>>,
+    place_locks: place::PlaceLocks,
     action_turns: tokio::sync::Semaphore,
     /// `true` only under `--insecure-allow-plaintext-remote` (reported by `/v1/health`).
     remote_insecure: AtomicBool,
@@ -224,12 +236,18 @@ impl DownloadManager {
             overflow_dir: None,
         };
 
-        let loaded_settings = match store.get_setting(SETTINGS_DB_KEY).await {
+        // `<data>/downloads`, next to `<data>/sidecars`.
+        let private_downloads_dir = sidecars_dir.with_file_name("downloads");
+        let mut loaded_settings = match store.get_setting(SETTINGS_DB_KEY).await {
             Ok(Some(json)) => {
                 serde_json::from_str::<SettingsView>(&json).unwrap_or(default_settings)
             }
             _ => default_settings,
         };
+        // Older versions stored their own hidden folder together with any other setting.
+        if Path::new(&loaded_settings.default_dest_dir) == private_downloads_dir {
+            loaded_settings.default_dest_dir = default_dest_dir.to_string_lossy().into_owned();
+        }
         let loaded_schedule = match store.get_setting(SCHEDULE_DB_KEY).await {
             Ok(Some(json)) => serde_json::from_str::<ScheduleConfig>(&json).unwrap_or_default(),
             _ => ScheduleConfig::default(),
@@ -271,6 +289,8 @@ impl DownloadManager {
             refresh_lock: tokio::sync::Mutex::new(()),
             running: Mutex::new(HashMap::new()),
             pending_queue: Mutex::new(VecDeque::new()),
+            tries: Mutex::new(HashMap::new()),
+            target_lock: tokio::sync::Mutex::new(()),
             shutdown_token,
             started_at: Instant::now(),
             portable,
@@ -288,6 +308,7 @@ impl DownloadManager {
             data_dir,
             receipt_key_lock: tokio::sync::Mutex::new(()),
             actions: Mutex::new(HashMap::new()),
+            place_locks: place::PlaceLocks::default(),
             action_turns: tokio::sync::Semaphore::new(after_download::PARALLEL_ACTIONS),
             remote_insecure: AtomicBool::new(false),
             #[cfg(feature = "plugins")]
@@ -357,6 +378,7 @@ impl DownloadManager {
                 if let Err(err) = self.store.mark_finalizing(id, &done.hash_hex).await {
                     warn!(download_id = %id, error = %err, "failed marking protocol download Finalizing");
                 }
+                let place_lock = self.place_locks.lock(id).await;
                 if let Err(err) = self
                     .store
                     .mark_completed(id, &done.final_path, done.total_bytes, &done.hash_hex)
@@ -365,12 +387,14 @@ impl DownloadManager {
                     warn!(download_id = %id, error = %err, "failed committing Completed row");
                     return;
                 }
+                let final_path = self.settle_place(id, done.final_path).await;
+                drop(place_lock);
                 // Terminal: the resume descriptor and manifest/torrent payload are no longer needed.
                 self.protocols.scrub_resume(&self.store, id).await;
                 self.emit_state_change(id, DownloadState::Running, DownloadState::Completed);
                 self.emit(DownloadEvent::Completed {
                     id: id.to_owned(),
-                    final_path: done.final_path,
+                    final_path,
                     total_bytes: done.total_bytes,
                     blake3_hex: done.hash_hex,
                 });
@@ -466,6 +490,7 @@ impl DownloadManager {
             entry.pause_requested.store(true, Ordering::SeqCst);
             entry.cancel.cancel();
         }
+        let stopped: Vec<String> = entries.iter().map(|(id, _)| id.clone()).collect();
 
         let _ = tokio::time::timeout(timeout, async {
             for (_, entry) in entries {
@@ -477,6 +502,7 @@ impl DownloadManager {
             }
         })
         .await;
+        self.note_interrupted(&stopped).await;
 
         if let Ok(mut eph) = self.ephemeral.lock() {
             eph.clear();
@@ -588,6 +614,9 @@ impl DownloadManager {
                 .unwrap_or_else(AllowedHosts::none);
             eph.allowed_hosts = Some(hosts);
         }
+        if eph.explicit_filename.is_none() {
+            eph.explicit_filename = self.store.get_setting(&format!("{NAME_KEY}:{id}")).await?;
+        }
         if !eph.allow_private_network {
             eph.allow_private_network = self
                 .store
@@ -689,74 +718,9 @@ impl DownloadManager {
         }
     }
 
-    fn remove_from_queue(&self, id: &str) {
-        if let Ok(mut q) = self.pending_queue.lock() {
-            q.retain(|(queued_id, _)| queued_id != id);
-        }
-    }
-
-    fn drain_queue(self: &Arc<Self>) {
-        if self.shutdown_token.is_cancelled() {
-            return;
-        }
-        let max_conc = usize::from(
-            self.current_settings()
-                .max_concurrent_downloads
-                .clamp(1, 16),
-        );
-        loop {
-            let next_job = {
-                let Ok(running) = self.running.lock() else {
-                    break;
-                };
-                if running.len() >= max_conc {
-                    break;
-                }
-                let Ok(mut q) = self.pending_queue.lock() else {
-                    break;
-                };
-                q.pop_front()
-            };
-            let Some((next_id, restart)) = next_job else {
-                break;
-            };
-            self.start_runner_now(next_id, restart);
-        }
-    }
-
-    fn spawn_download_runner(self: &Arc<Self>, id: String, restart_from_zero: bool) {
-        let max_conc = usize::from(
-            self.current_settings()
-                .max_concurrent_downloads
-                .clamp(1, 16),
-        );
-        let should_queue = {
-            if let Ok(running) = self.running.lock() {
-                if running.contains_key(&id) {
-                    return;
-                }
-                running.len() >= max_conc
-            } else {
-                true
-            }
-        };
-
-        if should_queue {
-            if let Ok(mut q) = self.pending_queue.lock()
-                && !q.iter().any(|(existing, _)| existing == &id)
-            {
-                q.push_back((id, restart_from_zero));
-            }
-            return;
-        }
-
-        self.start_runner_now(id, restart_from_zero);
-    }
-
     fn start_runner_now(self: &Arc<Self>, id: String, restart_from_zero: bool) {
         let cancel = self.shutdown_token.child_token();
         let pause_requested = Arc::new(AtomicBool::new(false));
-        self.transfer_starts(&id);
         let mgr = Arc::clone(self);
         let id_clone = id.clone();
         let cancel_clone = cancel.clone();
@@ -767,6 +731,10 @@ impl DownloadManager {
         let Ok(mut registry) = self.running.lock() else {
             return;
         };
+        if registry.contains_key(&id) {
+            return;
+        }
+        self.transfer_starts(&id);
         let handle = tokio::spawn(async move {
             Box::pin(Arc::clone(&mgr).run_download_lifecycle(
                 &id_clone,
@@ -991,7 +959,7 @@ impl DownloadManager {
                         DownloadState::AwaitingRefresh,
                         false,
                         Some(ErrorCode::Unauthorized),
-                        Some(format!("signed URL or session expired (HTTP {status})")),
+                        Some(NetError::AuthExpired { status }.to_string()),
                     )
                     .await;
                 self.emit_state_change(id, DownloadState::Probing, DownloadState::AwaitingRefresh);
@@ -1003,18 +971,75 @@ impl DownloadManager {
                 });
                 return;
             }
+            Err(err) if err.is_retryable() => {
+                let retry_after = match &err {
+                    NetError::RateLimited {
+                        retry_after_secs, ..
+                    } => retry_after_secs.map(Duration::from_secs),
+                    _ => None,
+                };
+                let failure = queue::NetworkFailure {
+                    code: err.to_error_code(),
+                    message: err.to_string(),
+                    known_server: detail.final_url.is_some(),
+                    from_zero: false,
+                    downloaded_bytes: detail.summary.downloaded_bytes,
+                    retry_after,
+                };
+                self.try_again_later(id, DownloadState::Probing, failure, &cancel)
+                    .await;
+                return;
+            }
             Err(err) => {
                 self.fail_download(
                     id,
                     DownloadState::Probing,
                     err.to_error_code(),
                     err.to_string(),
-                    err.is_retryable(),
+                    false,
                 )
                 .await;
                 return;
             }
         };
+        let Ok(is_page) = self
+            .is_page_instead_of_file(
+                &detail.summary.original_url,
+                detail.referrer_url.as_deref(),
+                &eph,
+                &probe,
+                &cancel,
+            )
+            .await
+        else {
+            let _ = self
+                .store
+                .update_state(id, DownloadState::Paused, false, None, None)
+                .await;
+            self.emit_state_change(id, DownloadState::Probing, DownloadState::Paused);
+            return;
+        };
+        if is_page && detail.summary.downloaded_bytes > 0 {
+            // What has been received stays: a new link or a sign-in can still finish it.
+            let _ = self
+                .store
+                .update_state(
+                    id,
+                    DownloadState::AwaitingRefresh,
+                    false,
+                    Some(ErrorCode::Unauthorized),
+                    Some(target::PAGE_INSTEAD_OF_FILE.to_owned()),
+                )
+                .await;
+            self.emit_state_change(id, DownloadState::Probing, DownloadState::AwaitingRefresh);
+            self.emit(DownloadEvent::SmartRefreshRequired {
+                download_id: id.to_owned(),
+                original_url: detail.summary.original_url.clone(),
+                referrer_url: detail.referrer_url.clone(),
+                filename: detail.summary.filename.clone(),
+            });
+            return;
+        }
 
         // 2. Resume identity validation if durable bytes already exist.
         let (existing_temp, existing_cvs) = self
@@ -1023,8 +1048,28 @@ impl DownloadManager {
             .await
             .unwrap_or((None, Vec::new()));
 
-        let mut effective_restart = restart_from_zero;
-        if detail.summary.downloaded_bytes > 0 && !restart_from_zero {
+        // An earlier run chose this partial file. Without that the stored path is only a plan, and
+        // a file there belongs to another download.
+        let stored_target = existing_temp
+            .as_deref()
+            .filter(|_| detail.final_url.is_some())
+            .and_then(|partial| {
+                SafeDestPath::from_partial(Path::new(&detail.summary.dest_dir), Path::new(partial))
+            });
+        let has_partial = stored_target.is_some()
+            && (detail.summary.downloaded_bytes > 0
+                || existing_temp
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p).exists()));
+        let taken = match stored_target.as_ref().filter(|_| has_partial) {
+            Some(target) => self.is_taken(id, target).await,
+            None => false,
+        };
+        // A server that could not send a part of the file cannot continue it either.
+        let had_ranges =
+            detail.accept_ranges && detail.summary.total_bytes.is_some_and(|total| total > 0);
+        let mut effective_restart = restart_from_zero || (has_partial && (taken || !had_ranges));
+        if detail.summary.downloaded_bytes > 0 && !effective_restart {
             let saved = SavedDownloadIdentity {
                 total_bytes: detail.summary.total_bytes,
                 durable_bytes: detail.summary.downloaded_bytes,
@@ -1076,7 +1121,9 @@ impl DownloadManager {
             let _ = self.store.reset_progress_for_restart(id).await;
             // A partial in another folder is not this run's to delete.
             if let Some(ref tp) = existing_temp
+                && has_partial
                 && !folder_changed
+                && !taken
             {
                 let _ = std::fs::remove_file(tp);
             }
@@ -1110,11 +1157,7 @@ impl DownloadManager {
             .or(url_name.as_deref())
             .unwrap_or(&detail.summary.filename);
         let today = current_date_iso();
-        let preserve_existing_dest = !effective_restart
-            && (detail.summary.downloaded_bytes > 0
-                || existing_temp
-                    .as_deref()
-                    .is_some_and(|p| Path::new(p).exists()));
+        let preserve_existing_dest = has_partial && !effective_restart;
         let explicit_dest = pinned_dest
             .as_deref()
             .or_else(|| preserve_existing_dest.then(|| Path::new(&detail.summary.dest_dir)));
@@ -1142,6 +1185,12 @@ impl DownloadManager {
         };
 
         let mut safe_dest = route.dest;
+        let mut category = route.category;
+        if let (true, Some(target)) = (preserve_existing_dest, stored_target) {
+            // It goes on in the same file and in the same category.
+            safe_dest = target;
+            category.clone_from(&detail.summary.category);
+        }
         if let Some(ref rule_id) = route.matched_rule_id {
             let rule_name = rules
                 .iter()
@@ -1151,7 +1200,7 @@ impl DownloadManager {
                 id: id.to_owned(),
                 rule_id: Some(rule_id.clone()),
                 rule_name,
-                category: route.category.clone(),
+                category: category.clone(),
                 dest_dir: safe_dest.dest_dir().to_string_lossy().into_owned(),
             });
         }
@@ -1175,7 +1224,7 @@ impl DownloadManager {
                 match self.move_to_overflow(id, &folder, &safe_dest).await {
                     Ok(dest) => {
                         safe_dest = dest;
-                        self.tell_overflow(id, &route.category, &folder);
+                        self.tell_overflow(id, &category, &folder);
                     }
                     Err((code, message)) => {
                         self.fail_download(id, DownloadState::Probing, code, message, true)
@@ -1184,6 +1233,19 @@ impl DownloadManager {
                     }
                 }
             }
+        }
+        let choosing = self.target_lock.lock().await;
+        if !preserve_existing_dest {
+            safe_dest = match self.free_target(id, safe_dest).await {
+                Ok(target) => target,
+                Err((code, message)) => {
+                    self.fail_download(id, DownloadState::Probing, code, message, false)
+                        .await;
+                    return;
+                }
+            };
+            // Left by a download that is gone. Its bytes must not become part of this file.
+            let _ = std::fs::remove_file(safe_dest.partial_path());
         }
         let final_path_str = safe_dest.final_path().to_string_lossy().into_owned();
         let temp_path_str = safe_dest.partial_path().to_string_lossy().into_owned();
@@ -1207,7 +1269,7 @@ impl DownloadManager {
                     etag: probe.etag.clone(),
                     last_modified: probe.last_modified.clone(),
                     content_type: probe.content_type.clone(),
-                    category: route.category,
+                    category,
                     priority_mode: route.priority_mode,
                 },
             )
@@ -1219,6 +1281,18 @@ impl DownloadManager {
                 err.to_error_code(),
                 err.to_string(),
                 true,
+            )
+            .await;
+            return;
+        }
+        drop(choosing);
+        if is_page {
+            self.fail_download(
+                id,
+                DownloadState::Probing,
+                ErrorCode::InvalidUrl,
+                target::PAGE_INSTEAD_OF_FILE.to_owned(),
+                false,
             )
             .await;
             return;
@@ -1460,6 +1534,7 @@ impl DownloadManager {
                         .await;
                 }
 
+                self.forget_tries(id);
                 // `commit_finalize` has just verified the expected checksum (a mismatch fails the
                 // download), so a SHA-256 expectation is now the file's computed SHA-256.
                 if let Some(spec) = detail
@@ -1483,6 +1558,7 @@ impl DownloadManager {
                 let has_actions = self
                     .announce_actions(id, Path::new(&finalized.final_path))
                     .await;
+                let place_lock = self.place_locks.lock(id).await;
                 if let Err(err) = self
                     .store
                     .mark_completed(
@@ -1496,13 +1572,15 @@ impl DownloadManager {
                     warn!(download_id = %id, error = %err, "failed committing Completed row");
                     return;
                 }
+                let final_path = self.settle_place(id, finalized.final_path).await;
+                drop(place_lock);
 
                 // Scrub ephemeral auth headers from memory immediately on completion.
                 self.scrub_ephemeral(id);
                 self.emit_state_change(id, DownloadState::Finalizing, DownloadState::Completed);
                 self.emit(DownloadEvent::Completed {
                     id: id.to_owned(),
-                    final_path: finalized.final_path.clone(),
+                    final_path: final_path.clone(),
                     total_bytes: completed_size,
                     blake3_hex: finalized.blake3_hex.clone(),
                 });
@@ -1516,7 +1594,7 @@ impl DownloadManager {
                         &eph,
                         after_download::CompletedFile {
                             final_url: probe.final_url,
-                            path: PathBuf::from(finalized.final_path),
+                            path: PathBuf::from(final_path),
                             total_bytes: completed_size,
                             blake3_hex: finalized.blake3_hex,
                             sha256_hex,
@@ -1567,9 +1645,7 @@ impl DownloadManager {
                         DownloadState::AwaitingRefresh,
                         false,
                         Some(ErrorCode::Unauthorized),
-                        Some(format!(
-                            "signed URL or session expired mid-transfer (HTTP {status})"
-                        )),
+                        Some(NetError::AuthExpired { status }.to_string()),
                     )
                     .await;
                 self.emit_state_change(id, DownloadState::Running, DownloadState::AwaitingRefresh);
@@ -1584,6 +1660,7 @@ impl DownloadManager {
                 code,
                 message,
                 retryable,
+                network,
                 downloaded_bytes,
                 segments,
             } => {
@@ -1598,8 +1675,21 @@ impl DownloadManager {
                         .commit_checkpoint(id, downloaded_bytes, &segments, &cvs)
                         .await;
                 }
-                self.fail_download(id, DownloadState::Running, code, message, retryable)
-                    .await;
+                if network && retryable {
+                    let failure = queue::NetworkFailure {
+                        code,
+                        message,
+                        known_server: true,
+                        from_zero: segments.is_empty() && downloaded_bytes > 0,
+                        downloaded_bytes,
+                        retry_after: None,
+                    };
+                    self.try_again_later(id, DownloadState::Running, failure, &cancel)
+                        .await;
+                } else {
+                    self.fail_download(id, DownloadState::Running, code, message, retryable)
+                        .await;
+                }
             }
         }
     }
@@ -2153,6 +2243,7 @@ impl DownloadManager {
                             "server returned 200 OK instead of 206 Partial Content on ranged resume"
                                 .to_owned(),
                         retryable: false,
+                        network: true,
                         downloaded_bytes,
                         segments: final_segments,
                     };
@@ -2162,6 +2253,7 @@ impl DownloadManager {
                         code: err.to_error_code(),
                         message: err.to_string(),
                         retryable: err.is_retryable(),
+                        network: false,
                         downloaded_bytes,
                         segments: final_segments,
                     };
@@ -2171,6 +2263,7 @@ impl DownloadManager {
                         code: err.to_error_code(),
                         message: err.to_string(),
                         retryable: err.is_retryable(),
+                        network: true,
                         downloaded_bytes,
                         segments: final_segments,
                     };
@@ -2287,6 +2380,7 @@ impl DownloadManager {
                     code: err.to_error_code(),
                     message: err.to_string(),
                     retryable: err.is_retryable(),
+                    network: true,
                     downloaded_bytes: 0,
                     segments: Vec::new(),
                 };
@@ -2334,6 +2428,7 @@ impl DownloadManager {
                             code: err.to_error_code(),
                             message: err.to_string(),
                             retryable: err.is_retryable(),
+                            network: false,
                             downloaded_bytes: offset,
                             segments: Vec::new(),
                         };
@@ -2351,6 +2446,7 @@ impl DownloadManager {
                         code: err.to_error_code(),
                         message: err.to_string(),
                         retryable: err.is_retryable(),
+                        network: true,
                         downloaded_bytes: offset,
                         segments: Vec::new(),
                     };
@@ -2407,6 +2503,8 @@ enum TransferOutcome {
         code: ErrorCode,
         message: String,
         retryable: bool,
+        /// The server or the network failed, not this computer.
+        network: bool,
         downloaded_bytes: u64,
         segments: Vec<SegmentCheckpoint>,
     },
@@ -2618,6 +2716,16 @@ impl DaemonService for DaemonServiceAdapter {
                     .as_deref()
                     .map_or_else(|| PathBuf::from(&settings.default_dest_dir), PathBuf::from);
                 let id = uuid::Uuid::now_v7().to_string();
+                // These jobs cannot take another name, and two of them must not share a file.
+                let _choosing = mgr.target_lock.lock().await;
+                let target = resolve_safe_dest(&dest_dir, &direct.filename)
+                    .map_err(|e| ApiError::bad_request(e.to_error_code(), e.to_string()))?;
+                if mgr.is_taken(&id, &target).await {
+                    return Err(ApiError::conflict(
+                        ErrorCode::Conflict,
+                        "another unfinished download in this folder has the same name",
+                    ));
+                }
                 if let Some(kind) = ResumeKind::from_scheme(direct.scheme) {
                     let mut desc = ResumeDescriptor::new(kind, &dest_dir);
                     desc.allow_private_network = req.allow_private_network;
@@ -2769,6 +2877,14 @@ impl DaemonService for DaemonServiceAdapter {
                     .map_err(db_to_api_error)?;
             }
 
+            // So is the name: the download may start only after a restart.
+            if let Some(ref name) = req.filename {
+                mgr.store
+                    .set_setting(&format!("{NAME_KEY}:{id}"), name.clone())
+                    .await
+                    .map_err(db_to_api_error)?;
+            }
+
             if let Some(folder) = mgr.caller_overflow() {
                 mgr.store
                     .set_setting(&format!("{}:{id}", after_download::OVERFLOW_KEY), folder)
@@ -2867,6 +2983,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .await
                 .map_err(db_to_api_error)?;
             mgr.add_pause_reasons(&mut items);
+            target::look_for_files(&mut items).await;
             let next_cursor = if items.len() == usize::try_from(limit).unwrap_or(0) {
                 items.last().map(|d| d.id.clone())
             } else {
@@ -2941,6 +3058,9 @@ impl DaemonService for DaemonServiceAdapter {
         Box::pin(async move {
             let mut detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
             mgr.add_pause_reasons(std::slice::from_mut(&mut detail.summary));
+            if detail.summary.state == DownloadState::Running {
+                mgr.add_live_bytes(&mut detail.summary);
+            }
             if detail.summary.state == DownloadState::Completed {
                 let presence = mgr
                     .store
@@ -2983,11 +3103,16 @@ impl DaemonService for DaemonServiceAdapter {
         Box::pin(async move {
             mgr.remove_from_queue(&id);
             let running = mgr.running.lock().ok().and_then(|mut m| m.remove(&id));
+            let was_running = running.is_some();
             if let Some(entry) = running {
                 entry.pause_requested.store(true, Ordering::SeqCst);
                 entry.cancel.cancel();
                 let _ = tokio::time::timeout(Duration::from_secs(3), entry.handle).await;
-            } else {
+            }
+            // Again: the run that just ended may have put it in the line after a network failure.
+            let waited = mgr.remove_from_queue(&id);
+            mgr.forget_tries(&id);
+            if waited || !was_running {
                 let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
                 if detail.summary.state != DownloadState::Paused {
                     mgr.store
@@ -3010,7 +3135,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .pending_queue
                 .lock()
                 .ok()
-                .map(|mut q| q.drain(..).map(|(id, _)| id).collect())
+                .map(|mut q| q.drain(..).map(|w| w.id).collect())
                 .unwrap_or_default();
             let entries: Vec<(String, RunningTaskEntry)> = mgr
                 .running
@@ -3024,8 +3149,10 @@ impl DaemonService for DaemonServiceAdapter {
                 entry.pause_requested.store(true, Ordering::SeqCst);
                 entry.cancel.cancel();
             }
-            for (_, entry) in entries {
+            for (id, entry) in entries {
                 let _ = tokio::time::timeout(Duration::from_secs(3), entry.handle).await;
+                // The run that just ended may have put it in the line after a network failure.
+                mgr.remove_from_queue(&id);
             }
 
             let mut affected_ids = std::collections::HashSet::new();
@@ -3084,6 +3211,8 @@ impl DaemonService for DaemonServiceAdapter {
                         .await
                         .map_err(db_to_api_error)?;
                     mgr.override_metered(&id).await;
+                    mgr.forget_tries(&id);
+                    mgr.show_waiting(&id, detail.summary.state).await;
                     mgr.spawn_download_runner(id, req.restart_from_zero);
                     Ok(())
                 }
@@ -3103,13 +3232,10 @@ impl DaemonService for DaemonServiceAdapter {
                 .list_paused_ids_in_order(500)
                 .await
                 .map_err(db_to_api_error)?;
-            let mut started = 0u32;
+            let mut started = mgr.hurry_retries();
             for id in paused_ids {
                 let already_running = mgr.running.lock().is_ok_and(|m| m.contains_key(&id));
-                let already_queued = mgr
-                    .pending_queue
-                    .lock()
-                    .is_ok_and(|q| q.iter().any(|(existing, _)| existing == &id));
+                let already_queued = mgr.is_queued(&id);
                 // A handed-off download belongs to the remote until it is resumed by itself.
                 let handed_off = mgr.has_mark(handoff::HANDOFF_KEY, &id).await?;
                 if !already_running && !already_queued && !handed_off {
@@ -3118,6 +3244,7 @@ impl DaemonService for DaemonServiceAdapter {
                         continue;
                     }
                     mgr.override_metered(&id).await;
+                    mgr.show_waiting(&id, DownloadState::Paused).await;
                     mgr.spawn_download_runner(id, restart_from_zero);
                     started += 1;
                 }
@@ -3137,7 +3264,9 @@ impl DaemonService for DaemonServiceAdapter {
             if let Some(entry) = running {
                 entry.cancel.cancel();
                 let _ = tokio::time::timeout(Duration::from_secs(3), entry.handle).await;
+                mgr.remove_from_queue(&id);
             }
+            mgr.forget_tries(&id);
             // The run that just ended may have moved the download, so the paths are checked again.
             let partial = if req.delete_partial {
                 mgr.deletable_files(&id).await?
@@ -3145,6 +3274,13 @@ impl DaemonService for DaemonServiceAdapter {
                 None
             };
             let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
+            // A complete file would lose its owner, and nothing could delete it any more.
+            if detail.summary.state == DownloadState::Completed {
+                return Err(ApiError::conflict(
+                    ErrorCode::Conflict,
+                    "the download is already complete",
+                ));
+            }
 
             mgr.scrub_ephemeral(&id);
             if let Some(files) = &partial {
@@ -3187,7 +3323,9 @@ impl DaemonService for DaemonServiceAdapter {
             if let Some(entry) = running {
                 entry.cancel.cancel();
                 let _ = tokio::time::timeout(Duration::from_secs(2), entry.handle).await;
+                mgr.remove_from_queue(&id);
             }
+            mgr.forget_tries(&id);
             mgr.stop_actions(&id).await;
             // The run that just ended may have moved the download, so the paths are checked again.
             let files = if delete_file {
@@ -3195,6 +3333,16 @@ impl DaemonService for DaemonServiceAdapter {
             } else {
                 None
             };
+            // First: when another program has the file open, the download stays in the list.
+            if let Some(path) = files.as_ref().and_then(|files| files.final_path.as_ref())
+                && let Err(error) = std::fs::remove_file(path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(ApiError::conflict(
+                    ErrorCode::Conflict,
+                    format!("the file could not be deleted: {error}"),
+                ));
+            }
             mgr.scrub_ephemeral(&id);
             if let Ok(detail) = mgr.store.get_download(&id).await
                 && dm_ipc::caller::jail_stored_path(Path::new(&detail.summary.dest_dir)).is_ok()
@@ -3203,7 +3351,7 @@ impl DaemonService for DaemonServiceAdapter {
                     .await;
             }
             if let Some(files) = files {
-                for path in [files.temp_path, files.final_path].into_iter().flatten() {
+                if let Some(path) = files.temp_path {
                     let _ = std::fs::remove_file(path);
                 }
                 mgr.remove_staged_partials(&id, &files.dest_dir, &files.filename)
@@ -3390,6 +3538,9 @@ impl DaemonService for DaemonServiceAdapter {
     ) -> BoxFuture<'_, Result<RelinkResponse, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            if req.move_file {
+                return mgr.place(&id, &req.new_path).await;
+            }
             let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
             let mut req = req;
             // Remote callers: the target must be a canonical regular file under the jail root.

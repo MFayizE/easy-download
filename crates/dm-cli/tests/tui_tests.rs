@@ -67,6 +67,7 @@ fn summary(id: &str, name: &str, state: DownloadState) -> DownloadSummary {
         file_presence: FilePresence::Present,
         computed_blake3: Some(hostile("blake3-")),
         error_code: None,
+        error_message: None,
         created_at: 1,
         updated_at: 2,
         completed_at: None,

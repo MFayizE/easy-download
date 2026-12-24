@@ -71,53 +71,65 @@ impl CoreError {
 /// Network transport & protocol errors (`dm-net`).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum NetError {
-    #[error("SSRF policy blocked target address: {0}")]
+    #[error(
+        "This address is in a private network, and downloads from there are not allowed. Details: {0}"
+    )]
     SsrfBlocked(String),
 
-    #[error("invalid URL or disallowed scheme: {0}")]
+    #[error("Downdeck cannot use this link. Details: {0}")]
     InvalidUrl(String),
 
-    #[error("redirect limit exceeded ({0} hops)")]
+    #[error("The link leads from address to address without end ({0} steps)")]
     TooManyRedirects(u8),
 
-    #[error("redirect cycle detected")]
+    #[error("The link leads in a circle")]
     RedirectLoop,
 
-    #[error("HTTPS to HTTP downgrade blocked")]
+    #[error("The site switched from a secure to an insecure connection, so nothing was loaded")]
     InsecureDowngrade,
 
-    #[error("HTTP response headers exceeded safety bound")]
+    #[error("The answer of the server is not valid: its headers are too large")]
     HeadersTooLarge,
 
-    #[error("TLS handshake or certificate verification failed: {0}")]
+    #[error("The identity of the server could not be checked, so nothing was loaded. Details: {0}")]
     Tls(String),
 
-    #[error("DNS resolution failed: {0}")]
+    #[error("The server was not found. Check the link and your internet connection. Details: {0}")]
     Dns(String),
 
-    #[error("authentication or signed URL expired (HTTP {status})")]
+    #[error("The link has expired, or the site wants you to sign in (HTTP {status})")]
     AuthExpired { status: u16 },
 
-    #[error("server rate-limited request (HTTP {status})")]
+    #[error("The server is busy (HTTP {status})")]
     RateLimited {
         status: u16,
         retry_after_secs: Option<u64>,
     },
 
-    #[error("unexpected HTTP status {status}")]
+    #[error("{} (HTTP {status})", status_reason(*.status))]
     HttpStatus { status: u16 },
 
-    #[error("connection timeout or stalled transfer: {0}")]
+    #[error("The server does not answer. Details: {0}")]
     Timeout(String),
 
-    #[error("transport I/O error: {0}")]
+    #[error("The connection to the server was lost. Details: {0}")]
     Transport(String),
 
-    #[error("VPN kill-switch blocked outbound dial: {0}")]
+    #[error(
+        "The VPN is not connected, and the kill switch allows no other connection. Details: {0}"
+    )]
     VpnKillSwitchTriggered(String),
 
     #[error("operation cancelled")]
     Cancelled,
+}
+
+const fn status_reason(status: u16) -> &'static str {
+    match status {
+        404 | 410 => "The server does not have this file",
+        500..=599 => "The server has a problem",
+        _ => "The server refused the request",
+    }
 }
 
 impl NetError {
@@ -134,7 +146,13 @@ impl NetError {
     pub const fn is_retryable(&self) -> bool {
         matches!(
             self,
-            Self::Dns(_) | Self::RateLimited { .. } | Self::Timeout(_) | Self::Transport(_)
+            Self::Dns(_)
+                | Self::RateLimited { .. }
+                | Self::Timeout(_)
+                | Self::Transport(_)
+                | Self::HttpStatus {
+                    status: 408 | 500 | 502 | 504
+                }
         )
     }
 }
@@ -142,13 +160,15 @@ impl NetError {
 /// Storage, coalescing buffer, filesystem & integrity errors (`dm-storage`).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum StorageError {
-    #[error("file exceeds FAT32 4 GiB limit ({size} bytes)")]
+    #[error(
+        "This drive cannot hold files over 4 GB, and the file has {size} bytes. Choose another drive"
+    )]
     Fat32SizeLimit { size: u64 },
 
-    #[error("insufficient disk space: need {needed} bytes, available {available} bytes")]
+    #[error("The drive is full: {needed} bytes are needed, {available} bytes are free")]
     InsufficientDiskSpace { needed: u64, available: u64 },
 
-    #[error("destination already exists")]
+    #[error("A file with this name is already there")]
     AlreadyExists,
 
     #[error("local file corrupted at block {block_index}")]

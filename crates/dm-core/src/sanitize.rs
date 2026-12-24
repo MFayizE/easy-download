@@ -65,20 +65,51 @@ impl SafeDestPath {
         PathBuf::from(p)
     }
 
+    /// The target whose partial file `partial` is, `None` when `partial` is not a partial file of
+    /// a safe name inside `dest_dir`.
+    pub fn from_partial(dest_dir: &Path, partial: &Path) -> Option<Self> {
+        let suffix = format!(".{PARTIAL_FILE_EXTENSION}");
+        let filename = partial.file_name()?.to_str()?.strip_suffix(&suffix)?;
+        if filename != sanitize_filename(filename) {
+            return None;
+        }
+        let relative_path = partial
+            .strip_prefix(dest_dir)
+            .ok()?
+            .with_file_name(filename);
+        verify_relative_normal_only(&relative_path).ok()?;
+        Some(Self {
+            dest_dir: dest_dir.to_path_buf(),
+            relative_path,
+            filename: filename.to_owned(),
+        })
+    }
+
+    /// The same target with a number in its name, as [`Self::collision_path`] gives it.
+    #[must_use]
+    pub fn numbered(&self, index: u32) -> Self {
+        let filename = self.numbered_name(index);
+        Self {
+            dest_dir: self.dest_dir.clone(),
+            relative_path: self.relative_path.with_file_name(&filename),
+            filename,
+        }
+    }
+
+    fn numbered_name(&self, index: u32) -> String {
+        let number = format!(" ({})", index.clamp(1, 999));
+        let (stem, ext) = split_sanitized_stem_ext(&self.filename);
+        let ext = ext.map(|ext| format!(".{ext}")).unwrap_or_default();
+        // The number must not make a long name longer than a name can be.
+        let room = MAX_STEM_BYTES.min(MAX_FINAL_FILENAME_BYTES - ext.len()) - number.len();
+        format!("{}{number}{ext}", clamp_utf8(stem, room))
+    }
+
     /// Deterministic non-clobbering collision candidate (`stem (n).ext`) within
     /// the same parent directory (`1 <= n <= 999`).
     pub fn collision_path(&self, index: u32) -> PathBuf {
-        let clamped = index.clamp(1, 999);
-        let (stem, ext) = split_sanitized_stem_ext(&self.filename);
-        let candidate_name = match ext {
-            Some(e) => format!("{stem} ({clamped}).{e}"),
-            None => format!("{stem} ({clamped})"),
-        };
-        let parent = self
-            .relative_path
-            .parent()
-            .map_or_else(|| self.dest_dir.clone(), |rel| self.dest_dir.join(rel));
-        parent.join(candidate_name)
+        self.dest_dir
+            .join(self.relative_path.with_file_name(self.numbered_name(index)))
     }
 }
 
@@ -502,6 +533,38 @@ mod tests {
                 prop_assert!(matches!(comp, Component::Normal(_)));
             }
             prop_assert!(safe.filename().len() <= MAX_FINAL_FILENAME_BYTES);
+        }
+    }
+
+    #[test]
+    fn a_partial_file_gives_its_target_back() {
+        let dir = Path::new("downloads");
+        for (name, second) in [
+            ("setup.exe", "setup (2).exe"),
+            ("README", "README (2)"),
+            (&format!("{}.bin", "ü".repeat(200)), ""),
+        ] {
+            let target = resolve_safe_dest(dir, name).expect("target");
+            let numbered = target.numbered(2);
+            assert_eq!(numbered.final_path(), target.collision_path(2));
+            if !second.is_empty() {
+                assert_eq!(numbered.filename(), second);
+            }
+            for t in [target, numbered] {
+                let back = SafeDestPath::from_partial(dir, &t.partial_path()).expect("back");
+                assert_eq!(back.final_path(), t.final_path());
+                assert_eq!(back.filename(), t.filename());
+            }
+        }
+        for foreign in [
+            "elsewhere/a.bin.ddpart",
+            "downloads/a.bin",
+            "downloads/CON.ddpart",
+        ] {
+            assert!(
+                SafeDestPath::from_partial(dir, Path::new(foreign)).is_none(),
+                "{foreign}"
+            );
         }
     }
 }

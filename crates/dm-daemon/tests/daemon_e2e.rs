@@ -307,6 +307,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             &RelinkRequest {
                 new_path: relocated_path.to_string_lossy().into_owned(),
                 verify_blake3: true,
+                move_file: false,
             },
         )
         .await
@@ -572,7 +573,7 @@ async fn graceful_shutdown_mid_transfer_commits_dirty_zero_and_resumes_cleanly_a
         .expect("graceful drain shutdown");
     assert!(!token_path.exists());
 
-    // Restart daemon on same portable dir; resume and complete!
+    // Restart daemon on same portable dir: it goes on by itself and completes.
     server_state.chunk_delay_ms.store(0, Ordering::SeqCst);
     let runtime2 = DaemonRuntime::start(DaemonConfig::from_app_dirs(app_dirs.clone()))
         .await
@@ -580,21 +581,6 @@ async fn graceful_shutdown_mid_transfer_commits_dirty_zero_and_resumes_cleanly_a
     let client2 = IpcClient::from_app_dirs(&app_dirs).expect("client 2");
     wait_for_daemon(&client2).await;
 
-    let detail = client2
-        .get_download(&enq.id)
-        .await
-        .expect("get after restart");
-    assert_eq!(detail.summary.state, DownloadState::Paused);
-
-    client2
-        .resume(
-            &enq.id,
-            ResumeRequest {
-                restart_from_zero: false,
-            },
-        )
-        .await
-        .expect("resume after restart");
     let done = wait_for_state(&client2, &enq.id, |s| {
         matches!(s, DownloadState::Completed | DownloadState::Failed)
     })

@@ -67,6 +67,14 @@ pub struct NewDownloadRecord {
     pub notes: String,
 }
 
+/// The partial file of an unfinished download.
+#[derive(Debug, Clone)]
+pub struct PartialInUse {
+    pub path: std::path::PathBuf,
+    /// The download runs right now, so the file may be created at any moment.
+    pub active: bool,
+}
+
 /// Probe & routing metadata persisted after HTTP `HEAD`/`Range: bytes=0-0` probe.
 #[derive(Debug, Clone)]
 pub struct ProbeMetadataUpdate {
@@ -144,6 +152,8 @@ enum WriteCmd {
     RelinkFile {
         id: String,
         new_path: String,
+        /// The daemon moved the file itself, so folder and name of the row change as well.
+        moved: bool,
         reply: oneshot::Sender<Result<(), DbError>>,
     },
     DeleteDownload {
@@ -492,11 +502,21 @@ impl SqliteStore {
     /// Re-links a moved file in permanent history (`file_presence = 'Relocated'`),
     /// keeping `history_fts` synchronized via SQLite triggers.
     pub async fn relink_file(&self, id: &str, new_path: &str) -> Result<(), DbError> {
+        self.set_file_path(id, new_path, false).await
+    }
+
+    /// Records where the daemon has moved the file of a complete download.
+    pub async fn record_place(&self, id: &str, new_path: &str) -> Result<(), DbError> {
+        self.set_file_path(id, new_path, true).await
+    }
+
+    async fn set_file_path(&self, id: &str, new_path: &str, moved: bool) -> Result<(), DbError> {
         let (tx, rx) = oneshot::channel();
         self.writer_tx
             .send(WriteCmd::RelinkFile {
                 id: id.to_owned(),
                 new_path: new_path.to_owned(),
+                moved,
                 reply: tx,
             })
             .await
@@ -723,6 +743,75 @@ impl SqliteStore {
         })
         .await
         .map_err(|e| DbError::Backend(format!("list_paused_ids_in_order panicked: {e}")))?
+    }
+
+    /// IDs of all `Queued` downloads in the order in which they were added.
+    pub async fn list_queued_ids_in_order(&self) -> Result<Vec<String>, DbError> {
+        let reader = self.acquire_reader();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id FROM downloads WHERE state = 'Queued'
+                     ORDER BY created_at ASC, rowid_pk ASC",
+                )
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| row.get(0))
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| DbError::Backend(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("list_queued_ids_in_order panicked: {e}")))?
+    }
+
+    /// The partial files that unfinished downloads other than `except_id` have chosen.
+    pub async fn partial_files_in_use(
+        &self,
+        except_id: &str,
+    ) -> Result<Vec<PartialInUse>, DbError> {
+        let reader = self.acquire_reader();
+        let except_id = except_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let conn = reader
+                .lock()
+                .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
+            // An HTTP download has chosen its file once its final address is known. The others
+            // have no stored partial path: it follows from the folder and the name.
+            let mut stmt = conn
+                .prepare(
+                    "SELECT temp_path, dest_dir, filename,
+                            state IN ('Probing','Running','Verifying','Finalizing')
+                     FROM downloads
+                     WHERE id <> ?1 AND state NOT IN ('Completed','Cancelled')
+                       AND (final_url IS NOT NULL OR scheme NOT IN ('http','https'))",
+                )
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![except_id], |row| {
+                    let stored: Option<String> = row.get(0)?;
+                    let folder: String = row.get(1)?;
+                    let name: String = row.get(2)?;
+                    Ok(PartialInUse {
+                        path: stored.map_or_else(
+                            || {
+                                std::path::Path::new(&folder)
+                                    .join(format!("{name}.{}", dm_protocol::PARTIAL_FILE_EXTENSION))
+                            },
+                            std::path::PathBuf::from,
+                        ),
+                        active: row.get(3)?,
+                    })
+                })
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| DbError::Backend(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Backend(format!("partial_files_in_use panicked: {e}")))?
     }
 
     /// Distinct destination folders of the newest downloads, newest first. Looks at the last
@@ -1606,9 +1695,10 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
         WriteCmd::RelinkFile {
             id,
             new_path,
+            moved,
             reply,
         } => {
-            let _ = reply.send(exec_relink_file(conn, &id, &new_path));
+            let _ = reply.send(exec_relink_file(conn, &id, &new_path, moved));
         }
         WriteCmd::DeleteDownload { id, reply } => {
             let _ = reply.send(exec_delete_download(conn, &id));
@@ -2062,16 +2152,29 @@ fn exec_update_presence(
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))
 }
 
-fn exec_relink_file(conn: &mut Connection, id: &str, new_path: &str) -> Result<(), DbError> {
+fn exec_relink_file(
+    conn: &mut Connection,
+    id: &str,
+    new_path: &str,
+    moved: bool,
+) -> Result<(), DbError> {
+    let path = Path::new(new_path);
+    let place = moved
+        .then(|| path.parent().zip(path.file_name()))
+        .flatten()
+        .map(|(dir, name)| (dir.to_string_lossy(), name.to_string_lossy()));
+    let (dir, name) = place.unzip();
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| DbError::Backend(e.to_string()))?;
     let changed = tx
         .execute(
             "UPDATE downloads
-             SET final_path = ?2, file_presence = 'Relocated', updated_at = ?3
+             SET final_path = ?2, updated_at = ?3,
+                 file_presence = CASE WHEN ?4 IS NULL THEN 'Relocated' ELSE 'Present' END,
+                 dest_dir = COALESCE(?4, dest_dir), filename = COALESCE(?5, filename)
              WHERE id = ?1",
-            params![id, new_path, now_epoch_ms()],
+            params![id, new_path, now_epoch_ms(), dir, name],
         )
         .map_err(|e| DbError::Backend(e.to_string()))?;
     if changed == 0 {
@@ -2664,7 +2767,7 @@ fn query_list_downloads(
             .prepare(
                 "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
                         downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
-                        error_code, created_at, updated_at, completed_at
+                        error_code, created_at, updated_at, completed_at, error_message
                  FROM downloads
                  WHERE (?1 IS NULL OR state = ?1)
                    AND (?2 IS NULL OR category = ?2)
@@ -2688,7 +2791,7 @@ fn query_list_downloads(
             .prepare(
                 "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
                         downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
-                        error_code, created_at, updated_at, completed_at
+                        error_code, created_at, updated_at, completed_at, error_message
                  FROM downloads
                  WHERE (?1 IS NULL OR state = ?1)
                    AND (?2 IS NULL OR category = ?2)
@@ -2724,7 +2827,7 @@ fn query_search_history(
             .prepare(
                 "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
                         downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
-                        error_code, created_at, updated_at, completed_at
+                        error_code, created_at, updated_at, completed_at, error_message
                  FROM downloads
                  WHERE (?1 IS NULL OR file_presence = ?1)
                  ORDER BY created_at DESC, rowid_pk DESC
@@ -2756,7 +2859,7 @@ fn query_search_history(
         .prepare(
             "SELECT d.id, d.state, d.original_url, d.filename, d.dest_dir, d.final_path, d.total_bytes,
                     d.downloaded_bytes, d.category, d.priority_mode, d.file_presence, d.computed_blake3,
-                    d.error_code, d.created_at, d.updated_at, d.completed_at
+                    d.error_code, d.created_at, d.updated_at, d.completed_at, d.error_message
              FROM history_fts
              JOIN downloads d ON d.rowid_pk = history_fts.rowid
              WHERE history_fts MATCH ?1
@@ -2881,6 +2984,7 @@ fn map_download_summary(row: &Row<'_>) -> rusqlite::Result<DownloadSummary> {
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
         completed_at: row.get(15)?,
+        error_message: row.get("error_message")?,
         pause_reason: None,
     })
 }

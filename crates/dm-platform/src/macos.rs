@@ -178,3 +178,16 @@ pub fn rename_noreplace(src: &Path, dst: &Path) -> Result<(), PlatformError> {
     }
     Ok(())
 }
+
+/// The path of the program that the process runs.
+pub fn program_of(process: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let pid = libc::c_int::try_from(process).ok()?;
+    // `PROC_PIDPATHINFO_MAXSIZE`
+    let mut buf = [0u8; 4096];
+    // SAFETY: `buf` is writable for the size that is passed.
+    let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast::<libc::c_void>(), 4096) };
+    let path = buf.get(..usize::try_from(len).ok()?)?;
+    (!path.is_empty()).then(|| std::ffi::OsStr::from_bytes(path).into())
+}

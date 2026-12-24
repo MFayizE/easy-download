@@ -1047,6 +1047,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                     filename,
                     source_title: None,
                     start_paused: false,
+                    tags: Vec::new(),
                 })
                 .await
                 .map_err(|e| e.to_string())?;
@@ -1367,6 +1368,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                     &RelinkRequest {
                         new_path: new_path.to_string_lossy().into_owned(),
                         verify_blake3: !skip_blake3,
+                        move_file: false,
                     },
                 )
                 .await

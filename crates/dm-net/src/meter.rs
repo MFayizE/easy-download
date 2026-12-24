@@ -153,6 +153,12 @@ impl TransferMeter {
         state.received += work.bytes;
     }
 
+    /// Bytes received since this run of the transfer started, stored safely or not.
+    #[must_use]
+    pub fn received(&self) -> u64 {
+        self.lock().received
+    }
+
     /// Reports the number of connections; call it about twice a second.
     pub fn connections(&self, connections: Connections) {
         self.connections_at(connections, Instant::now());

@@ -3,7 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::windows::io::AsRawHandle as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,12 +27,19 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetVolumeInformationW, GetVolumePathNameW, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
     LockFileEx, MOVEFILE_REPLACE_EXISTING, MoveFileExW, UnlockFileEx,
 };
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS, GetCurrentProcess,
-    OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
+    CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS, GetCurrentProcess, OpenProcess,
+    OpenProcessToken, PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, STARTUPINFOW,
 };
+use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::error::PlatformError;
 use crate::motw::{OriginMetadata, format_windows_zone_identifier};
@@ -242,6 +249,92 @@ pub fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
         });
     }
     Ok(())
+}
+
+/// The programs that started this process, the nearest first, at most `levels`. The number of a process
+/// that has ended can belong to another one by now, so this is a hint and no proof.
+pub fn parent_programs(levels: usize) -> Vec<PathBuf> {
+    // SAFETY: the call has no pointers. The handle is closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    let mut parents = std::collections::HashMap::new();
+    // SAFETY: `PROCESSENTRY32W` is a plain C struct that is valid when zeroed.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(0);
+    // SAFETY: `snapshot` is open and `entry` is a writable struct of the size that it names.
+    let mut found = unsafe { Process32FirstW(snapshot, &raw mut entry) };
+    while found != 0 {
+        parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+        // SAFETY: as above.
+        found = unsafe { Process32NextW(snapshot, &raw mut entry) };
+    }
+    // SAFETY: `snapshot` is an open handle that is closed once.
+    unsafe { CloseHandle(snapshot) };
+
+    let mut id = std::process::id();
+    let mut programs = Vec::new();
+    for _ in 0..levels {
+        match parents.get(&id) {
+            Some(&parent) if parent != 0 => id = parent,
+            _ => break,
+        }
+        programs.extend(program_of(id));
+    }
+    programs
+}
+
+fn program_of(process: u32) -> Option<PathBuf> {
+    // SAFETY: the call has no pointers. The handle is closed below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut buf = [0u16; 1024];
+    let mut len = 1024u32;
+    // SAFETY: `handle` is open, and `buf` has room for `len` characters.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &raw mut len)
+    };
+    // SAFETY: `handle` is an open handle that is closed once.
+    unsafe { CloseHandle(handle) };
+    let path = buf.get(..usize::try_from(len).ok()?)?;
+    (ok != 0).then(|| PathBuf::from(OsString::from_wide(path)))
+}
+
+/// Whether `window` (an `HWND`) is the one that the user works in now.
+#[must_use]
+pub fn is_foreground_window(window: isize) -> bool {
+    // SAFETY: the call has no arguments, and its result is only compared.
+    window != 0 && unsafe { GetForegroundWindow() } as isize == window
+}
+
+/// The "Downloads" folder of the current user, wherever the user has moved it.
+pub fn known_downloads_dir() -> Option<PathBuf> {
+    let folder = FOLDERID_Downloads;
+    let mut raw: *mut u16 = ptr::null_mut();
+    // SAFETY: `folder` is a valid GUID on the stack, a null token means the current user, and `raw` is a
+    // valid stack out-pointer.
+    let result = unsafe {
+        SHGetKnownFolderPath(
+            &raw const folder,
+            KF_FLAG_DEFAULT.cast_unsigned(),
+            ptr::null_mut(),
+            &raw mut raw,
+        )
+    };
+    let path = (result >= 0 && !raw.is_null()).then(|| {
+        // SAFETY: on success `raw` points to a NUL-terminated UTF-16 string.
+        let wide = unsafe {
+            let len = (0..usize::MAX).take_while(|&i| *raw.add(i) != 0).count();
+            std::slice::from_raw_parts(raw, len)
+        };
+        PathBuf::from(OsString::from_wide(wide))
+    });
+    // SAFETY: the caller frees the buffer in every case; `CoTaskMemFree` accepts null.
+    unsafe { CoTaskMemFree(raw.cast::<c_void>()) };
+    path
 }
 
 /// Queries the current process user SID as a canonical string (e.g. `S-1-5-21-...`).

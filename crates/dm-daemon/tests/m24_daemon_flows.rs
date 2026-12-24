@@ -229,6 +229,7 @@ async fn m24_refresh_verify_relink_delete_file_and_g5_fields() {
             &RelinkRequest {
                 new_path: new_path.to_string_lossy().into_owned(),
                 verify_blake3: true,
+                move_file: false,
             },
         )
         .await
