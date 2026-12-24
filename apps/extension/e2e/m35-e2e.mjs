@@ -452,9 +452,13 @@ try {
       referrer: "file:///etc/passwd",
       withCreds: false,
     });
+    const pick = { type: "pick_refresh_download", downloadId: 999_999 };
+    const gone = await globalThis.chrome.runtime.sendMessage(pick);
     await globalThis.chrome.runtime.sendMessage({ type: "disarm_refresh" });
-    return { js, file };
+    return { js, file, gone };
   });
+  assert.equal(unsafeArm.gone.outcome, "failed");
+  assert.equal(unsafeArm.gone.browserCopyKept, false, "a removed browser download is not kept");
   assert.equal(unsafeArm.js.openedTab, false, "arm_refresh must refuse javascript: referrer");
   assert.equal(unsafeArm.file.openedTab, false, "arm_refresh must refuse file: referrer");
   assert.ok(unsafeArm.js.referrerError && unsafeArm.file.referrerError);

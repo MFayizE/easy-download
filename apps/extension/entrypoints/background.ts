@@ -1027,7 +1027,7 @@ export default defineBackground(() => {
         }
         case "arm_bypass_next": {
           const until = Date.now() + ONE_SHOT_BYPASS_MS;
-          await browser.storage.session.set({ [BYPASS_NEXT_KEY]: until }).catch(() => {});
+          await browser.storage.session.set({ [BYPASS_NEXT_KEY]: until });
           return until;
         }
         case "pause_all": {
@@ -1097,7 +1097,7 @@ export default defineBackground(() => {
           const withCreds = Boolean(req.withCreds);
           if (!id || !filename) return { ok: false, error: "invalid_item" };
           const armed = armRefreshState({ id, filename, host, referrer }, withCreds);
-          await browser.storage.session.set({ [ARMED_REFRESH_KEY]: armed }).catch(() => {});
+          await browser.storage.session.set({ [ARMED_REFRESH_KEY]: armed });
           let openedTab = false;
           let referrerError: string | undefined;
           if (referrer) {
@@ -1132,7 +1132,7 @@ export default defineBackground(() => {
           if (!armed || dlId < 0) {
             return {
               outcome: "failed",
-              message: "No armed expired download found.",
+              message: "The time for the new link is over. Choose Refresh link again.",
               browserCopyKept: true,
             };
           }
@@ -1140,8 +1140,8 @@ export default defineBackground(() => {
           if (found.length === 0) {
             return {
               outcome: "failed",
-              message: "Browser download no longer exists.",
-              browserCopyKept: true,
+              message: "The browser no longer has this download.",
+              browserCopyKept: false,
             };
           }
           const item = found[0] as unknown as DownloadLike;

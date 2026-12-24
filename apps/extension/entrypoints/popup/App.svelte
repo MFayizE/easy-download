@@ -177,14 +177,22 @@
       announce("Permission declined; host was not trusted.");
       return;
     }
-    await ask({ type: "trust_host", host, includeSubdomains: false });
-    await refreshSnapshot();
-    announce(`Trusted ${host} for future downloads.`);
+    try {
+      await ask({ type: "trust_host", host, includeSubdomains: false });
+      await refreshSnapshot();
+      announce(`Trusted ${host} for future downloads.`);
+    } catch {
+      announce(NOT_DONE);
+    }
   }
 
   async function onDismissTrust(): Promise<void> {
-    await ask({ type: "dismiss_trust_prompt" });
-    await refreshSnapshot();
+    try {
+      await ask({ type: "dismiss_trust_prompt" });
+      await refreshSnapshot();
+    } catch {
+      announce(NOT_DONE);
+    }
   }
 
   function onOpenOptions(): void {

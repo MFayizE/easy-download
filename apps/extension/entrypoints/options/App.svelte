@@ -93,10 +93,14 @@
     });
     settings = clean;
     ({ value: sizeValue, unit: sizeUnit } = splitSize(clean.minSizeBytes));
-    await ask({ type: "save_settings", settings: clean }).catch(async () => {
-      await browser.storage.local.set({ [SETTINGS_STORAGE_KEY]: clean });
-    });
-    statusMsg = note;
+    try {
+      await ask({ type: "save_settings", settings: clean }).catch(async () => {
+        await browser.storage.local.set({ [SETTINGS_STORAGE_KEY]: clean });
+      });
+      statusMsg = note;
+    } catch {
+      statusMsg = "The settings were not saved.";
+    }
   }
 
   async function addBypass(): Promise<void> {

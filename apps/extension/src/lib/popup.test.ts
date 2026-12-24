@@ -185,22 +185,22 @@ describe("Popup accessibility & controls", () => {
     }
   });
 
-  it("does not report a success when the background page could not do it", async () => {
+  it.each([
+    ["button", "Pause all"],
+    ["button", "Pause capture 10s"],
+    ["switch", "Capture downloads"],
+    ["button", "Dismiss"],
+    ["button", "Trust files.example.com"],
+  ] as const)("does not report a success when it was not done: %s %s", async (role, name) => {
     sendMessage.mockImplementation(async (msg: { type: string }) =>
       msg.type === "get_snapshot" ? mockSnapshot : { error: "not_done" },
     );
     render(PopupApp);
     await screen.findByText("Connected v0.1.0");
-    for (const [role, name] of [
-      ["button", "Pause all"],
-      ["button", "Pause capture 10s"],
-      ["switch", "Capture downloads"],
-    ] as const) {
-      const live = document.querySelector('[aria-live="polite"]')!;
-      await fireEvent.click(screen.getByRole(role, { name }));
-      await waitFor(() => expect(live.textContent?.trim(), name).toBe("That did not work."));
-      await waitFor(() => expect(screen.getByRole(role, { name })).toHaveProperty("disabled", false));
-    }
+    await fireEvent.click(screen.getByRole(role, { name }));
+    const live = document.querySelector('[aria-live="polite"]');
+    await waitFor(() => expect(live?.textContent?.trim()).toBe("That did not work."));
+    await waitFor(() => expect(screen.getByRole(role, { name })).toHaveProperty("disabled", false));
   });
 
   it.each([
