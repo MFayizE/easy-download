@@ -27,6 +27,7 @@
   import type { SettingsTarget } from "./lib/settingsIndex";
   import { shortcutOf, type ShortcutId } from "./lib/shortcuts";
   import { isAddable } from "./lib/smartAdd";
+  import { applyTheme } from "./lib/theme";
   import type {
     DownloadRow,
     HandoffResult,
@@ -78,10 +79,8 @@
   });
 
   $effect(() => {
-    const root = document.documentElement;
-    if (prefs.theme === "system") root.removeAttribute("data-theme");
-    else root.setAttribute("data-theme", prefs.theme);
-    root.setAttribute("data-density", prefs.density);
+    applyTheme(prefs.theme);
+    document.documentElement.setAttribute("data-density", prefs.density);
   });
 
   // --- Actions -------------------------------------------------------------------------------

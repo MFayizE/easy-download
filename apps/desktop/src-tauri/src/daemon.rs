@@ -242,13 +242,14 @@ impl Supervisor {
         self.set(&ConnectionState::Disconnected { reason }, None);
     }
 
-    /// Returns the resolved operating mode (Standard or Portable root).
-    #[must_use]
     /// The data folder of this installation. Never shown or sent to the web view.
+    #[must_use]
     pub fn data_root(&self) -> &Path {
         &self.dirs.root_dir
     }
 
+    /// Returns the resolved operating mode (Standard or Portable root).
+    #[must_use]
     pub fn app_mode(&self) -> &dm_platform::AppMode {
         &self.dirs.mode
     }

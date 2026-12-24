@@ -326,8 +326,9 @@ function checkManifest(out, dist) {
   const text = file.raw.toString("utf8");
   if (/[a-z][a-z0-9+.-]*:\/\/|\bdata:|"\s*\//i.test(text)) bad("contains an absolute or data: URL");
   const icons = Array.isArray(m.icons) ? m.icons : [];
-  for (const size of [192, 512]) {
-    if (!icons.some((i) => i.sizes === `${size}x${size}`)) bad(`has no ${size} px icon`);
+  for (const [size, purpose] of [[192, "any"], [512, "any"], [512, "maskable"]]) {
+    const found = icons.some((i) => i.sizes === `${size}x${size}` && (i.purpose ?? "any") === purpose);
+    if (!found) bad(`has no ${size} px icon for "${purpose}"`);
   }
   for (const icon of icons) {
     const png = dist.find((f) => f.path === icon.src)?.raw;

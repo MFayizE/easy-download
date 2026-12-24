@@ -25,13 +25,13 @@ use dm_protocol::v1::{
 };
 use dm_protocol::v1::{DownloadDiagnostics, MeteredStatus, PauseReason};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::daemon::{ConnectionState, Supervisor, public_reason};
 use crate::state::{AppState, BasketItemView, PortableInfo};
-use crate::ui_state::{UiPreferencesPatch, UiPreferencesView};
+use crate::ui_state::{ThemePref, UiPreferencesPatch, UiPreferencesView};
 use crate::validate::{
     ValidationError, validate_display_path, validate_download_id, validate_download_link,
     validate_filename, validate_limit, validate_small_string, validate_url,
@@ -502,6 +502,8 @@ pub struct BasketRecentView {
     pub items: Vec<BasketItemView>,
     pub global_bps: u64,
     pub is_wayland: bool,
+    /// The theme chosen in the main window, which this window follows.
+    pub theme: ThemePref,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1649,7 +1651,8 @@ pub fn set_inspected_download(
     Ok(())
 }
 
-#[tauri::command]
+/// Runs off the main thread: Windows cannot create a web view while the main thread is in a command.
+#[tauri::command(async)]
 pub fn toggle_drop_basket<R: Runtime>(app: AppHandle<R>) -> bool {
     crate::window::toggle_drop_basket_window(&app)
 }
@@ -1678,6 +1681,7 @@ pub async fn get_basket_recent(
         items,
         global_bps,
         is_wayland: crate::window::is_wayland_session(),
+        theme: state.ui.preferences().theme,
     })
 }
 
@@ -1722,6 +1726,7 @@ pub fn update_ui_preferences<R: Runtime>(
     patch: UiPreferencesPatch,
 ) -> Result<UiPreferencesView, CommandError> {
     let silent_changed = patch.silent_mode;
+    let theme_changed = patch.theme;
     let updated = state
         .ui
         .apply_preferences_patch(patch)
@@ -1730,6 +1735,9 @@ pub fn update_ui_preferences<R: Runtime>(
         })?;
     if let Some(silent) = silent_changed {
         crate::tray::set_silent_checked(&app, silent);
+    }
+    if let Some(theme) = theme_changed {
+        let _ = app.emit("theme-changed", theme);
     }
     Ok(updated)
 }
@@ -3923,6 +3931,8 @@ fn receipt_view(success: bool, report: &[u8]) -> Option<ReceiptCheckView> {
     if report.ok != success || report.ok == report.error.is_some() {
         return None;
     }
+    // What an invalid receipt claims is not shown, so the web view does not get it.
+    let contents = report.contents.filter(|_| report.ok);
     Some(ReceiptCheckView {
         cancelled: false,
         valid: report.ok,
@@ -3932,7 +3942,7 @@ fn receipt_view(success: bool, report: &[u8]) -> Option<ReceiptCheckView> {
         }),
         signer_fingerprint: report.signer_fingerprint.as_deref().map(display_text),
         file_matches: report.file_matches,
-        contents: report.contents.map(|r| ReceiptContentsDto {
+        contents: contents.map(|r| ReceiptContentsDto {
             filename: display_text(&r.filename),
             source_url: display_text(&r.source_url),
             total_bytes: r.total_bytes,
@@ -4215,6 +4225,15 @@ mod phase8_receipt_and_file_tests {
         assert!(view.valid && view.problem.is_none());
         assert_eq!(view.file_matches, Some(true));
         assert!(receipt_view(false, valid).is_none());
+
+        // Only a valid receipt shows what it says.
+        let contents = r#""contents":{"schema":"s","app_version":"1","issued_at":1,"filename":"a.iso","total_bytes":1,"blake3":"ab","signature_status":"none","source_url":"https://a.test/","signer_pubkey_b64":"","ed25519_signature_b64":""}"#;
+        let ok = format!(r#"{{"ok":true,{contents}}}"#);
+        let shown = receipt_view(true, ok.as_bytes()).expect("view").contents;
+        assert_eq!(shown.expect("contents").filename, "a.iso");
+        let edited = format!(r#"{{"ok":false,"error":{{"code":"a","message":"b"}},{contents}}}"#);
+        let view = receipt_view(false, edited.as_bytes()).expect("view");
+        assert!(view.problem.is_some() && view.contents.is_none());
 
         let refused =
             br#"{"ok":false,"error":{"code":"unknown_signer","message":"a\u202eb\u0007c"}}"#;

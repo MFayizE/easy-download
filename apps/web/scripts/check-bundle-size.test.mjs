@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkFontAndNotices, FONT_LIMIT, NOTICES } from "./check-bundle-size.mjs";
+import { checkCss, checkFontAndNotices, FONT_LIMIT, NOTICES } from "./check-bundle-size.mjs";
 
 const good = () => [...NOTICES.map((path) => ({ path, size: 1000 })), { path: "assets/Manrope.woff2", size: FONT_LIMIT }];
 
@@ -21,4 +21,20 @@ describe("font and notices", () => {
     files[1].size = 0;
     expect(checkFontAndNotices(files)).toEqual(["licenses/Feather-MIT.txt is missing"]);
   });
+});
+
+describe("style sheets", () => {
+  it("accepts files of the app and hairlines", () =>
+    expect(checkCss('@font-face{src:url("./assets/Manrope.woff2")}a{background:url(/a.png)}')).toEqual([]));
+  it.each([
+    '@import "https://x.test/a.css";',
+    '@import url(//x.test/a.css);',
+    "@import '//x.test/a.css';",
+    "a{background:url(//x.test/a.png)}",
+    'a{background:url( "http://x.test/a.png")}',
+    "a{backdrop-filter:none}",
+    "a{filter:blur(2px)}",
+    "a{background:conic-gradient(red,blue)}",
+    "a{background:repeating-linear-gradient(red,blue)}",
+  ])("rejects %s", (css) => expect(checkCss(css)).not.toEqual([]));
 });

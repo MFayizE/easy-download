@@ -262,3 +262,19 @@ kbd {
   white-space: nowrap;
   border: 0;
 }
+
+/* Forced colours, such as the contrast themes of Windows: the browser draws a box in the background
+ * colour behind every text, so that it stays legible on any fill. An icon needs the same. A filled
+ * button must not get it, because its text has that very colour. */
+@media (forced-colors: active) {
+  .icon {
+    background: Canvas;
+  }
+  .btn:is(.primary, .danger):not(.ghost) {
+    --status-danger: CanvasText;
+    forced-color-adjust: none;
+  }
+  .btn:is(.primary, .danger):not(.ghost) .icon {
+    background: none;
+  }
+}

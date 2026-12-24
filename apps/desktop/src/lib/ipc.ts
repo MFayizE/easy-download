@@ -50,6 +50,7 @@ import type {
   SidecarUpdateDto,
   StatsView,
   StreamInspectView,
+  ThemePref,
   UiPreferencesPatch,
   UiPreferencesView,
   UpdateCheckView,
@@ -248,6 +249,8 @@ export const api = {
     listen<ConnectionState>("daemon-connection", (e) => cb(e.payload)),
   onSilentModeChanged: (cb: (silent: boolean) => void): Promise<UnlistenFn> =>
     listen<boolean>("silent-mode-changed", (e) => cb(e.payload)),
+  onThemeChanged: (cb: (theme: ThemePref) => void): Promise<UnlistenFn> =>
+    listen<ThemePref>("theme-changed", (e) => cb(e.payload)),
   onExternalUrls: (cb: (urls: string[]) => void): Promise<UnlistenFn> =>
     listen<string[]>("external-urls", (e) => cb(e.payload)),
   onPowerCountdown: (cb: (payload: PowerCountdownPayload) => void): Promise<UnlistenFn> =>

@@ -84,6 +84,11 @@ export class Deck {
   #undoTimer: ReturnType<typeof setTimeout> | undefined;
   #loadingMore = false;
   #refetching = false;
+  /** The newest request for the list. The answer to an older one is dropped. */
+  #request = 0;
+  /** Taken out of the list here. The daemon may not know it yet. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- plain lookup, never read reactively
+  readonly #removed = new Set<string>();
 
   constructor(prefs: Preferences, notices: Notices) {
     this.#prefs = prefs;
@@ -105,16 +110,36 @@ export class Deck {
   }
 
   async loadStats(): Promise<void> {
+    const { filter } = this;
+    const before = this.count(filter);
     try {
       this.stats = await api.getStats();
     } catch {
       // The banner about the connection says what is wrong.
       return;
     }
+    if (this.loaded && filter === this.filter && this.count(filter) > before) void this.#showNew();
     await this.#offerMeteredPause();
   }
 
+  /**
+   * This view has more downloads than before, for example one that came from the browser. No event
+   * brings the row itself. The keyboard cursor stays on its download.
+   */
+  async #showNew(): Promise<void> {
+    // Would throw a user who has scrolled through several pages back to the first one.
+    if (this.cache.order.length > PAGE_SIZE) return;
+    const focused = this.rowOrder[this.focusedIndex];
+    const anchor = this.rowOrder[this.selection.anchorIndex ?? -1];
+    await this.load();
+    const focusedNow = focused ? this.cache.indexOf(focused) : -1;
+    const anchorNow = anchor ? this.cache.indexOf(anchor) : -1;
+    if (focusedNow >= 0) this.focusedIndex = focusedNow;
+    if (anchorNow >= 0) this.selection = { ...this.selection, anchorIndex: anchorNow };
+  }
+
   async load(): Promise<void> {
+    const request = ++this.#request;
     try {
       if (this.searching) {
         const found = await api.searchHistory({
@@ -122,10 +147,12 @@ export class Deck {
           limit: SEARCH_LIMIT,
           offset: 0,
         });
+        if (request !== this.#request) return;
         this.#searchTotal = found.totalEstimate;
         this.#show(found.items, null);
       } else {
         const page = await api.listDownloads(this.#listArgs());
+        if (request !== this.#request) return;
         this.#show(page.items.filter(this.#matches), page.nextCursor);
       }
       this.loaded = true;
@@ -171,11 +198,13 @@ export class Deck {
   }
 
   readonly #matches = (row: DownloadRow): boolean =>
+    !this.#removed.has(row.id) &&
     (this.filter !== "Active" || ACTIVE_STATES.includes(row.state)) &&
     (this.categories.size < 2 || this.categories.has(row.category));
 
   #show(items: DownloadRow[], cursor: string | null): void {
-    this.cache.reset(sortLoadedRows(items, this.#prefs.sort), cursor);
+    const present = items.filter((row) => !this.#removed.has(row.id));
+    this.cache.reset(sortLoadedRows(present, this.#prefs.sort), cursor);
     this.#sync();
   }
 
@@ -336,6 +365,7 @@ export class Deck {
   /** Takes downloads out of the list at once. The daemon hears of it after 8 s without "Undo". */
   remove(ids: string[]): void {
     this.#commitRemoval();
+    for (const id of ids) this.#removed.add(id);
     this.cache.remove(ids);
     this.#sync();
     this.selection = createSelection();
@@ -349,12 +379,16 @@ export class Deck {
 
   #commitRemoval(): void {
     clearTimeout(this.#undoTimer);
-    for (const id of this.undo?.ids ?? []) void api.deleteDownload(id).catch(() => {});
+    for (const id of this.undo?.ids ?? []) {
+      // Not removed: it comes back with the next reading of the list.
+      void api.deleteDownload(id).catch(() => this.#removed.delete(id));
+    }
     this.undo = null;
   }
 
   undoRemoval(): void {
     clearTimeout(this.#undoTimer);
+    for (const id of this.undo?.ids ?? []) this.#removed.delete(id);
     this.undo = null;
     void this.load();
   }

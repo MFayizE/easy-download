@@ -24,6 +24,16 @@ export function checkFontAndNotices(files) {
   return failures;
 }
 
+/** Style sheets may not blur, use gradients, or load anything from another server. */
+const BANNED_CSS = [
+  /backdrop-filter/i,
+  /\bblur\s*\(/i,
+  /(linear|radial|conic)-gradient/i,
+  /url\(\s*['"]?\s*(https?:)?\/\//i,
+  /@import\s+(url\()?\s*['"]?\s*(https?:)?\/\//i,
+];
+export const checkCss = (text) => BANNED_CSS.filter((rule) => rule.test(text)).map((rule) => `style sheet matches ${rule}`);
+
 /** Pure budget evaluation over `[{ path, raw: Buffer }]`. */
 export function measure(files) {
   const totals = { jsGzip: 0, cssGzip: 0, rawTotal: 0 };
@@ -46,6 +56,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   for (const f of sizes) console.log(`${f.path}: raw=${f.size} B`);
   const { totals, failures } = measure(files);
   failures.push(...checkFontAndNotices(sizes));
+  for (const f of files) if (extname(f.path) === ".css") failures.push(...checkCss(f.raw.toString("utf8")));
   console.log(
     `TOTAL js gzip=${totals.jsGzip} B (limit ${LIMITS.jsGzip}), css gzip=${totals.cssGzip} B (limit ${LIMITS.cssGzip}), raw=${totals.rawTotal} B (limit ${LIMITS.rawTotal})`,
   );

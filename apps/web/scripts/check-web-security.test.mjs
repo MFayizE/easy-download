@@ -26,7 +26,10 @@ const MANIFEST = {
   start_url: "./",
   scope: "./",
   display: "standalone",
-  icons: [192, 512].map((n) => ({ src: `icon-${n}.png`, sizes: `${n}x${n}`, type: "image/png" })),
+  icons: [
+    ...[192, 512].map((n) => ({ src: `icon-${n}.png`, sizes: `${n}x${n}`, type: "image/png" })),
+    { src: "icon-512-maskable.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+  ],
 };
 
 /** A minimal tree that satisfies every rule. */
@@ -54,6 +57,7 @@ function good() {
       { path: "manifest.webmanifest", raw: Buffer.from(JSON.stringify(MANIFEST)) },
       { path: "icon-192.png", raw: png(192) },
       { path: "icon-512.png", raw: png(512) },
+      { path: "icon-512-maskable.png", raw: png(512) },
       { path: "assets/a.js", raw: Buffer.from("console.log(1)") },
       { path: "assets/a.css", raw: Buffer.from("body{color:red}") },
     ],
@@ -284,6 +288,8 @@ describe("negative fixtures: every rule fails on its own violation", () => {
       { scope: "https://nas.example/" },
       { id: "./" },
       { icons: MANIFEST.icons.slice(1) },
+      { icons: MANIFEST.icons.filter((i) => i.purpose !== "maskable") },
+      { icons: MANIFEST.icons.filter((i) => i.sizes !== "512x512" || i.purpose === "maskable") },
       { icons: [...MANIFEST.icons, { src: "data:image/png;base64,AA", sizes: "1x1" }] },
       { icons: [...MANIFEST.icons, { src: "none.png", sizes: "1x1" }] },
       { icons: [...MANIFEST.icons, { src: "icon-192.png", sizes: "256x256" }] },

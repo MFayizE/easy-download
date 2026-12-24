@@ -277,6 +277,10 @@
     font-size: var(--fs-md);
     outline: none;
   }
+  .input-row:focus-within {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
   .results {
     max-height: 360px;
     overflow: auto;

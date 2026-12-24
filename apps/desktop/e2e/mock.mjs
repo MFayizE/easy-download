@@ -265,6 +265,7 @@ export function mockTauri(options) {
       items: rows.slice(0, 5).map((r) => ({ id: r.id, label: r.filename, state: r.state })),
       globalBps: 24_800_000,
       isWayland: false,
+      theme: prefs.theme,
     }),
   };
 

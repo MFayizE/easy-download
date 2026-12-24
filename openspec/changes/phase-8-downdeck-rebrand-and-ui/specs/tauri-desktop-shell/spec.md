@@ -24,11 +24,15 @@ The desktop shell SHALL expose the network and protocol settings, and its add di
 ## ADDED Requirements
 
 ### Requirement: No File Paths From the Web View
-Commands added in Phase 8 that need a file SHALL open the file dialog in Rust. The web view MUST NOT send a path to them and MUST NOT receive the content of the file. A torrent file MUST be at most `18 MiB` and a Metalink file at most `1 MiB`.
+Commands added in Phase 8 that need a file SHALL open the file dialog in Rust. The web view MUST NOT send a path to them and MUST NOT receive the content of the file. One exception: it receives the fields of a receipt that is valid, to show them. A torrent file MUST be at most `18 MiB` and a Metalink file at most `1 MiB`.
 
 #### Scenario: Path argument
 - **WHEN** the web view calls such a command with a path argument
 - **THEN** the argument has no effect on which file is read
+
+#### Scenario: Receipt that is not valid
+- **WHEN** the chosen receipt was edited, or its signer is unknown
+- **THEN** the web view receives the reason and none of the fields
 
 #### Scenario: Oversized file
 - **WHEN** the chosen file exceeds its limit
@@ -40,6 +44,17 @@ The desktop application SHALL verify a receipt by running its bundled daemon onc
 #### Scenario: Invalid receipt
 - **WHEN** the user chooses a receipt that was edited
 - **THEN** the application reports that the receipt is not valid
+
+### Requirement: Commands That Create a Window
+A command that creates a window SHALL run off the main thread. On Windows the application would otherwise wait for itself without end.
+
+#### Scenario: Drop Basket switched on
+- **WHEN** the user switches the Drop Basket on from the main window
+- **THEN** the Drop Basket appears, and both windows keep answering
+
+#### Scenario: Theme of the Drop Basket
+- **WHEN** the user chooses the light or the dark theme in the main window
+- **THEN** the Drop Basket uses the same theme
 
 ### Requirement: Platform Tray Icon
 On macOS the tray icon SHALL be a monochrome template image. On Windows and Linux it SHALL be the coloured application tile.

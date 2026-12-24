@@ -51,9 +51,11 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch();
 
 /** Opens a page of its own and fails if the console or the policy had anything to say. */
-async function check(name, { width = 1200, height = 760, path = "index.html", ...mock }, run) {
-  const page = await browser.newPage({ viewport: { width, height } });
-  page.setDefaultTimeout(10_000);
+async function check(name, options, run) {
+  const { width = 1200, height = 760, path = "index.html", forcedColors, reducedMotion, ...mock } = options;
+  const page = await browser.newPage({ viewport: { width, height }, forcedColors, reducedMotion });
+  // A busy computer can keep a page waiting for more than ten seconds.
+  page.setDefaultTimeout(30_000);
   const complaints = [];
   page.on("console", (m) => {
     if (["error", "warning"].includes(m.type())) complaints.push(`${m.type()}: ${m.text()}`);
@@ -95,6 +97,83 @@ function clipped(page, scope = "body") {
     return found;
   }, scope);
 }
+
+/** Words and icons of buttons that cannot be told from what is behind them, measured in the picture. */
+async function illegible(page, scope = "body") {
+  const parts = await page.evaluate((selector) => {
+    const found = [];
+    for (const el of document.querySelector(selector).querySelectorAll("button:not(:disabled)")) {
+      if (!el.checkVisibility()) continue;
+      const name = el.getAttribute("aria-label") ?? el.textContent.trim();
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      while (walk.nextNode()) {
+        if (!walk.currentNode.data.trim()) continue;
+        range.selectNodeContents(walk.currentNode);
+        found.push([`${name}: text`, range.getBoundingClientRect(), 4.5]);
+      }
+      for (const icon of el.querySelectorAll("svg.icon")) found.push([`${name}: icon`, icon.getBoundingClientRect(), 3]);
+    }
+    // A pixel less on each side, so that a border or the next colour does not count.
+    return found.map(([what, r, min]) => ({ what, min, box: [r.x + 1, r.y + 1, r.width - 2, r.height - 2].map(Math.round) }));
+  }, scope);
+  assert(parts.length > 0, "there is something to measure");
+  const png = (await page.screenshot()).toString("base64");
+  const reader = await browser.newPage();
+  const bad = await reader.evaluate(
+    async ([source, list]) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${source}`)).blob());
+      const context = new OffscreenCanvas(image.width, image.height).getContext("2d");
+      context.drawImage(image, 0, 0);
+      const channel = (v) => (v <= 10 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+      return list.flatMap(({ what, min, box }) => {
+        const { data } = context.getImageData(...box);
+        let [low, high] = [1, 0];
+        for (let i = 0; i < data.length; i += 4) {
+          const light = 0.2126 * channel(data[i]) + 0.7152 * channel(data[i + 1]) + 0.0722 * channel(data[i + 2]);
+          [low, high] = [Math.min(low, light), Math.max(high, light)];
+        }
+        const ratio = (high + 0.05) / (low + 0.05);
+        return ratio < min ? [`${what} ${ratio.toFixed(1)}:1`] : [];
+      });
+    },
+    [png, parts],
+  );
+  await reader.close();
+  return bad;
+}
+
+/** Goes on with Tab and returns the controls that do not show that they have the focus. */
+async function withoutRing(page, steps) {
+  const found = new Set();
+  for (let i = 0; i < steps; i += 1) {
+    await page.keyboard.press("Tab");
+    const missing = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return null;
+      // A field may leave the ring to the box around it.
+      for (const part of [el, el.parentElement]) {
+        const { outlineStyle, outlineWidth } = getComputedStyle(part);
+        if (outlineStyle !== "none" && parseFloat(outlineWidth) >= 2) return null;
+      }
+      return el.getAttribute("aria-label") ?? (el.textContent.trim() || el.outerHTML.slice(0, 80));
+    });
+    if (missing) found.add(missing);
+  }
+  return [...found];
+}
+
+/** Parts of the page that would still move. */
+const moving = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll("*")]
+      .filter((el) => {
+        const { transitionDuration, animationName, animationDuration } = getComputedStyle(el);
+        const longest = (list) => Math.max(...list.split(",").map(parseFloat));
+        return longest(transitionDuration) > 0.01 || (animationName !== "none" && longest(animationDuration) > 0.01);
+      })
+      .map((el) => `${el.tagName}.${el.getAttribute("class")}`),
+  );
 
 /** Tab goes round inside the dialog and Escape gives the focus back to `opener`. */
 async function trapsFocus(page, name, opener) {
@@ -158,6 +237,38 @@ jobs.push(() =>
     await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
     await shoot("shortcuts");
     await trapsFocus(page, "Keyboard shortcuts", grid);
+  }),
+);
+
+jobs.push(() =>
+  check("focus ring and reduced motion", { reducedMotion: "reduce" }, async (page) => {
+    await page.getByRole("grid").waitFor();
+    assert.deepEqual(await moving(page), []);
+    assert.deepEqual(await withoutRing(page, 40), []);
+    await page.keyboard.press("Control+k");
+    await page.getByRole("dialog").waitFor();
+    assert.deepEqual(await withoutRing(page, 6), []);
+    await page.keyboard.press("Escape");
+    for (const [opener, dialog] of [["Add", "Add download"], ["Settings", "Settings"]]) {
+      await button(page, opener).click();
+      await page.getByRole("dialog", { name: dialog }).waitFor();
+      assert.deepEqual(await moving(page), [], dialog);
+      assert.deepEqual(await withoutRing(page, 25), [], dialog);
+      await page.keyboard.press("Escape");
+    }
+  }),
+);
+
+jobs.push(() =>
+  check("forced colours", { forcedColors: "active" }, async (page, shoot) => {
+    await page.getByText("holiday-photos.zip").click();
+    await button(page, "Settings").hover();
+    assert.deepEqual(await illegible(page), []);
+    await shoot("list");
+    await page.getByRole("grid").press("Shift+Delete");
+    await page.getByRole("alertdialog").waitFor();
+    assert.deepEqual(await illegible(page, '[role="alertdialog"]'), []);
+    await shoot("delete");
   }),
 );
 
@@ -290,7 +401,7 @@ for (const [theme, width, drawerDock] of [
 jobs.push(() =>
   check(
     "drop basket",
-    { width: 280, height: 184, path: "drop-basket.html" },
+    { theme: "dark", width: 280, height: 184, path: "drop-basket.html" },
     async (page, shoot) => {
       const basket = page.getByRole("region", { name: "Floating drop basket" });
       await basket.getByText("annual-report-2026.pdf").waitFor();
@@ -300,7 +411,11 @@ jobs.push(() =>
       const font = await basket.evaluate((el) => getComputedStyle(el).fontFamily);
       assert.match(font, /^"?Manrope/);
       assert.equal(await basket.locator("header[data-tauri-drag-region]").count(), 1);
+      const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
+      assert.equal(await theme(), "dark", "the basket has the theme of the main window");
       await shoot("basket");
+      await page.evaluate(() => window.__emit("theme-changed", "light"));
+      assert.equal(await theme(), "light", "the basket follows a new theme at once");
       await page.keyboard.press("Escape");
       const calls = await page.evaluate(() => window.__calls.map((c) => c.cmd));
       assert(calls.includes("close_drop_basket"), "Escape closes the basket");

@@ -302,4 +302,10 @@
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
   }
+  /* The fill is all that tells a paused hour from an unlimited one. */
+  @media (forced-colors: active) {
+    .cell.paused {
+      background: CanvasText;
+    }
+  }
 </style>

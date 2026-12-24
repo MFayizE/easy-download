@@ -328,6 +328,12 @@ export function checkAll(inputs) {
       fail(`${path}: forbidden plugin referenced`);
     if (/\bunsafe\s*(\{|fn\b|impl\b|trait\b)/.test(code)) fail(`${path}: unsafe code`);
   }
+  // On Windows, a command on the main thread that creates a window waits for itself forever.
+  const commandsRs = (sources["src/commands.rs"] ?? "").replace(/\/\/.*$/gm, "");
+  for (const [, name, body] of commandsRs.matchAll(/#\[tauri::command\]\s*pub fn (\w+)([\s\S]*?)^}/gm)) {
+    if (/\b(toggle_drop_basket_window|create_\w*window|show_main_window|WebviewWindowBuilder)\b/.test(body))
+      fail(`src/commands.rs: ${name} creates a window and must be #[tauri::command(async)]`);
+  }
   const windowRs = sources["src/window.rs"] ?? "";
   const navCount = (windowRs.match(/\.on_navigation\(/g) ?? []).length;
   const newWinCount = (windowRs.match(/\.on_new_window\(/g) ?? []).length;

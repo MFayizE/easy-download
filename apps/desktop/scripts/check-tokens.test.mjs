@@ -98,6 +98,13 @@ describe("Design tokens WCAG AA contrast & forbidden CSS rules", () => {
     expect(declarations(systemDarkBlock)).toEqual(declarations(darkBlock));
   });
 
+  it("declares one bundled font, whose text is visible while it loads", () => {
+    const faces = tokensCss.match(/@font-face\s*{[^}]*}/g) ?? [];
+    expect(faces).toHaveLength(1);
+    expect(faces[0]).toMatch(/font-display:\s*swap;/);
+    expect(faces[0]).toMatch(/url\("\.\.\/assets\/fonts\/[^":]+\.woff2"\)/);
+  });
+
   it("bans backdrop-filter, blur(), gradients, and remote URLs in tokens.css", () => {
     const stripped = tokensCss.replace(/\/\*[\s\S]*?\*\//g, "");
     const banned = [

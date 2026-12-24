@@ -490,6 +490,7 @@ export interface BasketRecentView {
   items: BasketItemView[];
   globalBps: number;
   isWayland: boolean;
+  theme: ThemePref;
 }
 
 export interface DownloadListView {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { api } from "./lib/ipc";
+  import { applyTheme } from "./lib/theme";
   import type { BasketItemView } from "./lib/types";
   import DropBasket from "./lib/components/DropBasket.svelte";
 
@@ -15,6 +16,7 @@
       items = snap.items;
       globalBps = snap.globalBps;
       isWayland = snap.isWayland;
+      applyTheme(snap.theme);
     } catch {
       // Daemon temporarily unavailable.
     }
@@ -29,6 +31,7 @@
       api.onDownloadEvent(() => {
         void refresh();
       }),
+      api.onThemeChanged(applyTheme),
     ]).catch(() => [] as (() => void)[]);
   });
 
