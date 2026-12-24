@@ -1,99 +1,168 @@
 <script lang="ts">
+  import { browserName, browserStatus, isShown, listNames } from "../../browsers";
   import { api } from "../../ipc";
   import { Task } from "../../task.svelte";
   import type { NativeHostPlanView, NativeHostStatusRowView } from "../../types";
+  import ExtensionGuide from "../ExtensionGuide.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
-  const STATES: Record<string, string> = {
-    installed: "Connected",
-    absent: "Not connected",
-    stale: "Needs repair",
-    foreign: "Used by another program",
-    unsupported_sandbox: "Not possible (sandboxed browser)",
-  };
-
   let rows = $state.raw<NativeHostStatusRowView[]>([]);
-  /** The change that waits for the consent of the user. No `browsers` means all. */
-  let pending = $state.raw<{ plan: NativeHostPlanView; browsers?: string[] } | null>(null);
+  /** The change that waits for the consent of the user. */
+  let pending = $state.raw<{ plan: NativeHostPlanView; browsers: string[] } | null>(null);
+  /** Browsers that share one entry, waiting for the consent to disconnect them together. */
+  let leaving = $state.raw<string[] | null>(null);
+  /** The browser that the extension is added to by hand. */
+  let guided = $state<string | null>(null);
   const task = new Task();
+
+  const shown = $derived(rows.filter((row) => isShown(row, rows)));
+  const others = $derived(rows.filter((row) => !isShown(row, rows)));
+  const toConnect = $derived(
+    shown.filter((row) => browserStatus(row).step === "connect").map((row) => row.browser),
+  );
+
+  const list = (browsers: string[]) => listNames(browsers.map(browserName));
 
   const readStatus = async () => {
     rows = await api.nativeHostStatus();
   };
   void task.run("The browsers could not be checked.", readStatus);
 
-  const preview = (browsers?: string[]) =>
+  /** The person comes back from the browser, where the extension may work by now. */
+  function onfocus() {
+    if (!task.busy) void readStatus().catch(() => {});
+  }
+
+  const preview = (browsers: string[]) =>
     task.run("The plan could not be made.", async () => {
-      const plan = await api.nativeHostInstallPlan(browsers);
-      pending = { plan, ...(browsers && { browsers }) };
+      leaving = null;
+      pending = { plan: await api.nativeHostInstallPlan(browsers), browsers };
     });
 
   const install = () =>
     task.run("The browser could not be connected.", async () => {
-      await api.nativeHostInstall({
-        ...(pending?.browsers && { browsers: pending.browsers }),
-        confirmed: true,
-      });
+      if (!pending) return;
+      const { browsers } = pending;
+      await api.nativeHostInstall({ browsers, confirmed: true });
       pending = null;
       await readStatus();
-      return "The browser is connected. Install the extension there if you have not done so.";
+      const waiting = rows.filter(
+        (row) => browsers.includes(row.browser) && browserStatus(row).step === "add_extension",
+      );
+      const [first, ...more] = waiting;
+      if (first && more.length === 0) await addExtension(first);
+      return first
+        ? `Downdeck is ready for ${list(browsers)}. Now add the extension there.`
+        : `Connected: ${list(browsers)}.`;
     });
 
-  const uninstall = (browser: string) =>
+  async function addExtension(row: NativeHostStatusRowView) {
+    if (row.extension === "store") await api.openExtensionStore(row.browser);
+    else guided = row.browser;
+  }
+
+  function disconnect(row: NativeHostStatusRowView) {
+    const together = shown.filter((other) => row.sharedWith.includes(other.browser));
+    if (together.length === 0) return void uninstall([row.browser]);
+    pending = null;
+    leaving = [row.browser, ...together.map((other) => other.browser)];
+  }
+
+  const uninstall = (browsers: string[]) =>
     task.run("The connection could not be removed.", async () => {
-      await api.nativeHostUninstall({ browsers: [browser], confirmed: true });
+      await api.nativeHostUninstall({ browsers, confirmed: true });
+      leaving = null;
       await readStatus();
-      return "The connection was removed.";
+      return `Disconnected: ${list(browsers)}.`;
     });
 </script>
 
+<svelte:window {onfocus} />
+
 <p class="hint">
-  The extension talks to Downdeck through a small entry in the settings of each browser, for your
-  user only. Nothing changes until you have seen the plan and agreed to it.
+  Two parts are needed: the connection, which you make here, and the Downdeck extension in the browser.
+  Nothing changes until you have seen what will be changed and agreed to it.
 </p>
 <TaskMessage {task} />
 
-<ul>
-  {#each rows as row (row.browser)}
-    <li>
-      <strong>{row.browser}</strong>
-      <span
-        class="badge"
-        class:ok={row.state === "installed"}
-        class:warn={row.state === "stale"}
-        class:err={row.state === "foreign" || row.state === "unsupported_sandbox"}
+{#snippet browser(row: NativeHostStatusRowView)}
+  {@const status = browserStatus(row)}
+  <li>
+    <strong>{browserName(row.browser)}</strong>
+    <span
+      class="badge"
+      class:ok={status.tone === "ok"}
+      class:warn={status.tone === "warn"}
+      class:err={status.tone === "err"}
+    >
+      {status.label}
+    </span>
+    <span class="hint detail">{status.hint}</span>
+    {#if status.step === "connect"}
+      <button
+        type="button"
+        class="btn small"
+        disabled={task.busy}
+        onclick={() => void preview([row.browser])}
       >
-        {STATES[row.state] ?? row.state}
-      </span>
-      <span class="hint ellipsis detail" title={row.detail}>{row.detail}</span>
-      {#if row.state === "stale"}
-        <button
-          type="button"
-          class="btn small"
-          disabled={task.busy}
-          onclick={() => void preview([row.browser])}
-        >
-          Repair…
-        </button>
-      {/if}
-      {#if row.state === "installed" || row.state === "stale"}
-        <button
-          type="button"
-          class="btn small"
-          disabled={task.busy}
-          onclick={() => void uninstall(row.browser)}
-        >
-          Disconnect
-        </button>
-      {/if}
-    </li>
-  {/each}
-</ul>
+        {row.state === "stale" ? "Repair…" : "Connect…"}
+      </button>
+    {:else if status.step === "add_extension"}
+      <button
+        type="button"
+        class="btn small primary"
+        disabled={task.busy}
+        aria-label={`Add extension to ${browserName(row.browser)}`}
+        onclick={() => void task.run("The extension could not be opened.", () => addExtension(row))}
+      >
+        Add extension…
+      </button>
+    {/if}
+    {#if row.state === "installed" || row.state === "stale"}
+      <button
+        type="button"
+        class="btn small"
+        disabled={task.busy}
+        onclick={() => disconnect(row)}
+      >
+        Disconnect
+      </button>
+    {/if}
+  </li>
+{/snippet}
 
-{#if pending}
+<ul>
+  {#each shown as row (row.browser)}{@render browser(row)}{/each}
+</ul>
+{#if others.length > 0}
+  <details>
+    <summary class="hint">Not found on this computer: {others.map((row) => browserName(row.browser)).join(", ")}</summary>
+    <ul>
+      {#each others as row (row.browser)}{@render browser(row)}{/each}
+    </ul>
+  </details>
+{/if}
+
+{#if leaving}
+  {@const browsers = leaving}
+  <div class="plan" role="region" aria-label="Disconnect browsers">
+    <span>{list(browsers)} use the same entry, so they are disconnected together.</span>
+    <div class="actions">
+      <button type="button" class="btn" onclick={() => (leaving = null)}>Cancel</button>
+      <button
+        type="button"
+        class="btn primary"
+        disabled={task.busy}
+        onclick={() => void uninstall(browsers)}
+      >
+        Disconnect {list(browsers)}
+      </button>
+    </div>
+  </div>
+{:else if pending}
   <div class="plan" role="region" aria-label="Pending browser integration plan">
-    <strong>This will be changed ({pending.plan.mode} mode)</strong>
-    <span class="hint">Program: <span class="mono">{pending.plan.hostTargetPath}</span></span>
+    <strong>This will be changed for {list(pending.browsers)}</strong>
+    <span class="hint">Only for your user account. You can undo it here with "Disconnect".</span>
     <ul class="steps">
       {#each pending.plan.actions as action (action)}<li class="mono">{action}</li>{/each}
     </ul>
@@ -110,7 +179,7 @@
         disabled={task.busy}
         onclick={() => void install()}
       >
-        Confirm &amp; install
+        Connect
       </button>
     </div>
   </div>
@@ -124,15 +193,27 @@
     >
       Check again
     </button>
-    <button
-      type="button"
-      class="btn primary"
-      disabled={task.busy}
-      onclick={() => void preview()}
-    >
-      Connect browsers…
-    </button>
+    {#if toConnect.length > 1}
+      <button
+        type="button"
+        class="btn primary"
+        disabled={task.busy}
+        onclick={() => void preview(toConnect)}
+      >
+        Connect all…
+      </button>
+    {/if}
   </div>
+{/if}
+
+{#if guided}
+  <ExtensionGuide
+    browser={guided}
+    onClose={() => {
+      guided = null;
+      void task.run("The browsers could not be checked.", readStatus);
+    }}
+  />
 {/if}
 
 <style>
@@ -150,9 +231,6 @@
     gap: var(--sp-2);
     min-height: 28px;
   }
-  strong {
-    text-transform: capitalize;
-  }
   .detail {
     flex: 1;
   }
@@ -162,9 +240,6 @@
     gap: var(--sp-2);
     padding-top: var(--sp-2);
     border-top: var(--hairline) solid var(--line-hairline);
-  }
-  .plan strong {
-    text-transform: none;
   }
   .steps li {
     display: list-item;

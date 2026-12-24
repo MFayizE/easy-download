@@ -4,7 +4,7 @@
 //!   receives the bearer token, pipe/socket names, or filesystem access ([`commands`]).
 //! * `tauri-plugin-{dialog,opener,notification}` are registered but only ever called from Rust; no
 //!   WebView capability exists for them and no `@tauri-apps/plugin-*` npm package is installed.
-//! * Closing/minimizing to the tray **destroys** the window ([`window::destroy_to_tray`]) so the
+//! * Closing to the tray **destroys** the window ([`window::destroy_to_tray`]) so the
 //!   WebView process is freed; the tray host stays alive via the `ExitRequested` guard in [`run`].
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
@@ -14,9 +14,11 @@ pub mod bridge;
 pub mod clipboard;
 pub mod commands;
 pub mod daemon;
+pub mod extension_files;
 pub mod lifecycle;
 pub mod notifications;
 pub mod portable;
+pub mod save_prompt;
 pub mod state;
 pub mod tray;
 pub mod ui_state;
@@ -92,6 +94,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
     // Same resolver as `downdeck` / `downdeck-daemon` (dm-platform): shell and daemon never disagree.
     let dirs = portable::resolve_dirs(args.clone(), exe.as_deref(), env_portable.as_deref())?;
     let bench_cfg = bench_ui::parse_args(&args);
+    let background = args.iter().any(|arg| arg == window::BACKGROUND_FLAG);
     let launch_urls = window::validate_forwarded_args(
         &args
             .iter()
@@ -156,6 +159,10 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::toggle_drop_basket,
             commands::close_drop_basket,
             commands::get_basket_recent,
+            commands::get_save_prompt,
+            commands::pick_save_folder,
+            commands::finish_save_prompt,
+            commands::discard_save_prompt,
             commands::take_pending_urls,
             commands::check_for_updates,
             commands::download_update,
@@ -164,6 +171,8 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::native_host_install_plan,
             commands::native_host_install,
             commands::native_host_uninstall,
+            commands::open_extension_folder,
+            commands::open_extension_store,
             commands::list_sidecars,
             commands::install_sidecar,
             commands::approve_sidecar_path,
@@ -223,15 +232,26 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             ));
 
             // Tray is best-effort: without one the shell falls back to normal minimize/quit.
-            if let Ok(tray) = tray::init(app.handle()) {
+            let tray = tray::init(app.handle());
+            if background && tray.is_err() {
+                // Nothing would show that the app runs.
+                app.handle().exit(0);
+                return Ok(());
+            }
+            if let Ok(tray) = tray {
                 app.manage(tray);
             }
 
-            window::create_main_window(app.handle())?;
+            if !background {
+                window::create_main_window(app.handle())?;
+            }
 
             if let Some(cfg) = bench_cfg.clone() {
                 bench_ui::spawn(app.handle().clone(), cfg);
             }
+
+            let app_mode = setup_dirs.mode.clone();
+            tauri::async_runtime::spawn_blocking(move || update_browser_files(&app_mode));
 
             let sup_for_connect = Arc::clone(&supervisor);
             let sup_for_bridge = Arc::clone(&supervisor);
@@ -240,6 +260,9 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             tauri::async_runtime::spawn(async move {
                 sup_for_connect.connect().await;
                 let bridge = bridge::EventBridge::start(bridge_app, sup_for_bridge);
+                if app_handle.get_webview_window(window::MAIN_LABEL).is_none() {
+                    bridge.set_window_visible(false);
+                }
                 if let Some(state) = app_handle.try_state::<AppState>()
                     && let Ok(mut guard) = state.bridge.lock()
                 {
@@ -263,6 +286,23 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     Ok(())
+}
+
+/// Browsers use a copy of the native host and of the extension that was added by hand. An update of the
+/// application does not reach them. A copy that cannot be replaced goes on working as before.
+fn update_browser_files(app_mode: &dm_platform::AppMode) {
+    use dm_native_host::register;
+    let Some(home) = register::current_home_dir() else {
+        return;
+    };
+    let mode = commands::registration_mode_from_app(app_mode);
+    let _ = extension_files::update(&extension_files::folder(&mode, &home));
+    if mode == register::RegistrationMode::Standard
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(app_dir) = exe.parent()
+    {
+        let _ = register::update_host(app_dir, &home, &register::SystemRegistry);
+    }
 }
 
 #[cfg(test)]

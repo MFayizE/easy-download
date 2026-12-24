@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pick-save-folder"
+description = "Enables the pick_save_folder command without any pre-configured scope."
+commands.allow = ["pick_save_folder"]
+
+[[permission]]
+identifier = "deny-pick-save-folder"
+description = "Denies the pick_save_folder command without any pre-configured scope."
+commands.deny = ["pick_save_folder"]

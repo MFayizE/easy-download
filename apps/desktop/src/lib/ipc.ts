@@ -18,6 +18,7 @@ import type {
   EnqueueStreamArgs,
   ExtractDownloadResponse,
   FilePresence,
+  FinishSaveArgs,
   FolderChoice,
   HandoffResult,
   HeaderDto,
@@ -41,6 +42,7 @@ import type {
   SavedRemote,
   SigningKey,
   ScheduleConfigDto,
+  SavePromptView,
   SearchHistoryView,
   SessionPowerAction,
   SettingsPatchDto,
@@ -125,6 +127,11 @@ export const api = {
   toggleDropBasket: () => invoke<boolean>("toggle_drop_basket"),
   closeDropBasket: () => invoke<void>("close_drop_basket"),
   getBasketRecent: () => invoke<BasketRecentView>("get_basket_recent"),
+  // The window that asks where to save browser downloads (`save` only).
+  getSavePrompt: () => invoke<SavePromptView>("get_save_prompt"),
+  pickSaveFolder: () => invoke<{ path: string | null }>("pick_save_folder"),
+  finishSavePrompt: (args: FinishSaveArgs) => invoke<void>("finish_save_prompt", { args }),
+  discardSavePrompt: () => invoke<void>("discard_save_prompt"),
   pauseAll: () => invoke<{ affected: number }>("pause_all"),
   resumeAll: () => invoke<{ affected: number }>("resume_all"),
   pickDirectory: () => invoke<{ path: string | null }>("pick_directory"),
@@ -151,6 +158,9 @@ export const api = {
   }) => invoke<NativeHostPlanView>("native_host_install", { args }),
   nativeHostUninstall: (args: { browsers?: string[]; confirmed: boolean }) =>
     invoke<NativeHostPlanView>("native_host_uninstall", { args }),
+
+  openExtensionFolder: () => invoke<{ path: string }>("open_extension_folder"),
+  openExtensionStore: (browser: string) => invoke<void>("open_extension_store", { args: { browser } }),
 
   // Phase 4 M4.4 commands
   listSidecars: () => invoke<SidecarStatusDto[]>("list_sidecars"),
@@ -249,6 +259,10 @@ export const api = {
     listen<ConnectionState>("daemon-connection", (e) => cb(e.payload)),
   onSilentModeChanged: (cb: (silent: boolean) => void): Promise<UnlistenFn> =>
     listen<boolean>("silent-mode-changed", (e) => cb(e.payload)),
+  onAskWhereToSaveChanged: (cb: (ask: boolean) => void): Promise<UnlistenFn> =>
+    listen<boolean>("ask-where-to-save-changed", (e) => cb(e.payload)),
+  onSavePromptChanged: (cb: () => void): Promise<UnlistenFn> =>
+    listen("save-prompt-changed", () => cb()),
   onThemeChanged: (cb: (theme: ThemePref) => void): Promise<UnlistenFn> =>
     listen<ThemePref>("theme-changed", (e) => cb(e.payload)),
   onExternalUrls: (cb: (urls: string[]) => void): Promise<UnlistenFn> =>

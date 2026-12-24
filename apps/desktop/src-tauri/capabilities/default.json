@@ -57,6 +57,8 @@
     "allow-native-host-install-plan",
     "allow-native-host-install",
     "allow-native-host-uninstall",
+    "allow-open-extension-folder",
+    "allow-open-extension-store",
     "allow-list-sidecars",
     "allow-install-sidecar",
     "allow-approve-sidecar-path",

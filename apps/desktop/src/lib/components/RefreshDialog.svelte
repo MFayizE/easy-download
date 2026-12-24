@@ -54,7 +54,7 @@
         const detailReason = ce?.message?.trim() ? ` Reason: ${ce.message}` : "";
         errorMsg = `The remote file changed (ETag or Block-0 hash mismatch).${detailReason} The part that you already have is kept.`;
       } else {
-        errorMsg = ce?.message ?? "Smart Refresh failed.";
+        errorMsg = ce?.message ?? "The new link could not be used.";
       }
     } finally {
       busy = false;
@@ -78,7 +78,7 @@
 </script>
 
 {#if open && row}
-  <Dialog title="Smart Refresh" subtitle={row.filename} {onClose}>
+  <Dialog title="New link" subtitle={row.filename} {onClose}>
     {#if success}
       <div class="message ok" role="status">
         Verified via <code>{success.verifiedBy}</code>. Download moved to
@@ -117,7 +117,7 @@
             </button>
           {/if}
           <button type="submit" class="btn primary" disabled={busy || !newUrl.trim()}>
-            {busy ? "Verifying…" : "Verify & Refresh"}
+            {busy ? "Checking…" : "Check and continue"}
           </button>
         </div>
       </form>

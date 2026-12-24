@@ -4,7 +4,7 @@ import SettingsModal from "./components/SettingsModal.svelte";
 import { api } from "./ipc";
 import { Preferences } from "./preferences.svelte";
 import { anchor, SECTIONS, searchSettings, sectionOf, type SettingsTarget } from "./settingsIndex";
-import type { PostProcSettingsView, ReceiptCheckView, SettingsViewDto } from "./types";
+import type { NativeHostStatusRowView, PostProcSettingsView, ReceiptCheckView, SettingsViewDto } from "./types";
 
 const settings: SettingsViewDto = {
   defaultDestDir: "D:/Downloads",
@@ -316,22 +316,90 @@ describe("settings", () => {
     expect(screen.queryByText("https://example.com/a.iso")).toBeNull();
   });
 
-  it("connects a browser only after the plan was shown", async () => {
+  const browser = (id: string, over = {}): NativeHostStatusRowView => ({
+    browser: id,
+    state: "absent",
+    detail: "",
+    hostPath: null,
+    mode: null,
+    manifestPath: null,
+    registryKey: null,
+    onThisComputer: true,
+    extension: "manual",
+    lastContactMs: null,
+    sharedWith: [],
+    ...over,
+  });
+
+  it("connects a browser only after the plan was shown, and says that the extension is missing", async () => {
+    const status = vi.spyOn(api, "nativeHostStatus").mockResolvedValue([browser("edge")]);
     vi.spyOn(api, "nativeHostInstallPlan").mockResolvedValue({
-      mode: "installed",
-      hostTargetPath: "C:/host.exe",
       actions: ["Write the registry key"],
       skippedForeign: [],
     } as never);
     const install = vi.spyOn(api, "nativeHostInstall").mockResolvedValue({} as never);
     await open("extension");
-    await waitFor(() => expect(button("Connect browsers…").hasAttribute("disabled")).toBe(false));
-    await fireEvent.click(button("Connect browsers…"));
+    await fireEvent.click(await screen.findByRole("button", { name: "Connect…" }));
     expect(await screen.findByText("Write the registry key")).toBeTruthy();
     expect(install).not.toHaveBeenCalled();
-    await fireEvent.click(button("Confirm & install"));
-    await screen.findByText(/The browser is connected/);
-    expect(install).toHaveBeenCalledWith({ confirmed: true });
+    status.mockResolvedValue([browser("edge", { state: "installed" })]);
+    await fireEvent.click(button("Connect"));
+    await screen.findByText(/Downdeck is ready for Edge\. Now add the extension there/);
+    expect(install).toHaveBeenCalledWith({ browsers: ["edge"], confirmed: true });
+    expect(screen.getByText("Waiting for the extension")).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+
+    // The guide opens by itself. It gets the folder without sending a path.
+    const guide = await screen.findByRole("dialog", { name: "Add Downdeck to Edge" });
+    expect(guide.textContent).toContain("edge://extensions");
+    expect(guide.textContent).toContain("on the left side of the page");
+    const folder = vi.spyOn(api, "openExtensionFolder").mockResolvedValue({ path: "C:\\data\\Downdeck extension" });
+    await fireEvent.click(within(guide).getByRole("button", { name: "Show folder" }));
+    await within(guide).findByText("C:\\data\\Downdeck extension");
+    expect(folder).toHaveBeenCalledWith();
+
+    status.mockResolvedValue([browser("edge", { state: "installed", lastContactMs: Date.now() })]);
+    await within(guide).findByText(/Edge is connected/, {}, { timeout: 4000 });
+    await fireEvent.click(within(guide).getByRole("button", { name: "Done" }));
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Add Downdeck to Edge" })).toBeNull();
+  });
+
+  it("opens the store when the extension has a page there", async () => {
+    vi.spyOn(api, "nativeHostStatus").mockResolvedValue([
+      browser("edge", { state: "installed", extension: "store" }),
+    ]);
+    const store = vi.spyOn(api, "openExtensionStore").mockResolvedValue(undefined);
+    await open("extension");
+    await fireEvent.click(await screen.findByRole("button", { name: "Add extension to Edge" }));
+    expect(store).toHaveBeenCalledWith("edge");
+    expect(screen.queryByRole("dialog", { name: "Add Downdeck to Edge" })).toBeNull();
+  });
+
+  it("disconnects browsers with one entry together, and only after a question", async () => {
+    const installed = { state: "installed", lastContactMs: Date.now() };
+    vi.spyOn(api, "nativeHostStatus").mockResolvedValue([
+      browser("chrome", { ...installed, sharedWith: ["brave"] }),
+      browser("brave", { ...installed, sharedWith: ["chrome"] }),
+    ]);
+    const uninstall = vi.spyOn(api, "nativeHostUninstall").mockResolvedValue({} as never);
+    await open("extension");
+    await fireEvent.click((await screen.findAllByRole("button", { name: "Disconnect" }))[0]!);
+    expect(uninstall).not.toHaveBeenCalled();
+    await fireEvent.click(button("Disconnect Chrome and Brave"));
+    expect(uninstall).toHaveBeenCalledWith({ browsers: ["chrome", "brave"], confirmed: true });
+  });
+
+  it("does not offer a browser that has no extension yet, and puts missing browsers aside", async () => {
+    vi.spyOn(api, "nativeHostStatus").mockResolvedValue([
+      browser("chrome", { state: "installed", extension: "none", sharedWith: ["brave"] }),
+      browser("brave", { state: "installed", onThisComputer: false, sharedWith: ["chrome"] }),
+      browser("firefox", { state: "installed", onThisComputer: false }),
+    ]);
+    await open("extension");
+    expect(await screen.findByText("Not available yet")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect…" })).toBeNull();
+    expect(screen.getByText("Not found on this computer: Brave, Firefox")).toBeTruthy();
   });
 
   const update = {

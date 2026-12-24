@@ -30,6 +30,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::daemon::{ConnectionState, Supervisor, public_reason};
+use crate::save_prompt::{self, FinishSaveArgs, SavePromptView};
 use crate::state::{AppState, BasketItemView, PortableInfo};
 use crate::ui_state::{ThemePref, UiPreferencesPatch, UiPreferencesView};
 use crate::validate::{
@@ -108,7 +109,7 @@ impl CommandError {
 
 /// Runs `f` with the live client; a lost/unauthorized daemon flips the supervisor to
 /// `Disconnected` (UI shows the banner) instead of leaving stale `Connected` state.
-async fn with_client<T, F, Fut>(sup: &Supervisor, f: F) -> Result<T, CommandError>
+pub(crate) async fn with_client<T, F, Fut>(sup: &Supervisor, f: F) -> Result<T, CommandError>
 where
     F: FnOnce(dm_ipc::IpcClient) -> Fut,
     Fut: std::future::Future<Output = Result<T, IpcError>>,
@@ -681,6 +682,7 @@ pub struct DownloadRow {
     pub priority_mode: dm_protocol::v1::PriorityMode,
     pub file_presence: FilePresence,
     pub error_code: Option<String>,
+    pub error_message: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub completed_at: Option<i64>,
@@ -702,6 +704,7 @@ impl From<DownloadSummary> for DownloadRow {
             priority_mode: s.priority_mode,
             file_presence: s.file_presence,
             error_code: s.error_code.map(|c| format!("{c:?}")),
+            error_message: s.error_message,
             created_at: s.created_at,
             updated_at: s.updated_at,
             completed_at: s.completed_at,
@@ -984,6 +987,7 @@ pub async fn relink_impl(sup: &Supervisor, args: RelinkArgs) -> Result<RelinkVie
     let req = RelinkRequest {
         new_path,
         verify_blake3: args.verify_blake3.unwrap_or(true),
+        move_file: false,
     };
     with_client(sup, |c| async move { c.relink(&id, &req).await })
         .await
@@ -1530,8 +1534,8 @@ pub fn openable_path(detail: DownloadDetail) -> Result<String, CommandError> {
     detail
         .summary
         .final_path
-        .filter(|p| std::path::Path::new(p).is_file())
-        .ok_or_else(|| refused("The completed file no longer exists on disk."))
+        .filter(|p| std::path::Path::new(p).exists())
+        .ok_or_else(|| refused("The file is not there any more. It was moved or deleted."))
 }
 
 /// Opens a completed, daemon-owned download path using the OS default handler strictly from Rust.
@@ -1683,6 +1687,53 @@ pub async fn get_basket_recent(
         is_wayland: crate::window::is_wayland_session(),
         theme: state.ui.preferences().theme,
     })
+}
+
+#[tauri::command]
+pub async fn get_save_prompt(state: State<'_, AppState>) -> Result<SavePromptView, CommandError> {
+    save_prompt::view(&state).await
+}
+
+/// Opens the folder picker over the window that asks where to save.
+#[tauri::command]
+pub async fn pick_save_folder<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: State<'_, AppState>,
+) -> Result<PickDirectoryResult, CommandError> {
+    let dialog = window.dialog().file().set_parent(&window);
+    let path = blocking(move || Ok(dialog.blocking_pick_folder()))
+        .await?
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned());
+    if let Some(folder) = &path {
+        save_prompt::picked(&state, folder);
+    }
+    Ok(PickDirectoryResult { path })
+}
+
+#[tauri::command]
+pub async fn finish_save_prompt<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: FinishSaveArgs,
+) -> Result<(), CommandError> {
+    let stop_asking = args.stop_asking;
+    save_prompt::finish(&state, args).await?;
+    if stop_asking {
+        let _ = app.emit("ask-where-to-save-changed", false);
+    }
+    save_prompt::close_if_done(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn discard_save_prompt<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    save_prompt::discard(&state).await?;
+    save_prompt::close_if_done(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -2211,6 +2262,16 @@ pub struct NativeHostStatusRowView {
     pub mode: Option<String>,
     pub manifest_path: Option<String>,
     pub registry_key: Option<String>,
+    /// The browser is in one of the usual places on this computer.
+    pub on_this_computer: bool,
+    /// This build of the connector lets an extension of this browser in.
+    /// How the extension gets into this browser: from its `store`, by hand from a folder (`manual`), or
+    /// not yet (`none`).
+    pub extension: String,
+    /// When the extension last reached the connector. A registration alone connects nothing.
+    pub last_contact_ms: Option<u64>,
+    /// Browsers that use the same registration, so they are connected and disconnected together.
+    pub shared_with: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2270,7 +2331,7 @@ fn format_plan_action(action: &dm_native_host::register::PlanAction) -> String {
     }
 }
 
-fn registration_mode_from_app(
+pub(crate) fn registration_mode_from_app(
     mode: &dm_platform::AppMode,
 ) -> dm_native_host::register::RegistrationMode {
     match mode {
@@ -2303,8 +2364,38 @@ fn build_install_opts(
     })
 }
 
-fn map_status_row(row: dm_native_host::register::BrowserStatusRow) -> NativeHostStatusRowView {
-    use dm_native_host::register::TargetStatus;
+fn map_status_row(
+    row: dm_native_host::register::BrowserStatusRow,
+    all: &[dm_native_host::register::BrowserStatusRow],
+    home: &std::path::Path,
+) -> NativeHostStatusRowView {
+    use dm_native_host::{browsers, register::TargetStatus};
+    let last_contact_ms = match &row.status {
+        TargetStatus::Installed { host_path, .. } => {
+            browsers::last_contact(std::path::Path::new(host_path), row.browser)
+        }
+        _ => None,
+    }
+    .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+    .and_then(|age| u64::try_from(age.as_millis()).ok());
+    // On Windows the registry value is the entry, and several of them name one file.
+    let entry = |r: &dm_native_host::register::BrowserStatusRow| {
+        r.registry_key.clone().or_else(|| r.manifest_path.clone())
+    };
+    let shared_with = all
+        .iter()
+        .filter(|other| other.browser != row.browser)
+        .filter(|other| entry(other).is_some() && entry(other) == entry(&row))
+        .map(|other| other.browser.as_str().to_owned())
+        .collect();
+    let on_this_computer = browsers::is_on_this_computer(row.browser, home);
+    let extension = if browsers::store_page(row.browser).is_some() {
+        "store"
+    } else if !row.browser.is_firefox() && crate::extension_files::is_available() {
+        "manual"
+    } else {
+        "none"
+    };
     let (state, detail, host_path, mode) = match row.status {
         TargetStatus::Absent => ("absent", "Not registered".to_owned(), None, None),
         TargetStatus::Installed {
@@ -2339,6 +2430,10 @@ fn map_status_row(row: dm_native_host::register::BrowserStatusRow) -> NativeHost
         mode,
         manifest_path: row.manifest_path,
         registry_key: row.registry_key,
+        on_this_computer,
+        extension: extension.to_owned(),
+        last_contact_ms,
+        shared_with,
     }
 }
 
@@ -2369,12 +2464,17 @@ pub fn native_host_status_impl(
 ) -> Result<Vec<NativeHostStatusRowView>, CommandError> {
     let parsed = parse_browsers_opt(browsers)?;
     let reg = dm_native_host::register::SystemRegistry;
-    Ok(
-        dm_native_host::register::inspect_status(&parsed, home, manifest_dir_override, &reg)
-            .into_iter()
-            .map(map_status_row)
-            .collect(),
-    )
+    let all = dm_native_host::register::inspect_status(
+        &dm_native_host::register::BrowserKind::ALL,
+        home,
+        manifest_dir_override,
+        &reg,
+    );
+    Ok(all
+        .iter()
+        .filter(|row| parsed.contains(&row.browser))
+        .map(|row| map_status_row(row.clone(), &all, home))
+        .collect())
 }
 
 #[tauri::command]
@@ -2448,6 +2548,67 @@ pub async fn native_host_install(
     .map_err(|_| CommandError::Internal {
         message: "Could not install browser integration.".to_owned(),
     })?
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionFolderView {
+    /// For display and for the clipboard only. No command takes it back.
+    pub path: String,
+}
+
+/// Writes the extension that the application carries into its folder and shows the folder in the file
+/// manager. Takes nothing from the web view.
+#[tauri::command]
+pub async fn open_extension_folder<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<ExtensionFolderView, CommandError> {
+    let failed = || CommandError::Internal {
+        message: "The folder with the extension could not be opened.".to_owned(),
+    };
+    if !crate::extension_files::is_available() {
+        return Err(failed());
+    }
+    let home = dm_native_host::register::current_home_dir().ok_or_else(failed)?;
+    let mode = registration_mode_from_app(state.supervisor.app_mode());
+    let folder = crate::extension_files::folder(&mode, &home);
+    let target = folder.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::extension_files::put(&target))
+        .await
+        .map_err(|_| failed())?
+        .map_err(|_| failed())?;
+    app.opener()
+        .reveal_item_in_dir(&folder)
+        .map_err(|_| failed())?;
+    Ok(ExtensionFolderView {
+        path: folder.to_string_lossy().into_owned(),
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionStoreArgs {
+    pub browser: String,
+}
+
+/// Opens the page of the extension in the store. The address is compiled in.
+#[tauri::command]
+pub async fn open_extension_store<R: Runtime>(
+    app: AppHandle<R>,
+    args: ExtensionStoreArgs,
+) -> Result<(), CommandError> {
+    let page = parse_browsers_opt(Some(vec![args.browser]))?
+        .first()
+        .and_then(|browser| dm_native_host::browsers::store_page(*browser))
+        .ok_or_else(|| CommandError::Validation {
+            message: "The extension for this browser is not published yet.".to_owned(),
+        })?;
+    app.opener()
+        .open_url(page, None::<&str>)
+        .map_err(|_| CommandError::Internal {
+            message: "The page of the store could not be opened.".to_owned(),
+        })
 }
 
 #[tauri::command]
@@ -4093,6 +4254,42 @@ pub async fn verify_receipt_file<R: Runtime>(
         check_receipt(&program, &receipt, file.as_deref(), own_key)
     })
     .await
+}
+
+#[cfg(test)]
+mod browser_status_tests {
+    use super::*;
+    use dm_native_host::register::{BrowserKind, BrowserStatusRow, TargetStatus};
+
+    #[test]
+    fn a_registration_is_no_contact_and_a_shared_entry_is_named() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let host = tmp.path().join("host.exe");
+        let row = |browser, key: &str| BrowserStatusRow {
+            browser,
+            status: TargetStatus::Installed {
+                host_path: host.to_string_lossy().into_owned(),
+                mode: "standard".to_owned(),
+                version_ok: true,
+            },
+            manifest_path: Some("one file for all".to_owned()),
+            registry_key: Some(key.to_owned()),
+        };
+        let all = [
+            row(BrowserKind::Chrome, "google"),
+            row(BrowserKind::Edge, "microsoft"),
+            row(BrowserKind::Brave, "google"),
+        ];
+        let chrome = map_status_row(all[0].clone(), &all, tmp.path());
+        assert_eq!(chrome.state, "installed");
+        assert_eq!(chrome.last_contact_ms, None);
+        assert_eq!(chrome.shared_with, ["brave"]);
+
+        std::fs::write(tmp.path().join("last-contact-edge"), "1").expect("contact");
+        let edge = map_status_row(all[1].clone(), &all, tmp.path());
+        assert!(edge.last_contact_ms.is_some());
+        assert_eq!(edge.shared_with, Vec::<String>::new());
+    }
 }
 
 #[cfg(test)]

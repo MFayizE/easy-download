@@ -49,7 +49,7 @@
       onClose();
     } catch (err) {
       const ce = err as CommandError;
-      errorMsg = ce?.message ?? "Relink failed.";
+      errorMsg = ce?.message ?? "The file could not be used.";
     } finally {
       busy = false;
     }
@@ -57,7 +57,7 @@
 </script>
 
 {#if open && row}
-  <Dialog title="Relink Missing File" subtitle={row.filename} width={460} {onClose}>
+  <Dialog title="Locate file" subtitle={row.filename} width={460} {onClose}>
     <form class="stack" onsubmit={submit}>
       <label class="field">
         <span>New file location</span>
@@ -69,7 +69,7 @@
 
       <label class="check">
         <input type="checkbox" bind:checked={verifyBlake3} />
-        <span>Verify BLAKE3 checksum matches history before relinking</span>
+        <span>Check that it is the same file (BLAKE3)</span>
       </label>
 
       {#if errorMsg}
@@ -81,7 +81,7 @@
           Cancel
         </button>
         <button type="submit" class="btn primary" disabled={busy || !chosenPath.trim()}>
-          {busy ? "Relinking…" : "Relink"}
+          {busy ? "Checking…" : "Use this file"}
         </button>
       </div>
     </form>

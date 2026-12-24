@@ -61,6 +61,7 @@ export interface UiPreferencesView {
   mediaPlayerPath?: string | null;
   meteredOfferSeen?: boolean;
   firstRunDismissed?: boolean;
+  askWhereToSave?: boolean;
 }
 
 export interface UiPreferencesPatch {
@@ -80,6 +81,31 @@ export interface UiPreferencesPatch {
   mediaPlayerPath?: string | null;
   meteredOfferSeen?: boolean;
   firstRunDismissed?: boolean;
+  askWhereToSave?: boolean;
+}
+
+/** A browser download whose folder the user is asked for. */
+export interface SaveItemView {
+  id: string;
+  filename: string;
+  site: string;
+  folder: string;
+  state: DownloadState;
+  downloadedBytes: number;
+  totalBytes: number | null;
+}
+
+export interface SavePromptView {
+  items: SaveItemView[];
+  recentFolders: string[];
+  theme: ThemePref;
+}
+
+export interface FinishSaveArgs {
+  items: { id: string; filename: string }[];
+  /** `null`: each file stays in the folder it already has. */
+  folder: FolderChoice | null;
+  stopAsking: boolean;
 }
 
 export interface HealthView {
@@ -305,6 +331,7 @@ export interface DownloadRow {
   priorityMode?: "NormalSegmented" | "Sequential" | "HeadTailPreview";
   filePresence: FilePresence;
   errorCode: string | null;
+  errorMessage?: string | null;
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
@@ -540,6 +567,12 @@ export interface NativeHostStatusRowView {
   mode: string | null;
   manifestPath: string | null;
   registryKey: string | null;
+  onThisComputer: boolean;
+  /** Where the extension comes from. `none`: there is none yet, so connecting would do nothing. */
+  extension: "store" | "manual" | "none";
+  /** When the extension last reached Downdeck. Without it, the browser is only prepared. */
+  lastContactMs: number | null;
+  sharedWith: string[];
 }
 
 export interface NativeHostPlanView {
@@ -628,7 +661,7 @@ export const ALL_COLUMNS: ColumnDef[] = [
   { id: "progress", label: "Progress", sortField: "progress", minWidth: 110 },
   { id: "speed", label: "Speed", numeric: true, sortField: "speedBps", minWidth: 78 },
   { id: "eta", label: "ETA", numeric: true, minWidth: 56 },
-  { id: "protocol", label: "Proto", minWidth: 48 },
+  { id: "protocol", label: "Protocol", minWidth: 64 },
   { id: "status", label: "Status", sortField: "state", minWidth: 96 },
   { id: "added", label: "Added", numeric: true, sortField: "createdAt", minWidth: 68 },
   { id: "category", label: "Category", sortField: "category", minWidth: 76 },
@@ -642,7 +675,7 @@ export const DEFAULT_COLUMN_PREFS: ColumnPref[] = [
   { id: "progress", width: 136, visible: true },
   { id: "speed", width: 96, visible: true },
   { id: "eta", width: 72, visible: true },
-  { id: "protocol", width: 58, visible: true },
+  { id: "protocol", width: 68, visible: true },
   { id: "status", width: 112, visible: true },
   { id: "added", width: 88, visible: true },
   { id: "category", width: 96, visible: false },

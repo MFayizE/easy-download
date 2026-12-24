@@ -359,6 +359,68 @@ describe("App shell (M2.3)", () => {
       expect(screen.getByRole("button", { name: "Add download" })).toBeTruthy();
     });
 
+    const browser = (over = {}) => ({
+      browser: "edge",
+      state: "absent",
+      detail: "",
+      onThisComputer: true,
+      extension: "manual",
+      lastContactMs: null,
+      sharedWith: [],
+      ...over,
+    });
+
+    it("keeps asking for a browser above the list, until one works", async () => {
+      answer({ native_host_status: [browser()] });
+      render(App);
+      const strip = await screen.findByRole("region", { name: "First steps" });
+      expect(within(strip).getByRole("button", { name: "Connect browser" })).toBeTruthy();
+
+      answer({ native_host_status: [browser({ state: "installed" })] });
+      window.dispatchEvent(new Event("focus"));
+      await within(strip).findByText(/Add the Downdeck extension in Edge/);
+
+      answer({ native_host_status: [browser({ state: "installed", lastContactMs: Date.now() })] });
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => expect(screen.queryByRole("region", { name: "First steps" })).toBeNull());
+    });
+
+    it("notices a working browser without a new focus", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        answer({ native_host_status: [browser({ state: "installed" })] });
+        render(App);
+        await screen.findByRole("region", { name: "First steps" });
+        answer({ native_host_status: [browser({ state: "installed", lastContactMs: Date.now() })] });
+        await vi.advanceTimersByTimeAsync(15_000);
+        await waitFor(() => expect(screen.queryByRole("region", { name: "First steps" })).toBeNull());
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("names only browsers of this computer, one of which is enough", async () => {
+      const waiting = { state: "installed" };
+      answer({
+        native_host_status: [
+          browser({ ...waiting, browser: "chrome" }),
+          browser(waiting),
+          browser({ ...waiting, browser: "firefox", onThisComputer: false }),
+        ],
+      });
+      render(App);
+      const strip = await screen.findByRole("region", { name: "First steps" });
+      expect(strip.textContent).toContain("extension in Chrome or Edge.");
+    });
+
+    it("does not ask for what is not possible yet", async () => {
+      answer({ native_host_status: [browser({ extension: "none" })] });
+      render(App);
+      await screen.findByRole("grid");
+      await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("native_host_status", { args: null }));
+      expect(screen.queryByRole("region", { name: "First steps" })).toBeNull();
+    });
+
     it("does not show the first steps again", async () => {
       const base = await invokeMock.getMockImplementation()?.("get_ui_preferences");
       answer({ ...empty, get_ui_preferences: { ...base, firstRunDismissed: true } });
@@ -433,6 +495,14 @@ describe("App shell (M2.3)", () => {
         url: "https://example.com/book.pdf",
       },
       { ...sampleRow, id: "d", filename: "distro", state: "Running", category: "torrent" },
+      { ...sampleRow, id: "e", filename: "gone.zip", state: "Completed", filePresence: "Missing" },
+      {
+        ...sampleRow,
+        id: "f",
+        filename: "broken.deb",
+        state: "Failed",
+        errorMessage: "The server does not answer. Details: connect timeout",
+      },
     ];
     const sent = (cmd: string) =>
       invokeMock.mock.calls.filter(([name]) => name === cmd).map(([, payload]) => payload.args.id);
@@ -472,7 +542,7 @@ describe("App shell (M2.3)", () => {
         "Show in folder",
         "Resume 1",
         "Pause 1",
-        "Hand off 2…",
+        "Send 2 to another computer…",
         "Copy 3 URLs",
         "Cancel 2",
         "Remove from list",
@@ -505,7 +575,7 @@ describe("App shell (M2.3)", () => {
       const isOff = (name: string) =>
         within(bar).getByRole<HTMLButtonElement>("button", { name }).disabled;
       // A torrent that runs: no resume, and no remote takes its address.
-      expect(["Resume", "Pause", "Hand off", "Delete"].map(isOff)).toEqual([
+      expect(["Resume", "Pause", "Send to another computer", "Remove from list"].map(isOff)).toEqual([
         true,
         false,
         true,
@@ -513,6 +583,44 @@ describe("App shell (M2.3)", () => {
       ]);
       await fireEvent.click(within(bar).getByRole("button", { name: "Pause" }));
       expect(sent("pause_download")).toEqual(["d"]);
+    });
+
+    it("opens a complete file with a double click or Enter, and shows details otherwise", async () => {
+      await fireEvent.dblClick(rowOf("book.pdf"));
+      expect(sent("open_file")).toEqual(["c"]);
+      expect(screen.queryByRole("complementary", { name: "Download inspector" })).toBeNull();
+      const grid = screen.getByRole("grid");
+      await fireEvent.click(rowOf("book.pdf"));
+      await fireEvent.keyDown(grid, { key: "Enter" });
+      expect(sent("open_file")).toEqual(["c", "c"]);
+      await fireEvent.dblClick(rowOf("gone.zip"));
+      expect(sent("open_file")).toEqual(["c", "c"]);
+      expect(await screen.findByRole("complementary", { name: "Download inspector" })).toBeTruthy();
+    });
+
+    it("says in the row why a download failed, and that a file is gone", () => {
+      const failed = within(rowOf("broken.deb"));
+      const reason = failed.getByText("The server does not answer.");
+      expect(reason.title).toContain("connect timeout");
+      const gone = within(rowOf("gone.zip"));
+      expect(gone.getByText("File missing")).toBeTruthy();
+      expect(gone.getByText("The file was moved or deleted.")).toBeTruthy();
+      expect(gone.queryByLabelText("Open")).toBeNull();
+    });
+
+    it("takes a link that is dropped on the window, and no file", async () => {
+      const drop = (data: Record<string, string>) => {
+        const event = new Event("drop", { bubbles: true, cancelable: true });
+        Object.assign(event, {
+          dataTransfer: { types: Object.keys(data), getData: (type: string) => data[type] ?? "" },
+        });
+        window.dispatchEvent(event);
+        return event;
+      };
+      expect(drop({ Files: "" }).defaultPrevented).toBe(true);
+      expect(await screen.findByText("Only links can be dropped here.")).toBeTruthy();
+      drop({ "text/uri-list": "# from a page\r\nhttps://example.com/dropped.zip\r\n" });
+      expect(await screen.findByDisplayValue("https://example.com/dropped.zip")).toBeTruthy();
     });
 
     it("offers quick actions in the row", async () => {
@@ -572,7 +680,7 @@ describe("App shell (M2.3)", () => {
 
     render(App);
     expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(screen.getByText(/Daemon disconnected/)).toBeTruthy();
+    expect(screen.getByText(/Downloads are not running/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 });

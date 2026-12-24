@@ -62,8 +62,8 @@
       <span class="count"><span class="num">{deck.selectedIds.length}</span> selected</span>
       {@render button("Resume", "play", () => actions.resume(resumable), resumable.length > 0)}
       {@render button("Pause", "pause", () => actions.pause(pausable), pausable.length > 0)}
-      {@render button("Hand off", "server", () => actions.handOff(sendable), sendable.length > 0)}
-      {@render button("Delete", "trash", () => actions.remove(deck.selectedIds, false))}
+      {@render button("Send to another computer", "server", () => actions.handOff(sendable), sendable.length > 0)}
+      {@render button("Remove from list", "trash", () => actions.remove(deck.selectedIds, false))}
     </div>
   {:else}
     <div class="part">

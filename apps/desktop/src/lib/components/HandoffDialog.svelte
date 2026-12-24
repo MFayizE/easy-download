@@ -75,7 +75,7 @@
 </script>
 
 <Dialog
-  title={many ? `Hand off ${left.length} downloads` : "Hand off download"}
+  title={many ? `Send ${left.length} downloads to another computer` : "Send to another computer"}
   subtitle={left.map((r) => r.filename).join(", ")}
   width={460}
   {onClose}
@@ -118,7 +118,7 @@
           <button type="button" class="btn primary" onclick={onManageRemotes}>Add a remote…</button>
         {:else}
           <button type="submit" class="btn primary" disabled={busy || !target}>
-            {busy ? "Handing off…" : "Hand off"}
+            {busy ? "Sending…" : "Send"}
           </button>
         {/if}
       </div>

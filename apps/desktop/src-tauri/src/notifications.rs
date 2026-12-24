@@ -1,4 +1,5 @@
-//! Silent-mode OS notification coalescer (docs/design/MASTER.md §5.5).
+//! Coalescer of the OS notifications, for silent mode and for the time in which the main window is
+//! closed or another program is in front (docs/design/MASTER.md §5.5).
 //!
 //! Coalesces bursts of `Completed`, `DownloadFailed`, and `SmartRefreshRequired` events to at most
 //! **1 notification per 2 seconds** (rolling up bursts into e.g. `"12 downloads completed"`).
@@ -9,11 +10,11 @@ use std::time::{Duration, Instant};
 /// Minimum interval between emitted OS notifications (`2 s`).
 pub const COALESCE_WINDOW: Duration = Duration::from_secs(2);
 
-/// Notification-eligible event classes in silent mode.
+/// Events that are worth a notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotifyKind {
     Completed { filename: String },
-    Failed { filename: String },
+    Failed { filename: String, reason: String },
     RefreshRequired { filename: String },
 }
 
@@ -22,6 +23,12 @@ pub enum NotifyKind {
 pub struct NotificationMessage {
     pub title: String,
     pub body: String,
+}
+
+/// The sentence for the user, without the technical part after "Details:".
+#[must_use]
+pub fn short_reason(message: &str) -> &str {
+    message.split(" Details: ").next().unwrap_or(message)
 }
 
 /// Stateful rate-limiter guaranteeing `<= 1` OS notification per [`COALESCE_WINDOW`].
@@ -50,9 +57,13 @@ impl NotificationCoalescer {
                 self.completed_count = self.completed_count.saturating_add(1);
                 self.last_completed_name = Some(filename);
             }
-            NotifyKind::Failed { filename } => {
+            NotifyKind::Failed { filename, reason } => {
                 self.failed_count = self.failed_count.saturating_add(1);
-                self.last_failed_name = Some(filename);
+                self.last_failed_name = Some(if reason.is_empty() {
+                    filename
+                } else {
+                    format!("{filename}\n{reason}")
+                });
             }
             NotifyKind::RefreshRequired { filename } => {
                 self.refresh_count = self.refresh_count.saturating_add(1);
@@ -119,13 +130,13 @@ impl NotificationCoalescer {
         if r > 0 && c == 0 && f == 0 {
             if r == 1 {
                 return NotificationMessage {
-                    title: "Smart Refresh required".to_owned(),
-                    body: r_name.unwrap_or_else(|| "1 download needs a fresh URL".to_owned()),
+                    title: "A download needs a new link".to_owned(),
+                    body: r_name.unwrap_or_else(|| "1 download needs a new link".to_owned()),
                 };
             }
             return NotificationMessage {
-                title: "Smart Refresh required".to_owned(),
-                body: format!("{r} downloads need a fresh URL"),
+                title: "Downloads need a new link".to_owned(),
+                body: format!("{r} downloads need a new link"),
             };
         }
 
@@ -137,7 +148,7 @@ impl NotificationCoalescer {
             parts.push(format!("{f} failed"));
         }
         if r > 0 {
-            parts.push(format!("{r} need refresh"));
+            parts.push(format!("{r} need a new link"));
         }
         NotificationMessage {
             title: "Downdeck".to_owned(),
@@ -206,6 +217,24 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_says_why() {
+        let reason =
+            short_reason("The server does not answer. Details: connect timeout").to_owned();
+        assert_eq!(reason, "The server does not answer.");
+        let message = NotificationCoalescer::new().record(
+            NotifyKind::Failed {
+                filename: "a.iso".into(),
+                reason,
+            },
+            Instant::now(),
+        );
+        assert_eq!(
+            message.map(|m| m.body).as_deref(),
+            Some("a.iso\nThe server does not answer.")
+        );
+    }
+
+    #[test]
     fn mixed_events_produce_combined_summary() {
         let mut c = NotificationCoalescer::new();
         let t0 = Instant::now();
@@ -218,6 +247,7 @@ mod tests {
         let _ = c.record(
             NotifyKind::Failed {
                 filename: "bad.bin".into(),
+                reason: "The drive is full".into(),
             },
             t0 + Duration::from_millis(200),
         );
@@ -228,6 +258,6 @@ mod tests {
             t0 + Duration::from_millis(400),
         );
         let msg = c.flush_if_due(t0 + Duration::from_secs(2)).expect("mixed");
-        assert_eq!(msg.body, "1 failed · 1 need refresh");
+        assert_eq!(msg.body, "1 failed · 1 need a new link");
     }
 }

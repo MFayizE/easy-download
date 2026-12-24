@@ -124,6 +124,7 @@ pub fn sample_summary() -> DownloadSummary {
         file_presence: FilePresence::Present,
         computed_blake3: None,
         error_code: None,
+        error_message: None,
         created_at: 1,
         updated_at: 2,
         completed_at: None,

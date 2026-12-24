@@ -85,9 +85,14 @@ export function formatPostproc(status: string, message?: string | null): string 
   return message ? `${label}: ${message}` : label;
 }
 
-export function formatStateLabel(state: string, pauseReason?: string | null): string {
+export function formatStateLabel(
+  state: string,
+  pauseReason?: string | null,
+  errorCode?: string | null,
+): string {
   if (state === "AwaitingRefresh") return "Link expired";
   if (state === "Paused" && pauseReason === "metered") return "Metered pause";
+  if (state === "Queued" && errorCode) return "Trying again";
   return state;
 }
 
@@ -108,6 +113,10 @@ export function stateTone(state: string): "success" | "warning" | "danger" | "in
       return "muted";
   }
 }
+
+/** Why a download failed or waits, without the technical part. */
+export const shortReason = (message: string | null | undefined): string =>
+  message?.split(" Details: ")[0] ?? "";
 
 /** The time of day, now. */
 export const clockTime = (): string => new Date().toLocaleTimeString();

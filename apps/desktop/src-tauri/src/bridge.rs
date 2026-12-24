@@ -471,6 +471,53 @@ pub fn resolve_notification_filename(
         })
 }
 
+fn record_notification<R: Runtime>(app: &AppHandle<R>, kind: NotifyKind) {
+    let message = app.try_state::<AppState>().and_then(|state| {
+        let mut coalescer = state.notifications.lock().ok()?;
+        coalescer.record(kind, std::time::Instant::now())
+    });
+    if let Some(message) = message {
+        send_os_notification(app, &message);
+    }
+}
+
+impl<R: Runtime> TauriBridgeSink<R> {
+    /// Notifies with the name of the download, which is asked from the daemon when it is new here.
+    fn notify_about(
+        &self,
+        id: &str,
+        label: Option<String>,
+        kind: impl FnOnce(String) -> NotifyKind + Send + 'static,
+    ) {
+        let cached = self
+            .app
+            .try_state::<AppState>()
+            .and_then(|state| state.lookup_filename(id));
+        let client = match (&cached, &label) {
+            (None, None) => self.supervisor.client(),
+            _ => None,
+        };
+        let Some(client) = client else {
+            let filename = resolve_notification_filename(cached, label, id);
+            record_notification(&self.app, kind(filename));
+            return;
+        };
+        let (app, id) = (self.app.clone(), id.to_owned());
+        tauri::async_runtime::spawn(async move {
+            let fetched = client
+                .get_download(&id)
+                .await
+                .ok()
+                .map(|detail| detail.summary.filename);
+            if let (Some(name), Some(state)) = (&fetched, app.try_state::<AppState>()) {
+                state.remember_filename(&id, name);
+            }
+            let filename = resolve_notification_filename(fetched, None, &id);
+            record_notification(&app, kind(filename));
+        });
+    }
+}
+
 impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
     fn emit_progress(&self, payload: &ProgressPayload) {
         let _ = self.app.emit("progress", payload);
@@ -527,6 +574,9 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
                 }
                 _ => None,
             };
+            if let Some((id, to)) = state_update {
+                crate::save_prompt::on_state(&self.app, id, to);
+            }
             let mut basket_label: Option<String> = None;
             if let Some((target_id, new_state)) = state_update
                 && let Ok(mut list) = state.basket_recent.lock()
@@ -545,81 +595,29 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
                 state.remember_filename(download_id, filename);
             }
 
-            // Silent mode: OS-native coalesced notification ONLY (never raise/focus any window).
-            if state.ui.silent_mode() {
-                match event {
-                    DiscreteEventView::Completed { id, .. } => {
-                        let cached = state.lookup_filename(id);
-                        if cached.is_none()
-                            && basket_label.is_none()
-                            && let Some(client) = self.supervisor.client()
-                        {
-                            // Miss: fetch the real filename from the daemon asynchronously.
-                            let app = self.app.clone();
-                            let dl_id = id.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let fetched = client
-                                    .get_download(&dl_id)
-                                    .await
-                                    .ok()
-                                    .map(|d| d.summary.filename);
-                                if let Some(st) = app.try_state::<AppState>() {
-                                    if let Some(ref name) = fetched {
-                                        st.remember_filename(&dl_id, name);
-                                    }
-                                    let resolved =
-                                        resolve_notification_filename(fetched, None, &dl_id);
-                                    let msg = st.notifications.lock().ok().and_then(|mut c| {
-                                        c.record(
-                                            NotifyKind::Completed { filename: resolved },
-                                            std::time::Instant::now(),
-                                        )
-                                    });
-                                    if let Some(m) = msg {
-                                        send_os_notification(&app, &m);
-                                    }
-                                }
-                            });
-                            return;
-                        }
-                        let filename = resolve_notification_filename(cached, basket_label, id);
-                        let msg = state.notifications.lock().ok().and_then(|mut c| {
-                            c.record(
-                                NotifyKind::Completed { filename },
-                                std::time::Instant::now(),
-                            )
-                        });
-                        if let Some(m) = msg {
-                            send_os_notification(&self.app, &m);
-                        }
-                    }
-                    DiscreteEventView::DownloadFailed { id, message, .. } => {
-                        let filename = state
-                            .lookup_filename(id)
-                            .or(basket_label)
-                            .unwrap_or_else(|| message.chars().take(120).collect());
-                        let msg = state.notifications.lock().ok().and_then(|mut c| {
-                            c.record(NotifyKind::Failed { filename }, std::time::Instant::now())
-                        });
-                        if let Some(m) = msg {
-                            send_os_notification(&self.app, &m);
-                        }
-                    }
-                    DiscreteEventView::SmartRefreshRequired { filename, .. } => {
-                        let msg = state.notifications.lock().ok().and_then(|mut c| {
-                            c.record(
-                                NotifyKind::RefreshRequired {
-                                    filename: filename.clone(),
-                                },
-                                std::time::Instant::now(),
-                            )
-                        });
-                        if let Some(m) = msg {
-                            send_os_notification(&self.app, &m);
-                        }
-                    }
-                    _ => {}
+            // The window shows its own messages while the user works in it. In every other case,
+            // and always in silent mode, Windows says it. No window is raised or focused.
+            if !state.ui.silent_mode() && crate::window::user_works_in_main_window(&state) {
+                return;
+            }
+            match event {
+                DiscreteEventView::Completed { id, .. } => {
+                    self.notify_about(id, basket_label, |filename| NotifyKind::Completed {
+                        filename,
+                    });
                 }
+                DiscreteEventView::DownloadFailed { id, message, .. } => {
+                    let reason = crate::notifications::short_reason(message).to_owned();
+                    self.notify_about(id, basket_label, |filename| NotifyKind::Failed {
+                        filename,
+                        reason,
+                    });
+                }
+                DiscreteEventView::SmartRefreshRequired { filename, .. } => {
+                    let filename = filename.clone();
+                    record_notification(&self.app, NotifyKind::RefreshRequired { filename });
+                }
+                _ => {}
             }
         }
     }
@@ -630,6 +628,7 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
                 state.remember_filename(&row.id, &row.filename);
             }
         }
+        crate::save_prompt::on_resync(&self.app, &payload.items);
         let _ = self.app.emit("resync", payload);
     }
 
@@ -644,9 +643,7 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
     }
 
     fn tick_notifications(&self) {
-        if let Some(state) = self.app.try_state::<AppState>()
-            && state.ui.silent_mode()
-        {
+        if let Some(state) = self.app.try_state::<AppState>() {
             let due = state
                 .notifications
                 .lock()

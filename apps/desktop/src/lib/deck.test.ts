@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Deck } from "./deck.svelte";
+import { formatStateLabel } from "./format";
 import { api } from "./ipc";
 import { Notices } from "./notices.svelte";
 import { Preferences } from "./preferences.svelte";
@@ -195,4 +196,42 @@ it("ignores the answer to an older request", async () => {
   answerOld({ items: [], nextCursor: null });
   await old;
   expect(deck.rowOrder).toEqual(["b", "a"]);
+});
+
+it("deletes files without cancelling first, and says when one stays", async () => {
+  const cancel = vi.spyOn(api, "cancelDownload").mockResolvedValue(undefined);
+  const remove = vi
+    .spyOn(api, "deleteDownload")
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("in use"));
+  const show = vi.spyOn(Notices.prototype, "show");
+  await deck.deleteFiles(["a", "b"]);
+  expect(cancel).not.toHaveBeenCalled();
+  expect(remove.mock.calls).toEqual([
+    ["a", true],
+    ["b", true],
+  ]);
+  expect(show).toHaveBeenCalledWith(expect.stringContaining("1 file was not deleted"), "err");
+});
+
+it("tells a download that tries again from one that waits for its turn", async () => {
+  const summary = { ...row("a", "Queued"), errorCode: "INTERNAL_ERROR" };
+  vi.spyOn(api, "getDownloadDetail").mockResolvedValue({ summary } as never);
+  deck.event({ type: "state_changed", id: "a", from: "Running", to: "Queued", tsMs: 1 });
+  await settled();
+  const waiting = deck.rowMap.get("a");
+  expect(formatStateLabel("Queued", null, waiting?.errorCode)).toBe("Trying again");
+  deck.event({ type: "state_changed", id: "a", from: "Queued", to: "Probing", tsMs: 2 });
+  expect(deck.rowMap.get("a")?.errorCode).toBeNull();
+  expect(formatStateLabel("Queued", null, null)).toBe("Queued");
+});
+
+it("says why a download failed, and that a complete file can be opened", () => {
+  const notify = vi.spyOn(Notices.prototype, "notify");
+  const message = "The server was not found. Details: no such host";
+  deck.event({ type: "download_failed", id: "a", code: "NetworkError", message } as never);
+  expect(deck.rowMap.get("a")?.errorMessage).toBe(message);
+  expect(notify).toHaveBeenLastCalledWith("Failed: a.iso. The server was not found.", "err");
+  deck.event({ type: "completed", id: "a", totalBytes: 5 } as never);
+  expect(deck.rowMap.get("a")?.filePresence).toBe("Present");
 });

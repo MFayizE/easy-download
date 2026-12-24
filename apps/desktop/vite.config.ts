@@ -24,6 +24,7 @@ export default defineConfig({
       input: {
         main: "index.html",
         "drop-basket": "drop-basket.html",
+        save: "save.html",
       },
     },
   },

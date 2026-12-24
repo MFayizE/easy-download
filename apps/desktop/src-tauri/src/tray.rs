@@ -61,11 +61,11 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<TrayIcon<R>> {
         silent_initial,
         None::<&str>,
     )?;
-    let quit = MenuItem::with_id(app, ID_QUIT, "Quit", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, ID_QUIT, "Quit (downloads go on)", true, None::<&str>)?;
     let quit_stop = MenuItem::with_id(
         app,
         ID_QUIT_STOP,
-        "Quit and stop daemon",
+        "Quit and stop all downloads",
         true,
         None::<&str>,
     )?;

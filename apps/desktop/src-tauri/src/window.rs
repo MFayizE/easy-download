@@ -12,14 +12,21 @@ use tauri::{
 };
 use url::Url;
 
+use crate::notifications::{NotificationMessage, send_os_notification};
 use crate::state::AppState;
-use crate::ui_state::{BASKET_SIZE, MonitorRect, validate_basket_position, validate_geometry};
+use crate::ui_state::{
+    BASKET_SIZE, MonitorRect, SAVE_SIZE, validate_basket_position, validate_geometry,
+};
 use crate::validate::validate_url;
 
 /// Label of the single main window (`tauri.conf.json` sets `"create": false`).
 pub const MAIN_LABEL: &str = "main";
 /// Label of the optional on-demand floating Drop Basket window (destroyed when disabled).
 pub const BASKET_LABEL: &str = "drop-basket";
+/// Label of the window that asks where to save browser downloads.
+pub const SAVE_LABEL: &str = "save";
+/// Start in the tray. The browser connector starts the app this way.
+pub const BACKGROUND_FLAG: &str = "--background";
 
 /// Returns `true` only for the application's own origin. Everything else — remote sites, `file:`,
 /// `javascript:`, `data:`, `blob:`, look-alike hosts, userinfo tricks — is denied.
@@ -165,6 +172,13 @@ pub fn create_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Webvi
     window.on_window_event(move |event| on_window_event(&handle, event));
 
     if let Some(state) = app.try_state::<AppState>() {
+        // The event of the first focus can be older than the handler above.
+        let focused = window.is_focused().unwrap_or(false);
+        state.main_focused.store(focused, Ordering::SeqCst);
+        #[cfg(windows)]
+        if let Ok(handle) = window.hwnd() {
+            state.main_window.store(handle.0 as isize, Ordering::SeqCst);
+        }
         state.clipboard.resume_if_enabled(app);
         if let Ok(guard) = state.bridge.lock()
             && let Some(bridge) = guard.as_ref()
@@ -188,6 +202,7 @@ fn on_window_event<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
             api.prevent_close();
             let tray = tray_available(app);
             if tray {
+                say_once_that_it_goes_on(app);
                 destroy_to_tray(app);
             } else {
                 // No tray host (e.g. Linux without StatusNotifier): closing really quits.
@@ -201,17 +216,64 @@ fn on_window_event<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
         }
         WindowEvent::Resized(_) => {
             if let Some(window) = app.get_webview_window(MAIN_LABEL) {
-                if window.is_minimized().unwrap_or(false) {
-                    // Minimize-to-tray frees the WebView; without a tray, minimize stays normal.
-                    if tray_available(app) {
-                        destroy_to_tray(app);
-                    }
-                } else {
+                let minimized = window.is_minimized().unwrap_or(false);
+                on_minimized(app, minimized);
+                if !minimized {
                     track_geometry(&window);
                 }
             }
         }
+        WindowEvent::Focused(focused) => {
+            if let Some(state) = app.try_state::<AppState>() {
+                state.main_focused.store(*focused, Ordering::SeqCst);
+            }
+        }
         _ => {}
+    }
+}
+
+/// Whether the user sees the messages in the main window. `WebView2` does not report that it loses
+/// the focus when its window is minimized, so on Windows the system itself is asked.
+pub fn user_works_in_main_window(state: &AppState) -> bool {
+    #[cfg(windows)]
+    let works = dm_platform::is_foreground_window(state.main_window.load(Ordering::SeqCst));
+    #[cfg(not(windows))]
+    let works =
+        state.main_focused.load(Ordering::SeqCst) && !state.main_minimized.load(Ordering::SeqCst);
+    works
+}
+
+/// A minimized window stays in the taskbar and asks for fewer updates until it is back.
+fn on_minimized<R: Runtime>(app: &AppHandle<R>, minimized: bool) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if state.main_minimized.swap(minimized, Ordering::SeqCst) == minimized {
+        return;
+    }
+    if let Ok(guard) = state.bridge.lock()
+        && let Some(bridge) = guard.as_ref()
+    {
+        bridge.set_window_visible(!minimized);
+    }
+}
+
+/// The first closed window: the program is not gone, and this says where it is.
+fn say_once_that_it_goes_on<R: Runtime>(app: &AppHandle<R>) {
+    let first = app
+        .try_state::<AppState>()
+        .is_some_and(|state| state.ui.take_tray_hint());
+    if first {
+        let place = if cfg!(target_os = "macos") {
+            "in the menu bar"
+        } else {
+            "next to the clock"
+        };
+        let message = NotificationMessage {
+            title: "Downdeck is still running".to_owned(),
+            body: format!("Downloads go on. Use the icon {place} to open or quit Downdeck."),
+        };
+        send_os_notification(app, &message);
     }
 }
 
@@ -233,6 +295,9 @@ pub fn destroy_to_tray<R: Runtime>(app: &AppHandle<R>) {
     };
     track_geometry(&window);
     if let Some(state) = app.try_state::<AppState>() {
+        state.main_focused.store(false, Ordering::SeqCst);
+        state.main_window.store(0, Ordering::SeqCst);
+        state.main_minimized.store(false, Ordering::SeqCst);
         state.clipboard.park();
         let _ = state.ui.persist();
         if !state.ui.drop_basket_enabled() {
@@ -332,6 +397,45 @@ pub fn destroy_drop_basket_window<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Shows the window that asks where to save browser downloads, above the browser. Closing it keeps
+/// the files where they are.
+pub fn create_save_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    if let Some(existing) = app.get_webview_window(SAVE_LABEL) {
+        return existing.show();
+    }
+    let window = WebviewWindowBuilder::new(app, SAVE_LABEL, WebviewUrl::App("save.html".into()))
+        .title("Save download")
+        .inner_size(SAVE_SIZE.0, SAVE_SIZE.1)
+        .min_inner_size(SAVE_SIZE.0, SAVE_SIZE.1)
+        .maximizable(false)
+        .minimizable(false)
+        .always_on_top(true)
+        .center()
+        .visible(false)
+        .on_navigation(is_allowed_navigation)
+        .on_new_window(|_url, _features| NewWindowResponse::Deny)
+        .build()?;
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed)
+            && let Some(state) = handle.try_state::<AppState>()
+        {
+            state.save_prompt.clear();
+        }
+    });
+    window.show()?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+pub fn destroy_save_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(SAVE_LABEL) {
+        let _ = app.run_on_main_thread(move || {
+            let _ = window.destroy();
+        });
+    }
+}
+
 /// Toggles the floating Drop Basket window and persists the new enabled state.
 pub fn toggle_drop_basket_window<R: Runtime>(app: &AppHandle<R>) -> bool {
     let currently_open = app.get_webview_window(BASKET_LABEL).is_some();
@@ -364,6 +468,9 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 /// `tauri-plugin-single-instance` callback: validate forwarded URLs, queue them for the UI (never
 /// silently enqueue), and restore/focus or recreate the main window.
 pub fn on_second_instance<R: Runtime>(app: &AppHandle<R>, argv: &[String]) {
+    if argv.iter().any(|arg| arg == BACKGROUND_FLAG) {
+        return;
+    }
     let urls = validate_forwarded_args(argv);
     if !urls.is_empty() {
         if let Some(state) = app.try_state::<AppState>()

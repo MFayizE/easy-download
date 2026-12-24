@@ -72,17 +72,18 @@
       },
       only &&
         canRefresh(only) && {
-          label: "Smart Refresh…",
+          label: "New link…",
           icon: "refresh",
           run: () => actions.refresh(only),
         },
       only &&
-        canRelink(only) && { label: "Relink…", icon: "link", run: () => actions.relink(only) },
+        canRelink(only) && { label: "Locate file…", icon: "link", run: () => actions.relink(only) },
       sendable.length > 0 && {
-        label: `Hand off${count(sendable.length)}…`,
+        label: `Send${count(sendable.length)} to another computer…`,
         icon: "server",
         run: () => actions.handOff(sendable),
       },
+      only && { label: "Details", icon: "info", run: () => actions.inspect(only) },
       rows.length > 0 && {
         label: several ? `Copy ${rows.length} URLs` : "Copy URL",
         icon: "copy",

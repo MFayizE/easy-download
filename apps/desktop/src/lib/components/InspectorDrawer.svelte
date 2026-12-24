@@ -221,7 +221,7 @@
       ["Completed", "Running", "Paused"].includes(r.state) && MEDIA_FILE.test(r.filename);
     const list: (Action | false | undefined)[] = [
       canRefresh(r) && {
-        label: "Smart Refresh",
+        label: "New link",
         icon: "refresh",
         primary: true,
         run: () => onOpenRefresh(r),
@@ -235,7 +235,7 @@
       canPause(r) && { label: "Pause", icon: "pause", run: () => onPause(r) },
       usable && { label: "Open", icon: "external", primary: true, run: () => onOpenFile(r.id) },
       canRelink(r) && {
-        label: "Relink",
+        label: "Locate file",
         icon: "link",
         primary: !usable,
         run: () => onOpenRelink(r),
@@ -256,7 +256,7 @@
         run: () => onRestartFromZero(r),
       },
       canHandOff(r) &&
-        !!onOpenHandoff && { label: "Hand off…", icon: "server", run: () => onOpenHandoff(r) },
+        !!onOpenHandoff && { label: "Send to another computer…", icon: "server", run: () => onOpenHandoff(r) },
       playable &&
         !!onPreviewMedia && {
           label: "Preview in player",
@@ -392,7 +392,7 @@
       <div class="title-wrap">
         <span class="drawer-title" title={effectiveRow.filename}>{effectiveRow.filename}</span>
         <span class="badge">
-          {formatStateLabel(effectiveRow.state, effectiveRow.pauseReason)}
+          {formatStateLabel(effectiveRow.state, effectiveRow.pauseReason, effectiveRow.errorCode)}
           {#if effectiveRow.state === "Finalizing" && progressPercent !== null}{progressPercent}%{/if}
         </span>
         {#if activeProtocol}

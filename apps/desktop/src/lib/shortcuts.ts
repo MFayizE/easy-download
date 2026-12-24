@@ -42,7 +42,7 @@ export const SHORTCUTS: readonly { group: string; items: readonly Shortcut[] }[]
       { keys: "↑ ↓ Home End PgUp PgDn", label: "Move" },
       { keys: "Shift+↑ ↓", label: "Select several rows" },
       { keys: "Ctrl+A", label: "Select all" },
-      { keys: "Enter", label: "Inspect the download" },
+      { keys: "Enter", label: "Open the file, or show the details of a download that is not complete" },
       { keys: "Space", label: "Pause or resume" },
       { keys: "Ctrl+C", label: "Copy the links" },
       { keys: "Shift+F10", label: "Open the menu of the row" },

@@ -54,11 +54,11 @@ describe("InspectorDrawer conditional action-visibility matrix", () => {
     expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Show in folder" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Verify" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Relink" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Smart Refresh" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Locate file" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New link" })).toBeNull();
   });
 
-  it("shows Relink and Remove from list for Completed + Missing", () => {
+  it("shows Locate file and Remove from list for Completed + Missing", () => {
     render(InspectorDrawer, {
       open: true,
       dock: "bottom",
@@ -82,12 +82,12 @@ describe("InspectorDrawer conditional action-visibility matrix", () => {
       onDelete: noop,
       onCopy: noop,
     });
-    expect(screen.getByRole("button", { name: "Relink" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Locate file" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove from list" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
   });
 
-  it("shows Smart Refresh for AwaitingRefresh and Restart from 0 for Failed", () => {
+  it("shows New link for AwaitingRefresh and Restart from 0 for Failed", () => {
     const first = render(InspectorDrawer, {
       open: true,
       dock: "bottom",
@@ -111,7 +111,7 @@ describe("InspectorDrawer conditional action-visibility matrix", () => {
       onDelete: noop,
       onCopy: noop,
     });
-    expect(screen.getByRole("button", { name: "Smart Refresh" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New link" })).toBeTruthy();
     first.unmount();
 
     render(InspectorDrawer, {
@@ -160,7 +160,7 @@ describe("RefreshDialog 409 conflict safety", () => {
       onRestartFromZero: onRestart,
     });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Verify & Refresh" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Check and continue" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(onRestart).not.toHaveBeenCalled();
 

@@ -27,6 +27,7 @@ export const SECTIONS = [
       { id: "overflow", label: "Overflow folder", words: "disk full space second drive" },
       { id: "overwrite", label: "Overwrite existing files", words: "replace rename duplicate" },
       { id: "clipboard", label: "Watch the clipboard", words: "copy url link monitor" },
+      { id: "ask-where", label: "Ask where to save", words: "browser folder location prompt window" },
       { id: "silent", label: "Silent mode", words: "tray notifications toast quiet" },
     ],
   },

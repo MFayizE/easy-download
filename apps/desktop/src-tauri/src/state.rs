@@ -4,7 +4,7 @@
 //! never exposed, `Debug`-redacted), the quit flag that keeps the tray host alive, and UI state.
 
 use std::fmt;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicIsize};
 use std::sync::{Arc, Mutex};
 
 use dm_platform::{AppDirs, AppMode};
@@ -14,6 +14,7 @@ use crate::clipboard::ClipboardMonitor;
 use crate::commands::FolderChoice;
 use crate::daemon::Supervisor;
 use crate::notifications::NotificationCoalescer;
+use crate::save_prompt::SavePrompt;
 use crate::ui_state::UiStore;
 
 /// Recent item displayed inside the floating Drop Basket (last 5 enqueued).
@@ -60,11 +61,17 @@ pub struct AppState {
     pub tray_available: AtomicBool,
     /// Re-entrancy guard for `destroy_to_tray()` (reset inside `create_main_window()`).
     pub destroying: AtomicBool,
+    /// The main window has the focus, as its events say. Not used on Windows, see
+    /// [`crate::window::user_works_in_main_window`].
+    pub main_focused: AtomicBool,
+    /// The `HWND` of the main window on Windows; `0` while it is closed.
+    pub main_window: AtomicIsize,
+    pub main_minimized: AtomicBool,
     /// Validated URLs received from argv (first launch or a second instance), awaiting the UI.
     pub pending_urls: Mutex<Vec<String>>,
     /// Single Rust-owned `/v1/events` WebSocket bridge handle.
     pub bridge: Mutex<Option<EventBridge>>,
-    /// Coalesced silent-mode OS notification rate limiter (`<= 1 / 2 s`).
+    /// Coalesced OS notification rate limiter (`<= 1 / 2 s`).
     pub notifications: Mutex<NotificationCoalescer>,
     /// Last 5 enqueued URLs for the floating Drop Basket.
     pub basket_recent: Mutex<Vec<BasketItemView>>,
@@ -81,6 +88,7 @@ pub struct AppState {
     pub armed_power_countdown: Mutex<Option<dm_protocol::v1::SessionPowerActionDto>>,
     /// Folders that were shown to the web view: the last one picked, and the recent ones.
     offered_folders: Mutex<(Option<String>, Vec<String>)>,
+    pub save_prompt: SavePrompt,
 }
 
 impl AppState {
@@ -99,6 +107,9 @@ impl AppState {
             explicit_quit: AtomicBool::new(false),
             tray_available: AtomicBool::new(false),
             destroying: AtomicBool::new(false),
+            main_focused: AtomicBool::new(false),
+            main_window: AtomicIsize::new(0),
+            main_minimized: AtomicBool::new(false),
             pending_urls: Mutex::new(initial_urls),
             bridge: Mutex::new(None),
             notifications: Mutex::new(NotificationCoalescer::new()),
@@ -109,6 +120,7 @@ impl AppState {
             clipboard: ClipboardMonitor::new(initial_clipboard),
             armed_power_countdown: Mutex::new(None),
             offered_folders: Mutex::default(),
+            save_prompt: SavePrompt::default(),
         }
     }
 

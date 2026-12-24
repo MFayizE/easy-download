@@ -2,7 +2,7 @@
  * Stands in for Tauri in the page: answers every command from memory and records the calls in
  * `window.__calls`. It runs inside the page, so it must not use anything from outside.
  *
- * @param {{ empty?: boolean, theme?: string, prefs?: object }} options
+ * @param {{ empty?: boolean, browserWorks?: boolean, theme?: string, prefs?: object }} options
  */
 export function mockTauri(options) {
   const now = Date.now();
@@ -23,6 +23,20 @@ export function mockTauri(options) {
     pauseReason: null,
     ...over,
   });
+  const browser = (id, over = {}) => ({
+    browser: id,
+    state: "absent",
+    detail: "Not registered",
+    hostPath: null,
+    mode: null,
+    manifestPath: null,
+    registryKey: null,
+    onThisComputer: true,
+    extension: "manual",
+    lastContactMs: null,
+    sharedWith: [],
+    ...over,
+  });
   const running = { speedBps: 12_400_000, etaSecs: 94, protocol: "h2" };
   const rows = options.empty
     ? []
@@ -35,8 +49,14 @@ export function mockTauri(options) {
         row("r6", "holiday-photos.zip", "Completed", { category: "Archives" }),
         row("r7", "design-tokens.png", "Completed", { category: "Images" }),
         row("r8", "old-installer.exe", "Completed", { filePresence: "Missing" }),
-        row("r9", "expired-link.tar.zst", "AwaitingRefresh", { category: "Archives" }),
-        row("r10", "broken-mirror.deb", "Failed", { errorCode: "http_status" }),
+        row("r9", "expired-link.tar.zst", "AwaitingRefresh", {
+          category: "Archives",
+          errorMessage: "The link has expired, or the site wants you to sign in (HTTP 403)",
+        }),
+        row("r10", "broken-mirror.deb", "Failed", {
+          errorCode: "http_status",
+          errorMessage: "The server does not have this file (HTTP 404)",
+        }),
       ];
   const count = (key) =>
     rows.reduce((all, r) => ({ ...all, [r[key]]: (all[r[key]] ?? 0) + 1 }), {});
@@ -234,8 +254,15 @@ export function mockTauri(options) {
     list_remotes: () => [],
     list_signing_keys: () => [],
     native_host_status: () => [
-      { browser: "chrome", state: "absent", detail: "Not registered", hostPath: null, mode: null },
+      browser("chrome", { sharedWith: ["brave"] }),
+      browser("edge", { state: "installed" }),
+      browser("firefox", options.browserWorks ? { state: "installed", lastContactMs: now - 3_600_000 } : {}),
+      browser("brave", { onThisComputer: false, sharedWith: ["chrome"] }),
+      browser("chromium", { onThisComputer: false }),
     ],
+    open_extension_folder: () => ({
+      path: "C:\\Users\\Alexandra\\AppData\\Local\\downdeck-data\\browser-extension\\Downdeck extension",
+    }),
     get_app_info: () => ({
       desktopVersion: "0.1.0",
       daemonVersion: "0.1.0",
@@ -261,6 +288,16 @@ export function mockTauri(options) {
         signatureStatus: "not_checked",
       },
     }),
+    get_save_prompt: () => ({
+      items: rows.slice(0, 1).map((r) => ({
+        ...r,
+        site: "downloads.example.com",
+        folder: r.destDir,
+      })),
+      recentFolders: ["D:\\Downloads", "D:\\Videos", "E:\\Work\\Projects"],
+      theme: prefs.theme,
+    }),
+    pick_save_folder: () => ({ path: "E:\\Archive" }),
     get_basket_recent: () => ({
       items: rows.slice(0, 5).map((r) => ({ id: r.id, label: r.filename, state: r.state })),
       globalBps: 24_800_000,

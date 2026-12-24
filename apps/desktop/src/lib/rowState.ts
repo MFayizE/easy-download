@@ -21,5 +21,8 @@ export const canOpen = (r: Row): boolean =>
 export const canRefresh = (r: Row): boolean => r.state === "AwaitingRefresh";
 export const canRelink = (r: Row): boolean =>
   r.state === "Completed" && (r.filePresence === "Missing" || r.filePresence === "Relocated");
+/** The file is gone from the place where Downdeck left it. */
+export const isMissing = (r: Row): boolean =>
+  r.state === "Completed" && r.filePresence === "Missing";
 /** This only hides the action where a hand-off makes no sense. */
 export const canHandOff = (r: Row): boolean => canCancel(r) && /^https?:/i.test(r.url) && !isTorrent(r);

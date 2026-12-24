@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import Icon from "./lib/brand/Icon.svelte";
   import AddUrlDialog from "./lib/components/AddUrlDialog.svelte";
   import CommandPalette from "./lib/components/CommandPalette.svelte";
   import DeleteFilesDialog from "./lib/components/DeleteFilesDialog.svelte";
@@ -17,8 +18,10 @@
   import ToastStack from "./lib/components/ToastStack.svelte";
   import Toolbar from "./lib/components/Toolbar.svelte";
   import { Deck } from "./lib/deck.svelte";
+  import { setupHint, type SetupHint } from "./lib/browsers";
   import { openDialogs } from "./lib/focusTrap";
   import { Inspector } from "./lib/inspector.svelte";
+  import { messageOf } from "./lib/errors";
   import { api } from "./lib/ipc";
   import { Notices } from "./lib/notices.svelte";
   import { paletteCommands } from "./lib/paletteCommands";
@@ -53,6 +56,7 @@
   let clipboardUrl = $state<string | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
   let viewportWidth = $state(window.innerWidth);
+  let setup = $state.raw<SetupHint | null>(null);
 
   // Open dialogs. A value is what the dialog is about.
   let addText = $state<string | null>(null);
@@ -147,7 +151,7 @@
 
   function handedOff(results: HandoffResult[]) {
     const withheld = [...new Set(results.flatMap((r) => r.withheldHeaders))];
-    const what = results.length > 1 ? `Handed off ${results.length} downloads` : "Handed off";
+    const what = results.length > 1 ? `Sent ${results.length} downloads` : "Sent";
     const notSent =
       withheld.length > 0 ? ` Not sent: ${withheld.join(", ")}. The site may need them.` : "";
     notices.show(`${what} to ${results[0]?.handoff.remoteLabel}.${notSent}`, "ok");
@@ -160,7 +164,12 @@
     togglePause: (row) => void deck.togglePause(row),
     pause: (ids) => void deck.pause(ids),
     resume: (ids) => void deck.resume(ids),
-    open: (id) => void notices.attempt(api.openFile(id), "Could not open the file."),
+    open: (id) =>
+      void api.openFile(id).catch((err: unknown) => {
+        notices.show(messageOf(err, "Could not open the file."), "err");
+        // The file may be gone, and then the list says so.
+        void deck.refresh();
+      }),
     reveal: (id) =>
       void notices.attempt(api.revealInFolder(id), "Could not show the file in its folder."),
     refresh: (row) => (refreshRow = row),
@@ -183,6 +192,28 @@
   async function pasteLink() {
     const text = await navigator.clipboard?.readText().catch(() => "");
     if (text && isAddable(text)) openAdd(text.trim());
+  }
+
+  // --- Links dropped on the window ---------------------------------------------------------------
+
+  const LINK_TYPES = ["text/uri-list", "text/plain"] as const;
+
+  function ondragover(e: DragEvent) {
+    const types = e.dataTransfer?.types ?? [];
+    if (openDialogs() > 0 || !LINK_TYPES.some((type) => types.includes(type))) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  }
+
+  function ondrop(e: DragEvent) {
+    // The page of a dropped file must never replace the window.
+    e.preventDefault();
+    if (openDialogs() > 0) return;
+    const text = LINK_TYPES.map((type) => e.dataTransfer?.getData(type)).find(Boolean) ?? "";
+    // In a list of links, lines with "#" are comments.
+    const links = text.split(/\r?\n/).filter((line) => line.trim() && !line.startsWith("#"));
+    if (isAddable(links.join("\n"))) openAdd(links.join("\n"));
+    else notices.show("Only links can be dropped here.");
   }
 
   const SHORTCUT_ACTIONS: Record<ShortcutId, () => unknown> = {
@@ -221,6 +252,16 @@
     }),
   );
 
+  /** Until the first steps are done or dismissed, the main window looks for a working browser. */
+  async function checkBrowsers() {
+    if (prefs.firstRunDismissed || setup?.done) return;
+    try {
+      setup = setupHint(await api.nativeHostStatus());
+    } catch {
+      // The settings say why, when somebody opens them.
+    }
+  }
+
   // --- Daemon --------------------------------------------------------------------------------
 
   async function start() {
@@ -234,6 +275,7 @@
       deck.connection = connection;
       portable = portableStatus;
       prefs.load(stored);
+      void checkBrowsers();
       if (pending[0]) openAdd(pending[0]);
       if (connection.state === "connected") await deck.refresh();
     } catch {
@@ -245,6 +287,7 @@
         if (state.state === "connected") void deck.refresh();
       }),
       api.onSilentModeChanged((silent) => (prefs.silentMode = silent)),
+      api.onAskWhereToSaveChanged((ask) => (prefs.askWhereToSave = ask)),
       api.onExternalUrls((urls) => {
         if (urls[0]) openAdd(urls[0]);
       }),
@@ -266,6 +309,8 @@
       if (deck.connection.state === "connected" && document.visibilityState === "visible") {
         void deck.loadStats();
       }
+      // The extension can start to work while this window is in view but has no new focus.
+      if (setup?.action && document.visibilityState === "visible") void checkBrowsers();
     }, STATS_POLL_MS);
     return () => {
       clearInterval(poll);
@@ -277,7 +322,7 @@
   });
 </script>
 
-<svelte:window {onkeydown} onresize={() => (viewportWidth = window.innerWidth)} />
+<svelte:window {onkeydown} {ondragover} {ondrop} onresize={() => (viewportWidth = window.innerWidth)} onfocus={() => void checkBrowsers()} />
 
 <div class="shell">
   <Sidebar
@@ -301,17 +346,36 @@
 
     {#if deck.connection.state === "disconnected"}
       <div class="banner" role="alert">
-        <span>Daemon disconnected: {deck.connection.reason}</span>
+        <span>Downloads are not running. {deck.connection.reason}</span>
         <button type="button" class="btn small" onclick={() => void retryConnection()}>
           Retry
         </button>
       </div>
     {/if}
 
+    {#if !deck.isEmpty && !prefs.firstRunDismissed && setup?.action}
+      <section class="banner setup" aria-label="First steps">
+        <Icon name="globe" size={16} />
+        <span>{setup.text}</span>
+        <button type="button" class="btn small" onclick={() => (settingsAt = "extension")}>
+          {setup.action}
+        </button>
+        <button
+          type="button"
+          class="btn ghost icon-only small"
+          aria-label="Dismiss first steps"
+          onclick={() => prefs.update({ firstRunDismissed: true })}
+        >
+          <Icon name="close" size={16} />
+        </button>
+      </section>
+    {/if}
+
     <main class:dock-right={drawerShown && dock === "right"}>
       {#if deck.isEmpty}
         <EmptyDeck
           firstRun={!prefs.firstRunDismissed}
+          {setup}
           onAdd={() => openAdd()}
           onConnectBrowser={() => (settingsAt = "extension")}
           onChooseFolder={() => void chooseDefaultFolder()}
@@ -421,7 +485,10 @@
     onPowerAction={setPowerAction}
     onChanged={() => void deck.loadStats()}
     onOpenShortcuts={() => (shortcutsOpen = true)}
-    onClose={() => (settingsAt = null)}
+    onClose={() => {
+      settingsAt = null;
+      void checkBrowsers();
+    }}
   />
 {/if}
 
@@ -502,5 +569,12 @@
     background: var(--bg-subtle);
     color: var(--status-danger);
     font-size: var(--fs-sm);
+  }
+  .setup {
+    border-bottom-color: var(--line-hairline);
+    color: var(--text-primary);
+  }
+  .setup span {
+    flex: 1;
   }
 </style>

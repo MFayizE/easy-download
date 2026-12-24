@@ -129,6 +129,19 @@ export const DROP_BASKET_PERMISSIONS = [
   "allow-get-basket-recent",
 ];
 
+/** The window that asks where to save browser downloads: its own commands and nothing else. */
+export const SAVE_PERMISSIONS = [
+  "core:event:allow-listen",
+  "core:event:allow-unlisten",
+  "allow-get-save-prompt",
+  "allow-pick-save-folder",
+  "allow-finish-save-prompt",
+  "allow-discard-save-prompt",
+];
+
+/** Each secondary window with exactly the permissions it has. */
+const SECONDARY = { "drop-basket": DROP_BASKET_PERMISSIONS, save: SAVE_PERMISSIONS };
+
 /** `["get_health", ...]` from build.rs `APP_COMMANDS`. */
 export function parseBuildCommands(buildRs) {
   const m = /APP_COMMANDS\s*:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\]\s*;/.exec(buildRs);
@@ -233,8 +246,9 @@ const CORE_PERMISSIONS = ["core:event:allow-listen", "core:event:allow-unlisten"
 
 function checkCapabilities(capabilities, buildCommands, fail) {
   const allowedPlain = new Set(buildCommands.map((c) => `allow-${c.replaceAll("_", "-")}`));
+  const saveOnly = SAVE_PERMISSIONS.filter((p) => !CORE_PERMISSIONS.includes(p));
   const allowedMain = new Set([...CORE_PERMISSIONS, ...allowedPlain]);
-  const allowedBasket = new Set(DROP_BASKET_PERMISSIONS);
+  for (const p of saveOnly) allowedMain.delete(p);
   const grantedMain = new Set();
   const entries = Object.entries(capabilities);
   if (entries.length === 0) fail("no capability files found");
@@ -243,17 +257,18 @@ function checkCapabilities(capabilities, buildCommands, fail) {
     if (cap.webviews) fail(`capabilities/${file}: webviews scoping is not used`);
     const wins = JSON.stringify(cap.windows);
     const isMain = file === "default.json";
-    const isBasket = file === "drop-basket.json";
+    const label = file.replace(/\.json$/, "");
+    const exact = Object.hasOwn(SECONDARY, label) ? SECONDARY[label] : undefined;
     if (isMain) {
       if (wins !== JSON.stringify(["main"]))
         fail(`capabilities/${file}: windows must be exactly ["main"]`);
-    } else if (isBasket) {
-      if (wins !== JSON.stringify(["drop-basket"]))
-        fail(`capabilities/${file}: windows must be exactly ["drop-basket"]`);
+    } else if (exact) {
+      if (wins !== JSON.stringify([label]))
+        fail(`capabilities/${file}: windows must be exactly ["${label}"]`);
     } else {
-      fail(`capabilities/${file}: unexpected capability file (windows must be strictly ["main"] or ["drop-basket"])`);
+      fail(`capabilities/${file}: unexpected capability file (windows must be strictly ["main"], ["drop-basket"] or ["save"])`);
     }
-    const allowSet = isBasket ? allowedBasket : allowedMain;
+    const allowSet = exact ? new Set(exact) : allowedMain;
     const seen = new Set();
     for (const p of cap.permissions ?? []) {
       const id = typeof p === "string" ? p : p?.identifier;
@@ -268,13 +283,13 @@ function checkCapabilities(capabilities, buildCommands, fail) {
       seen.add(id);
       if (isMain) grantedMain.add(id);
     }
-    if (isBasket) {
-      for (const req of DROP_BASKET_PERMISSIONS) {
-        if (!seen.has(req)) fail(`capabilities/${file}: missing required minimal permission ${req}`);
-      }
+    for (const req of exact ?? []) {
+      if (!seen.has(req)) fail(`capabilities/${file}: missing required minimal permission ${req}`);
     }
   }
-  for (const c of allowedPlain) if (!grantedMain.has(c)) fail(`no capability grants ${c} (command would be uncallable)`);
+  for (const label of Object.keys(SECONDARY))
+    if (!capabilities[`${label}.json`]) fail(`capabilities/${label}.json is missing`);
+  for (const c of allowedPlain) if (!saveOnly.includes(c) && !grantedMain.has(c)) fail(`no capability grants ${c} (command would be uncallable)`);
 }
 
 /** Pure checker. Returns an array of error strings (empty = pass). */
@@ -344,12 +359,10 @@ export function checkAll(inputs) {
   const windowRs = sources["src/window.rs"] ?? "";
   const navCount = (windowRs.match(/\.on_navigation\(/g) ?? []).length;
   const newWinCount = (windowRs.match(/\.on_new_window\(/g) ?? []).length;
-  if (navCount < 1) fail("src/window.rs: on_navigation guard missing");
-  if (newWinCount < 1) fail("src/window.rs: on_new_window deny missing");
-  if (/create_drop_basket_window/.test(windowRs)) {
-    if (navCount < 2) fail("src/window.rs: create_drop_basket_window missing on_navigation guard");
-    if (newWinCount < 2) fail("src/window.rs: create_drop_basket_window missing on_new_window deny");
-  }
+  const windowCount = (windowRs.match(/WebviewWindowBuilder::(new|from_config)\(/g) ?? []).length;
+  if (windowCount < 1) fail("src/window.rs: no window is built here");
+  if (navCount !== windowCount) fail("src/window.rs: a window has no on_navigation guard");
+  if (newWinCount !== windowCount) fail("src/window.rs: a window has no on_new_window deny");
   if (!/\.destroy\(\)/.test(windowRs)) fail("src/window.rs: window.destroy() missing (tray lifecycle)");
   if (/\.hide\(\)/.test(windowRs.replace(/\/\/.*$/gm, "")))
     fail("src/window.rs: window.hide() is forbidden (tray lifecycle must destroy the window)");

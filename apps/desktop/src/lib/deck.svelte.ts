@@ -1,5 +1,5 @@
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { clockTime } from "./format";
+import { clockTime, shortReason } from "./format";
 import { api } from "./ipc";
 import type { Notices } from "./notices.svelte";
 import type { Preferences } from "./preferences.svelte";
@@ -431,9 +431,12 @@ export class Deck {
 
   /** Removes downloads together with their files. The caller has asked the user. */
   async deleteFiles(ids: readonly string[]): Promise<void> {
-    for (const id of ids) {
-      await api.cancelDownload(id, true).catch(() => {});
-      await api.deleteDownload(id, true).catch(() => {});
+    let kept = 0;
+    // The daemon stops a running download itself.
+    for (const id of ids) await api.deleteDownload(id, true).catch(() => (kept += 1));
+    if (kept > 0) {
+      const what = kept === 1 ? "1 file was" : `${kept} files were`;
+      this.#notices.show(`${what} not deleted. Another program may be using it.`, "err");
     }
     this.selection = createSelection();
     await this.refresh();
@@ -535,14 +538,25 @@ export class Deck {
     const notices = this.#notices;
     switch (evt.type) {
       case "state_changed":
-        this.#patch(evt.id, { state: evt.to, pauseReason: null });
+        this.#patch(evt.id, {
+          state: evt.to,
+          pauseReason: null,
+          errorCode: null,
+          errorMessage: null,
+        });
         if (evt.to === "Paused") void this.#readPauseReason(evt.id);
+        if (evt.to === "Queued" || evt.to === "AwaitingRefresh") void this.#readWaitReason(evt.id);
         this.#log(evt.id, `${evt.from} → ${evt.to}`);
         this.#changed(evt.id, evt.to);
         break;
       case "completed": {
         const { totalBytes } = evt;
-        const change = { state: "Completed", downloadedBytes: totalBytes, totalBytes } as const;
+        const change = {
+          state: "Completed",
+          filePresence: "Present",
+          downloadedBytes: totalBytes,
+          totalBytes,
+        } as const;
         const name = this.#patch(evt.id, change);
         if (name) {
           notices.announce(`${name} completed`);
@@ -553,10 +567,14 @@ export class Deck {
         break;
       }
       case "download_failed": {
-        const name = this.#patch(evt.id, { state: "Failed", errorCode: evt.code });
+        const name = this.#patch(evt.id, {
+          state: "Failed",
+          errorCode: evt.code,
+          errorMessage: evt.message,
+        });
         if (name) {
           notices.announce(`${name} failed`);
-          notices.notify(`Failed: ${name}`, "err");
+          notices.notify(`Failed: ${name}. ${shortReason(evt.message)}`, "err");
         }
         this.#log(evt.id, `Failed (${evt.code}): ${evt.message}`);
         this.#changed(evt.id, "Failed");
@@ -564,9 +582,9 @@ export class Deck {
       }
       case "smart_refresh_required":
         this.#patch(evt.downloadId, { state: "AwaitingRefresh" });
-        this.#log(evt.downloadId, "Smart Refresh required (link expired)");
-        notices.announce(`${evt.filename} needs refresh`);
-        notices.notify(`Refresh needed: ${evt.filename}`);
+        this.#log(evt.downloadId, "A new link is needed");
+        notices.announce(`${evt.filename} needs a new link`);
+        notices.notify(`New link needed: ${evt.filename}`);
         this.#changed(evt.downloadId, "AwaitingRefresh");
         break;
       case "rule_applied":
@@ -595,6 +613,17 @@ export class Deck {
       this.#notices.announce(`${name} paused: metered connection`);
     } catch {
       // The row says "Paused", which is true as well.
+    }
+  }
+
+  /** A download that waits after a network failure is not one that waits for its turn. */
+  async #readWaitReason(id: string): Promise<void> {
+    try {
+      const { summary } = await api.getDownloadDetail(id);
+      if (this.cache.rows.get(id)?.state !== "Queued" || !summary.errorCode) return;
+      this.#patch(id, { errorCode: summary.errorCode });
+    } catch {
+      // The row says "Queued", which is true as well.
     }
   }
 

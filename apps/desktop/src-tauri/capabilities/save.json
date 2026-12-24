@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "save",
+  "description": "Least-privilege capability strictly for the window that asks where to save browser downloads: its own list, its own folder picker, and the answer.",
+  "windows": [
+    "save"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-get-save-prompt",
+    "allow-pick-save-folder",
+    "allow-finish-save-prompt",
+    "allow-discard-save-prompt"
+  ]
+}

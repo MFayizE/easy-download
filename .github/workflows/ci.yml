@@ -1279,6 +1279,8 @@ jobs:
         run: npm run zip:all
       - name: Development build (dev public key) for ID parity
         run: npm run build:chrome:dev
+      - name: Build for the desktop application (manual public key)
+        run: npm run build:manual
       - name: Security gate R-1..R-14 (incl. zip budgets <= 250 KB, popup JS <= 40 KB gzip)
         run: npm run security
       - name: Design-token parity with apps/desktop

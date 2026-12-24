@@ -1,8 +1,10 @@
 <script lang="ts">
   import Icon from "../brand/Icon.svelte";
+  import type { SetupHint } from "../browsers";
 
   let {
     firstRun,
+    setup,
     onAdd,
     onConnectBrowser,
     onChooseFolder,
@@ -10,6 +12,8 @@
   }: {
     /** Shows the card with the first steps. */
     firstRun: boolean;
+    /** How far the browsers are. `null` until it is known. */
+    setup: SetupHint | null;
     onAdd: () => void;
     onConnectBrowser: () => void;
     onChooseFolder: () => void;
@@ -47,10 +51,10 @@
         </button>
       </div>
       <button type="button" class="step" onclick={onConnectBrowser}>
-        <Icon name="globe" />
+        <Icon name={setup?.done ? "check-circle" : "globe"} />
         <span>
-          <strong>Connect browser extension</strong>
-          <span class="hint">Send downloads from your browser to Downdeck.</span>
+          <strong>{setup?.title ?? "Connect your browser"}</strong>
+          <span class="hint">{setup?.text ?? "Send downloads from your browser to Downdeck."}</span>
         </span>
         <Icon name="chevron-right" size={16} />
       </button>

@@ -192,6 +192,7 @@ pub struct UiPreferencesView {
     pub metered_offer_seen: bool,
     /// The user closed the welcome card of the empty list.
     pub first_run_dismissed: bool,
+    pub ask_where_to_save: bool,
 }
 
 /// Partial update patch for `update_ui_preferences`.
@@ -214,6 +215,7 @@ pub struct UiPreferencesPatch {
     pub media_player_path: Option<Option<String>>,
     pub metered_offer_seen: Option<bool>,
     pub first_run_dismissed: Option<bool>,
+    pub ask_where_to_save: Option<bool>,
 }
 
 fn default_sidebar_width() -> f64 {
@@ -259,6 +261,10 @@ pub struct UiState {
     pub metered_offer_seen: bool,
     #[serde(default)]
     pub first_run_dismissed: bool,
+    /// Ask for the folder of each download that comes from the browser.
+    pub ask_where_to_save: bool,
+    /// The user has been told once that Downdeck goes on when its window is closed.
+    pub tray_hint_shown: bool,
 }
 
 impl Default for UiState {
@@ -283,6 +289,8 @@ impl Default for UiState {
             media_player_path: None,
             metered_offer_seen: false,
             first_run_dismissed: false,
+            ask_where_to_save: true,
+            tray_hint_shown: false,
         }
     }
 }
@@ -374,6 +382,9 @@ fn centered_default(monitors: &[MonitorRect]) -> Placement {
 fn overlap(a_start: i64, a_end: i64, b_start: i64, b_end: i64) -> i64 {
     (a_end.min(b_end) - a_start.max(b_start)).max(0)
 }
+
+/// Inner size of the window that asks where to save, in logical pixels.
+pub const SAVE_SIZE: (f64, f64) = (460.0, 330.0);
 
 /// Width and height of the Drop Basket in logical pixels: a header, a hint and five downloads.
 pub const BASKET_SIZE: (f64, f64) = (280.0, 184.0);
@@ -539,6 +550,7 @@ impl From<UiState> for UiPreferencesView {
             media_player_path: state.media_player_path,
             metered_offer_seen: state.metered_offer_seen,
             first_run_dismissed: state.first_run_dismissed,
+            ask_where_to_save: state.ask_where_to_save,
         }
     }
 }
@@ -606,6 +618,27 @@ impl UiStore {
     pub fn set_drop_basket_enabled(&self, enabled: bool) {
         if let Ok(mut g) = self.inner.lock() {
             g.state.drop_basket_enabled = enabled;
+        }
+    }
+
+    /// `true` the first time only.
+    pub fn take_tray_hint(&self) -> bool {
+        self.inner
+            .lock()
+            .is_ok_and(|mut g| !std::mem::replace(&mut g.state.tray_hint_shown, true))
+    }
+
+    /// Silent mode never opens a window.
+    #[must_use]
+    pub fn asks_where_to_save(&self) -> bool {
+        self.inner
+            .lock()
+            .is_ok_and(|g| g.state.ask_where_to_save && !g.state.silent_mode)
+    }
+
+    pub fn set_asks_where_to_save(&self, ask: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state.ask_where_to_save = ask;
         }
     }
 
@@ -710,6 +743,9 @@ impl UiStore {
             if let Some(dismissed) = patch.first_run_dismissed {
                 g.state.first_run_dismissed = dismissed;
             }
+            if let Some(ask) = patch.ask_where_to_save {
+                g.state.ask_where_to_save = ask;
+            }
             g.state.clone().into()
         };
         self.persist()?;
@@ -799,6 +835,34 @@ mod tests {
         assert!(keep(100, -120) && keep(-216, 100));
         assert!(!keep(100, -121) && !keep(-217, 100));
         assert!(validate_basket_position(None, &monitors).is_none());
+    }
+
+    #[test]
+    fn browser_downloads_are_asked_about_unless_switched_off_or_silent() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join(FILE_NAME);
+        let mut old = serde_json::to_value(UiState::default()).expect("json");
+        old.as_object_mut()
+            .expect("object")
+            .remove("ask_where_to_save")
+            .expect("saved under this name");
+        std::fs::write(&path, old.to_string()).expect("write");
+        let store = UiStore::load(path.clone());
+        assert!(
+            store.asks_where_to_save(),
+            "on for a file of an older version"
+        );
+        store.set_silent_mode(true);
+        assert!(!store.asks_where_to_save());
+        store.set_silent_mode(false);
+        let off = serde_json::from_str(r#"{"askWhereToSave":false}"#).expect("change");
+        assert!(
+            !store
+                .apply_preferences_patch(off)
+                .expect("apply")
+                .ask_where_to_save
+        );
+        assert!(!UiStore::load(path).asks_where_to_save());
     }
 
     #[test]

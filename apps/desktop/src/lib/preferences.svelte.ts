@@ -27,6 +27,7 @@ export class Preferences {
   /** `true` until the stored value is known, so that nothing is offered too early. */
   meteredOfferSeen = $state(true);
   firstRunDismissed = $state(true);
+  askWhereToSave = $state(true);
 
   load(stored: UiPreferencesView): void {
     const columns = stored.columns.length > 0 ? stored.columns : this.columns;

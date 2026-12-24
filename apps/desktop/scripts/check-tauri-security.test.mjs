@@ -131,6 +131,18 @@ describe("capability negative fixtures", () => {
     failsWith((i) => { basketCap(i).permissions.push("opener:allow-open-path"); }, "banned permission");
     failsWith((i) => { i.capabilities["extra.json"] = { windows: ["main"], permissions: [] }; }, "unexpected capability file");
   });
+  it("gives the save window its own commands, and those to no other window", () => {
+    const saveCap = (i) => i.capabilities["save.json"];
+    failsWith((i) => { saveCap(i).windows = ["main", "save"]; }, 'windows must be exactly ["save"]');
+    for (const other of ["allow-relink-download", "allow-open-file", "allow-pick-directory", "core:window:allow-close"])
+      failsWith((i) => { saveCap(i).permissions.push(other); }, "not on the allow-list");
+    failsWith((i) => { saveCap(i).permissions.pop(); }, "missing required minimal permission");
+    failsWith((i) => { delete i.capabilities["save.json"]; }, "save.json is missing");
+    for (const own of ["allow-finish-save-prompt", "allow-discard-save-prompt"]) {
+      failsWith((i) => { cap(i).permissions.push(own); }, "not on the allow-list");
+      failsWith((i) => { basketCap(i).permissions.push(own); }, "not on the allow-list");
+    }
+  });
   it("lets the drop basket start a drag and use no other window permission", () => {
     expect(basketCap(base()).permissions.filter((p) => p.startsWith("core:window:"))).toEqual([
       "core:window:allow-start-dragging",

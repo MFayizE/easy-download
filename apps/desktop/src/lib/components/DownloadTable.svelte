@@ -10,6 +10,7 @@
     formatSpeed,
     formatStateLabel,
     formatTime,
+    shortReason,
     stateTone,
   } from "../format";
   import {
@@ -32,7 +33,7 @@
   import type { IconName } from "../brand/icons";
   import { fileIcon } from "../fileKind";
   import type { RowActions } from "../rowActions";
-  import { canOpen, canPause, canResume } from "../rowState";
+  import { canOpen, canPause, canResume, isMissing } from "../rowState";
   import RowMenu from "./RowMenu.svelte";
 
   let {
@@ -79,13 +80,38 @@
   let rowMenu = $state<{ x: number; y: number } | null>(null);
   let resizing = $state<{ id: ColumnId; startX: number; startW: number } | null>(null);
 
-  let visibleCols = $derived(columns.filter((c) => c.visible));
+  /** Columns that go first when the window is too narrow for all. The state always stays. */
+  const LESS_IMPORTANT: readonly ColumnId[] = [
+    "destDir",
+    "category",
+    "added",
+    "protocol",
+    "eta",
+    "speed",
+    "size",
+  ];
+  const MIN_NAME_PX = 120;
+  /** Other columns go before a name gets shorter than this. */
+  const GOOD_NAME_PX = 200;
+  let viewportPx = $state(0);
+
+  const widthOf = (cols: readonly ColumnPref[], namePx = MIN_NAME_PX) =>
+    cols.reduce((sum, c) => sum + (c.id === "filename" ? namePx : c.width), 0);
+
+  let visibleCols = $derived.by(() => {
+    let cols = columns.filter((c) => c.visible);
+    for (const id of LESS_IMPORTANT) {
+      if (viewportPx === 0 || widthOf(cols, GOOD_NAME_PX) <= viewportPx) break;
+      cols = cols.filter((c) => c.id !== id);
+    }
+    return cols;
+  });
   let gridTemplate = $derived(
     visibleCols
-      .map((c) => (c.id === "filename" ? `minmax(140px, ${c.width}px)` : `${c.width}px`))
+      .map((c) => (c.id === "filename" ? `minmax(${MIN_NAME_PX}px, ${c.width}px)` : `${c.width}px`))
       .join(" "),
   );
-  let totalWidth = $derived(visibleCols.reduce((acc, c) => acc + c.width, 0));
+  let totalWidth = $derived(widthOf(visibleCols));
 
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: 0,
@@ -198,6 +224,20 @@
     onColumnsChange(moveColumn(columns, id, targetCol.id));
   }
 
+  /** A complete file opens. For everything else there are the details. */
+  function openOrInspect(row: DownloadRow) {
+    if (canOpen(row)) actions.open(row.id);
+    else actions.inspect(row);
+  }
+
+  /** What stands under the name of a download that did not work. */
+  function reasonOf(row: DownloadRow): string {
+    if (isMissing(row)) return "The file was moved or deleted.";
+    return ["Failed", "AwaitingRefresh", "Queued"].includes(row.state)
+      ? shortReason(row.errorMessage)
+      : "";
+  }
+
   function handleRowClick(e: MouseEvent, row: DownloadRow, index: number) {
     onFocusIndexChange(index);
     if (e.shiftKey) {
@@ -276,7 +316,7 @@
       const row = id ? rowMap.get(id) : undefined;
       if (row) {
         e.preventDefault();
-        actions.inspect(row);
+        openOrInspect(row);
       }
     } else if (e.key === "Delete") {
       const ids = selectedIds();
@@ -345,6 +385,7 @@
   class="table-viewport"
   style={`scroll-padding-block-end:${bottomPaddingPx}px;`}
   bind:this={scrollEl}
+  bind:clientWidth={viewportPx}
   role="grid"
   aria-label="Downloads"
   aria-rowcount={Math.max(totalCount, rowOrder.length)}
@@ -422,7 +463,9 @@
           {#if row}
             {@const selected = isRowSelected(selection, row.id)}
             {@const pct = formatPercent(row.downloadedBytes, row.totalBytes)}
-            {@const tone = stateTone(row.state)}
+            {@const missing = isMissing(row)}
+            {@const tone = missing ? "warning" : stateTone(row.state)}
+            {@const reason = reasonOf(row)}
             <div
               id={`dl-row-${row.id}`}
               class="row"
@@ -434,7 +477,7 @@
               aria-selected={selected}
               style={`height:${vItem.size}px;transform:translateY(${vItem.start}px);grid-template-columns:${gridTemplate};`}
               onclick={(e) => handleRowClick(e, row, vItem.index)}
-              ondblclick={() => actions.inspect(row)}
+              ondblclick={() => openOrInspect(row)}
               onkeydown={() => {}}
               oncontextmenu={(e) => openRowMenu(e, row, vItem.index)}
             >
@@ -452,7 +495,12 @@
                 {:else if col.id === "filename"}
                   <div class="td name-cell" role="gridcell" title={row.filename}>
                     <Icon name={fileIcon(row)} size={16} />
-                    <span class="ellipsis name">{row.filename}</span>
+                    <span class="name">
+                      <span class="ellipsis">{row.filename}</span>
+                      {#if reason}
+                        <span class="ellipsis reason" title={row.errorMessage ?? reason}>{reason}</span>
+                      {/if}
+                    </span>
                     <span class="quick">
                       {#if canPause(row) || canResume(row)}
                         {@render quick(
@@ -489,8 +537,12 @@
                   <div class="td mono-center" role="gridcell">{formatProtocol(row.protocol)}</div>
                 {:else if col.id === "status"}
                   <div class={`td status-cell tone-${tone}`} role="gridcell">
-                    <Icon name={stateIcon(row.state)} size={16} />
-                    <span class="ellipsis">{formatStateLabel(row.state, row.pauseReason)}</span>
+                    <Icon name={missing ? "alert" : stateIcon(row.state)} size={16} />
+                    <span class="ellipsis">
+                      {missing
+                        ? "File missing"
+                        : formatStateLabel(row.state, row.pauseReason, row.errorCode)}
+                    </span>
                   </div>
                 {:else if col.id === "added"}
                   <div class="td num" role="gridcell">{formatTime(row.createdAt)}</div>
@@ -533,7 +585,11 @@
               disabled={col.id === "filename"}
               onchange={() => toggleColVisibility(col.id)}
             />
-            <span>{meta?.label ?? col.id}</span>
+            <span>
+              {meta?.label ?? col.id}{col.visible && !visibleCols.some((c) => c.id === col.id)
+                ? " (no room now)"
+                : ""}
+            </span>
           </label>
           <span class="menu-order">
             <button type="button" class="mini" aria-label={`Move ${meta?.label} left`} onclick={() => shiftColumn(col.id, -1)}><Icon name="chevron-left" size={16} /></button>
@@ -668,7 +724,17 @@
     color: var(--text-secondary);
   }
   .name {
+    display: flex;
     flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 16px;
+  }
+  .reason {
+    color: var(--text-secondary);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-regular);
+    line-height: 14px;
   }
   .quick {
     display: none;

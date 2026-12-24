@@ -44,6 +44,10 @@ const APP_COMMANDS: &[&str] = &[
     "toggle_drop_basket",
     "close_drop_basket",
     "get_basket_recent",
+    "get_save_prompt",
+    "pick_save_folder",
+    "finish_save_prompt",
+    "discard_save_prompt",
     "take_pending_urls",
     "check_for_updates",
     "download_update",
@@ -52,6 +56,8 @@ const APP_COMMANDS: &[&str] = &[
     "native_host_install_plan",
     "native_host_install",
     "native_host_uninstall",
+    "open_extension_folder",
+    "open_extension_store",
     "list_sidecars",
     "install_sidecar",
     "approve_sidecar_path",
@@ -92,7 +98,52 @@ const APP_COMMANDS: &[&str] = &[
     "quit_and_stop_daemon",
 ];
 
+/// The extension for browsers without a listing in a store, made by `npm run build:manual`.
+const EXTENSION_DIR: &str = "../../extension/.output/chrome-mv3-manual";
+
+/// Writes `extension_files.rs`: names and contents of the extension. Without a build of the extension the
+/// list is empty, and the application does not offer to add it. A release must have it.
+fn embed_extension() -> std::io::Result<()> {
+    println!("cargo:rerun-if-changed={EXTENSION_DIR}");
+    println!("cargo:rerun-if-env-changed=DOWNDECK_REQUIRE_EXTENSION");
+    let root = std::path::Path::new(EXTENSION_DIR);
+    let mut files = Vec::new();
+    if root.join("manifest.json").is_file() {
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if let Ok(name) = path.strip_prefix(root) {
+                    let name = name.to_string_lossy().replace('\\', "/");
+                    files.push((name, std::fs::canonicalize(&path)?));
+                }
+            }
+        }
+    } else if std::env::var_os("DOWNDECK_REQUIRE_EXTENSION").is_some() {
+        panic!("{EXTENSION_DIR} is missing: run `npm run build:manual` in apps/extension");
+    }
+    files.sort();
+    let lines: Vec<String> = files
+        .iter()
+        .map(|(name, path)| {
+            let path = path.display().to_string();
+            format!("    ({name:?}, include_bytes!({path:?})),\n")
+        })
+        .collect();
+    let list = lines.concat();
+    let out = std::env::var("OUT_DIR").map_err(std::io::Error::other)?;
+    std::fs::write(
+        std::path::Path::new(&out).join("extension_files.rs"),
+        format!("pub static EXTENSION_FILES: &[(&str, &[u8])] = &[\n{list}];\n"),
+    )
+}
+
 fn main() {
+    if let Err(err) = embed_extension() {
+        panic!("the extension could not be embedded: {err}");
+    }
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(APP_COMMANDS));
     if let Err(err) = tauri_build::try_build(attributes) {

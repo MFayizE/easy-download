@@ -40,7 +40,7 @@ afterEach(() => cleanup());
 describe("Part A regression tests", () => {
   const noop = () => {};
 
-  it("shows Relink for Relocated files and exposes checksum algo picker + expected hex", async () => {
+  it("shows Locate file for Relocated files and exposes checksum algo picker + expected hex", async () => {
     const onVerify = vi.fn().mockResolvedValue({
       matched: true,
       algo: "sha256",
@@ -72,7 +72,7 @@ describe("Part A regression tests", () => {
       onCopy: noop,
     });
 
-    expect(screen.getByRole("button", { name: "Relink" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Locate file" })).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Verify" }));
     const select = screen.getByLabelText("Checksum algorithm") as HTMLSelectElement;
     await fireEvent.change(select, { target: { value: "sha256" } });
@@ -100,7 +100,7 @@ describe("Part A regression tests", () => {
       onRestartFromZero: async () => {},
     });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Verify & Refresh" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Check and continue" }));
     expect(await screen.findByText(/Block 0 BLAKE3 changed/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Restart from zero" })).toBeTruthy();
   });

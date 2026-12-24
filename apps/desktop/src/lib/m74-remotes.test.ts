@@ -106,12 +106,12 @@ describe("hand-off", () => {
     expect(screen.getByText("Cookie, Referer")).toBeTruthy();
     expect(screen.getByText("https://nas.example:8443")).toBeTruthy();
 
-    await fireEvent.click(button("Hand off"));
+    await fireEvent.click(button("Send"));
     expect(send).toHaveBeenLastCalledWith({ id: row.id, remoteId: "a", sendHeaders: false });
     await waitFor(() => expect(props.onDone).toHaveBeenCalledWith([result]));
 
     await fireEvent.click(consent);
-    await fireEvent.click(button("Hand off"));
+    await fireEvent.click(button("Send"));
     expect(send).toHaveBeenLastCalledWith({ id: row.id, remoteId: "a", sendHeaders: true });
 
     // Another destination and another opening both ask again.
@@ -129,7 +129,7 @@ describe("hand-off", () => {
     const { props } = open([]);
     await screen.findByRole("combobox");
     expect(screen.queryByRole("checkbox")).toBeNull();
-    await fireEvent.click(button("Hand off"));
+    await fireEvent.click(button("Send"));
     expect((await screen.findByRole("alert")).textContent).toBe("The remote is too old.");
     expect(props.onDone).not.toHaveBeenCalled();
   });
@@ -169,14 +169,14 @@ describe("hand-off", () => {
       onOpenHandoff,
     };
     const { rerender } = render(InspectorDrawer, props);
-    await fireEvent.click(button("Hand off…"));
+    await fireEvent.click(button("Send to another computer…"));
     expect(onOpenHandoff).toHaveBeenCalledWith(row);
     for (const other of [
       { ...row, state: "Completed" as const },
       { ...row, url: "sftp://example.com/file" },
     ]) {
       await rerender({ ...props, row: other });
-      expect(screen.queryByRole("button", { name: "Hand off…" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Send to another computer…" })).toBeNull();
     }
   });
 });

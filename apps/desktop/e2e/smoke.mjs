@@ -200,6 +200,15 @@ for (const theme of ["light", "dark"]) {
       check(`list ${theme} ${width}`, { theme, width }, async (page, shoot) => {
         await page.getByText("ubuntu-26.04-desktop-amd64.iso").waitFor();
         assert.deepEqual(await clipped(page), []);
+        const list = await page.getByRole("grid").evaluate((el) => {
+          const state = [...el.querySelectorAll(".status-cell")].find((c) => c.textContent.includes("Failed"));
+          return { wide: el.scrollWidth - el.clientWidth, state: state.getBoundingClientRect().right };
+        });
+        assert.equal(list.wide, 0, "the list scrolls sideways");
+        assert(list.state <= width, "the state of a download is in the window");
+        await page.getByText("The server does not have this file (HTTP 404)").waitFor();
+        await page.getByText("File missing").waitFor();
+        await page.getByRole("region", { name: "First steps" }).getByRole("button", { name: "Add extension" }).waitFor();
         await shoot("list");
         await page.getByText("conference-keynote-2160p.mkv").click();
         await page.getByRole("group", { name: "Selected downloads" }).waitFor();
@@ -320,7 +329,7 @@ for (const [theme, width] of [
   ["dark", 720],
 ]) {
   jobs.push(() =>
-    check(`settings ${theme} ${width}`, { theme, width }, async (page, shoot) => {
+    check(`settings ${theme} ${width}`, { theme, width, browserWorks: true }, async (page, shoot) => {
       await button(page, "Settings").click();
       const dialog = page.getByRole("dialog", { name: "Settings" });
       const nav = dialog.getByRole("navigation", { name: "Settings sections" });
@@ -352,6 +361,21 @@ for (const [theme, width] of [
       await dialog.waitFor({ state: "hidden" });
     }),
   );
+  jobs.push(() =>
+    check(`extension guide ${theme} ${width}`, { theme, width }, async (page, shoot) => {
+      await button(page, "Add extension").click();
+      await page.getByRole("button", { name: "Add extension to Edge" }).click();
+      const guide = page.getByRole("dialog", { name: "Add Downdeck to Edge" });
+      await guide.getByRole("button", { name: "Show folder" }).click();
+      await guide.getByText("Load unpacked").waitFor();
+      await shoot("guide");
+      const cut = await guide.evaluate((el) => {
+        const content = el.querySelector(".content");
+        return content.scrollWidth - content.clientWidth;
+      });
+      assert.equal(cut, 0, "the guide scrolls sideways");
+    }),
+  );
 }
 
 for (const [theme, width, drawerDock] of [
@@ -365,7 +389,9 @@ for (const [theme, width, drawerDock] of [
     check(`inspector ${theme} ${width} ${drawerDock}`, { theme, width, prefs }, async (page, shoot) => {
       const inspector = page.getByRole("complementary", { name: "Download inspector" });
       const open = async (file) => {
-        await page.getByText(file).first().dblclick();
+        // A double click opens a complete file, so the details come from the menu.
+        await page.getByText(file).first().click({ button: "right" });
+        await page.getByRole("menuitem", { name: "Details" }).click();
         await inspector.getByText(file).first().waitFor();
         assert.deepEqual(await clipped(page), [], file);
       };
@@ -422,6 +448,29 @@ jobs.push(() =>
     },
   ),
 );
+
+for (const theme of ["light", "dark"]) {
+  jobs.push(() =>
+    check(
+      `save window, ${theme}`,
+      { theme, width: 460, height: 330, path: "save.html" },
+      async (page, shoot) => {
+        const form = page.getByRole("form", { name: "Save download" });
+        await form.getByRole("textbox", { name: "File name" }).waitFor();
+        await form.getByRole("button", { name: "Browse…" }).click();
+        await form.getByText("E:\\Archive", { exact: true }).waitFor();
+        const save = form.getByRole("button", { name: "Save", exact: true });
+        const box = await save.boundingBox();
+        assert(box.y + box.height <= 330, "the answer is visible without scrolling");
+        await shoot("save");
+        await save.click();
+        const calls = await page.evaluate(() => window.__calls);
+        const { args } = calls.find((c) => c.cmd === "finish_save_prompt").args;
+        assert.equal(args.folder, "picked", "no path is sent");
+      },
+    ),
+  );
+}
 
 // A few at a time: every page has its own state.
 const LANES = 4;

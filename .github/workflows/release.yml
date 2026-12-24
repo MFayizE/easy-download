@@ -247,7 +247,10 @@ jobs:
           TARGET: ${{ matrix.target }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
           DOWNDECK_MINISIGN_PUBKEY: ${{ vars.DOWNDECK_MINISIGN_PUBKEY }}
+          # The application carries the extension for browsers without a listing in a store.
+          DOWNDECK_REQUIRE_EXTENSION: "1"
         run: |
+          (cd ../extension && npm ci --ignore-scripts && npm run build:manual)
           npm ci --ignore-scripts
           npx tauri build --target "${{ matrix.target }}" ${{ matrix.bundles_arg }}
 
@@ -352,6 +355,7 @@ jobs:
           npm test
           npm run zip:all
           npm run build:chrome:dev
+          npm run build:manual
           npm run security
           npm run tokens:parity
       - name: Stage extension zips & deterministic sources-firefox.zip

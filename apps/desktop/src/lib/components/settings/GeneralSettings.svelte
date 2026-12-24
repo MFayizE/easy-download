@@ -102,6 +102,14 @@
     <span>Watch the clipboard for web links and offer to add them</span>
   </label>
   <TaskMessage task={clipboard} />
+  <label class="check" id={anchor("ask-where")}>
+    <input
+      type="checkbox"
+      checked={prefs.askWhereToSave}
+      onchange={(e) => prefs.update({ askWhereToSave: e.currentTarget.checked })}
+    />
+    <span>Ask where to save each download from the browser. It already loads meanwhile.</span>
+  </label>
   <label class="check" id={anchor("silent")}>
     <input
       type="checkbox"

@@ -10,7 +10,8 @@
 html,
 body,
 #app,
-#basket-root {
+#basket-root,
+#save-root {
   margin: 0;
   padding: 0;
   height: 100%;
