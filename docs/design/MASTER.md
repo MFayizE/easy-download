@@ -260,6 +260,12 @@ This is the Downdeck palette. `check-tokens.test.mjs` computes 24 pairs in both 
 - **Touch:** below `720 px`, or with a coarse pointer, each control is at least `40 px` high.
 - **Remove** always asks first, and says that the file on the server's disk stays.
 
+### 5.13 Browser Extension (`apps/extension`)
+- **Shared files:** `controls.css`, the icons, the brand mark and the colours are the same as in `apps/desktop`; `npm run tokens:parity` checks them.
+- **Popup:** `340 px` wide, in three zones: the brand with the connection; the controls; what was sent, with the links to LinkGrabber and the settings.
+- **Switches** have a track and a thumb. The place of the thumb shows the state, so it stays clear with `forced-colors`, and it does not move with `prefers-reduced-motion`.
+- **Words:** say what happens for the person (“Pause capture 10s”, “Sent to Downdeck”, “Open Downdeck to finish setup”). A command line is never the first advice.
+
 ---
 
 ## 6. Motion

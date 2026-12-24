@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkParity, loadCss, parseTokens } from "./check-token-parity.mjs";
+import { checkParity, loadCss, parseTokens, SHARED_FILES } from "./check-token-parity.mjs";
 
 const real = loadCss(".");
 const failsWith = (extensionCss, needle, desktopCss = real.desktopCss) => {
@@ -11,6 +12,20 @@ const failsWith = (extensionCss, needle, desktopCss = real.desktopCss) => {
 describe("token parity", () => {
   it("passes on the real files", () => {
     expect(checkParity(real.extensionCss, real.desktopCss)).toEqual([]);
+  });
+
+  it("the icons, the brand mark and the controls equal those of the desktop app", () => {
+    for (const file of SHARED_FILES) {
+      const [own, desktop] = [file, `../desktop/${file}`].map((f) => readFileSync(f, "utf8").replace(/\r\n/g, "\n"));
+      expect(own === desktop, file).toBe(true);
+    }
+  });
+
+  it("the shared controls use only tokens that the extension has", () => {
+    const own = [...parseTokens(real.extensionCss).keys()].join("\n");
+    for (const [, name] of readFileSync("src/styles/controls.css", "utf8").matchAll(/var\((--[a-z0-9-]+)/g)) {
+      expect(own, name).toContain(`| ${name}`);
+    }
   });
 
   it("parses nested at-rules, selector lists and multi-line values", () => {

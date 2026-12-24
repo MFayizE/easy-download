@@ -235,6 +235,9 @@ describe("LinkGrabber pure logic (Task 5.2)", () => {
     expect(storageSessionRemove).toHaveBeenCalledWith(key);
     expect(container.querySelector("script")).toBeNull();
     expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("header svg")).toBeTruthy();
+    expect(container.textContent).toContain("1 shown");
+    expect(container.textContent).not.toMatch(/\d ms|[▾▸]/u);
     expect(container.textContent).toContain("<script>alert(1)</script>Download");
 
     // Select & send via UI

@@ -2,7 +2,9 @@
   import { onMount } from "svelte";
   import { browser } from "wxt/browser";
   import BrandMark from "../../src/lib/brand/BrandMark.svelte";
+  import Icon from "../../src/lib/brand/Icon.svelte";
   import { parseHttpUrl } from "../../src/lib/classify";
+  import { describeConnection } from "../../src/lib/connection";
   import { formatAge, formatSpeed } from "../../src/lib/format";
   import { isOneShotBypassActive } from "../../src/lib/settings";
   import {
@@ -17,6 +19,7 @@
     type DetectedStream,
     type StreamInspectionInfo,
   } from "../../src/lib/streamSniffer";
+  import Switch from "../../src/lib/Switch.svelte";
   import type { AttentionSummary, HostStatusSnapshot } from "../../src/lib/types";
   import StreamPicker from "./StreamPicker.svelte";
 
@@ -53,6 +56,10 @@
     ),
   );
 
+  const connection = $derived(describeConnection(snap?.connection, snap?.daemonVersion));
+  const connected = $derived(snap?.connection === "connected");
+  const lastFailure = $derived(snap?.log[0]?.outcome === "fail_open" ? snap.log[0] : null);
+
   function announce(msg: string): void {
     liveMessage = msg;
   }
@@ -64,7 +71,7 @@
         snap = res;
       }
     } catch {
-      announce("Unable to contact extension background.");
+      announce("The extension does not answer. Close this window and open it again.");
     }
   }
 
@@ -82,7 +89,7 @@
         granted = false;
       }
       if (!granted) {
-        announce("Optional permission denied. Manual mode remains active.");
+        announce("Without the permission, downloads are not captured. The context menu still works.");
         return;
       }
     }
@@ -90,7 +97,7 @@
     try {
       await browser.runtime.sendMessage({ type: "toggle_capture", enabled: next });
       await refreshSnapshot();
-      announce(next ? "Automatic capture enabled." : "Automatic capture paused.");
+      announce(next ? "Downloads are captured." : "Downloads are not captured.");
     } finally {
       busy = false;
     }
@@ -102,7 +109,7 @@
     try {
       await browser.runtime.sendMessage({ type: "toggle_site_bypass", host: activeHost });
       await refreshSnapshot();
-      announce(siteBypassed ? `Resumed capture on ${activeHost}.` : `Bypassed ${activeHost}.`);
+      announce(siteBypassed ? `The browser downloads files from ${activeHost}.` : `Downloads from ${activeHost} are captured.`);
     } finally {
       busy = false;
     }
@@ -114,7 +121,7 @@
     try {
       await browser.runtime.sendMessage({ type: "arm_bypass_next" });
       await refreshSnapshot();
-      announce("Next download bypassed for 10 seconds.");
+      announce("Capture is paused for 10 seconds.");
     } finally {
       busy = false;
     }
@@ -128,13 +135,13 @@
       if (res && typeof res === "object" && "connection" in res) snap = res;
       announce(
         op === "start_daemon"
-          ? "Daemon start requested."
+          ? "Downdeck starts."
           : op === "pause_all"
             ? "Paused active downloads."
             : "Resumed downloads.",
       );
     } catch {
-      announce("Action failed.");
+      announce("That did not work.");
     } finally {
       busy = false;
     }
@@ -207,11 +214,11 @@
       if (res?.referrerError) {
         refreshStatus = res.referrerError;
       } else {
-        refreshStatus = `Refresh armed for ${item.filename} (5 min). Re-download it or pick below.`;
+        refreshStatus = `Start ${item.filename} again in the browser within 5 minutes, or choose it below.`;
       }
       announce(refreshStatus);
     } catch {
-      refreshStatus = "Could not arm link refresh.";
+      refreshStatus = "Could not prepare the new link.";
     } finally {
       busy = false;
     }
@@ -225,30 +232,13 @@
         type: "pick_refresh_download",
         downloadId,
       })) as { outcome?: string; message?: string };
-      refreshStatus = res?.message ?? "Refresh completed.";
+      refreshStatus = res?.message ?? "The link is renewed.";
       announce(refreshStatus);
       await refreshSnapshot();
     } catch {
-      refreshStatus = "Refresh request failed — browser download kept.";
+      refreshStatus = "The link was not renewed. The browser keeps its download.";
     } finally {
       busy = false;
-    }
-  }
-
-  function connLabel(conn: HostStatusSnapshot["connection"]): { glyph: string; text: string; tone: string } {
-    switch (conn) {
-      case "connected":
-        return {
-          glyph: "●",
-          text: snap?.daemonVersion ? `Connected v${snap.daemonVersion}` : "Connected",
-          tone: "ok",
-        };
-      case "daemon_offline":
-        return { glyph: "◐", text: "Daemon offline", tone: "warn" };
-      case "update_required":
-        return { glyph: "⚠", text: "Update required", tone: "danger" };
-      default:
-        return { glyph: "○", text: "Host not installed", tone: "danger" };
     }
   }
 
@@ -394,111 +384,74 @@
 </script>
 
 <main class="popup">
-  <header class="row header">
-    <h1 class="title"><BrandMark wordmark size={20} /></h1>
-    {#if snap}
-      {@const pill = connLabel(snap.connection)}
-      <span class="pill pill-{pill.tone}">
-        <span aria-hidden="true">{pill.glyph}</span>
-        <span>{pill.text}</span>
-      </span>
-    {:else}
-      <span class="pill pill-muted">Checking…</span>
-    {/if}
+  <header class="row">
+    <h1 class="title"><BrandMark wordmark size={22} /></h1>
+    <span class="badge {connection.tone}"><Icon name={connection.icon} size={16} />{connection.text}</span>
   </header>
 
-  {#if snap?.connection === "daemon_offline"}
-    <section class="banner warn">
-      <span>Local engine is stopped.</span>
-      <button class="btn btn-sm" disabled={busy} onclick={() => onBulk("start_daemon")}>Start</button>
+  {#if snap?.connection === "host_missing"}
+    <section class="notice err">
+      <strong>Open Downdeck to finish setup</strong>
+      <span>{connection.help}</span>
     </section>
-  {:else if snap?.connection === "host_missing"}
-    <section class="banner danger">
-      <span>Run <code>downdeck native-host install</code> to connect.</span>
-    </section>
-  {:else if snap?.connection === "update_required"}
-    <section class="banner danger">
-      <span>Protocol mismatch. Update extension and app.</span>
+  {:else if connection.help}
+    <section class="notice {connection.tone}">
+      <span>{connection.help}</span>
+      {#if snap?.connection === "daemon_offline"}
+        <button type="button" class="btn small" disabled={busy} onclick={() => onBulk("start_daemon")}>
+          <Icon name="play" size={16} /> Start
+        </button>
+      {/if}
     </section>
   {/if}
 
   {#if snap?.pendingTrustHost}
-    <section class="banner info">
-      <span>Auth failed on <strong>{snap.pendingTrustHost}</strong>.</span>
-      <div class="btn-row">
-        <button class="btn btn-sm btn-accent" disabled={busy} onclick={onTrustPending}>
+    <section class="notice info">
+      <span><strong>{snap.pendingTrustHost}</strong> asks for your login. Downdeck can use the one of this browser.</span>
+      <div class="buttons">
+        <button type="button" class="btn small primary ellipsis" disabled={busy} onclick={onTrustPending}>
           Trust {snap.pendingTrustHost}
         </button>
-        <button class="btn btn-sm" onclick={onDismissTrust}>Dismiss</button>
+        <button type="button" class="btn small" onclick={onDismissTrust}>Dismiss</button>
       </div>
     </section>
   {/if}
 
-  <section class="strip" aria-label="Live download summary">
-    <span class="mono">↓ {formatSpeed(snap?.status.globalBps ?? 0)}</span>
-    <span class="dot" aria-hidden="true">·</span>
-    <span class="mono">{snap?.status.activeDownloads ?? 0} active</span>
-    <span class="dot" aria-hidden="true">·</span>
-    <span class="mono">{snap?.status.queued ?? 0} queued</span>
+  <section class="controls" aria-label="Capture">
+    <Switch
+      id="sw-capture"
+      label="Capture downloads"
+      checked={autoReady}
+      disabled={busy || !snap || snap.connection === "update_required"}
+      onToggle={() => void onToggleCapture()}
+    />
+    {#if activeHost}
+      <Switch
+        id="sw-site"
+        label={`Bypass ${activeHost}`}
+        checked={siteBypassed}
+        disabled={busy || !snap}
+        onToggle={() => void onToggleSiteBypass()}
+      />
+    {/if}
+    <button type="button" class="btn" aria-pressed={bypassActive} disabled={busy || !snap} onclick={onBypassNext}>
+      <Icon name="clock" size={16} />
+      {bypassActive ? "Capture is paused" : "Pause capture 10s"}
+    </button>
   </section>
 
-  <section class="controls">
-    <div class="row control-row">
-      <label for="sw-capture">Capture downloads</label>
-      <button
-        id="sw-capture"
-        type="button"
-        role="switch"
-        aria-checked={autoReady}
-        class="switch"
-        class:on={autoReady}
-        disabled={busy || !snap || snap.connection === "update_required"}
-        onclick={onToggleCapture}
-      >
-        {autoReady ? "ON" : "OFF"}
+  <section class="summary" aria-label="Live download summary">
+    <span class="mono figures">
+      <span class="speed"><Icon name="arrow-down" size={16} />{formatSpeed(snap?.status.globalBps ?? 0)}</span>
+      <span>{snap?.status.activeDownloads ?? 0} active</span>
+      <span>{snap?.status.queued ?? 0} queued</span>
+    </span>
+    <div class="buttons halves">
+      <button type="button" class="btn" disabled={busy || !connected} onclick={() => onBulk("pause_all")}>
+        <Icon name="pause" size={16} /> Pause all
       </button>
-    </div>
-
-    {#if activeHost}
-      <div class="row control-row">
-        <label for="sw-site">Bypass {activeHost}</label>
-        <button
-          id="sw-site"
-          type="button"
-          role="switch"
-          aria-checked={siteBypassed}
-          class="switch"
-          class:on={siteBypassed}
-          disabled={busy || !snap}
-          onclick={onToggleSiteBypass}
-        >
-          {siteBypassed ? "ON" : "OFF"}
-        </button>
-      </div>
-    {/if}
-
-    <div class="btn-row">
-      <button
-        class="btn flex1"
-        disabled={busy || snap?.connection !== "connected"}
-        onclick={() => onBulk("pause_all")}
-      >
-        Pause all
-      </button>
-      <button
-        class="btn flex1"
-        disabled={busy || snap?.connection !== "connected"}
-        onclick={() => onBulk("resume_all")}
-      >
-        Resume all
-      </button>
-      <button
-        class="btn flex1"
-        class:btn-accent={bypassActive}
-        disabled={busy || !snap}
-        onclick={onBypassNext}
-      >
-        {bypassActive ? "Bypass armed" : "Bypass 10s"}
+      <button type="button" class="btn" disabled={busy || !connected} onclick={() => onBulk("resume_all")}>
+        <Icon name="play" size={16} /> Resume all
       </button>
     </div>
   </section>
@@ -507,53 +460,47 @@
     <section class="card">
       <button
         type="button"
-        class="row card-toggle"
+        class="row card-toggle warn"
         aria-expanded={showAttention}
         onclick={() => (showAttention = !showAttention)}
       >
-        <span>Awaiting refresh</span>
-        <span class="mono">{snap.status.awaitingRefresh}</span>
+        <Icon name="alert" size={16} />
+        <span>Needs attention</span>
+        <span class="num">{snap.status.awaitingRefresh}</span>
+        <Icon name={showAttention ? "chevron-up" : "chevron-down"} size={16} />
       </button>
       {#if showAttention}
-        <label class="refresh-opt">
-          <input type="checkbox" bind:checked={refreshWithCreds} />
-          <span>Include login cookies</span>
-        </label>
         <ul class="list">
           {#each snap.attention as item (item.id)}
-            <li class="list-row attn-row">
-              <div class="attn-meta">
-                <span class="name">{item.filename}</span>
-                <span class="muted">{item.host} · {formatAge(item.age_secs)}</span>
+            <li class="row">
+              <div class="about">
+                <span class="ellipsis" title={item.filename}>{item.filename}</span>
+                <span class="hint ellipsis">Link expired · {item.host} · {formatAge(item.age_secs)} ago</span>
               </div>
-              <button
-                type="button"
-                class="btn btn-sm"
-                disabled={busy}
-                onclick={() => onArmRefresh(item)}
-              >
-                Refresh
+              <button type="button" class="btn small" disabled={busy} onclick={() => onArmRefresh(item)}>
+                <Icon name="refresh" size={16} /> Refresh link
               </button>
             </li>
           {/each}
         </ul>
+        <label class="check">
+          <input type="checkbox" bind:checked={refreshWithCreds} />
+          <span>Include login cookies</span>
+        </label>
         {#if refreshStatus}
-          <p class="note" role="status">{refreshStatus}</p>
+          <p class="hint" role="status">{refreshStatus}</p>
         {/if}
         {#if recentBrowserDls.length > 0}
-          <div class="picker">
-            <div class="muted">Or match a recent browser download:</div>
+          <p class="hint">Downloads of the browser:</p>
+          <ul class="list">
             {#each recentBrowserDls as dl (dl.id)}
-              <button
-                type="button"
-                class="picker-item"
-                disabled={busy}
-                onclick={() => onPickRefreshDownload(dl.id)}
-              >
-                {dl.filename || dl.url}
-              </button>
+              <li>
+                <button type="button" class="btn small match" disabled={busy} onclick={() => onPickRefreshDownload(dl.id)}>
+                  <span class="ellipsis">{dl.filename || dl.url}</span>
+                </button>
+              </li>
             {/each}
-          </div>
+          </ul>
         {/if}
       {/if}
     </section>
@@ -579,28 +526,30 @@
         aria-expanded={showStreams}
         onclick={() => (showStreams = !showStreams)}
       >
+        <Icon name="video" size={16} />
         <span>Streams on this tab</span>
-        <span class="mono">{tabStreams.length}</span>
+        <span class="num">{tabStreams.length}</span>
+        <Icon name={showStreams ? "chevron-up" : "chevron-down"} size={16} />
       </button>
       {#if showStreams}
         <ul class="list">
           {#each tabStreams as st (st.id)}
-            <li class="list-row stream-row">
-              <div class="attn-meta">
-                <span class="name">{st.label}</span>
-                <span class="muted">{st.kind.toUpperCase()} · {st.host}</span>
+            <li class="row stream-row">
+              <div class="about">
+                <span class="ellipsis" title={st.label}>{st.label}</span>
+                <span class="hint ellipsis">{st.kind.toUpperCase()} · {st.host}</span>
                 {#if st.inspection && !st.inspection.supported}
-                  <span class="drm-badge" title={st.inspection.reason ?? ""}>
+                  <span class="refused" title={st.inspection.reason ?? ""}>
                     {st.inspection.drm ? "DRM — Unsupported" : "Cannot be saved"}
                   </span>
                 {/if}
               </div>
-              <div class="stream-actions">
+              <div class="buttons">
                 {#if isSegmented(st)}
                   <button
                     type="button"
-                    class="btn btn-sm"
-                    disabled={Boolean(streamBusyUrl) || snap?.connection !== "connected"}
+                    class="btn small"
+                    disabled={Boolean(streamBusyUrl) || !connected}
                     onclick={() => (pickerUrl = st.url)}
                   >
                     Choose…
@@ -609,8 +558,8 @@
                 {#if canSendStream(st)}
                   <button
                     type="button"
-                    class="btn btn-sm btn-accent"
-                    disabled={Boolean(streamBusyUrl) || snap?.connection !== "connected"}
+                    class="btn small primary"
+                    disabled={Boolean(streamBusyUrl) || !connected}
                     onclick={() => void onSendStream(st)}
                   >
                     Send
@@ -621,76 +570,64 @@
           {/each}
         </ul>
         {#if streamStatus}
-          <p class="note" role="status">{streamStatus}</p>
+          <p class="hint" role="status">{streamStatus}</p>
         {/if}
       {/if}
     </section>
   {/if}
 
   {#if snap && snap.recent.length > 0}
-    <section class="card">
-      <div class="card-head">Recent hand-offs</div>
+    <section aria-labelledby="recent-title">
+      <h2 id="recent-title">Sent to Downdeck</h2>
       <ul class="list">
         {#each snap.recent as r (r.id)}
-          <li class="list-row">
-            <span class="name">{r.filename}</span>
-            <span class="muted">{r.state}</span>
+          {@const expired = snap.attention.some((a) => a.id === r.id)}
+          <li class="row recent" class:expired>
+            <Icon name={expired ? "refresh" : "check"} size={16} />
+            <span class="about ellipsis" title={r.filename}>{r.filename}</span>
+            <span class="hint">{expired ? "Link expired" : `${formatAge((Date.now() - r.ts) / 1000)} ago`}</span>
           </li>
         {/each}
       </ul>
     </section>
   {/if}
 
-  {#if snap && snap.log[0]?.outcome === "fail_open"}
-    <p class="note">
-      Last fail-open: {snap.log[0].reason}{snap.log[0].duplicatePossible ? " (duplicate possible)" : ""}
+  {#if lastFailure}
+    <p class="hint failure">
+      <Icon name="info" size={16} />
+      <span>
+        The browser kept the last download ({lastFailure.reason}).
+        {lastFailure.duplicatePossible ? "Downdeck may have it too." : ""}
+      </span>
     </p>
   {/if}
 
-  <footer class="row footer">
-    <button type="button" class="link-btn" onclick={onOpenOptions}>Options</button>
+  <footer class="row">
     <button
       type="button"
-      class="link-btn"
+      class="btn ghost"
+      title="Collect the links of this page"
       disabled={busy || activeTabId < 0}
       onclick={onCapturePage}
     >
-      Capture links on this page…
+      <Icon name="link" size={16} /> LinkGrabber
     </button>
+    <button type="button" class="btn ghost" onclick={onOpenOptions}><Icon name="settings" size={16} /> Settings</button>
   </footer>
 
   <p class="sr-only" role="status" aria-live="polite">{liveMessage}</p>
 </main>
 
 <style>
-  .stream-row {
-    align-items: flex-start;
-  }
-  .stream-actions {
-    display: flex;
-    gap: var(--sp-1);
-    flex-shrink: 0;
-  }
-  .drm-badge {
-    display: inline-block;
-    margin-top: 2px;
-    font-size: var(--fs-xs);
-    color: var(--status-danger);
-    font-weight: var(--fw-semibold);
-  }
   .popup {
-    width: 340px;
-    max-height: 480px;
-    overflow-y: auto;
-    padding: var(--sp-3);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    font-family: var(--font-system);
-    font-size: var(--fs-md);
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
-    box-sizing: border-box;
+    gap: var(--sp-3);
+    width: 340px;
+    max-height: 560px;
+    padding: var(--sp-3);
+    overflow: hidden auto;
+    background: var(--bg-surface);
   }
   .row {
     display: flex;
@@ -699,230 +636,141 @@
     gap: var(--sp-2);
   }
   .title {
-    margin: 0;
-    font-size: var(--fs-md);
-    font-weight: var(--fw-semibold);
+    display: flex;
   }
-  .pill {
-    font-size: var(--fs-xs);
-    padding: 2px var(--sp-2);
-    border: var(--hairline) solid var(--line-hairline);
+  .notice {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-1);
+    padding: var(--sp-2);
+    border: var(--hairline) solid var(--line-strong);
     border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    font-size: var(--fs-sm);
+    overflow-wrap: anywhere;
+  }
+  .notice.warn {
+    border-color: var(--status-warning);
+  }
+  .notice.err {
+    border-color: var(--status-danger);
+  }
+  .notice.info {
+    border-color: var(--status-info);
+  }
+  .controls,
+  .summary {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+  .controls .btn {
+    margin-top: var(--sp-1);
+  }
+  .summary {
+    gap: var(--sp-2);
+    padding-top: var(--sp-3);
+    border-top: var(--hairline) solid var(--line-hairline);
+  }
+  .figures {
+    display: flex;
+    gap: var(--sp-3);
+    font-size: var(--fs-sm);
+    font-variant-numeric: tabular-nums;
+  }
+  .speed {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    white-space: nowrap;
+    margin-right: auto;
   }
-  .pill-ok {
-    color: var(--status-success);
-    border-color: var(--status-success);
-  }
-  .pill-warn {
-    color: var(--status-warning);
-    border-color: var(--status-warning);
-  }
-  .pill-danger {
-    color: var(--status-danger);
-    border-color: var(--status-danger);
-  }
-  .pill-muted {
-    color: var(--text-secondary);
-  }
-  .banner {
-    padding: var(--sp-2);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    background: var(--bg-subtle);
-    font-size: var(--fs-sm);
+  .buttons {
     display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-  }
-  .banner.warn {
-    border-color: var(--status-warning);
-  }
-  .banner.danger {
-    border-color: var(--status-danger);
-  }
-  .banner.info {
-    border-color: var(--status-info);
-  }
-  .strip {
-    padding: var(--sp-2);
-    background: var(--bg-subtle);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    font-size: var(--fs-sm);
-    display: flex;
-    align-items: center;
     gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
   }
-  .mono {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
+  .buttons .ellipsis {
+    display: block;
+    flex: 0 1 auto;
   }
-  .dot,
-  .muted {
-    color: var(--text-secondary);
-    font-size: var(--fs-xs);
-  }
-  .controls {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-  }
-  .control-row label {
-    font-size: var(--fs-sm);
-  }
-  .btn-row {
-    display: flex;
-    gap: var(--sp-1);
-  }
-  .flex1 {
+  .halves > .btn {
     flex: 1;
   }
-  .btn,
-  .switch {
-    font-family: var(--font-system);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
-    padding: var(--sp-1) var(--sp-2);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-  }
-  .btn-sm {
-    align-self: flex-start;
-  }
-  .btn:hover:not(:disabled),
-  .switch:hover:not(:disabled) {
-    background: var(--bg-hover);
-  }
-  .btn:disabled,
-  .switch:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-  .switch.on,
-  .btn-accent {
-    background: var(--accent);
-    color: var(--on-accent);
-    border-color: var(--accent);
-  }
-  .btn-accent:hover:not(:disabled) {
-    background: var(--accent-hover);
-    border-color: var(--accent-hover);
-  }
-  .btn:focus-visible,
-  .switch:focus-visible,
-  .link-btn:focus-visible,
-  .card-toggle:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
-  }
   .card {
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    padding: var(--sp-2);
-    background: var(--bg-app);
-  }
-  .card-head {
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-semibold);
-    color: var(--text-secondary);
-    margin-bottom: var(--sp-1);
-  }
-  .card-toggle {
-    width: 100%;
-    background: transparent;
-    border: none;
-    color: var(--status-warning);
-    font-size: var(--fs-sm);
-    font-weight: var(--fw-semibold);
-    padding: 0;
-    cursor: pointer;
-  }
-  .list {
-    margin: var(--sp-1) 0 0;
-    padding: 0;
-    list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 4px;
-  }
-  .list-row {
-    display: flex;
-    justify-content: space-between;
     gap: var(--sp-2);
-    font-size: var(--fs-xs);
+    padding: var(--sp-2);
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-sm);
+    background: var(--bg-app);
   }
-  .name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .note {
-    margin: 0;
-    font-size: var(--fs-xs);
-    color: var(--text-secondary);
-  }
-  .footer {
-    border-top: var(--hairline) solid var(--line-hairline);
-    padding-top: var(--sp-2);
-  }
-  .link-btn {
-    background: transparent;
-    border: none;
+  .card-toggle {
+    justify-content: flex-start;
+    width: 100%;
+    min-height: 24px;
     padding: 0;
-    color: var(--accent);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
     cursor: pointer;
-    text-decoration: underline;
   }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
+  .card-toggle.warn > :global(.icon:first-child) {
+    color: var(--status-warning);
   }
-  .refresh-opt {
-    display: flex;
-    align-items: center;
-    gap: 4px;
+  .card-toggle .num {
+    margin-left: auto;
+  }
+  h2 {
+    margin-bottom: var(--sp-1);
     font-size: var(--fs-xs);
-    margin-top: var(--sp-1);
+    font-weight: var(--fw-semibold);
     color: var(--text-secondary);
   }
-  .attn-row {
-    align-items: center;
-  }
-  .attn-meta {
+  .list {
     display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    font-size: var(--fs-sm);
+  }
+  .about {
+    display: flex;
+    flex: 1;
     flex-direction: column;
     min-width: 0;
   }
-  .picker {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    margin-top: var(--sp-1);
+  .recent {
+    line-height: 20px;
   }
-  .picker-item {
-    text-align: left;
+  .recent .about {
+    display: block;
+  }
+  .recent > :global(.icon) {
+    color: var(--status-success);
+  }
+  .recent.expired > :global(.icon) {
+    color: var(--status-warning);
+  }
+  .refused {
     font-size: var(--fs-xs);
-    padding: 3px 6px;
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    cursor: pointer;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    font-weight: var(--fw-semibold);
+    color: var(--status-danger);
+  }
+  .match {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .failure {
+    display: flex;
+    gap: var(--sp-1);
+  }
+  footer {
+    margin: 0 calc(-1 * var(--sp-1));
+    padding-top: var(--sp-2);
+    border-top: var(--hairline) solid var(--line-hairline);
   }
 </style>

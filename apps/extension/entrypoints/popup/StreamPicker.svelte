@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "../../src/lib/brand/Icon.svelte";
   import { audioLabel, STREAM_FAILURE_TEXT, variantLabel, type StreamFailure } from "../../src/lib/streamPicker";
   import type { DetectedStream, StreamInspectionInfo } from "../../src/lib/streamSniffer";
 
@@ -80,15 +81,15 @@
 <section class="picker" aria-label="Save stream">
   <div class="head">
     <strong>Save stream</strong>
-    <button type="button" class="link" onclick={onClose}>Close</button>
+    <button type="button" class="btn ghost small" onclick={onClose}><Icon name="close" size={16} /> Close</button>
   </div>
 
   {#if streams.length === 0}
-    <p class="note">
+    <p class="hint">
       No stream detected on this tab. Play the video first; detection needs “Capture downloads”.
     </p>
   {:else}
-    <label>
+    <label class="choice">
       <span>Stream</span>
       <select
         value={url}
@@ -105,14 +106,14 @@
     </label>
 
     {#if loading}
-      <p class="note" role="status">Reading qualities…</p>
+      <p class="hint" role="status">Reading qualities…</p>
     {:else if inspection && !inspection.supported}
       <p class="refused" role="status">
         {inspection.drm ? "DRM — Unsupported" : "Cannot be saved"}
-        {#if inspection.reason}<span class="note">{inspection.reason}</span>{/if}
+        {#if inspection.reason}<span class="hint">{inspection.reason}</span>{/if}
       </p>
     {:else if inspection}
-      <label>
+      <label class="choice">
         <span>Video</span>
         <select bind:value={variantId} disabled={sending}>
           <option value="">Best quality</option>
@@ -121,7 +122,7 @@
           {/each}
         </select>
       </label>
-      <label>
+      <label class="choice">
         <span>Audio</span>
         <select bind:value={audioId} disabled={sending || inspection.audio.length === 0}>
           {#each inspection.audio as a (a.id)}
@@ -132,13 +133,14 @@
         </select>
       </label>
       {#if inspection.durationMs !== undefined}
-        <p class="note">
+        <p class="hint">
           {duration(inspection.durationMs)}{inspection.estimatedBytes
             ? ` · about ${Math.max(1, Math.round(inspection.estimatedBytes / 1_000_000))} MB at best quality`
             : ""}
         </p>
       {/if}
-      <button type="button" class="download" disabled={sending || sent} onclick={() => void send()}>
+      <button type="button" class="btn primary" disabled={sending || sent} onclick={() => void send()}>
+        <Icon name={sent ? "check" : "download"} size={16} />
         {sending ? "Sending…" : sent ? "Sent to Downdeck" : "Download as MP4"}
       </button>
     {/if}
@@ -150,20 +152,21 @@
 
 <style>
   .picker {
-    border: var(--hairline) solid var(--accent);
-    border-radius: var(--radius-sm);
-    padding: var(--sp-2);
-    background: var(--bg-app);
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+    padding: var(--sp-2);
+    border: var(--hairline) solid var(--accent);
+    border-radius: var(--radius-sm);
+    background: var(--bg-app);
     font-size: var(--fs-sm);
   }
   .head {
     display: flex;
+    align-items: center;
     justify-content: space-between;
   }
-  label {
+  .choice {
     display: grid;
     grid-template-columns: 52px minmax(0, 1fr);
     align-items: center;
@@ -171,52 +174,22 @@
   }
   select {
     min-width: 0;
-    font-size: var(--fs-xs);
-    background: var(--bg-surface);
-    color: var(--text-primary);
+    height: 28px;
+    padding: 0 var(--sp-1);
     border: var(--hairline) solid var(--line-strong);
     border-radius: var(--radius-sm);
-    padding: 3px var(--sp-1);
-  }
-  .note {
-    margin: 0;
-    font-size: var(--fs-xs);
-    color: var(--text-secondary);
-    font-weight: normal;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: var(--fs-sm);
   }
   .refused {
-    margin: 0;
+    display: flex;
+    flex-direction: column;
     font-size: var(--fs-xs);
     font-weight: var(--fw-semibold);
     color: var(--status-danger);
-    display: flex;
-    flex-direction: column;
   }
-  .download {
-    padding: var(--sp-1) var(--sp-2);
-    border: none;
-    border-radius: var(--radius-sm);
-    background: var(--accent);
-    color: var(--on-accent);
-    font-size: var(--fs-sm);
-    cursor: pointer;
-  }
-  .download:disabled {
-    opacity: 0.6;
-    cursor: default;
-  }
-  .link {
-    background: transparent;
-    border: none;
-    padding: 0;
-    color: var(--accent);
-    font-size: var(--fs-xs);
-    cursor: pointer;
-    text-decoration: underline;
-  }
-  button:focus-visible,
-  select:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
+  .refused .hint {
+    font-weight: var(--fw-regular);
   }
 </style>

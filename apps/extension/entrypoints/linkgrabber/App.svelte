@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { browser } from "wxt/browser";
+  import BrandMark from "../../src/lib/brand/BrandMark.svelte";
+  import Icon from "../../src/lib/brand/Icon.svelte";
   import { isValidCaptureKey, type CapturePayload } from "../../src/lib/collector";
   import {
     dedupLinks,
@@ -42,7 +44,6 @@
   let regexPattern = $state("");
   let regexError = $state("");
   let regexAborted = $state(false);
-  let filterElapsedMs = $state(0);
 
   let pageIndex = $state(0);
   let groupMode = $state<PackageGroupMode>("none");
@@ -100,7 +101,6 @@
       regexPattern,
     });
     if (token !== filterToken) return;
-    filterElapsedMs = Math.round(result.elapsedMs * 10) / 10;
     if (result.invalidRegex) {
       regexError = "Invalid regular expression.";
       filteredItems = [];
@@ -247,9 +247,10 @@
 
 <main class="shell">
   <header class="header">
-    <div>
+    <BrandMark size={32} />
+    <div class="titles">
       <h1>LinkGrabber</h1>
-      <p class="subtitle">
+      <p class="hint ellipsis">
         {#if pageTitle || pageUrl}
           {pageTitle || pageUrl} · {allItems.length} unique links
           {#if truncated}(capped at 5,000){/if}
@@ -259,7 +260,7 @@
       </p>
     </div>
     <div class="header-meta">
-      <span class="badge mono">{filteredItems.length} shown · {filterElapsedMs} ms</span>
+      <span class="badge mono">{filteredItems.length} shown</span>
       <span class="badge badge-accent mono">{selectedCount} selected</span>
     </div>
   </header>
@@ -269,8 +270,7 @@
       {#each PRESETS as p (p.id)}
         <button
           type="button"
-          class="chip"
-          class:active={preset === p.id}
+          class="btn"
           aria-pressed={preset === p.id}
           onclick={() => {
             preset = p.id;
@@ -316,17 +316,17 @@
           type="text"
           maxlength="256"
           bind:value={regexPattern}
-          placeholder="archive_\\d+\\.zip$"
+          placeholder="archive_\d+\.zip$"
           oninput={() => void applyFilter()}
         />
       </label>
     </div>
 
     {#if regexError}
-      <p class="alert warn" role="alert">{regexError}</p>
+      <p class="message warn" role="alert">{regexError}</p>
     {/if}
     {#if regexAborted}
-      <p class="alert warn" role="alert">
+      <p class="message warn" role="alert">
         Regex evaluation stopped at the 1.5 s safety cap; showing partial matches.
       </p>
     {/if}
@@ -344,9 +344,9 @@
         }}
       />
     </label>
-    <button type="button" class="btn" onclick={onAddSequence}>Expand sequence</button>
+    <button type="button" class="btn" onclick={onAddSequence}><Icon name="plus" size={16} /> Expand sequence</button>
     {#if seqError}
-      <p class="alert danger" role="alert">{seqError}</p>
+      <p class="message err" role="alert">{seqError}</p>
     {/if}
   </section>
 
@@ -357,7 +357,7 @@
       <button type="button" class="btn" onclick={clearSelection}>Clear</button>
       <label class="group-picker">
         <span>Group:</span>
-        <select bind:value={groupMode} aria-label="Package grouping">
+        <select class="input" bind:value={groupMode} aria-label="Package grouping">
           <option value="none">None</option>
           <option value="domain">Domain</option>
           <option value="preset">Type</option>
@@ -367,7 +367,7 @@
       {#if groupMode === "regex"}
         <input
           type="text"
-          class="group-regex"
+          class="input"
           maxlength="256"
           bind:value={groupRegex}
           placeholder="^(season_\d+)"
@@ -386,10 +386,11 @@
       </label>
       <button
         type="button"
-        class="btn btn-primary"
+        class="btn primary"
         disabled={sending || selectedCount === 0}
         onclick={() => void onSendSelected()}
       >
+        <Icon name="download" size={16} />
         {sending ? `Sending ${sendDone}/${sendTotal}…` : `Send selected (${selectedCount})`}
       </button>
     </div>
@@ -440,7 +441,7 @@
               aria-expanded={isOpen}
               onclick={() => togglePackageCollapse(pkg.key)}
             >
-              <span>{isOpen ? "▾" : "▸"}</span>
+              <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={16} />
               <strong>{pkg.label}</strong>
               <span class="mono muted">({pkg.items.length})</span>
             </button>
@@ -549,112 +550,33 @@
 </main>
 
 <style>
-  .group-picker {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    color: var(--text-secondary);
-  }
-  .group-picker select,
-  .group-regex {
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    padding: 4px var(--sp-2);
-    font-size: var(--fs-sm);
-  }
-  .pager-helper {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-1);
-  }
-  .packages {
+  .shell {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
-  }
-  .pkg-card {
-    background: var(--bg-surface);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-  }
-  .pkg-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-2);
-    border-bottom: var(--hairline) solid var(--line-hairline);
-  }
-  .pkg-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    background: transparent;
-    border: none;
-    color: var(--text-primary);
-    cursor: pointer;
-    font: inherit;
-  }
-  .pkg-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .pkg-item {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-1) var(--sp-2);
-    border-bottom: var(--hairline) solid var(--line-hairline);
-  }
-  .pkg-item.selected {
-    background: var(--bg-selected);
-  }
-  .shell {
+    gap: var(--sp-3);
     max-width: 1120px;
     margin: 0 auto;
-    padding: var(--sp-3);
-    background: var(--bg-app);
-    color: var(--text-primary);
-    font-family: var(--font-system);
+    padding: var(--sp-4);
     font-size: var(--fs-sm);
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
   }
   .header {
     display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: var(--sp-2);
-    padding-bottom: var(--sp-2);
-    border-bottom: var(--hairline) solid var(--line-hairline);
+    align-items: center;
+    gap: var(--sp-3);
   }
-  .header h1 {
-    margin: 0;
-    font-size: var(--fs-md);
+  .titles {
+    flex: 1;
+    min-width: 0;
+  }
+  h1 {
+    font-size: var(--fs-xl);
     font-weight: var(--fw-semibold);
-  }
-  .subtitle {
-    margin: 2px 0 0;
-    color: var(--text-secondary);
-    font-size: var(--fs-xs);
+    line-height: 24px;
   }
   .header-meta {
     display: flex;
     gap: var(--sp-1);
     flex-shrink: 0;
-  }
-  .badge {
-    padding: 2px var(--sp-2);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
-    font-size: var(--fs-xs);
   }
   .badge-accent {
     border-color: var(--accent);
@@ -662,13 +584,13 @@
   }
   .toolbar,
   .summary {
-    background: var(--bg-surface);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    padding: var(--sp-2);
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+    padding: var(--sp-3);
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
   }
   .preset-row,
   .btn-group,
@@ -676,120 +598,105 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--sp-1);
+    gap: var(--sp-2);
   }
   .actions-bar {
     justify-content: space-between;
   }
   .filter-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
     gap: var(--sp-2);
   }
   .seq-row {
-    flex-direction: row;
-    flex-wrap: wrap;
+    flex-flow: row wrap;
     align-items: flex-end;
+  }
+  .seq-row .message {
+    width: 100%;
   }
   .flex1 {
     flex: 1;
     min-width: 240px;
   }
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    font-size: var(--fs-xs);
-    color: var(--text-secondary);
-  }
-  .field input {
-    height: 28px;
-    padding: 0 6px;
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    background: var(--bg-app);
-    color: var(--text-primary);
-    font-size: var(--fs-xs);
-  }
-  .chip,
-  .btn {
-    height: 28px;
-    padding: 0 var(--sp-2);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
-    cursor: pointer;
-  }
-  .chip.active,
-  .btn-primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--on-accent);
-  }
-  .btn:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-  .chip:focus-visible,
-  .btn:focus-visible,
-  .field input:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
-  }
-  .check {
+  .group-picker {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    font-size: var(--fs-xs);
-    margin-right: var(--sp-1);
+    gap: var(--sp-1);
+    color: var(--text-secondary);
   }
-  .alert {
-    margin: 0;
-    padding: 4px var(--sp-2);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    font-size: var(--fs-xs);
-    width: 100%;
-    box-sizing: border-box;
-  }
-  .alert.warn {
-    border-color: var(--status-warning);
-    color: var(--status-warning);
-  }
-  .alert.danger,
   .danger-text {
-    border-color: var(--status-danger);
     color: var(--status-danger);
   }
   .reject-list {
-    margin: 4px 0 0;
-    padding-left: 18px;
+    padding-left: var(--sp-4);
+    list-style: disc;
     font-size: var(--fs-xs);
+    overflow-wrap: anywhere;
   }
+  .pager-helper {
+    flex-flow: row wrap;
+    align-items: center;
+  }
+  .packages {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .pkg-card,
   .table-wrap {
     border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-md);
     background: var(--bg-surface);
+  }
+  .pkg-head,
+  .pkg-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+  }
+  .pkg-head {
+    padding: var(--sp-2);
+  }
+  .pkg-item {
+    border-top: var(--hairline) solid var(--line-hairline);
+  }
+  .pkg-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: 24px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+  }
+  .pkg-item.selected,
+  .row-item.selected {
+    background: var(--bg-selected);
+  }
+  .table-wrap {
     overflow-x: auto;
   }
   .grid {
     width: 100%;
     border-collapse: collapse;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
-  .grid th,
-  .grid td {
-    text-align: left;
+  .grid :is(th, td) {
     padding: 6px var(--sp-2);
     border-bottom: var(--hairline) solid var(--line-hairline);
+    text-align: left;
     vertical-align: top;
   }
   .grid th {
     background: var(--bg-subtle);
     color: var(--text-secondary);
+    font-size: var(--fs-xs);
     font-weight: var(--fw-semibold);
   }
   .row-item {
@@ -797,11 +704,8 @@
     contain-intrinsic-size: 0 36px;
     cursor: pointer;
   }
-  .row-item:hover {
+  .row-item:hover:not(.selected) {
     background: var(--bg-hover);
-  }
-  .row-item.selected {
-    background: var(--bg-subtle);
   }
   .col-sel {
     width: 32px;
@@ -809,48 +713,31 @@
   .cell-file {
     max-width: 420px;
   }
+  .fname,
+  .ftext {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .fname {
     font-weight: var(--fw-medium);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
-  .ftext {
+  .ftext,
+  .type-badge {
     color: var(--text-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .type-badge {
-    padding: 1px 6px;
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    color: var(--text-secondary);
+    text-transform: capitalize;
   }
-  .mono {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-  }
-  .muted {
-    color: var(--text-secondary);
-  }
-  .empty {
+  .grid .empty {
+    padding: var(--sp-5);
     text-align: center;
-    padding: var(--sp-3);
     color: var(--text-secondary);
   }
   .pager {
     display: flex;
-    justify-content: center;
     align-items: center;
+    justify-content: center;
     gap: var(--sp-2);
-  }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
   }
 </style>

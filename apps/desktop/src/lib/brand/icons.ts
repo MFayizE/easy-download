@@ -1,10 +1,9 @@
 /**
- * The one icon set of the desktop app and the Web UI (docs/design/MASTER.md §5.10): one path for each
- * icon on a 24 × 24 grid, drawn by `Icon.svelte` as a stroke in `currentColor`.
+ * The one icon set of the desktop app, the Web UI and the extension (docs/design/MASTER.md §5.11): one
+ * path for each icon on a 24 × 24 grid, drawn by `Icon.svelte` as a stroke in `currentColor`.
  *
- * `apps/web/src/lib/icons.ts` MUST be identical to `apps/desktop/src/lib/icons.ts`
- * (`npm run tokens:parity` in `apps/web`). Some shapes derive from Feather (MIT); the notice is in
- * `public/licenses/Feather-MIT.txt`.
+ * This file is the same in all three (`npm run tokens:parity` in `apps/web` and `apps/extension`).
+ * Some shapes derive from Feather (MIT); the notice is in `public/licenses/Feather-MIT.txt`.
  */
 export const ICONS = {
   active: "M4 6L12 11 20 6M4 12L12 17 20 12M4 20L20 20",

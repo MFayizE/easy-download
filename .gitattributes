@@ -9,6 +9,8 @@ apps/web/public/** text=auto eol=lf
 apps/web/public/*.png binary
 apps/web/src/** text=auto eol=lf
 apps/desktop/public/** text=auto eol=lf
+apps/extension/public/** text=auto eol=lf
+apps/extension/public/*.png binary
 apps/desktop/src/assets/** text=auto eol=lf
 apps/desktop/src/lib/brand/** text=auto eol=lf
 *.woff2 binary

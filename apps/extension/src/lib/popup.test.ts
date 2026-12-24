@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/svelte";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSettings } from "./settings";
 import type { HostStatusSnapshot } from "./types";
 
@@ -78,6 +78,8 @@ describe("Popup accessibility & controls", () => {
     });
   });
 
+  afterEach(cleanup);
+
   it("renders connection pill, live strip, switch ARIA, attention toggle, and polite live region", async () => {
     render(PopupApp);
     expect(await screen.findByText("Connected v0.1.0")).toBeTruthy();
@@ -91,18 +93,19 @@ describe("Popup accessibility & controls", () => {
     const liveRegion = screen.getByRole("status");
     expect(liveRegion.getAttribute("aria-live")).toBe("polite");
 
-    // Expand AwaitingRefresh card
-    const attnBtn = screen.getByRole("button", { name: /awaiting refresh/i });
+    // Expand the card with expired links
+    const attnBtn = screen.getByRole("button", { name: /needs attention/i });
     expect(attnBtn.getAttribute("aria-expanded")).toBe("false");
     await fireEvent.click(attnBtn);
     expect(attnBtn.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("expired.iso")).toBeTruthy();
+    expect(screen.getByText(/Link expired · cdn\.example\.com/)).toBeTruthy();
 
     // Pending trust prompt is visible
     expect(screen.getByRole("button", { name: /trust files\.example\.com/i })).toBeTruthy();
 
-    // Keyboard-accessible bypass button triggers message & updates live region
-    const bypassBtn = screen.getByRole("button", { name: /bypass 10s/i });
+    // Keyboard-accessible pause button triggers message & updates live region
+    const bypassBtn = screen.getByRole("button", { name: "Pause capture 10s" });
     await fireEvent.click(bypassBtn);
     expect(sendMessage).toHaveBeenCalledWith({ type: "arm_bypass_next" });
 
@@ -111,5 +114,58 @@ describe("Popup accessibility & controls", () => {
     expect(siteSwitch.getAttribute("aria-checked")).toBe("false");
     await fireEvent.click(siteSwitch);
     expect(sendMessage).toHaveBeenCalledWith({ type: "toggle_site_bypass", host: "example.com" });
+  });
+
+  it("has switches with a track and a thumb, a name from their label, and no state in words", async () => {
+    render(PopupApp);
+    const capture = await screen.findByRole("switch", { name: "Capture downloads" });
+    const site = await screen.findByRole("switch", { name: "Bypass example.com" });
+    expect([capture.id, site.id]).toEqual(["sw-capture", "sw-site"]);
+    for (const el of [capture, site]) {
+      expect(el.querySelector(".track > .thumb")).toBeTruthy();
+      expect(el.textContent).toBe("");
+      expect(document.querySelector<HTMLLabelElement>(`label[for="${el.id}"]`)?.htmlFor).toBe(el.id);
+    }
+    await fireEvent.click(capture);
+    expect(sendMessage).toHaveBeenCalledWith({ type: "toggle_capture", enabled: false });
+  });
+
+  it("uses icons, not text glyphs, for states", async () => {
+    const { container } = render(PopupApp);
+    const pill = (await screen.findByText("Connected v0.1.0")).closest(".badge")!;
+    expect(pill.querySelector("svg.icon")).toBeTruthy();
+    expect(container.textContent).not.toMatch(/[●◐○⚠↓▾▸✓✕]/u);
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("lists what was sent, with the age, and marks an expired link", async () => {
+    const id = mockSnapshot.attention[0]!.id;
+    sendMessage.mockImplementation(async () => ({
+      ...mockSnapshot,
+      recent: [
+        { id: "a", filename: "ubuntu.iso", state: "Running", ts: Date.now() - 180_000 },
+        { id, filename: "expired.iso", state: "Running", ts: Date.now() - 7_200_000 },
+      ],
+    }));
+    render(PopupApp);
+    const list = within(await screen.findByRole("region", { name: "Sent to Downdeck" }));
+    expect(list.getAllByRole("listitem").map((li) => li.textContent?.trim().replace(/\s+/g, " "))).toEqual([
+      "ubuntu.iso 3m ago",
+      "expired.iso Link expired",
+    ]);
+  });
+
+  it.each([
+    ["host_missing", "Setup needed", "Open Downdeck to finish setup"],
+    ["daemon_offline", "Not running", "Downdeck is not running."],
+    ["update_required", "Update required", /Update both/],
+  ] as const)("explains %s in plain words, without a command", async (connection, pill, text) => {
+    sendMessage.mockImplementation(async () => ({ ...mockSnapshot, connection }));
+    const { container } = render(PopupApp);
+    expect(await screen.findByText(pill)).toBeTruthy();
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(container.querySelector("code")).toBeNull();
+    expect(container.textContent).not.toMatch(/native-host|daemon/);
+    expect(screen.getByRole("button", { name: "Pause all" })).toHaveProperty("disabled", true);
   });
 });

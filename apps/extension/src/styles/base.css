@@ -1,0 +1,41 @@
+/* Base of the popup, the options page and LinkGrabber. */
+@import "./tokens.css";
+@import "./controls.css";
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font: var(--fw-regular) var(--fs-md) / 18px var(--font-system);
+}
+button,
+input,
+select {
+  font-family: inherit;
+}
+h1,
+h2,
+p,
+ul {
+  margin: 0;
+}
+ul {
+  padding: 0;
+  list-style: none;
+}
+input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--accent);
+}
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.muted {
+  color: var(--text-secondary);
+}

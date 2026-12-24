@@ -1,16 +1,21 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { browser } from "wxt/browser";
+  import BrandMark from "../../src/lib/brand/BrandMark.svelte";
+  import Icon from "../../src/lib/brand/Icon.svelte";
+  import { describeConnection } from "../../src/lib/connection";
   import {
     DEFAULT_ALARM_SECS,
     defaultSettings,
     MAX_ALARM_SECS,
+    MAX_MIN_SIZE_BYTES,
     MIN_ALARM_SECS,
     normalizeHost,
     sanitizeSettings,
     SETTINGS_STORAGE_KEY,
   } from "../../src/lib/settings";
-  import type { ExtensionSettings } from "../../src/lib/types";
+  import { joinSize, SIZE_UNITS, splitSize, type SizeUnit } from "../../src/lib/size";
+  import type { ExtensionSettings, HostStatusSnapshot } from "../../src/lib/types";
 
   let settings = $state<ExtensionSettings>(defaultSettings());
   let includeExtText = $state<string>("");
@@ -18,10 +23,38 @@
   let newBypassHost = $state<string>("");
   let newTrustedHost = $state<string>("");
   let newTrustedSub = $state<boolean>(false);
-  let newAuthHost = $state<string>("");
   let statusMsg = $state<string>("");
   let permWebReq = $state<boolean>(false);
   let permCookies = $state<boolean>(false);
+  let host = $state.raw<Pick<HostStatusSnapshot, "connection" | "daemonVersion"> | null>(null);
+  const connection = $derived(describeConnection(host?.connection, host?.daemonVersion));
+  let shortcut = $state("Alt+Shift+V");
+  let sizeValue = $state<number | null>(null);
+  let sizeUnit = $state<SizeUnit>("MB");
+
+  /** The stored bytes change only when the person changes the number or its unit. */
+  function onSize(): void {
+    settings.minSizeBytes = joinSize(sizeValue, sizeUnit) ?? settings.minSizeBytes;
+  }
+
+  async function refreshConnection(): Promise<void> {
+    try {
+      const res = (await browser.runtime.sendMessage({ type: "get_snapshot" })) as HostStatusSnapshot;
+      if (res && typeof res === "object" && "connection" in res) host = res;
+    } catch {
+      host = null;
+    }
+  }
+
+  /** The person may have changed the shortcut in the browser, or removed it. */
+  async function loadShortcut(): Promise<void> {
+    try {
+      const command = (await browser.commands.getAll()).find((c) => c.name === "open-stream-picker");
+      if (command) shortcut = command.shortcut ?? "";
+    } catch {
+      // The suggested one stays.
+    }
+  }
 
   async function refreshPerms(): Promise<void> {
     try {
@@ -47,6 +80,7 @@
     }
     includeExtText = settings.includeExtensions.join(", ");
     excludeExtText = settings.excludeExtensions.join(", ");
+    ({ value: sizeValue, unit: sizeUnit } = splitSize(settings.minSizeBytes));
     await refreshPerms();
   }
 
@@ -57,6 +91,7 @@
       excludeExtensions: excludeExtText.split(",").map((s) => s.trim()).filter(Boolean),
     });
     settings = clean;
+    ({ value: sizeValue, unit: sizeUnit } = splitSize(clean.minSizeBytes));
     await browser.runtime.sendMessage({ type: "save_settings", settings: clean }).catch(async () => {
       await browser.storage.local.set({ [SETTINGS_STORAGE_KEY]: clean });
     });
@@ -66,11 +101,11 @@
   async function addBypass(): Promise<void> {
     const host = normalizeHost(newBypassHost);
     if (!host) {
-      statusMsg = "Enter a valid hostname (no scheme or path).";
+      statusMsg = "Enter only the name of the site, for example files.example.com.";
       return;
     }
     if (!settings.bypassHosts.some((r) => r.host === host)) {
-      await save({ ...settings, bypassHosts: [...settings.bypassHosts, { host, includeSubdomains: false }] }, `Added bypass for ${host}.`);
+      await save({ ...settings, bypassHosts: [...settings.bypassHosts, { host, includeSubdomains: false }] }, `The browser downloads files from ${host}.`);
     }
     newBypassHost = "";
   }
@@ -78,7 +113,7 @@
   async function addTrusted(): Promise<void> {
     const host = normalizeHost(newTrustedHost);
     if (!host) {
-      statusMsg = "Enter a valid hostname (no scheme or path).";
+      statusMsg = "Enter only the name of the site, for example files.example.com.";
       return;
     }
     let ok: boolean;
@@ -92,7 +127,7 @@
     }
     await refreshPerms();
     if (!ok) {
-      statusMsg = "Optional permission denied; host was not added.";
+      statusMsg = "Without the permission, the site was not added.";
       return;
     }
     await save(
@@ -109,265 +144,188 @@
     newTrustedSub = false;
   }
 
-  async function addAuthHost(): Promise<void> {
-    const host = normalizeHost(newAuthHost);
-    if (!host) {
-      statusMsg = "Enter a valid hostname.";
-      return;
-    }
-    if (!settings.authCaptureHosts.includes(host)) {
-      await save({ ...settings, authCaptureHosts: [...settings.authCaptureHosts, host] }, `Added HTTP-auth host ${host}.`);
-    }
-    newAuthHost = "";
-  }
-
   onMount(() => {
     void load();
+    void refreshConnection();
+    void loadShortcut();
   });
 </script>
 
 <main class="options">
   <header>
-    <h1>Downdeck Options</h1>
-    <p class="muted">
-      All downloads run in your local daemon. No telemetry, remote fonts, or persistent content scripts.
-    </p>
+    <h1><BrandMark wordmark size={28} /><span class="sr-only"> settings</span></h1>
+    <span class="badge {connection.tone}"><Icon name={connection.icon} size={16} />{connection.text}</span>
   </header>
+  {#if connection.help}
+    <p class="message {connection.tone}">
+      {#if host?.connection === "host_missing"}<strong>Open Downdeck to finish setup.</strong>{/if}
+      {connection.help}
+    </p>
+  {/if}
 
   <section class="panel">
-    <h2>Capture Threshold &amp; Filters</h2>
-    <div class="field">
-      <label for="min-size">Minimum file size (bytes, 0–10 GiB)</label>
-      <input
-        id="min-size"
-        type="number"
-        min="0"
-        max={10 * 1024 * 1024 * 1024}
-        bind:value={settings.minSizeBytes}
-      />
+    <h2>What to capture</h2>
+    <div class="grid2">
+      <div class="field">
+        <label for="min-size">Smallest file</label>
+        <div class="inline">
+          <input
+            id="min-size"
+            type="number"
+            min="0"
+            max={MAX_MIN_SIZE_BYTES / SIZE_UNITS[sizeUnit]}
+            step="any"
+            bind:value={sizeValue}
+            oninput={onSize}
+          />
+          <select class="unit" aria-label="Unit of the smallest file" bind:value={sizeUnit} onchange={onSize}>
+            {#each Object.keys(SIZE_UNITS) as unit (unit)}<option>{unit}</option>{/each}
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="alarm-secs">Check the connection every (seconds, {MIN_ALARM_SECS}–{MAX_ALARM_SECS})</label>
+        <input
+          id="alarm-secs"
+          type="number"
+          min={MIN_ALARM_SECS}
+          max={MAX_ALARM_SECS}
+          value={settings.alarmPeriodSecs || DEFAULT_ALARM_SECS}
+          oninput={(e) => (settings.alarmPeriodSecs = Number(e.currentTarget.value))}
+        />
+      </div>
     </div>
     <div class="field">
-      <label for="inc-ext">Include extensions (unknown size, comma-separated)</label>
+      <label for="inc-ext">Always capture these file types when the size is unknown</label>
       <input id="inc-ext" type="text" bind:value={includeExtText} />
     </div>
     <div class="field">
-      <label for="exc-ext">Exclude extensions (comma-separated)</label>
+      <label for="exc-ext">Never capture these file types</label>
       <input id="exc-ext" type="text" bind:value={excludeExtText} />
     </div>
-    <div class="field">
-      <label for="alarm-secs">Status check interval (seconds, {MIN_ALARM_SECS}–{MAX_ALARM_SECS})</label>
-      <input
-        id="alarm-secs"
-        type="number"
-        min={MIN_ALARM_SECS}
-        max={MAX_ALARM_SECS}
-        value={settings.alarmPeriodSecs || DEFAULT_ALARM_SECS}
-        oninput={(e) => (settings.alarmPeriodSecs = Number((e.currentTarget as HTMLInputElement).value))}
-      />
-    </div>
-    <button class="btn btn-accent" onclick={() => save(settings)}>Save filters</button>
-    <p class="muted">
-      Auto-capture permission: <strong>{permWebReq ? "Granted" : "Not granted (manual mode)"}</strong>
+    <p class="hint">Separate file types with commas, for example: zip, iso.</p>
+    <p class="hint">
+      Permission to capture downloads: <strong>{permWebReq ? "granted" : "not granted"}</strong>. The switch in the popup
+      asks for it.
     </p>
+    <button class="btn primary" type="button" onclick={() => save(settings)}>Save</button>
   </section>
 
   <section class="panel">
-    <h2>Bypass Hosts</h2>
-    <div class="inline">
-      <input type="text" placeholder="example.com" bind:value={newBypassHost} aria-label="Bypass hostname" />
-      <button class="btn" onclick={addBypass}>Add</button>
-    </div>
-    <ul class="list">
-      {#each settings.bypassHosts as rule (rule.host)}
-        <li class="row">
-          <span>{rule.host}</span>
-          <button
-            class="btn btn-sm"
-            onclick={() =>
-              save({ ...settings, bypassHosts: settings.bypassHosts.filter((r) => r.host !== rule.host) })}
-          >
-            Remove
-          </button>
-        </li>
-      {/each}
-    </ul>
+    <h2>Keyboard shortcut</h2>
+    <p>
+      {#if shortcut}
+        <kbd>{shortcut}</kbd> opens the quality choice for a video on the current tab.
+      {:else}
+        No shortcut is set for the quality choice of a video.
+      {/if}
+    </p>
+    <p class="hint">You can change it where your browser lists its extensions, under keyboard shortcuts.</p>
   </section>
 
   <section class="panel">
-    <h2>Trusted Hosts (Login Session Handoff)</h2>
-    <p class="muted">
-      Only hostnames are stored here. Session data is read strictly at download time with your
-      consent, sent only to your local daemon over OS-secured IPC, never stored on disk, and
-      stripped automatically on cross-origin redirects. Permission status:
-      <strong>{permCookies ? "Granted" : "Not granted"}</strong>.
-    </p>
-    <div class="inline">
-      <input type="text" placeholder="files.example.com" bind:value={newTrustedHost} aria-label="Trusted hostname" />
-      <label class="check"><input type="checkbox" bind:checked={newTrustedSub} /> Subdomains</label>
-      <button class="btn btn-accent" onclick={addTrusted}>Add &amp; grant</button>
-    </div>
-    <ul class="list">
-      {#each settings.trustedHosts as rule (rule.host)}
-        <li class="row">
-          <span>{rule.host}{rule.includeSubdomains ? " (+ subdomains)" : ""}</span>
-          <button
-            class="btn btn-sm"
-            onclick={() =>
-              save({ ...settings, trustedHosts: settings.trustedHosts.filter((r) => r.host !== rule.host) })}
-          >
-            Remove
-          </button>
-        </li>
-      {/each}
-    </ul>
+    <h2>Sites to leave to the browser</h2>
+    <form
+      class="inline"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void addBypass();
+      }}
+    >
+      <input type="text" placeholder="example.com" bind:value={newBypassHost} aria-label="Site to leave to the browser" />
+      <button class="btn" type="submit"><Icon name="plus" size={16} /> Add</button>
+    </form>
+    {@render hosts(settings.bypassHosts, (host) =>
+      save({ ...settings, bypassHosts: settings.bypassHosts.filter((r) => r.host !== host) }),
+    )}
   </section>
 
   <section class="panel">
-    <h2>Power User: Opt-in HTTP Auth Hosts (Planned — not yet active)</h2>
-    <p class="muted">
-      Off by default and inactive in this release. When enabled in a future milestone, listed hosts
-      will still require explicit confirmation per download.
+    <h2>Sites that need your login</h2>
+    <p class="hint">
+      Downdeck uses the login cookies of this browser for these sites. They are read only when a download starts, go only
+      to Downdeck on this computer, and are not stored on disk. Permission:
+      <strong>{permCookies ? "granted" : "not granted"}</strong>.
     </p>
-    <div class="inline">
-      <input
-        type="text"
-        placeholder="intranet.example.com"
-        bind:value={newAuthHost}
-        aria-label="HTTP auth hostname"
-        disabled
-      />
-      <button class="btn" disabled onclick={addAuthHost}>Add</button>
-    </div>
-    <ul class="list">
-      {#each settings.authCaptureHosts as host (host)}
-        <li class="row">
-          <span>{host}</span>
-          <button
-            class="btn btn-sm"
-            onclick={() =>
-              save({ ...settings, authCaptureHosts: settings.authCaptureHosts.filter((h) => h !== host) })}
-          >
-            Remove
-          </button>
-        </li>
-      {/each}
-    </ul>
+    <form
+      class="inline"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void addTrusted();
+      }}
+    >
+      <input type="text" placeholder="files.example.com" bind:value={newTrustedHost} aria-label="Site that needs your login" />
+      <label class="check"><input type="checkbox" bind:checked={newTrustedSub} /> Subdomains too</label>
+      <button class="btn" type="submit"><Icon name="plus" size={16} /> Add</button>
+    </form>
+    {@render hosts(settings.trustedHosts, (host) =>
+      save({ ...settings, trustedHosts: settings.trustedHosts.filter((r) => r.host !== host) }),
+    )}
   </section>
 
+  <p class="hint">No telemetry, no remote fonts, and no script that runs in the pages you visit.</p>
   <p class="status" role="status" aria-live="polite">{statusMsg}</p>
 </main>
 
+{#snippet hosts(rules: ExtensionSettings["bypassHosts"], remove: (host: string) => void)}
+  {#if rules.length > 0}
+    <ul>
+      {#each rules as rule (rule.host)}
+        <li>
+          <Icon name="globe" size={16} />
+          <span class="mono ellipsis">{rule.host}</span>
+          {#if rule.includeSubdomains}<span class="hint">and subdomains</span>{/if}
+          <button class="btn ghost danger small" type="button" aria-label={`Remove ${rule.host}`} onclick={() => remove(rule.host)}>
+            <Icon name="trash" size={16} /> Remove
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+{/snippet}
+
 <style>
   .options {
-    max-width: 680px;
-    margin: 0 auto;
-    padding: var(--sp-4);
-    background: var(--bg-app);
-    color: var(--text-primary);
-    font-family: var(--font-system);
-    font-size: var(--fs-md);
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
+    max-width: 680px;
+    margin: 0 auto;
+    padding: var(--sp-4);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
   }
   h1 {
-    margin: 0 0 var(--sp-1);
-    font-size: var(--fs-xl);
-    font-weight: var(--fw-semibold);
+    display: flex;
   }
   h2 {
-    margin: 0 0 var(--sp-2);
     font-size: var(--fs-lg);
     font-weight: var(--fw-semibold);
   }
-  .muted {
-    margin: var(--sp-1) 0;
-    color: var(--text-secondary);
-    font-size: var(--fs-sm);
-  }
   .panel {
+    padding: var(--sp-4);
     background: var(--bg-surface);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-md);
-    padding: var(--sp-3);
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
   }
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-    font-size: var(--fs-sm);
+  .inline .unit {
+    flex: none;
+    width: 72px;
   }
-  .inline,
-  .row {
+  li {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    padding: var(--sp-1) 0;
+    border-top: var(--hairline) solid var(--line-hairline);
   }
-  .row {
-    justify-content: space-between;
-  }
-  input[type="text"],
-  input[type="number"] {
-    padding: var(--sp-1) var(--sp-2);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    font-family: var(--font-mono);
-    font-size: var(--fs-sm);
-    flex: 1;
-  }
-  .check {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    font-size: var(--fs-sm);
-    white-space: nowrap;
-  }
-  .btn {
-    align-self: flex-start;
-    padding: var(--sp-1) var(--sp-3);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    font-size: var(--fs-sm);
-    font-weight: var(--fw-medium);
-    cursor: pointer;
-  }
-  .btn-sm {
-    padding: 2px var(--sp-2);
-    font-size: var(--fs-xs);
-  }
-  .btn-accent {
-    background: var(--accent);
-    color: var(--on-accent);
-    border-color: var(--accent);
-  }
-  .btn-accent:hover:not(:disabled) {
-    background: var(--accent-hover);
-    border-color: var(--accent-hover);
-  }
-  .btn:focus-visible,
-  input:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
-  }
-  .list {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
+  li .btn {
+    margin-left: auto;
   }
   .status {
     min-height: 18px;
-    margin: 0;
-    font-size: var(--fs-sm);
     color: var(--status-info);
   }
 </style>

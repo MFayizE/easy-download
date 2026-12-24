@@ -23,8 +23,6 @@ export interface ExtensionSettings {
   includeMimes: string[];
   bypassHosts: BypassHostRule[];
   trustedHosts: TrustedHostRule[];
-  /** Power-user opt-in host list for optional Authorization capture (default empty). */
-  authCaptureHosts: string[];
   alarmPeriodSecs: number;
 }
 

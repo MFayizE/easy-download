@@ -42,7 +42,6 @@ export function defaultSettings(): ExtensionSettings {
     includeMimes: [...DEFAULT_INCLUDE_MIMES],
     bypassHosts: [],
     trustedHosts: [],
-    authCaptureHosts: [],
     alarmPeriodSecs: DEFAULT_ALARM_SECS,
   };
 }
@@ -98,18 +97,6 @@ export function sanitizeSettings(raw: unknown): ExtensionSettings {
     typeof r.alarmPeriodSecs === "number" && Number.isFinite(r.alarmPeriodSecs)
       ? Math.max(MIN_ALARM_SECS, Math.min(MAX_ALARM_SECS, Math.round(r.alarmPeriodSecs)))
       : d.alarmPeriodSecs;
-  const authHosts: string[] = [];
-  if (Array.isArray(r.authCaptureHosts)) {
-    const seen = new Set<string>();
-    for (const h of r.authCaptureHosts) {
-      if (typeof h !== "string") continue;
-      const clean = normalizeHost(h);
-      if (clean && !seen.has(clean)) {
-        seen.add(clean);
-        authHosts.push(clean);
-      }
-    }
-  }
   return {
     captureEnabled: typeof r.captureEnabled === "boolean" ? r.captureEnabled : d.captureEnabled,
     minSizeBytes: minSize,
@@ -118,7 +105,6 @@ export function sanitizeSettings(raw: unknown): ExtensionSettings {
     includeMimes: normalizeList(r.includeMimes, d.includeMimes),
     bypassHosts: normalizeHostRules(r.bypassHosts),
     trustedHosts: normalizeHostRules(r.trustedHosts),
-    authCaptureHosts: authHosts,
     alarmPeriodSecs: alarm,
   };
 }

@@ -1,5 +1,5 @@
 import { mount } from "svelte";
-import "../../src/styles/tokens.css";
+import "../../src/styles/base.css";
 import App from "./App.svelte";
 
 const target = document.getElementById("app");

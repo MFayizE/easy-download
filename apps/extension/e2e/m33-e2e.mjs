@@ -132,7 +132,9 @@ try {
   optPage.on("pageerror", (e) => pageErrors.push(e.message));
   await optPage.goto(`chrome-extension://${extId}/options.html`);
   await optPage.waitForSelector("h1");
-  assert.equal((await optPage.textContent("h1"))?.trim(), "Downdeck Options");
+  assert.equal(await optPage.getByRole("heading", { level: 1, name: "Downdeck settings", exact: true }).count(), 1);
+  // The real background page and native host answer both pages.
+  assert.equal(await optPage.getByText("Alt+Shift+V").count(), 1);
   await optPage.close();
   assert.deepEqual(pageErrors, [], `Unexpected extension page errors: ${pageErrors}`);
 
