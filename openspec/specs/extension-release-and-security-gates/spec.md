@@ -150,3 +150,14 @@ CI SHALL run Playwright Chromium E2E with the host registered inside the test pr
 #### Scenario: Matrix cells are honest
 - **WHEN** `docs/benchmarks/phase-3-browser-baseline.md` is reviewed
 - **THEN** every browser/OS cell MUST read PASS, UNSUPPORTED with reason, or NOT MEASURED with reason
+
+### Requirement: Declared Extension Icons
+The manifest SHALL declare local PNG icons of `16`, `32`, `48` and `128` px in both `icons` and `action.default_icon`. They MUST add no permission and no web-accessible resource, and both packages MUST stay below their size limit.
+
+#### Scenario: Icon missing from a package
+- **WHEN** a declared icon is absent from the Chrome or Firefox package
+- **THEN** the extension security check fails
+
+#### Scenario: Icon exposed to pages
+- **WHEN** an icon is listed as a web-accessible resource
+- **THEN** the extension security check fails

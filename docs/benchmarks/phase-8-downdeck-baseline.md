@@ -1,8 +1,12 @@
 # Phase 8 Empirical Baseline — Downdeck Rebrand and User Interface (Milestones 8.1–8.4)
 
-> **Status:** Phase 8 is complete and waits for the exit sign-off of the Architect. The OpenSpec change `phase-8-downdeck-rebrand-and-ui` is not archived, and no release tag exists.
+> **Status:** Phase 8 is signed off and archived (2026-12-24). No release tag exists.
 
 Figures come from commit `5bdf42e`: CI run [`51520313810`](https://github.com/MFayizE/easy-download/actions/runs/51520313810) and release dry run [`51520329363`](https://github.com/MFayizE/easy-download/actions/runs/51520329363), unless a line says otherwise. Phase 7 = release dry run `51376261919` (`e04fcfb`). `B` are bytes, `MB` are 1,000,000 bytes.
+
+**Final commit `19360fc`:** CI run [`51528685470`](https://github.com/MFayizE/easy-download/actions/runs/51528685470), `27/27` jobs green, and release dry run [`51528696660`](https://github.com/MFayizE/easy-download/actions/runs/51528696660), green for all six targets: 10 of 10 jobs, the two publishing jobs are skipped without a tag. After `5bdf42e` only documents and one test changed. The 11 installers of this run grew by `106,496 B` to `244,041 B` over Phase 7. Against §2 they differ by at most `43 B`, except the Windows x64 `.exe` (`8,588,726 B`, `10,653 B` more), because installers are not byte-identical from run to run.
+
+**Architect Phase 8 exit sign-off: 2026-12-24, 10/10. The change is archived** as `openspec/changes/archive/2026-12-24-phase-8-downdeck-rebrand-and-ui`. Rulings: the seven open suggestions in §8 and the limits in §9 are accepted.
 
 ---
 
@@ -168,7 +172,7 @@ Found in the real window, by the audit in a real browser, by two independent rev
 
 | Dimension | Status |
 | :--- | :--- |
-| Completeness | 30 of 31 tasks. The open one is the archive, which waits for the sign-off. 25 of 25 requirements are implemented. |
+| Completeness | 30 of 31 tasks at the time of the review; the last one, the archive, followed the sign-off. 25 of 25 requirements are implemented. |
 | Correctness | 49 of 49 scenarios have a test, a gate or, for the real window, the check in §5 |
 | Coherence | `design.md` is followed. No standing rule of the plan is broken. |
 

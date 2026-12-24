@@ -149,7 +149,7 @@ flowchart LR
   - `M7.6` exit. Results: [phase-7-native-media-baseline.md](../benchmarks/phase-7-native-media-baseline.md), section 12.
 - **Exit Criteria:** supported streams saved without sidecars; `T44`–`T51` tests green; 20 fuzz targets; images `<= 60,000,000 B`; `arm64` `<= 48,504,871 B` (raised by the Architect after `M7.5`); installers `< 20,000,000 B` with at most `1,000,000 B` growth; all standing checks green.
 
-### Phase 8 — Downdeck Rebrand & UI Overhaul *(Complete, waits for the exit sign-off and the archive — OpenSpec change `phase-8-downdeck-rebrand-and-ui`)*
+### Phase 8 — Downdeck Rebrand & UI Overhaul *(Implemented, `M8.1`–`M8.4` — OpenSpec change `phase-8-downdeck-rebrand-and-ui`; signed off and archived 2026-12-24)*
 - **Entry Criteria:** Phase 7 complete (met: archived `ce66aa3`); no public release tag.
 - **JIT Gate:** ADR-040, rulings `R-8.1`–`R-8.5`.
 - **Milestones:**

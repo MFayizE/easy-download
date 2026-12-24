@@ -79,7 +79,7 @@ A user unit MUST also be provided, with `NoNewPrivileges=yes` and `ProtectSystem
 - **THEN** the result is recorded in the Phase 6 baseline document
 
 ### Requirement: Image Size Budget
-The uncompressed image MUST be `<= 60,000,000 B` on `linux/amd64` and `linux/arm64`. CI SHALL record the size for both. The growth of the `linux/arm64` image during Phase 7, measured from the first image on the new base, MUST be `<= 1,500,000 B` (`48,504,871 B` in total).
+The uncompressed image MUST be `<= 60,000,000 B` on `linux/amd64` and `linux/arm64`. In addition, the `linux/arm64` image MUST be `<= 49,000,000 B` during Phase 8. CI SHALL record the size for both.
 
 #### Scenario: Size gate
 - **WHEN** either image exceeds its limit
