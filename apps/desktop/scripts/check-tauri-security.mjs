@@ -281,7 +281,7 @@ function checkCapabilities(capabilities, buildCommands, fail) {
 export function checkAll(inputs) {
   const errors = [];
   const fail = (m) => errors.push(m);
-  const { conf, capabilities, pkg, cargoToml, cargoLock, buildRs, sources } = inputs;
+  const { conf, capabilities, pkg, cargoToml, cargoLock, buildRs, sources, ipcTs } = inputs;
 
   checkConf(conf, fail);
 
@@ -334,6 +334,13 @@ export function checkAll(inputs) {
     if (/\b(toggle_drop_basket_window|create_\w*window|show_main_window|WebviewWindowBuilder)\b/.test(body))
       fail(`src/commands.rs: ${name} creates a window and must be #[tauri::command(async)]`);
   }
+  // An event that Rust never sends would leave the interface waiting in silence.
+  const rust = Object.values(sources).join("\n").replace(/\/\/.*$/gm, "");
+  const listened = [...ipcTs.matchAll(/\blisten<[^>]*(?:<[^>]*>)?[^>]*>\(\s*"([\w-]+)"/g)].map((m) => m[1]);
+  if (listened.length === 0) fail("src/lib/ipc.ts: no event found");
+  for (const name of listened)
+    if (!new RegExp(`\\.emit\\(\\s*"${name}"`).test(rust)) fail(`src/lib/ipc.ts: Rust never sends the event "${name}"`);
+
   const windowRs = sources["src/window.rs"] ?? "";
   const navCount = (windowRs.match(/\.on_navigation\(/g) ?? []).length;
   const newWinCount = (windowRs.match(/\.on_new_window\(/g) ?? []).length;
@@ -378,6 +385,7 @@ export function loadInputs(root = ".") {
     cargoLock: readFileSync(join(t, "Cargo.lock"), "utf8"),
     buildRs: readFileSync(join(t, "build.rs"), "utf8"),
     sources: walkRs(join(t, "src"), join(t)),
+    ipcTs: readFileSync(join(root, "src/lib/ipc.ts"), "utf8"),
   };
 }
 

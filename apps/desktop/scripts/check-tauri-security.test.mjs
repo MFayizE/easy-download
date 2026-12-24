@@ -220,6 +220,8 @@ describe("npm / manifest / lockfile / source negative fixtures", () => {
     failsWith((i) => { i.sources["src/window.rs"] += "\nfn z(w: &W) { w.hide(); }"; }, "hide() is forbidden");
     failsWith((i) => { i.sources["src/window.rs"] += "\nfn z(b: B) { b.data_directory(p); }"; }, "data_directory");
     failsWith((i) => { i.sources["src/commands.rs"] = i.sources["src/commands.rs"].replaceAll("#[tauri::command(async)]", "#[tauri::command]"); }, "toggle_drop_basket creates a window");
+    failsWith((i) => { i.sources["src/commands.rs"] = i.sources["src/commands.rs"].replace('app.emit("theme-changed"', 'app.emit("theme"'); }, 'never sends the event "theme-changed"');
+    failsWith((i) => { i.ipcTs = ""; }, "no event found");
     failsWith((i) => { i.sources["src/window.rs"] = i.sources["src/window.rs"].replace(".on_navigation(", ".on_page_load("); }, "on_navigation guard");
     failsWith((i) => { i.sources["src/window.rs"] = i.sources["src/window.rs"].replace(".on_new_window(", ".on_other("); }, "on_new_window deny");
     failsWith((i) => { i.sources["src/lib.rs"] = i.sources["src/lib.rs"].replace("prevent_exit()", "noop()"); }, "prevent_exit");

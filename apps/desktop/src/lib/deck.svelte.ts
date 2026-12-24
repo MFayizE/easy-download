@@ -86,6 +86,10 @@ export class Deck {
   #refetching = false;
   /** The newest request for the list. The answer to an older one is dropped. */
   #request = 0;
+  /** The view was changed since the last answer, so the cursor stands where that put it. */
+  #viewChanged = false;
+  #showingNew = false;
+  #moreNew = false;
   /** Taken out of the list here. The daemon may not know it yet. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- plain lookup, never read reactively
   readonly #removed = new Set<string>();
@@ -109,7 +113,8 @@ export class Deck {
     await Promise.all([this.loadStats(), this.load()]);
   }
 
-  async loadStats(): Promise<void> {
+  /** Reads the counts. `changed` is the download that an event was about, with its new state. */
+  async loadStats(changed?: { id: string; state: DownloadState }): Promise<void> {
     const { filter } = this;
     const before = this.count(filter);
     try {
@@ -118,27 +123,33 @@ export class Deck {
       // The banner about the connection says what is wrong.
       return;
     }
-    if (this.loaded && filter === this.filter && this.count(filter) > before) void this.#showNew();
+    // The count alone is not enough: one download can leave this view while another one enters it.
+    const unknown = changed && this.#inFilter(changed.state) && !this.#knows(changed.id);
+    const grown = filter === this.filter && this.count(filter) > before;
+    if (this.loaded && !this.searching && (unknown || grown)) void this.#showNew();
     await this.#offerMeteredPause();
   }
 
   /**
-   * This view has more downloads than before, for example one that came from the browser. No event
-   * brings the row itself. The keyboard cursor stays on its download.
+   * This view has a download that is not in the list, for example one that came from the browser.
+   * No event brings the row itself. Many of them at once cause few requests.
    */
   async #showNew(): Promise<void> {
     // Would throw a user who has scrolled through several pages back to the first one.
     if (this.cache.order.length > PAGE_SIZE) return;
-    const focused = this.rowOrder[this.focusedIndex];
-    const anchor = this.rowOrder[this.selection.anchorIndex ?? -1];
-    await this.load();
-    const focusedNow = focused ? this.cache.indexOf(focused) : -1;
-    const anchorNow = anchor ? this.cache.indexOf(anchor) : -1;
-    if (focusedNow >= 0) this.focusedIndex = focusedNow;
-    if (anchorNow >= 0) this.selection = { ...this.selection, anchorIndex: anchorNow };
+    this.#moreNew = true;
+    if (this.#showingNew) return;
+    this.#showingNew = true;
+    while (this.#moreNew) {
+      this.#moreNew = false;
+      await this.load(true);
+    }
+    this.#showingNew = false;
   }
 
-  async load(): Promise<void> {
+  /** `sameView`: the cursor stays on its download, not on its line. */
+  async load(sameView = false): Promise<void> {
+    if (!sameView) this.#viewChanged = true;
     const request = ++this.#request;
     try {
       if (this.searching) {
@@ -165,8 +176,11 @@ export class Deck {
     const cursor = this.cache.nextCursor;
     if (this.#loadingMore || this.searching || !cursor) return;
     this.#loadingMore = true;
+    const request = this.#request;
     try {
       const page = await api.listDownloads({ ...this.#listArgs(), cursor });
+      // The list was read again in the meantime. This page does not follow the new one.
+      if (request !== this.#request || cursor !== this.cache.nextCursor) return;
       this.cache.appendPage(page.items.filter(this.#matches), page.nextCursor);
       this.#sync();
     } catch {
@@ -183,6 +197,7 @@ export class Deck {
       void this.load();
       return;
     }
+    this.#request += 1;
     this.#show(payload.items, payload.nextCursor);
     this.loaded = true;
   }
@@ -199,13 +214,33 @@ export class Deck {
 
   readonly #matches = (row: DownloadRow): boolean =>
     !this.#removed.has(row.id) &&
-    (this.filter !== "Active" || ACTIVE_STATES.includes(row.state)) &&
+    (this.filter !== "Active" || this.#inFilter(row.state)) &&
     (this.categories.size < 2 || this.categories.has(row.category));
 
+  #inFilter(state: DownloadState): boolean {
+    if (this.filter === "Active") return ACTIVE_STATES.includes(state);
+    return this.filter === "All" || this.filter === state;
+  }
+
+  #knows(id: string): boolean {
+    return this.cache.indexOf(id) >= 0 || this.#removed.has(id);
+  }
+
   #show(items: DownloadRow[], cursor: string | null): void {
+    const focused = this.rowOrder[this.focusedIndex];
+    const anchor = this.rowOrder[this.selection.anchorIndex ?? -1];
     const present = items.filter((row) => !this.#removed.has(row.id));
     this.cache.reset(sortLoadedRows(present, this.#prefs.sort), cursor);
+    // The page that is on its way belongs to the list before.
+    this.#loadingMore = false;
     this.#sync();
+    if (!this.#viewChanged) {
+      const focusedNow = focused ? this.cache.indexOf(focused) : -1;
+      const anchorNow = anchor ? this.cache.indexOf(anchor) : -1;
+      if (focusedNow >= 0) this.focusedIndex = focusedNow;
+      if (anchorNow >= 0) this.selection = { ...this.selection, anchorIndex: anchorNow };
+    }
+    this.#viewChanged = false;
   }
 
   /** Copies the cache to the view. Rows that did not change keep their object. */
@@ -233,7 +268,7 @@ export class Deck {
     const missing = this.rowOrder.slice(start, end + 1).some((id) => !this.cache.rows.has(id));
     if (missing) {
       this.#refetching = true;
-      void this.load().finally(() => (this.#refetching = false));
+      void this.load(true).finally(() => (this.#refetching = false));
     }
   }
 
@@ -269,6 +304,7 @@ export class Deck {
     this.#prefs.update({ sort });
     const rows = this.cache.order.flatMap((id) => this.cache.rows.get(id) ?? []);
     if (this.cache.order.length <= PAGE_SIZE && rows.length === this.cache.order.length) {
+      this.#viewChanged = true;
       this.#show(rows, this.cache.nextCursor);
     } else {
       void this.load();
@@ -502,7 +538,7 @@ export class Deck {
         this.#patch(evt.id, { state: evt.to, pauseReason: null });
         if (evt.to === "Paused") void this.#readPauseReason(evt.id);
         this.#log(evt.id, `${evt.from} → ${evt.to}`);
-        this.#changed(evt.id);
+        this.#changed(evt.id, evt.to);
         break;
       case "completed": {
         const { totalBytes } = evt;
@@ -513,7 +549,7 @@ export class Deck {
           notices.notify(`Completed: ${name}`, "ok");
         }
         this.#log(evt.id, `Completed (${totalBytes} bytes)`);
-        this.#changed(evt.id);
+        this.#changed(evt.id, "Completed");
         break;
       }
       case "download_failed": {
@@ -523,7 +559,7 @@ export class Deck {
           notices.notify(`Failed: ${name}`, "err");
         }
         this.#log(evt.id, `Failed (${evt.code}): ${evt.message}`);
-        this.#changed(evt.id);
+        this.#changed(evt.id, "Failed");
         break;
       }
       case "smart_refresh_required":
@@ -531,7 +567,7 @@ export class Deck {
         this.#log(evt.downloadId, "Smart Refresh required (link expired)");
         notices.announce(`${evt.filename} needs refresh`);
         notices.notify(`Refresh needed: ${evt.filename}`);
-        this.#changed(evt.downloadId);
+        this.#changed(evt.downloadId, "AwaitingRefresh");
         break;
       case "rule_applied":
         this.#log(evt.id, `Routed to ${evt.category}${evt.ruleName ? ` (${evt.ruleName})` : ""}`);
@@ -545,9 +581,9 @@ export class Deck {
     }
   }
 
-  #changed(id: string): void {
+  #changed(id: string, state: DownloadState): void {
     this.onChanged(id);
-    void this.loadStats();
+    void this.loadStats({ id, state });
   }
 
   /** The event does not say whether the user or the metered connection paused the download. */

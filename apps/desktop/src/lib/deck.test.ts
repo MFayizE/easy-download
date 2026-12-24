@@ -84,6 +84,56 @@ describe("downloads that another program adds", () => {
     expect(deck.rowOrder).toEqual(["b"]);
   });
 
+  it("appear when another one leaves the view at the same moment", async () => {
+    deck.setFilter("Active");
+    await settled();
+    daemon = [row("c", "Probing", 3), row("b", "Completed", 2), row("a", "Running", 1)];
+    deck.event({ type: "completed", id: "b", totalBytes: 1000, blake3Hex: "" });
+    await settled();
+    deck.event({ type: "state_changed", id: "c", from: "Queued", to: "Probing", tsMs: 1 });
+    await settled();
+    expect(deck.rowOrder).toEqual(["c", "a"]);
+  });
+
+  it("do not cause one request each when there are many", async () => {
+    const list = vi.mocked(api.listDownloads);
+    list.mockClear();
+    const many = Array.from({ length: 50 }, (_, i) => row(`n${i}`, "Queued", 10 + i));
+    daemon = [...many, ...daemon];
+    for (const { id } of many) {
+      deck.event({ type: "state_changed", id, from: "Queued", to: "Probing", tsMs: 1 });
+    }
+    await settled();
+    expect(deck.rowOrder).toHaveLength(52);
+    expect(list.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it("do not move the cursor of a view that was opened in the meantime", async () => {
+    deck.focusedIndex = 1;
+    daemon = [row("c", "Running", 3), ...daemon];
+    await deck.loadStats();
+    deck.setFilter("Active");
+    await settled();
+    expect(deck.rowOrder).toEqual(["c", "b", "a"]);
+    expect(deck.focusedIndex).toBe(0);
+  });
+
+  it("do not take back a key press", async () => {
+    let answer: () => void = () => {};
+    vi.mocked(api.listDownloads).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ items: daemon, nextCursor: null });
+        }),
+    );
+    daemon = [row("c", "Running", 3), ...daemon];
+    await deck.loadStats();
+    deck.focusedIndex = 1;
+    answer();
+    await settled();
+    expect(deck.targets()).toEqual(["a"]);
+  });
+
   it("leave the keyboard cursor on its download", async () => {
     deck.focusedIndex = 1;
     expect(deck.targets()).toEqual(["a"]);
@@ -113,6 +163,26 @@ it("reads the list only when there is something new", async () => {
   await deck.loadStats();
   await settled();
   expect(list).not.toHaveBeenCalled();
+});
+
+it("does not add the next page of a list that was read again", async () => {
+  type Page = Awaited<ReturnType<typeof api.listDownloads>>;
+  const list = vi.mocked(api.listDownloads);
+  list.mockResolvedValueOnce({ items: [row("b", "Running", 2)], nextCursor: "after b" });
+  await deck.load();
+  let answer: (page: Page) => void = () => {};
+  list.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  const more = deck.loadMore();
+  list.mockResolvedValueOnce({ items: [row("c", "Running", 3)], nextCursor: "after c" });
+  await deck.load();
+  answer({ items: [row("a", "Running", 1)], nextCursor: null });
+  await more;
+  expect(deck.rowOrder).toEqual(["c"]);
+  // The row between them comes with the right page.
+  list.mockResolvedValueOnce({ items: daemon, nextCursor: null });
+  await deck.loadMore();
+  expect(list.mock.lastCall?.[0]).toMatchObject({ cursor: "after c" });
+  expect(deck.rowOrder).toEqual(["c", "b", "a"]);
 });
 
 it("ignores the answer to an older request", async () => {
