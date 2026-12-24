@@ -13,10 +13,10 @@
 - **Summary (<= 132 chars):** `Send downloads, captured page links, and refreshed links securely to your local Downdeck desktop app.`
 - **Description:**
   Downdeck connects your browser to the open-source Downdeck desktop application (`downdeck-daemon`) installed on your own computer.
-  - **Opt-in automatic capture** (requires optional `webRequest` + site access granted explicitly by you) — leaves `POST` form exports, incognito downloads, and one-time URLs untouched.
+  - **Automatic capture** (works after installation, switched off with one click) — leaves `POST` form exports, incognito downloads, and one-time URLs untouched.
   - **LinkGrabber** — right-click a page or selection to collect links on demand, filter by type/extension/regex, expand numeric sequences, and send batches to Downdeck.
   - **1-Click Smart Expired-Link Refresh** — resume expired signed downloads by re-downloading the link and verifying integrity before cancelling the browser copy.
-  - **Zero telemetry & zero injection** — no persistent content scripts, no remote code, no cloud servers, no tracking.
+  - **Zero telemetry** — no remote code, no cloud servers, no tracking.
 
 ### Firefox Add-ons (AMO)
 
@@ -38,11 +38,11 @@
 | `storage` | Required | Store user preferences (`storage.local`) and ephemeral session state (`storage.session`: method cache, armed refresh, one-time LinkGrabber capture key). Zero cookies/tokens/secrets are persisted. |
 | `contextMenus` | Required | Provide right-click actions (*Download*, *Download with cookies*, *Capture page links*, *Capture selected links*, *Refresh expired download*). |
 | `activeTab` | Required | One-shot access to the active tab *only* when the user clicks Capture or invokes the context menu. |
-| `scripting` | Required | Inject a bundled, static, read-only collector function in the isolated world under `activeTab` (no persistent `content_scripts`). |
+| `scripting` | Required | Inject a bundled, static, read-only collector function in the isolated world under `activeTab`, and register the download button on videos after the user has allowed access to sites. The manifest declares no `content_scripts`. |
 | `alarms` | Required | Periodic lightweight health probe (`>= 60 s`) that disconnects immediately when idle. |
-| `webRequest` | Optional | Observe request HTTP methods (`GET` vs `POST` / redirect taint) so form exports and non-idempotent requests are never intercepted. Requested only when user enables automatic capture. |
+| `webRequest` | Required | Observe request HTTP methods (`GET` vs `POST` / redirect taint) so form exports and non-idempotent requests are never intercepted, and find videos. It sees only sites the user has allowed. |
 | `cookies` | Optional | Read cookies strictly at send time for user-trusted hosts or explicit per-action consent. Never persisted or logged. |
-| `<all_urls>` | Optional host | Paired with optional `webRequest` and optional `cookies` only after explicit user grant. |
+| `<all_urls>` | Optional host | Shows the download button on videos and lets `webRequest` and optional `cookies` work, only after explicit user grant. |
 
 ---
 

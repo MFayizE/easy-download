@@ -76,7 +76,7 @@ All payloads are UTF-8 JSON (`Content-Type: application/json`), typed in `dm-pro
 | `POST /v1/downloads/{id}/cancel` | Cancel & delete `.ddpart` | `{ "delete_partial"?: true }` | `200 OK` `{ "id", "state": "Cancelled" }` |
 | `DELETE /v1/downloads/{id}` | Remove history entry | `?delete_file=false` | `204 No Content` |
 | `POST /v1/downloads/{id}/refresh` | **1-Click Smart Refresh** | `{ "new_url", "referrer_url"?, "headers"?: {..} }` | `200 OK` `{ "id", "verified_by": "etag" \| "block0_blake3", "state": "Probing" }` or `409 Conflict` |
-| `POST /v1/downloads/{id}/relink` | Re-link moved file | `{ "new_path", "verify_blake3"?: true }` | `200 OK` `{ "id", "file_presence": "Relocated", "final_path" }` |
+| `POST /v1/downloads/{id}/relink` | Re-link moved file | `{ "new_path", "verify_blake3"?: true, "move_file"?: false }` | `200 OK` `{ "id", "file_presence": "Relocated", "final_path" }`. With `move_file` (local callers only) the daemon itself moves the file: a complete one at once, an unfinished one at its end, without interrupting the transfer. A name that is taken gets a number |
 | `POST /v1/downloads/{id}/verify` | Trigger integrity check | `{ "algo"?: "sha256", "expected_hex"? }` | `200 OK` `{ "matched": bool, "computed_hex", "blake3_hex" }` |
 | `GET /v1/history/search` | FTS5 full-text search (sanitized tokens) | `?q=<query>&category=&presence=&limit=50&offset=0` | `{ "items": [DownloadSummary], "total_estimate", "elapsed_ms" }` |
 | `GET/PUT /v1/settings` | Read / update config | Partial JSON patch (speed caps, H3 mode, max conns, buffer MB, default dir) | Updated `SettingsView` |
@@ -175,7 +175,7 @@ sequenceDiagram
 | `hello` | `client{kind, ext_version}` | `host_version`, `native_protocol_version`, `api_version`, `daemon{state, version?, portable?}` |
 | `status` | — | `active_downloads`, `queued`, `global_bps`, `awaiting_refresh`, `max_concurrent?` |
 | `enqueue` | `source` (`intercept`\|`context_menu`\|`linkgrabber`), `start_paused?` (never with `intercept`), `items[1..500]` (`url`, `referrer?`, `title?`, `filename_hint?`, `size_hint?`, `mime_hint?`, `headers?`, `consent{cookies,authorization}`) | `accepted[{index,id,state,committable,dedup?}]`, `rejected[{index,code}]`, `dropped_headers` |
-| `confirm` | `id`, `commit?` | `state`, `downloaded_bytes`, `committable`, `committed` (**`commit:true` is the single commit point**) |
+| `confirm` | `id`, `commit?` | `state`, `downloaded_bytes`, `committable`, `committed` (**`commit:true` is the single commit point**), `matches` (`yes`\|`no`\|`unknown`: the daemon's size and type against `size_hint` and `mime_hint`; `no` is never committed) |
 | `abort_handoff` | `id` | `aborted:true` — only for ids created by a still-unconfirmed **`source:"intercept"`** enqueue of this session (`context_menu`/`linkgrabber` jobs are committed on creation; `refresh` never registers a job; all other ids ⇒ `not_abortable`); cancels with `delete_partial` and removes the history row |
 | `list_attention` | `cursor?` | `items[{id, filename, host, referrer?, age_secs}]`, `next_cursor?` (`state=AwaitingRefresh`) |
 | `refresh` | `id`, `new_url`, `referrer?`, `headers?`, `consent` | `verified_by`, `state` (identity check stays in `dm-core`; `409 RefreshIdentityMismatch` surfaces as `daemon_error`) |
@@ -243,7 +243,7 @@ Remote callers are further limited: no `proxy` on enqueue, no `ftp`/`ftps`/`sftp
 | Method & Path | Class | Purpose | Request → Response |
 | :--- | :--- | :--- | :--- |
 | `POST /v1/streams/inspect` | `control` | Inspect an HLS or DASH stream; starts no program | `{ url, referrer_url?, headers?, proxy?, allow_private_network? }` → `{ supported, reason?, drm_protected?, kind?, variants, audio, duration_ms?, estimated_bytes? }` |
-| `POST /v1/streams` | `control`, `J` | Save a stream as `.mp4` | `{ url, variant_id?, audio_id?, dest_dir?, filename?, source_title?, referrer_url?, headers?, proxy?, allow_private_network?, start_paused? }` → `201 { id, state, dedup_warning? }` |
+| `POST /v1/streams` | `control`, `J` | Save a stream as `.mp4` | `{ url, variant_id?, audio_id?, dest_dir?, filename?, source_title?, referrer_url?, headers?, proxy?, allow_private_network?, start_paused?, tags? }` → `201 { id, state, dedup_warning? }` |
 | `POST /v1/sidecars/{name}/check-update` | `local-only` | Compare installed and latest version | → `{ installed?, latest, minimum?, update_available, download_bytes }` |
 | `POST /v1/sidecars/{name}/rollback` | `local-only` | Restore the previous version | → sidecar status |
 | `GET /v1/downloads/{id}/diagnostics` | `read` | Main cause of the current speed | → `{ id, state, cause, action?, evidence }` |

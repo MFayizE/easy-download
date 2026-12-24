@@ -267,6 +267,7 @@
 - **Problem:** Native Messaging manifests carry only `path` (no arguments); Chrome passes `argv[1] = chrome-extension://<id>/` (+ `--parent-window=<hwnd>` on Windows), Firefox passes `argv[1] = manifest path`, `argv[2] = add-on id`. Framing is a 32-bit native-order length + UTF-8 JSON; host→browser is capped at 1 MB (Chrome).
 - **Decision:** a dedicated binary (not a `downdeck` subcommand, not a wrapper script, not the daemon). `u32` little-endian frames; inbound cap `2 MiB` checked before allocation; outbound cap `512 KiB`; explicit duplicate-key rejection; closed typed protocol `native_protocol_version: 1` with `deny_unknown_fields`; caller verification before any I/O; session-scoped `abort_handoff`; `start_paused` allowed, `dest_dir`/`proxy`/`allow_private_network`/`max_bps`/`max_conns`/`priority_mode`/`expected_checksum` never forwarded; the host never spawns the daemon except on an explicit user-gesture `start_daemon`.
 - **Rejected:** `downdeck native-host` subcommand (cannot receive a subcommand argument; `clap` + help text on stdout would corrupt the stream), `.bat`/`.sh` wrappers (Chrome routes non-`.exe` through `cmd.exe`; cannot select portable mode), host-in-daemon (browser lifetime must not own the daemon).
+- **Amendment proposed (`browser-capture-without-setup`, not yet accepted):** `start_daemon` may also be sent without a gesture while automatic capture is on, at most once in `60 s`. At the first accepted download of a session the host starts `downdeck-desktop --background`. `confirm` answers `matches`.
 - **Verification:** real-process integration tests against a real daemon; `fuzz_native_frame`/`fuzz_native_sanitize`; stdout-purity test; 6-target boundary job. Detail: `openspec/changes/phase-3-browser-integration/design.md` §3.
 
 ### ADR-011: Extension Stack = WXT 0.21.5 + Svelte 5 + Vite 8, Own Lockfile, Strict CSP, Reproducible Zips
@@ -283,6 +284,7 @@
 ### ADR-013: Safe Interception — Positive-GET Evidence, Commit-After-Confirm, Fail-Open
 - **Status:** `ACCEPTED`
 - **Decision:** `DownloadItem` has no HTTP method; auto-capture therefore requires opt-in `webRequest` + host access to keep a `120 s`/`256`-entry method cache with redirect-chain taint, and **no cache entry means no interception**. Effective URL is `(finalUrl && finalUrl.length > 0) ? finalUrl : url`. The browser copy is cancelled only after `confirm{commit:true}`; every failure after `enqueue` sends `abort_handoff` first; saturated queues fail open at once (`queue_full`). The service worker is stateless (`storage.local`/`session`), the native port is on-demand with a `20 s` idle close and a `60 s` alarm, never always-open.
+- **Amendment proposed (`browser-capture-without-setup`, not yet accepted):** capture needs no opt-in. `webRequest` is a required permission that sees requests only after access to sites is granted. Without knowledge of the request, the daemon must receive the file the browser reported (`matches: "yes"`); no such proof still means no interception.
 - **Verification:** spikes S3–S6; Playwright corpus (POST/PRG/one-time URL, daemon killed mid-handoff, queue full); fail-open table tests.
 
 ### ADR-014: Default-Deny Credential Handoff, Host-Side Sanitization, No Private Windows
@@ -293,6 +295,7 @@
 ### ADR-015: Zero-Persistent-Injection LinkGrabber v1 and 1-Click Smart Refresh
 - **Status:** `ACCEPTED`
 - **Decision:** no content scripts; `scripting.executeScript` of a bundled static collector only on a user gesture under `activeTab` (context-menu clicks grant it on both browsers); `linkgrabber.html` extension page with presets, time-sliced regex, dedup, bounded sequence generator, chunked batch send; Smart Refresh arms a 5-minute state, validates `referrer` as `http(s)` before `tabs.create`, and relies on the daemon's identity verification (`409 RefreshIdentityMismatch` ⇒ fail open). Phase 4 keeps nested packages/clipboard/gallery.
+- **Amendment proposed (`browser-capture-without-setup`, not yet accepted):** one script may run without a gesture, the button on videos. It is registered at run time and only after the user allows access to sites. The manifest still declares no `content_scripts`.
 - **Verification:** LinkGrabber stress/limit tests; Refresh E2E incl. wrong-file `409`.
 
 ### ADR-016: Phase 3 Threat Model, Test Matrix, CI/Release Gates
