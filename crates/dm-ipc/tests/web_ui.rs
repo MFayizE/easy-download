@@ -169,6 +169,10 @@ fn embedded_assets_fit_the_400_kb_budget_and_include_the_shell() {
             .iter()
             .any(|a| a.path.starts_with("/assets/") && a.path.ends_with(".css"))
     );
+    // The licences ask that their text ships with the font and the icons.
+    for notice in ["/licenses/Manrope-OFL.txt", "/licenses/Feather-MIT.txt"] {
+        assert!(ASSETS.iter().any(|a| a.path == notice), "{notice}");
+    }
 }
 
 #[tokio::test]

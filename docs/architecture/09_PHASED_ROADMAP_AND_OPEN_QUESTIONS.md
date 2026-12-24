@@ -149,15 +149,15 @@ flowchart LR
   - `M7.6` exit. Results: [phase-7-native-media-baseline.md](../benchmarks/phase-7-native-media-baseline.md), section 12.
 - **Exit Criteria:** supported streams saved without sidecars; `T44`–`T51` tests green; 20 fuzz targets; images `<= 60,000,000 B`; `arm64` `<= 48,504,871 B` (raised by the Architect after `M7.5`); installers `< 20,000,000 B` with at most `1,000,000 B` growth; all standing checks green.
 
-### Phase 8 — Downdeck Rebrand & UI Overhaul *(In progress — OpenSpec change `phase-8-downdeck-rebrand-and-ui`)*
+### Phase 8 — Downdeck Rebrand & UI Overhaul *(Complete, waits for the exit sign-off and the archive — OpenSpec change `phase-8-downdeck-rebrand-and-ui`)*
 - **Entry Criteria:** Phase 7 complete (met: archived `ce66aa3`); no public release tag.
 - **JIT Gate:** ADR-040, rulings `R-8.1`–`R-8.5`.
 - **Milestones:**
   - `M8.1a` rename of every identifier, without migration; `M8.1b` tokens, icons, font and brand images
   - `M8.2` desktop interface
   - `M8.3` Web UI, extension and terminal
-  - `M8.4` exit
-- **Exit Criteria:** no former name in tracked files; 48 contrast checks; no feature lost; no new Rust crate; installers `< 20,000,000 B` with at most `320,000 B` growth over Phase 7; image limits unchanged; all standing checks green.
+  - `M8.4` exit. Results: [phase-8-downdeck-baseline.md](../benchmarks/phase-8-downdeck-baseline.md).
+- **Exit Criteria:** no former name in tracked files; 48 contrast checks; no feature lost; no new Rust crate; installers `< 20,000,000 B` with at most `320,000 B` growth over Phase 7; `amd64` image `<= 60,000,000 B`, `arm64` image `<= 49,000,000 B` (raised by the Architect after `M8.1`); all standing checks green.
 
 ---
 

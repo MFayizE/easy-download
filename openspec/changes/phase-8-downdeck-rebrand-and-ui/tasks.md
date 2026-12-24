@@ -144,10 +144,11 @@ New in this milestone: *Resume all* and *Hand off* in the toolbar, *Open*, *Show
 
 ## 5. Milestone 8.4 — Exit
 
-- [ ] 5.1 Accessibility audit: focus, `F1`, reduced motion, forced colours and contrast on every surface.
-- [ ] 5.2 Six-target `release.yml` dry run. Verify: growth of every installer at most `320,000 B`.
-- [ ] 5.3 Image limits: `amd64` at most `60,000,000 B`, `arm64` at most `49,000,000 B`.
-- [ ] 5.4 Run `openspec-verify-change`. Verify: no critical issue.
+- [x] 5.1 Accessibility audit: focus, `F1`, reduced motion, forced colours and contrast on every surface. Check of the real Windows window. Results: `docs/benchmarks/phase-8-downdeck-baseline.md` §4 and §5.
+- [x] 5.2 Six-target `release.yml` dry run. Verify: growth of every installer at most `320,000 B`.
+- [x] 5.3 Image limits: `amd64` at most `60,000,000 B`, `arm64` at most `49,000,000 B`.
+- [x] 5.4 Run `openspec-verify-change`. Verify: no critical issue.
+- [ ] 5.5 Archive the change. Only after the Architect signs off Phase 8.
 - **Exit 8.4:** the Architect signs off Phase 8.
 
   ```bash
