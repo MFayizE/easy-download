@@ -1,5 +1,6 @@
 import { defineBackground } from "wxt/utils/define-background";
 import { browser } from "wxt/browser";
+import { NOT_DONE } from "../src/lib/ask";
 import { computeBadge, type BadgeMark } from "../src/lib/badge";
 import { classify, parseHttpUrl } from "../src/lib/classify";
 import { collectLinksFromDocument, makeSessionCaptureKey } from "../src/lib/collector";
@@ -1182,7 +1183,8 @@ export default defineBackground(() => {
       }
     };
 
-    void handle().then(sendResponse);
+    // Without an answer, the page that asked would wait until the browser stops this worker.
+    void handle().then(sendResponse, () => sendResponse(NOT_DONE));
     return true;
   });
 });

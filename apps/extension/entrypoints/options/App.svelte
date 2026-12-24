@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { browser } from "wxt/browser";
+  import { ask } from "../../src/lib/ask";
   import BrandMark from "../../src/lib/brand/BrandMark.svelte";
   import Icon from "../../src/lib/brand/Icon.svelte";
   import { describeConnection } from "../../src/lib/connection";
@@ -92,7 +93,7 @@
     });
     settings = clean;
     ({ value: sizeValue, unit: sizeUnit } = splitSize(clean.minSizeBytes));
-    await browser.runtime.sendMessage({ type: "save_settings", settings: clean }).catch(async () => {
+    await ask({ type: "save_settings", settings: clean }).catch(async () => {
       await browser.storage.local.set({ [SETTINGS_STORAGE_KEY]: clean });
     });
     statusMsg = note;

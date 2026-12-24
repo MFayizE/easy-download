@@ -3,8 +3,10 @@
   import { browser } from "wxt/browser";
   import BrandMark from "../../src/lib/brand/BrandMark.svelte";
   import Icon from "../../src/lib/brand/Icon.svelte";
+  import { ask } from "../../src/lib/ask";
   import { parseHttpUrl } from "../../src/lib/classify";
   import { describeConnection } from "../../src/lib/connection";
+  import { whyKept } from "../../src/lib/failure";
   import { formatAge, formatSpeed } from "../../src/lib/format";
   import { isOneShotBypassActive } from "../../src/lib/settings";
   import {
@@ -46,13 +48,17 @@
   const siteBypassed = $derived(
     Boolean(snap && activeHost && snap.settings.bypassHosts.some((r) => r.host === activeHost)),
   );
+  /** Without the app, or with one that does not fit, nothing is captured, whatever the setting says. */
+  const usable = $derived(
+    Boolean(snap && !["host_missing", "update_required"].includes(snap.connection)),
+  );
   const autoReady = $derived(
     Boolean(
       snap &&
+        usable &&
         snap.settings.captureEnabled &&
         snap.permissionsGranted.webRequest &&
-        snap.permissionsGranted.allUrls &&
-        snap.connection !== "update_required",
+        snap.permissionsGranted.allUrls,
     ),
   );
 
@@ -60,13 +66,15 @@
   const connected = $derived(snap?.connection === "connected");
   const lastFailure = $derived(snap?.log[0]?.outcome === "fail_open" ? snap.log[0] : null);
 
+  const NOT_DONE = "That did not work.";
+
   function announce(msg: string): void {
     liveMessage = msg;
   }
 
   async function refreshSnapshot(): Promise<void> {
     try {
-      const res = (await browser.runtime.sendMessage({ type: "get_snapshot" })) as HostStatusSnapshot;
+      const res = await ask<HostStatusSnapshot>({ type: "get_snapshot" });
       if (res && typeof res === "object" && "connection" in res) {
         snap = res;
       }
@@ -95,9 +103,11 @@
     }
     busy = true;
     try {
-      await browser.runtime.sendMessage({ type: "toggle_capture", enabled: next });
+      await ask({ type: "toggle_capture", enabled: next });
       await refreshSnapshot();
       announce(next ? "Downloads are captured." : "Downloads are not captured.");
+    } catch {
+      announce(NOT_DONE);
     } finally {
       busy = false;
     }
@@ -107,9 +117,11 @@
     if (!activeHost || busy) return;
     busy = true;
     try {
-      await browser.runtime.sendMessage({ type: "toggle_site_bypass", host: activeHost });
+      await ask({ type: "toggle_site_bypass", host: activeHost });
       await refreshSnapshot();
       announce(siteBypassed ? `The browser downloads files from ${activeHost}.` : `Downloads from ${activeHost} are captured.`);
+    } catch {
+      announce(NOT_DONE);
     } finally {
       busy = false;
     }
@@ -119,9 +131,11 @@
     if (busy) return;
     busy = true;
     try {
-      await browser.runtime.sendMessage({ type: "arm_bypass_next" });
+      await ask({ type: "arm_bypass_next" });
       await refreshSnapshot();
       announce("Capture is paused for 10 seconds.");
+    } catch {
+      announce(NOT_DONE);
     } finally {
       busy = false;
     }
@@ -131,7 +145,7 @@
     if (busy) return;
     busy = true;
     try {
-      const res = (await browser.runtime.sendMessage({ type: op })) as HostStatusSnapshot;
+      const res = await ask<HostStatusSnapshot>({ type: op });
       if (res && typeof res === "object" && "connection" in res) snap = res;
       announce(
         op === "start_daemon"
@@ -141,7 +155,7 @@
             : "Resumed downloads.",
       );
     } catch {
-      announce("That did not work.");
+      announce(NOT_DONE);
     } finally {
       busy = false;
     }
@@ -163,13 +177,13 @@
       announce("Permission declined; host was not trusted.");
       return;
     }
-    await browser.runtime.sendMessage({ type: "trust_host", host, includeSubdomains: false });
+    await ask({ type: "trust_host", host, includeSubdomains: false });
     await refreshSnapshot();
     announce(`Trusted ${host} for future downloads.`);
   }
 
   async function onDismissTrust(): Promise<void> {
-    await browser.runtime.sendMessage({ type: "dismiss_trust_prompt" });
+    await ask({ type: "dismiss_trust_prompt" });
     await refreshSnapshot();
   }
 
@@ -181,11 +195,11 @@
     if (busy || activeTabId < 0) return;
     busy = true;
     try {
-      const res = (await browser.runtime.sendMessage({
+      const res = await ask<{ ok?: boolean }>({
         type: "capture_active_tab",
         tabId: activeTabId,
         mode: "page",
-      })) as { ok?: boolean };
+      });
       announce(res?.ok ? "Opened LinkGrabber." : "Could not capture links on this page.");
     } catch {
       announce("Could not capture links on this page.");
@@ -199,17 +213,17 @@
     busy = true;
     refreshStatus = "";
     try {
-      const res = (await browser.runtime.sendMessage({
+      const res = await ask<{ ok?: boolean; referrerError?: string }>({
         type: "arm_refresh",
         id: item.id,
         filename: item.filename,
         host: item.host,
         ...(item.referrer ? { referrer: item.referrer } : {}),
         withCreds: refreshWithCreds,
-      })) as { ok?: boolean; referrerError?: string };
-      const recent = (await browser.runtime.sendMessage({
+      });
+      const recent = await ask<Array<{ id: number; url: string; filename: string }>>({
         type: "get_recent_browser_downloads",
-      })) as Array<{ id: number; url: string; filename: string }>;
+      });
       if (Array.isArray(recent)) recentBrowserDls = recent;
       if (res?.referrerError) {
         refreshStatus = res.referrerError;
@@ -228,11 +242,12 @@
     if (busy) return;
     busy = true;
     try {
-      const res = (await browser.runtime.sendMessage({
+      const res = await ask<{ message?: string; browserCopyKept?: boolean }>({
         type: "pick_refresh_download",
         downloadId,
-      })) as { outcome?: string; message?: string };
+      });
       refreshStatus = res?.message ?? "The link is renewed.";
+      if (res?.browserCopyKept) refreshStatus += " The browser keeps its download.";
       announce(refreshStatus);
       await refreshSnapshot();
     } catch {
@@ -245,10 +260,10 @@
   async function loadTabStreams(tid: number): Promise<void> {
     if (tid < 0) return;
     try {
-      const res = (await browser.runtime.sendMessage({
+      const res = await ask<DetectedStream[]>({
         type: "get_tab_streams",
         tabId: tid,
-      })) as DetectedStream[];
+      });
       if (Array.isArray(res)) tabStreams = res;
     } catch {
       tabStreams = [];
@@ -263,11 +278,11 @@
     st: DetectedStream,
   ): Promise<{ inspection?: StreamInspectionInfo; error?: StreamFailure }> {
     try {
-      const res = (await browser.runtime.sendMessage({
+      const res = await ask<{ ok?: boolean; inspection?: StreamInspectionInfo; error?: StreamFailure }>({
         type: "inspect_stream",
         tabId: activeTabId,
         url: st.url,
-      })) as { ok?: boolean; inspection?: StreamInspectionInfo; error?: StreamFailure };
+      });
       if (!res?.ok || !res.inspection) return { error: res?.error ?? "failed" };
       // The list below shows the same verdict.
       const { inspection } = res;
@@ -284,12 +299,12 @@
   ): Promise<StreamFailure | null> {
     if (activeTabId < 0 || !canSendStream(st)) return "refused";
     try {
-      const res = (await browser.runtime.sendMessage({
+      const res = await ask<{ ok?: boolean; error?: StreamFailure }>({
         type: "send_stream",
         tabId: activeTabId,
         url: st.url,
         ...choice,
-      })) as { ok?: boolean; error?: StreamFailure };
+      });
       if (res?.ok) {
         announce(`Sent ${st.label} to Downdeck.`);
         return null;
@@ -422,7 +437,7 @@
       id="sw-capture"
       label="Capture downloads"
       checked={autoReady}
-      disabled={busy || !snap || snap.connection === "update_required"}
+      disabled={busy || !usable}
       onToggle={() => void onToggleCapture()}
     />
     {#if activeHost}
@@ -430,11 +445,11 @@
         id="sw-site"
         label={`Bypass ${activeHost}`}
         checked={siteBypassed}
-        disabled={busy || !snap}
+        disabled={busy || !usable}
         onToggle={() => void onToggleSiteBypass()}
       />
     {/if}
-    <button type="button" class="btn" aria-pressed={bypassActive} disabled={busy || !snap} onclick={onBypassNext}>
+    <button type="button" class="btn" aria-pressed={bypassActive} disabled={busy || !usable} onclick={onBypassNext}>
       <Icon name="clock" size={16} />
       {bypassActive ? "Capture is paused" : "Pause capture 10s"}
     </button>
@@ -596,7 +611,7 @@
     <p class="hint failure">
       <Icon name="info" size={16} />
       <span>
-        The browser kept the last download ({lastFailure.reason}).
+        The browser kept the last download. {whyKept(lastFailure.reason)}
         {lastFailure.duplicatePossible ? "Downdeck may have it too." : ""}
       </span>
     </p>

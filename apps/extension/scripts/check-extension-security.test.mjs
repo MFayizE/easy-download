@@ -52,8 +52,8 @@ const base = () =>
       { dir: "firefox-mv3", browser: "firefox", dev: false, manifest: firefoxManifest() },
     ],
     zips: [
-      { name: "dist-chrome.zip", size: 14_000, entries: ["manifest.json", "background.js", ...Object.values(ICONS)], manifest: chromeManifest() },
-      { name: "dist-firefox.zip", size: 14_000, entries: ["manifest.json", "background.js", ...Object.values(ICONS)], manifest: firefoxManifest() },
+      { name: "dist-chrome.zip", size: 14_000, entries: ["manifest.json", "background.js", "licenses/Feather-MIT.txt", ...Object.values(ICONS)], manifest: chromeManifest() },
+      { name: "dist-firefox.zip", size: 14_000, entries: ["manifest.json", "background.js", "licenses/Feather-MIT.txt", ...Object.values(ICONS)], manifest: firefoxManifest() },
     ],
     sources: {
       "entrypoints/background.ts": "export default defineBackground(() => {});\n",
@@ -101,6 +101,8 @@ describe("extension icons", () => {
   it("rejects a remote toolbar icon", () =>
     failsWith((i) => (firefox(i).action.default_icon[16] = "https://example.com/i.png"), "R-1: firefox-mv3: action.default_icon"));
   it("rejects a zip without a declared icon", () => failsWith((i) => zipFirefox(i).entries.pop(), "R-13: dist-firefox.zip: declared icon icon-128.png"));
+  it("rejects a zip without the licence of the icons", () =>
+    failsWith((i) => zipFirefox(i).entries.splice(2, 1), "R-13: dist-firefox.zip: licenses/Feather-MIT.txt"));
 });
 
 describe("R-2 permission allow-list", () => {

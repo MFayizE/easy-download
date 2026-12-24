@@ -328,7 +328,7 @@ describe("Smart Refresh pure logic (Task 5.3)", () => {
     );
     expect(mismatch.outcome).toBe("mismatch");
     expect(mismatch.browserCopyKept).toBe(true);
-    expect(mismatch.message).toContain("browser download kept");
+    expect(mismatch.message).toBe("That file is not the one that expired.");
     expect(cancel).not.toHaveBeenCalled();
     expect(erase).not.toHaveBeenCalled();
 

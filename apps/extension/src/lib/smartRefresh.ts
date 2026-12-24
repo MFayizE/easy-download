@@ -1,4 +1,5 @@
 import { effectiveUrl, parseHttpUrl } from "./classify";
+import { whyKept } from "./failure";
 import { NativeClientError, type NativeReply } from "./nativePort";
 import type { AttentionSummary, DownloadLike } from "./types";
 
@@ -140,14 +141,14 @@ export async function executeSmartRefresh(
     ) {
       return {
         outcome: "mismatch",
-        message: "That file doesn't match the one that expired — browser download kept.",
+        message: "That file is not the one that expired.",
         browserCopyKept: true,
       };
     }
-    const code = err instanceof NativeClientError ? err.code : "refresh_failed";
+    const code = err instanceof NativeClientError ? err.code : undefined;
     return {
       outcome: "failed",
-      message: `Refresh failed (${code}) — browser download kept.`,
+      message: `The link was not renewed. ${whyKept(code)}`,
       browserCopyKept: true,
     };
   }
@@ -163,7 +164,7 @@ export async function executeSmartRefresh(
   return {
     outcome: "refreshed",
     verifiedBy,
-    message: `Link refreshed (${verifiedBy}). Download resumed.`,
+    message: "The link is renewed. The download goes on.",
     browserCopyKept: false,
   };
 }

@@ -21,6 +21,9 @@ describe("token parity", () => {
     }
   });
 
+  it("the extension uses the fonts of the system", () =>
+    expect(real.extensionCss).not.toMatch(/@font-face|\.woff2?/));
+
   it("the shared controls use only tokens that the extension has", () => {
     const own = [...parseTokens(real.extensionCss).keys()].join("\n");
     for (const [, name] of readFileSync("src/styles/controls.css", "utf8").matchAll(/var\((--[a-z0-9-]+)/g)) {

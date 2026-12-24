@@ -32,6 +32,8 @@ export const GECKO_ID = "downdeck@mfayize.github.io";
 
 export const ZIP_BUDGET_BYTES = 250 * 1024;
 export const POPUP_JS_GZIP_BUDGET_BYTES = 40 * 1024;
+/** The icons come from Feather, whose licence must go with them. */
+const ICON_LICENCE = "licenses/Feather-MIT.txt";
 export const EXPECTED_ZIPS = ["dist-chrome.zip", "dist-firefox.zip"];
 
 /** The complete set of top-level npm packages (adding one is a deliberate, reviewed gate edit). */
@@ -225,6 +227,7 @@ export function checkAll(inputs) {
     for (const icon of Object.values(ICONS)) {
       if (!(z.entries ?? []).includes(icon)) errors.push(`R-13: ${name}: declared icon ${icon} is missing from the zip`);
     }
+    if (!(z.entries ?? []).includes(ICON_LICENCE)) errors.push(`R-13: ${name}: ${ICON_LICENCE} is missing from the zip`);
     checkManifestCommon(name, z.manifest, errors);
     if (name.includes("firefox")) checkFirefox(name, z.manifest, errors);
     else checkChromium(name, z.manifest, errors);

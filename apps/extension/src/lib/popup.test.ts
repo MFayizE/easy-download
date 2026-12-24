@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSettings } from "./settings";
 import type { HostStatusSnapshot } from "./types";
@@ -112,6 +112,7 @@ describe("Popup accessibility & controls", () => {
     // Per-site bypass switch renders for active tab host and toggles cleanly
     const siteSwitch = await screen.findByRole("switch", { name: /bypass example\.com/i });
     expect(siteSwitch.getAttribute("aria-checked")).toBe("false");
+    await waitFor(() => expect(siteSwitch).toHaveProperty("disabled", false));
     await fireEvent.click(siteSwitch);
     expect(sendMessage).toHaveBeenCalledWith({ type: "toggle_site_bypass", host: "example.com" });
   });
@@ -167,5 +168,54 @@ describe("Popup accessibility & controls", () => {
     expect(container.querySelector("code")).toBeNull();
     expect(container.textContent).not.toMatch(/native-host|daemon/);
     expect(screen.getByRole("button", { name: "Pause all" })).toHaveProperty("disabled", true);
+  });
+
+  it("shows capture as off, and cannot switch it, while the browser is not connected", async () => {
+    sendMessage.mockImplementation(async () => ({ ...mockSnapshot, connection: "host_missing" }));
+    render(PopupApp);
+    await screen.findByText("Setup needed");
+    const capture = screen.getByRole("switch", { name: "Capture downloads" });
+    expect(capture.getAttribute("aria-checked")).toBe("false");
+    for (const control of [
+      capture,
+      await screen.findByRole("switch", { name: "Bypass example.com" }),
+      screen.getByRole("button", { name: "Pause capture 10s" }),
+    ]) {
+      expect(control).toHaveProperty("disabled", true);
+    }
+  });
+
+  it("does not report a success when the background page could not do it", async () => {
+    sendMessage.mockImplementation(async (msg: { type: string }) =>
+      msg.type === "get_snapshot" ? mockSnapshot : { error: "not_done" },
+    );
+    render(PopupApp);
+    await screen.findByText("Connected v0.1.0");
+    for (const [role, name] of [
+      ["button", "Pause all"],
+      ["button", "Pause capture 10s"],
+      ["switch", "Capture downloads"],
+    ] as const) {
+      const live = document.querySelector('[aria-live="polite"]')!;
+      await fireEvent.click(screen.getByRole(role, { name }));
+      await waitFor(() => expect(live.textContent?.trim(), name).toBe("That did not work."));
+      await waitFor(() => expect(screen.getByRole(role, { name })).toHaveProperty("disabled", false));
+    }
+  });
+
+  it.each([
+    ["host_error", /Something did not work in Downdeck\./],
+    ["confirm_timeout", /did not start in time/],
+    ["awaitingrefresh", /wants a login/],
+    ["a_new_code", /Something did not work/],
+    ["That file is not the one that expired.", /not the one that expired/],
+  ])("says in words why the browser kept a download: %s", async (reason, words) => {
+    sendMessage.mockImplementation(async () => ({
+      ...mockSnapshot,
+      log: [{ ts: 1, outcome: "fail_open", reason }],
+    }));
+    const { container } = render(PopupApp);
+    expect((await screen.findByText(/The browser kept the last download\./)).textContent).toMatch(words);
+    expect(container.textContent).not.toMatch(/[a-z]+_[a-z]+|awaitingrefresh/);
   });
 });

@@ -2,9 +2,11 @@
   import { onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { browser } from "wxt/browser";
+  import { ask } from "../../src/lib/ask";
   import BrandMark from "../../src/lib/brand/BrandMark.svelte";
   import Icon from "../../src/lib/brand/Icon.svelte";
   import { isValidCaptureKey, type CapturePayload } from "../../src/lib/collector";
+  import { whyKept } from "../../src/lib/failure";
   import {
     dedupLinks,
     detectPaginationLinks,
@@ -183,7 +185,7 @@
     sendDone = 0;
     sendTotal = chosen.length;
     try {
-      const res = (await browser.runtime.sendMessage({
+      const res = await ask<BatchSendSummary>({
         type: "linkgrabber_send",
         items: chosen.map((c) => ({
           url: c.url,
@@ -195,7 +197,7 @@
         withCreds: grantCookies,
         ...(typeof sourceTabId === "number" && sourceTabId >= 0 ? { sourceTabId } : {}),
         ...(sourceCookieStoreId ? { sourceCookieStoreId } : {}),
-      })) as BatchSendSummary;
+      });
       if (res && typeof res === "object" && "accepted" in res) {
         summary = res;
         sendDone = res.total;
@@ -406,12 +408,12 @@
         <span>· {summary.droppedHeaders} headers dropped</span>
       {/if}
       {#if summary.fatalError}
-        <span class="danger-text">· Error: {summary.fatalError}</span>
+        <span class="danger-text">· {whyKept(summary.fatalError)}</span>
       {/if}
       {#if summary.rejected.length > 0}
         <ul class="reject-list">
           {#each summary.rejected.slice(0, 10) as r, idx (`${r.url}-${idx}`)}
-            <li class="mono">{r.code}: {r.url}</li>
+            <li>{whyKept(r.code)} <span class="mono">{r.url}</span></li>
           {/each}
         </ul>
       {/if}
