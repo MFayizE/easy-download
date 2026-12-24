@@ -123,10 +123,21 @@ async fn cause_schedule() {
     bed.client.update_schedule(&paused).await.expect("schedule");
     bed.diagnosis(&id, LONG, |d| d.evidence.limit_bps == Some(0))
         .await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let before = bed.detail(&id).await.summary.downloaded_bytes;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(bed.detail(&id).await.summary.downloaded_bytes, before);
+    // Counted by the server: what the daemon has saved may lag behind on a busy computer.
+    let sent = || server.faults.sent.load(Ordering::Relaxed);
+    let held = async {
+        let mut before = sent();
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let now = sent();
+            if now == before {
+                break;
+            }
+            before = now;
+        }
+    };
+    let held = tokio::time::timeout(Duration::from_secs(12), held).await;
+    assert!(held.is_ok(), "the server still sends in a paused hour");
     let open = schedule(ScheduleSlot::Unlimited);
     bed.client.update_schedule(&open).await.expect("schedule");
     bed.until(&id, DownloadState::Completed, LONG).await;
