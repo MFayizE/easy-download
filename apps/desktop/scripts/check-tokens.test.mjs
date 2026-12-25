@@ -62,10 +62,16 @@ describe("Design tokens WCAG AA contrast & forbidden CSS rules", () => {
       [status, "--bg-selected"],
     ]),
     ["--on-accent", "--accent-hover"],
+    ["--deck-text", "--deck-bg"],
+    ["--deck-muted", "--deck-bg"],
+    ["--deck-muted", "--deck-hover"],
+    ["--deck-warning", "--deck-bg"],
   ];
 
   const graphicPairs = [
+    ["--line-control", "--bg-surface"],
     ["--line-strong", "--bg-surface"],
+    ["--deck-accent", "--deck-bg"],
     ["--focus-ring", "--bg-app"],
   ];
 
@@ -78,8 +84,8 @@ describe("Design tokens WCAG AA contrast & forbidden CSS rules", () => {
     ...graphicPairs.map(([fg, bg]) => ({ mode, vars, fg, bg, min: 3 })),
   ]);
 
-  it("covers 24 different pairs in 2 themes", () => {
-    expect(new Set(checks.map((c) => `${c.mode} ${c.fg} ${c.bg}`)).size).toBe(48);
+  it("covers 30 different pairs in 2 themes", () => {
+    expect(new Set(checks.map((c) => `${c.mode} ${c.fg} ${c.bg}`)).size).toBe(60);
   });
 
   it.each(checks)("$mode: $fg on $bg is at least $min:1", ({ vars, fg, bg, min }) => {

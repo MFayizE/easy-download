@@ -3,9 +3,9 @@
   import { anchor } from "../../settingsIndex";
   import { Task } from "../../task.svelte";
   import type { RoutingRuleDto, SessionPowerAction } from "../../types";
-  import AutomationTab from "../AutomationTab.svelte";
-  import PowerActionSelect from "../PowerActionSelect.svelte";
-  import RulesEditor from "../RulesEditor.svelte";
+  import PowerActionSelect from "../shell/PowerActionSelect.svelte";
+  import AutomationSettings from "./AutomationSettings.svelte";
+  import RulesEditor from "./RulesEditor.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
   let {
@@ -16,7 +16,7 @@
     onPowerAction: (action: SessionPowerAction) => void;
   } = $props();
 
-  let rules = $state.raw<RoutingRuleDto[]>([]);
+  let rules = $state.raw<RoutingRuleDto[] | null>(null);
   const loading = new Task();
 
   const readRules = async () => {
@@ -28,34 +28,35 @@
 <section class="panel" id={anchor("rules")}>
   <h3>Routing rules</h3>
   <TaskMessage task={loading} />
-  <RulesEditor
-    {rules}
-    onCreate={async (rule) => {
-      await api.createRule(rule);
-      await readRules();
-    }}
-    onUpdate={async (id, rule) => {
-      await api.updateRule(id, rule);
-      await readRules();
-    }}
-    onDelete={async (id) => {
-      await api.deleteRule(id);
-      await readRules();
-    }}
-    onTest={api.testRoutingRule}
-    onPickDirectory={async () => (await api.pickDirectory()).path}
-  />
+  {#if rules}
+    <RulesEditor
+      {rules}
+      onCreate={async (rule) => {
+        await api.createRule(rule);
+        await readRules();
+      }}
+      onUpdate={async (id, rule) => {
+        await api.updateRule(id, rule);
+        await readRules();
+      }}
+      onDelete={async (id) => {
+        await api.deleteRule(id);
+        await readRules();
+      }}
+      onTest={api.testRoutingRule}
+      onPickDirectory={async () => (await api.pickDirectory()).path}
+    />
+  {/if}
 </section>
 
-<AutomationTab />
+<AutomationSettings />
 
 <section class="panel" id={anchor("power")}>
-  <h3>When the queue is done</h3>
-  <div class="inline">
+  <h3>When all downloads are done</h3>
+  <div class="setting">
+    <span class="hint">
+      Until Downdeck is closed. There is a countdown first, in which you can cancel it.
+    </span>
     <PowerActionSelect value={powerAction} onChange={onPowerAction} />
   </div>
-  <p class="hint">
-    For this session only. A countdown lets you cancel first. The status bar has the same
-    choice.
-  </p>
 </section>

@@ -1,74 +1,90 @@
-import type { DownloadRow } from "./types";
-
-export interface ErrorRecoveryHint {
+export interface Recovery {
   title: string;
-  explanation: string;
-  actionLabel?: string;
-  actionKind?: "refresh" | "relink" | "resume" | "settings";
+  /** What happened and what helps, in words for everyone. */
+  text: string;
+  /** Opens the settings, for a cause that the download itself cannot remove. */
+  openSettings?: true;
 }
 
-/**
- * Translates cryptic HTTP/OS download errors into plain-English explanations
- * and a single obvious recovery action for everyday users.
- */
-export function describeRecovery(row: Pick<DownloadRow, "state" | "errorCode" | "errorMessage" | "filePresence">): ErrorRecoveryHint | null {
+interface Row {
+  state: string;
+  errorCode?: string | null | undefined;
+  errorMessage?: string | null | undefined;
+  filePresence?: string | undefined;
+}
+
+/** By the code that the daemon gives. */
+const BY_CODE: Partial<Record<string, Recovery>> = {
+  INSUFFICIENT_DISK_SPACE: {
+    title: "The disk is full",
+    text: "Make some room, or choose another default folder. Then try again.",
+    openSettings: true,
+  },
+  FAT32_SIZE_LIMIT: {
+    title: "The file is too large for this drive",
+    text: "Its file system holds files up to 4 GB. Choose a folder on another drive.",
+    openSettings: true,
+  },
+  REMOTE_FILE_CHANGED: {
+    title: "The file on the server is a new one",
+    text: "The part that is here belongs to the old file. Start again from 0.",
+  },
+  LOCAL_FILE_CORRUPTED: {
+    title: "The file does not match its checksum",
+    text: "It was damaged or changed on the way. Start again from 0.",
+  },
+  VPN_KILL_SWITCH_TRIGGERED: {
+    title: "The chosen network is gone",
+    text: "The kill switch stopped the download, because your VPN or network interface is off.",
+    openSettings: true,
+  },
+};
+
+/** By what the server or the network answered, for failures without a code of their own. */
+const BY_MESSAGE: readonly [RegExp, Recovery][] = [
+  [
+    /\b(401|403|404|410)\b|forbidden|expired/i,
+    {
+      title: "The server does not give out this link any more",
+      text: "Get a new link on the website. Sign in there first if it asks you to.",
+    },
+  ],
+  [
+    /\b(429|503)\b|too many requests/i,
+    {
+      title: "The server is busy",
+      text: "It asked for fewer requests. Wait a few minutes, then try again.",
+    },
+  ],
+  [
+    /\b(tls|certificate|dns|resolve|timed? ?out|connection|connect)\b/i,
+    {
+      title: "The server could not be reached",
+      text: "Check your internet connection or VPN, then try again.",
+    },
+  ],
+];
+
+/** Explains a download that needs the user, or `null` when it does not. */
+export function describeRecovery(row: Row): Recovery | null {
   if (row.filePresence === "Missing") {
     return {
-      title: "File was moved or deleted",
-      explanation: "Downdeck can no longer find this file in its saved folder. Point to its new location or download it again.",
-      actionLabel: "Find on disk",
-      actionKind: "relink",
+      title: "The file was moved or deleted",
+      text: "It is no longer in its folder. Show Downdeck where it is now.",
     };
   }
   if (row.state === "AwaitingRefresh") {
     return {
-      title: "Download link expired",
-      explanation: "The website's temporary download link timed out. Grab a fresh link and Downdeck will resume right where it left off.",
-      actionLabel: "Get fresh link",
-      actionKind: "refresh",
+      title: "The link has expired",
+      text: "Get a new link on the website. The download then goes on where it stopped.",
     };
   }
   if (row.state !== "Failed") return null;
-
-  const code = (row.errorCode ?? "").toLowerCase();
-  const msg = (row.errorMessage ?? "").toLowerCase();
-
-  if (code.includes("space") || msg.includes("enospc") || msg.includes("disk") || msg.includes("space")) {
-    return {
-      title: "Not enough free disk space",
-      explanation: "Your download drive ran out of space. Free up space or pick another default folder in Settings, then retry.",
-      actionLabel: "Open Settings",
-      actionKind: "settings",
-    };
-  }
-  if (msg.includes("403") || msg.includes("410") || msg.includes("expired") || msg.includes("forbidden")) {
-    return {
-      title: "Server refused or expired link",
-      explanation: "This site requires a fresh download link or active login session.",
-      actionLabel: "Get fresh link",
-      actionKind: "refresh",
-    };
-  }
-  if (msg.includes("429") || msg.includes("503") || msg.includes("rate") || msg.includes("too many")) {
-    return {
-      title: "Server asked us to slow down",
-      explanation: "The server temporarily rate-limited requests. Wait a moment and retry cleanly.",
-      actionLabel: "Retry now",
-      actionKind: "resume",
-    };
-  }
-  if (msg.includes("tls") || msg.includes("certificate") || msg.includes("dns") || msg.includes("connect")) {
-    return {
-      title: "Could not reach the server",
-      explanation: "Check your internet connection, VPN, or proxy settings, then try resuming.",
-      actionLabel: "Retry now",
-      actionKind: "resume",
-    };
-  }
-  return {
-    title: "Download stopped unexpectedly",
-    explanation: row.errorMessage?.trim() || "An unexpected error interrupted this transfer.",
-    actionLabel: "Retry now",
-    actionKind: "resume",
-  };
+  return (
+    BY_CODE[row.errorCode ?? ""] ??
+    BY_MESSAGE.find(([pattern]) => pattern.test(row.errorMessage ?? ""))?.[1] ?? {
+      title: "The download stopped",
+      text: "Try again. What is here already is kept.",
+    }
+  );
 }

@@ -18,6 +18,8 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     sourcemap: false,
+    // Every web view that Tauri supports preloads modules by itself.
+    modulePreload: { polyfill: false },
     // The CSP blocks `data:` URLs, so no asset may be inlined.
     assetsInlineLimit: 0,
     rollupOptions: {

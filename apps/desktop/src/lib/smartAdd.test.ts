@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  expandWildcardUrl,
-  isAddable,
-  isCurlCommand,
-  isOneSite,
-  MAX_BATCH_EXPANSION,
-  readInput,
-  splitHosts,
-} from "./smartAdd";
+import { isAddable, isCurlCommand, isOneSite, readInput, splitHosts } from "./smartAdd";
+import { expandWildcardUrl, MAX_BATCH_EXPANSION } from "./wildcards";
 
 const kinds = (text: string) => readInput(text).map((l) => (l.problem ? "refused" : l.kind));
 
@@ -66,7 +59,7 @@ describe("smart add input (M8.2)", () => {
     expect(splitHosts(" a.test, b.test\nc.test ;")).toEqual(["a.test", "b.test", "c.test"]);
   });
 
-  it("expands numeric, stepped, and alphabetic batch wildcards while respecting safety caps and IPv6", () => {
+  it("expands numeric, stepped, and alphabetic link patterns while respecting safety caps and IPv6", () => {
     expect(expandWildcardUrl("https://cdn.example.com/ep[01-03].mp4")).toEqual({
       urls: [
         "https://cdn.example.com/ep01.mp4",

@@ -6,7 +6,7 @@ import type { SidecarStatusDto } from "./types";
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
-import SidecarsTab from "./components/SidecarsTab.svelte";
+import MediaTools from "./components/settings/MediaTools.svelte";
 import { api } from "./ipc";
 
 const row = (name: string, over: Partial<SidecarStatusDto> = {}): SidecarStatusDto => ({
@@ -42,7 +42,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 async function openSetup(): Promise<HTMLElement> {
-  render(SidecarsTab);
+  render(MediaTools);
   await fireEvent.click(await screen.findByRole("button", { name: "Set up…" }));
   return await screen.findByRole("dialog");
 }
@@ -56,7 +56,7 @@ describe("first use of the media tools", () => {
   });
 
   it("sends nothing before acceptance", async () => {
-    render(SidecarsTab);
+    render(MediaTools);
     const setup = await screen.findByRole("button", { name: "Set up…" });
     // Reading the local list is the only command of the page itself.
     expect(sent()).toEqual(["list_sidecars"]);
@@ -96,7 +96,7 @@ describe("first use of the media tools", () => {
 
   it("does not ask for Deno when an approved Node is used", async () => {
     rows = [row("yt-dlp", { installed: true }), row("deno"), row("node", { installed: true })];
-    render(SidecarsTab);
+    render(MediaTools);
     expect(await screen.findByText("Ready")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
   });
@@ -105,7 +105,7 @@ describe("first use of the media tools", () => {
 describe("updates and rollback", () => {
   it("keeps checking and installing apart", async () => {
     rows = [row("deno", { installed: true, version: "2.9.9" })];
-    render(SidecarsTab);
+    render(MediaTools);
     await fireEvent.click(await screen.findByRole("button", { name: "Check for update" }));
     const install = await screen.findByRole("button", { name: "Install update 2.9.10 (44 MB)" });
     expect(sent()).not.toContain("install_sidecar");
@@ -122,7 +122,7 @@ describe("updates and rollback", () => {
       row("yt-dlp", { installed: true, version: "2026.12.12" }),
       row("deno", { installed: true, version: "2.9.10", previous_version: "2.9.9" }),
     ];
-    render(SidecarsTab);
+    render(MediaTools);
     const buttons = await screen.findAllByRole("button", { name: /Roll back/ });
     expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Roll back to 2.9.9"]);
     await fireEvent.click(buttons[0] as HTMLElement);
@@ -141,7 +141,7 @@ describe("updates and rollback", () => {
 
   it("offers neither for a tool the app does not install", async () => {
     rows = [row("ffmpeg", { installed: true }), row("node", { installed: true })];
-    render(SidecarsTab);
+    render(MediaTools);
     await screen.findAllByRole("button", { name: "Remove" });
     expect(screen.queryByRole("button", { name: /update|Roll back/ })).toBeNull();
   });

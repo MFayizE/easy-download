@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import InspectorDrawer from "./components/InspectorDrawer.svelte";
-import SigningKeysTab from "./components/SigningKeysTab.svelte";
+import DetailsPanel from "./components/details/DetailsPanel.svelte";
+import SigningKeys from "./components/settings/SigningKeys.svelte";
 import { api } from "./ipc";
 import type { DownloadDetailView, DownloadRow, SignatureStatus, SigningKey } from "./types";
 
@@ -77,7 +77,7 @@ function inspect(extra: Partial<DownloadDetailView>, state = row.state) {
     onExtract: vi.fn(),
     onExportReceipt: vi.fn(),
   };
-  render(InspectorDrawer, props);
+  render(DetailsPanel, props);
   return props;
 }
 
@@ -100,7 +100,7 @@ describe("signing keys", () => {
       .spyOn(api, "addSigningKey")
       .mockRejectedValueOnce({ message: "this is not a minisign public key" })
       .mockResolvedValueOnce(key);
-    render(SigningKeysTab);
+    render(SigningKeys);
     await screen.findByText(key.id);
     expect(add).not.toHaveBeenCalled();
 
@@ -117,7 +117,7 @@ describe("signing keys", () => {
   it("removes the chosen key", async () => {
     vi.spyOn(api, "listSigningKeys").mockResolvedValue([key]);
     const remove = vi.spyOn(api, "deleteSigningKey").mockResolvedValue();
-    render(SigningKeysTab);
+    render(SigningKeys);
     await fireEvent.click(await screen.findByRole("button", { name: "Remove Publisher" }));
     await waitFor(() => expect(remove).toHaveBeenCalledWith(key.id));
   });

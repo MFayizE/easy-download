@@ -151,10 +151,15 @@ async function withoutRing(page, steps) {
     const missing = await page.evaluate(() => {
       const el = document.activeElement;
       if (!el || el === document.body) return null;
-      // A field may leave the ring to the box around it.
+      // A field may leave the ring to the box around it, or to a line below that box.
+      const probe = document.body.appendChild(document.createElement("i"));
+      probe.style.color = "var(--focus-ring)";
+      const ring = getComputedStyle(probe).color;
+      probe.remove();
       for (const part of [el, el.parentElement]) {
-        const { outlineStyle, outlineWidth } = getComputedStyle(part);
+        const { outlineStyle, outlineWidth, borderBottomWidth, borderBottomColor } = getComputedStyle(part);
         if (outlineStyle !== "none" && parseFloat(outlineWidth) >= 2) return null;
+        if (borderBottomColor === ring && parseFloat(borderBottomWidth) >= 2) return null;
       }
       return el.getAttribute("aria-label") ?? (el.textContent.trim() || el.outerHTML.slice(0, 80));
     });
@@ -276,6 +281,7 @@ jobs.push(() =>
     await shoot("list");
     await page.getByRole("grid").press("Shift+Delete");
     await page.getByRole("alertdialog").waitFor();
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
     assert.deepEqual(await illegible(page, '[role="alertdialog"]'), []);
     await shoot("delete");
   }),
@@ -285,7 +291,7 @@ jobs.push(() =>
   check("smart add", {}, async (page, shoot) => {
     await button(page, "Add").click();
     const dialog = page.getByRole("dialog", { name: "Add download" });
-    const input = dialog.getByLabel("Links, a magnet link or a curl command");
+    const input = dialog.getByLabel("Links");
     const says = async (text, badge) => {
       await input.fill(text);
       await dialog.getByText(badge, { exact: true }).waitFor();
@@ -316,13 +322,13 @@ jobs.push(() =>
 );
 
 const SECTIONS = [
-  "General & Appearance",
-  "Network & Speed",
-  "Routing & Automation",
-  "Browser & Media",
-  "Security & Trust",
-  "Saved Remotes",
-  "About Downdeck",
+  "General",
+  "Speed and network",
+  "Rules and automation",
+  "Browser and video",
+  "Security",
+  "Other computers",
+  "About",
 ];
 for (const [theme, width] of [
   ["light", 1200],
@@ -335,8 +341,8 @@ for (const [theme, width] of [
       const nav = dialog.getByRole("navigation", { name: "Settings sections" });
       assert.deepEqual((await nav.getByRole("button").allInnerTexts()).map((t) => t.trim()), SECTIONS);
       for (const name of SECTIONS) {
-        await nav.getByRole("button", { name }).click();
-        const section = dialog.getByRole("region", { name });
+        await nav.getByRole("button", { name, exact: true }).click();
+        const section = dialog.getByRole("region", { name, exact: true });
         await section.waitFor();
         await page.waitForLoadState("networkidle");
         assert.deepEqual(await clipped(page, '[role="dialog"]'), [], name);
@@ -387,7 +393,7 @@ for (const [theme, width, drawerDock] of [
   const prefs = { drawerDock, drawerOpen: false };
   jobs.push(() =>
     check(`inspector ${theme} ${width} ${drawerDock}`, { theme, width, prefs }, async (page, shoot) => {
-      const inspector = page.getByRole("complementary", { name: "Download inspector" });
+      const inspector = page.getByRole("complementary", { name: "Download details" });
       const open = async (file) => {
         // A double click opens a complete file, so the details come from the menu.
         await page.getByText(file).first().click({ button: "right" });
@@ -412,6 +418,7 @@ for (const [theme, width, drawerDock] of [
       await inspector.getByText(/192\.0\.2\.7:6881/).waitFor();
 
       await open("holiday-photos.zip");
+      await inspector.getByText("Receipt", { exact: true }).click();
       await inspector.getByRole("button", { name: "Verify receipt…" }).click();
       await inspector.getByText("Valid", { exact: true }).waitFor();
       await inspector.getByRole("button", { name: "More" }).click();

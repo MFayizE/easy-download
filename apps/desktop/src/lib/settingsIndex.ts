@@ -18,7 +18,7 @@ interface Section {
 export const SECTIONS = [
   {
     id: "general",
-    label: "General & Appearance",
+    label: "General",
     icon: "sliders",
     items: [
       { id: "theme", label: "Theme", words: "dark light colour color appearance" },
@@ -29,11 +29,13 @@ export const SECTIONS = [
       { id: "clipboard", label: "Watch the clipboard", words: "copy url link monitor" },
       { id: "ask-where", label: "Ask where to save", words: "browser folder location prompt window" },
       { id: "silent", label: "Silent mode", words: "tray notifications toast quiet" },
+      { id: "sound", label: "Sound when a download is complete", words: "chime audio quiet hours night" },
+      { id: "backup", label: "Backup", words: "export import restore file json move" },
     ],
   },
   {
     id: "network",
-    label: "Network & Speed",
+    label: "Speed and network",
     icon: "speed",
     items: [
       { id: "limit", label: "Speed limit", words: "global bandwidth throttle cap" },
@@ -46,23 +48,24 @@ export const SECTIONS = [
       { id: "schedule", label: "Weekly schedule", words: "7x24 time night throttling adaptive" },
       { id: "dns", label: "DNS over HTTPS", words: "doh resolver cloudflare quad9" },
       { id: "interface", label: "Network interface and VPN kill switch", words: "bind adapter" },
+      { id: "connection-check", label: "Connection check", words: "diagnostics latency test" },
     ],
   },
   {
     id: "routing",
-    label: "Routing & Automation",
+    label: "Rules and automation",
     icon: "filter",
     items: [
       { id: "rules", label: "Routing rules", words: "category folder sort filename template" },
       { id: "extract", label: "Extract archives", words: "unzip zip rar 7z checksum sibling" },
       { id: "webhooks", label: "Webhooks", words: "discord telegram ntfy notify" },
       { id: "hook", label: "Run a program", words: "advanced hook script argv command" },
-      { id: "power", label: "When the queue is done", words: "power sleep shut down" },
+      { id: "power", label: "When all downloads are done", words: "power sleep shut down queue" },
     ],
   },
   {
     id: "browser",
-    label: "Browser & Media",
+    label: "Browser and video",
     icon: "globe",
     items: [
       { id: "extension", label: "Browser extension", words: "chrome edge firefox native host" },
@@ -72,27 +75,27 @@ export const SECTIONS = [
   },
   {
     id: "security",
-    label: "Security & Trust",
+    label: "Security",
     icon: "shield",
     items: [
-      { id: "keys", label: "Signing keys", words: "minisign publisher signature" },
-      { id: "receipt", label: "Verify a receipt", words: "proof checksum tamper" },
-      { id: "credentials", label: "Credential vault", words: "password token s3 github ssh sftp ftp" },
       { id: "scan", label: "Virus checks", words: "antivirus av virustotal malware scan" },
+      { id: "credentials", label: "Credential vault", words: "password token s3 github ssh sftp ftp" },
+      { id: "receipt", label: "Verify a receipt", words: "proof checksum tamper" },
+      { id: "keys", label: "Signing keys", words: "minisign publisher signature" },
       { id: "host-keys", label: "SFTP server keys", words: "advanced tofu known_hosts fingerprint" },
     ],
   },
   {
     id: "remotes",
-    label: "Saved Remotes",
+    label: "Other computers",
     icon: "server",
     items: [
-      { id: "remote-list", label: "Other computers", words: "nas hand off api key tls pin certificate" },
+      { id: "remote-list", label: "Saved computers", words: "nas hand off api key tls pin certificate phone qr code" },
     ],
   },
   {
     id: "about",
-    label: "About Downdeck",
+    label: "About",
     icon: "info",
     items: [
       { id: "version", label: "Version", words: "daemon build system portable mode data" },

@@ -25,7 +25,6 @@ export type ColumnId =
   | "select"
   | "filename"
   | "size"
-  | "progress"
   | "speed"
   | "eta"
   | "protocol"
@@ -661,31 +660,29 @@ export interface ColumnDef {
 }
 
 export const ALL_COLUMNS: ColumnDef[] = [
-  { id: "select", label: "", minWidth: 32 },
+  { id: "select", label: "", minWidth: 36 },
   { id: "filename", label: "Name", sortField: "filename", minWidth: 140 },
-  { id: "size", label: "Size", numeric: true, sortField: "totalBytes", minWidth: 68 },
-  { id: "progress", label: "Progress", sortField: "progress", minWidth: 110 },
+  { id: "status", label: "Status", sortField: "state", minWidth: 140 },
   { id: "speed", label: "Speed", numeric: true, sortField: "speedBps", minWidth: 78 },
-  { id: "eta", label: "ETA", numeric: true, minWidth: 56 },
-  { id: "protocol", label: "Protocol", minWidth: 64 },
-  { id: "status", label: "Status", sortField: "state", minWidth: 96 },
-  { id: "added", label: "Added", numeric: true, sortField: "createdAt", minWidth: 68 },
-  { id: "category", label: "Category", sortField: "category", minWidth: 76 },
-  { id: "destDir", label: "Destination", minWidth: 120 },
+  { id: "eta", label: "Time left", numeric: true, minWidth: 76 },
+  { id: "size", label: "Size", numeric: true, sortField: "totalBytes", minWidth: 78 },
+  { id: "added", label: "Added", numeric: true, sortField: "createdAt", minWidth: 84 },
+  { id: "category", label: "Type", sortField: "category", minWidth: 76 },
+  { id: "protocol", label: "Protocol", minWidth: 72 },
+  { id: "destDir", label: "Folder", minWidth: 120 },
 ];
 
 export const DEFAULT_COLUMN_PREFS: ColumnPref[] = [
-  { id: "select", width: 32, visible: true },
+  { id: "select", width: 36, visible: true },
   { id: "filename", width: 280, visible: true },
+  { id: "status", width: 184, visible: true },
+  { id: "speed", width: 92, visible: true },
+  { id: "eta", width: 88, visible: true },
   { id: "size", width: 92, visible: true },
-  { id: "progress", width: 136, visible: true },
-  { id: "speed", width: 96, visible: true },
-  { id: "eta", width: 72, visible: true },
-  { id: "protocol", width: 68, visible: true },
-  { id: "status", width: 112, visible: true },
-  { id: "added", width: 88, visible: true },
-  { id: "category", width: 96, visible: false },
-  { id: "destDir", width: 180, visible: false },
+  { id: "added", width: 104, visible: true },
+  { id: "category", width: 104, visible: false },
+  { id: "protocol", width: 76, visible: false },
+  { id: "destDir", width: 200, visible: false },
 ];
 
 // ============================================================================

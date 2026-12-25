@@ -1,7 +1,5 @@
 /** Formatting helpers per docs/design/MASTER.md §3. */
 
-import type { SignatureView } from "./types";
-
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
     return "—";
@@ -42,10 +40,23 @@ export function formatPercent(downloaded: number, total: number | null): number 
   return Math.max(0, Math.min(100, (downloaded / total) * 100));
 }
 
-export function formatTime(epochMs: number): string {
-  if (!epochMs || !Number.isFinite(epochMs)) return "—";
-  const d = new Date(epochMs);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+const SAME_YEAR = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+const OTHER_YEAR = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
+/** The time of today, and the day of anything older. */
+export function formatWhen(epochMs: number, now = new Date()): string {
+  if (!epochMs || !Number.isFinite(epochMs)) return "";
+  const at = new Date(epochMs);
+  if (at.toDateString() === now.toDateString()) {
+    return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  }
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (at.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return (at.getFullYear() === now.getFullYear() ? SAME_YEAR : OTHER_YEAR).format(at);
 }
 
 export function formatProtocol(proto: string | undefined): string {
@@ -55,45 +66,22 @@ export function formatProtocol(proto: string | undefined): string {
   return "—";
 }
 
-/** What a minisign check says, in one line. */
-export function formatSignature(signature: SignatureView): string {
-  const key = signature.keyId ?? "unknown";
-  switch (signature.status) {
-    case "verified":
-      return `Verified with the approved key ${signature.keyName ?? ""} (${key})`;
-    case "not_verified":
-      return `Present, not verified: key ${key} is not approved`;
-    case "unsupported":
-      return "Present, not verified: this signature format is not supported";
-    case "failed":
-      return "Failed: the file or its signature was changed. The file is not opened, extracted or used.";
-    case "none":
-      return "No signature found";
-  }
-}
-
-const POSTPROC_LABELS: Record<string, string> = {
-  running: "Checks and actions are running…",
-  ok: "Checks and actions finished",
-  completed_with_warnings: "Finished with warnings",
-  blocked: "Stopped by a check",
-  interrupted: "Interrupted before it finished",
+const STATE_LABELS: Partial<Record<string, string>> = {
+  Running: "Downloading",
+  Probing: "Connecting",
+  Verifying: "Checking",
+  Finalizing: "Finishing",
+  AwaitingRefresh: "Needs a new link",
 };
-
-export function formatPostproc(status: string, message?: string | null): string {
-  const label = POSTPROC_LABELS[status] ?? status;
-  return message ? `${label}: ${message}` : label;
-}
 
 export function formatStateLabel(
   state: string,
   pauseReason?: string | null,
   errorCode?: string | null,
 ): string {
-  if (state === "AwaitingRefresh") return "Link expired";
   if (state === "Paused" && pauseReason === "metered") return "Metered pause";
   if (state === "Queued" && errorCode) return "Trying again";
-  return state;
+  return STATE_LABELS[state] ?? state;
 }
 
 export function stateTone(state: string): "success" | "warning" | "danger" | "info" | "muted" {

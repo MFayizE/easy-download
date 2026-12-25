@@ -5,15 +5,15 @@ import { encodeQrMatrix } from "./qrSvg";
 describe("offline QR code encoder (Phase 10)", () => {
   it("encodes local LAN Web UI URLs with valid finder patterns", () => {
     const qr = encodeQrMatrix("http://192.168.1.42:7890/");
-    expect(qr).not.toBeNull();
-    expect(qr!.size).toBe(25); // Version 2 (25x25)
-    expect(qr!.modules.length).toBe(25);
+    const dark = (row: number, column: number) => qr?.modules[row]?.[column];
+    expect(qr?.size).toBe(25); // Version 2 (25x25)
+    expect(qr?.modules).toHaveLength(25);
     // Top-left finder pattern outer corners and center are dark
-    expect(qr!.modules[0][0]).toBe(true);
-    expect(qr!.modules[3][3]).toBe(true);
-    expect(qr!.modules[1][1]).toBe(false);
+    expect(dark(0, 0)).toBe(true);
+    expect(dark(3, 3)).toBe(true);
+    expect(dark(1, 1)).toBe(false);
     // Separator around finder pattern is light
-    expect(qr!.modules[7][0]).toBe(false);
+    expect(dark(7, 0)).toBe(false);
   });
 
   it("returns null for empty or oversized strings", () => {

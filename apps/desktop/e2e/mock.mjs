@@ -23,6 +23,7 @@ export function mockTauri(options) {
     pauseReason: null,
     ...over,
   });
+  const HOUR = 3_600_000;
   const browser = (id, over = {}) => ({
     browser: id,
     state: "absent",
@@ -42,12 +43,31 @@ export function mockTauri(options) {
     ? []
     : [
         row("r1", "ubuntu-26.04-desktop-amd64.iso", "Running", running),
-        row("r2", "conference-keynote-2160p.mkv", "Running", { ...running, category: "Video" }),
+        row("r2", "conference-keynote-2160p.mkv", "Running", {
+          ...running,
+          category: "Video",
+          url: "https://media.example.org/talks/keynote.mkv",
+          totalBytes: 4_831_838_208,
+          downloadedBytes: 3_624_000_000,
+          speedBps: 9_800_000,
+          etaSecs: 123,
+        }),
         row("r3", "debian-13-netinst", "Running", { category: "torrent", etaSecs: 610 }),
         row("r4", "field-recordings.flac", "Queued", { category: "Music", downloadedBytes: 0 }),
-        row("r5", "annual-report-2026.pdf", "Paused", { category: "Documents" }),
-        row("r6", "holiday-photos.zip", "Completed", { category: "Archives" }),
-        row("r7", "design-tokens.png", "Completed", { category: "Images" }),
+        row("r5", "annual-report-2026.pdf", "Paused", {
+          category: "Documents",
+          totalBytes: 8_400_000,
+          downloadedBytes: 5_100_000,
+        }),
+        row("r6", "holiday-photos.zip", "Completed", {
+          category: "Archives",
+          createdAt: now - 26 * HOUR,
+        }),
+        row("r7", "design-tokens.png", "Completed", {
+          category: "Images",
+          totalBytes: 412_000,
+          createdAt: now - 75 * HOUR,
+        }),
         row("r8", "old-installer.exe", "Completed", { filePresence: "Missing" }),
         row("r9", "expired-link.tar.zst", "AwaitingRefresh", {
           category: "Archives",
@@ -67,7 +87,7 @@ export function mockTauri(options) {
     sidebarWidth: 224,
     drawerOpen: false,
     drawerHeight: 280,
-    drawerDock: "bottom",
+    drawerDock: "right",
     dropBasketEnabled: false,
     recentCommands: [],
     columns: [],
@@ -158,7 +178,18 @@ export function mockTauri(options) {
       effectiveMaxBps: null,
       meteredStatus: "unmetered",
     }),
-    list_downloads: () => ({ items: rows, nextCursor: null }),
+    // Narrows the list like the daemon does.
+    list_downloads: ({ args = {} }) => {
+      const { states, category, minBytes = 0, createdAfterMs = 0 } = args;
+      const items = rows.filter(
+        (r) =>
+          (!states?.length || states.includes(r.state)) &&
+          (!category || r.category.toLowerCase() === category.toLowerCase()) &&
+          (r.totalBytes ?? 0) >= minBytes &&
+          r.createdAt >= createdAfterMs,
+      );
+      return { items, nextCursor: null };
+    },
     search_history: ({ args }) => {
       const items = rows.filter((r) => r.filename.includes(args.query));
       return { items, totalEstimate: items.length, elapsedMs: 1 };
@@ -203,6 +234,12 @@ export function mockTauri(options) {
       audio: [{ id: 0, name: "English", language: "en", default: true }],
       durationMs: 5_400_000,
       estimatedBytes: 3_375_000_000,
+    }),
+    get_disk_space: () => ({
+      availableBytes: 214_748_364_800,
+      totalBytes: 1_000_204_886_016,
+      fsKind: "NTFS",
+      lowSpace: false,
     }),
     get_settings: () => settings,
     update_settings: ({ patch }) => Object.assign(settings, patch),
@@ -250,9 +287,26 @@ export function mockTauri(options) {
         memory_only: false,
       },
     }),
-    list_sidecars: () => [],
-    list_remotes: () => [],
-    list_signing_keys: () => [],
+    list_sidecars: () => [
+      { name: "yt-dlp", managed_install: true },
+      { name: "deno", managed_install: true },
+      { name: "node" },
+      { name: "ffmpeg", installed: true, version: "8.0.1", path: "C:\\Tools\\ffmpeg.exe" },
+    ].map((tool) => ({
+      installed: false,
+      version: null,
+      path: null,
+      license_disclosure: "Its own licence applies.",
+      below_minimum: false,
+      managed_install: false,
+      ...tool,
+    })),
+    list_remotes: () => [
+      { id: "nas", label: "Home server", url: "https://nas.example:8443", pinSha256: "3f".repeat(32) },
+    ],
+    list_signing_keys: () => [
+      { id: "7F3A51C09D4E2B18", name: "Example Linux", publicKey: "RWQYK06dwFE6fw".padEnd(56, "x") },
+    ],
     native_host_status: () => [
       browser("chrome", { sharedWith: ["brave"] }),
       browser("edge", { state: "installed" }),

@@ -49,7 +49,7 @@
   let action = $derived(shown?.action ? ACTIONS[shown.action] : null);
 </script>
 
-<section aria-labelledby="why-slow-title">
+<section class="message" aria-labelledby="why-slow-title">
   <h3 id="why-slow-title">Why is this slow?</h3>
   <!-- Announced when the cause changes; the numbers below change too often for that. -->
   <p role="status">
@@ -62,7 +62,7 @@
     {/if}
   </p>
   {#if !failed && evidence.length > 0}
-    <p class="evidence">Measured: {evidence.join(" · ")}</p>
+    <p class="hint">Measured: {evidence.join(", ")}</p>
   {/if}
   {#if !failed && action && shown?.action}
     {#if "advice" in action}
@@ -76,25 +76,16 @@
 </section>
 
 <style>
-  section {
-    margin-bottom: var(--sp-2);
-    padding: var(--sp-2);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    background: var(--bg-subtle);
-  }
   h3 {
-    margin: 0 0 2px;
-    font-size: var(--fs-xs);
+    margin: 0;
+    font-size: var(--fs-sm);
     font-weight: var(--fw-semibold);
   }
   p {
     margin: 0;
   }
-  .evidence {
-    color: var(--text-secondary);
-  }
   .btn {
-    margin-top: var(--sp-1);
+    margin-top: var(--sp-2);
+    background: var(--bg-surface);
   }
 </style>

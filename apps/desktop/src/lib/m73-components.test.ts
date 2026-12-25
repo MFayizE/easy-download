@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import AddUrlDialog from "./components/AddUrlDialog.svelte";
-import InspectorDrawer from "./components/InspectorDrawer.svelte";
+import AddUrlDialog from "./components/dialogs/AddUrlDialog.svelte";
+import DetailsPanel from "./components/details/DetailsPanel.svelte";
 import { headersToSend, isSensitiveHeader } from "./requestHeaders";
 import { ACTIONS, describeEvidence, explainCause } from "./slowness";
 import type {
@@ -81,7 +81,7 @@ const refuse = (message: string) => () => {
   throw { kind: "validation", message };
 };
 const field = (name: string | RegExp) => screen.getByLabelText<HTMLInputElement>(name);
-const input = () => field("Links, a magnet link or a curl command");
+const input = () => field("Links");
 const type = (text: string) => fireEvent.input(input(), { target: { value: text } });
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const tab = (name: string) => screen.getByRole("tab", { name });
@@ -193,7 +193,7 @@ describe("Smart add dialog (M8.2)", () => {
     await waitFor(() => expect(sent("enqueue_metalink_file")).toEqual([{}]));
     expect(props.onClose).not.toHaveBeenCalled();
 
-    await fireEvent.input(field(/Destination folder/), { target: { value: "D:/Typed" } });
+    await fireEvent.input(field(/^Folder/), { target: { value: "D:/Typed" } });
     await fireEvent.click(button("Torrent file…"));
     expect((await screen.findByRole("alert")).textContent).toContain("Browse…");
     expect(sent("enqueue_torrent_file")).toEqual([]);
@@ -232,7 +232,7 @@ describe("Smart add dialog (M8.2)", () => {
     expect(field("Audio").value).toBe("1");
     await fireEvent.change(quality, { target: { value: "1" } });
     await fireEvent.click(button("Browse…"));
-    await waitFor(() => expect(field(/Destination folder/).value).toBe("F:/Picked"));
+    await waitFor(() => expect(field(/^Folder/).value).toBe("F:/Picked"));
     await add();
     expect(sent("enqueue_stream")).toEqual([
       { url, startPaused: false, folder: "picked", variantId: 1, audioId: 1 },
@@ -419,7 +419,7 @@ function inspect(over: Record<string, unknown>) {
     loadDiagnostics: vi.fn(async () => slow({})),
     ...over,
   };
-  return { props, ...render(InspectorDrawer, props as never) };
+  return { props, ...render(DetailsPanel, props as never) };
 }
 
 const why = () => screen.findByRole("region", { name: "Why is this slow?" });
@@ -503,7 +503,7 @@ describe("Why is this slow?", () => {
 
   it("shows how far the assembly is", () => {
     inspect({ row: { ...row, state: "Finalizing" } });
-    const badge = screen.getByText(/^Finalizing/);
-    expect(badge.textContent?.replace(/\s+/g, " ").trim()).toBe("Finalizing 37%");
+    expect(screen.getByText("Finishing")).toBeTruthy();
+    expect(screen.getByText("37%")).toBeTruthy();
   });
 });

@@ -32,17 +32,17 @@
     updating.run("Could not download the update.", async () => {
       await api.downloadUpdate();
       downloaded = true;
-      return "The daemon downloads the update and verifies its signature.";
+      return "The update is downloading. Its signature is checked before you can open it.";
     });
 </script>
 
 <section class="panel" id={anchor("version")}>
-  <BrandMark />
+  <div><BrandMark wordmark size={30} /></div>
   <TaskMessage task={version} />
-  <dl>
+  <dl class="facts">
     <dt>Version</dt>
     <dd>{info?.desktopVersion ?? "…"}</dd>
-    <dt>Daemon</dt>
+    <dt>Download service</dt>
     <dd>{info ? (info.daemonVersion ?? "Not connected") : "…"}</dd>
     <dt>System</dt>
     <dd>{info ? `${info.os} (${info.arch})` : (portable?.platform ?? "…")}</dd>
@@ -93,14 +93,15 @@
 <section class="panel" id={anchor("shortcuts")}>
   <h3>Keyboard shortcuts</h3>
   <div class="inline">
-    <button type="button" class="btn" onclick={onOpenShortcuts}>Show shortcuts</button>
-    <kbd>F1</kbd>
+    <button type="button" class="btn" onclick={onOpenShortcuts}>
+      Show shortcuts <kbd>F1</kbd>
+    </button>
   </div>
 </section>
 
 <section class="panel" id={anchor("licenses")}>
   <h3>Licenses and privacy</h3>
-  <dl>
+  <dl class="facts">
     <dt>Downdeck</dt>
     <dd>MIT OR Apache-2.0</dd>
     <dt>Manrope typeface</dt>
@@ -113,20 +114,3 @@
     usage data and contacts no server while it is idle.
   </p>
 </section>
-
-<style>
-  dl {
-    display: grid;
-    grid-template-columns: 140px minmax(0, 1fr);
-    gap: var(--sp-1) var(--sp-3);
-    margin: 0;
-    font-size: var(--fs-sm);
-  }
-  dt {
-    color: var(--text-secondary);
-  }
-  dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-</style>

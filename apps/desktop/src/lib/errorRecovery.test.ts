@@ -1,26 +1,37 @@
 import { describe, expect, it } from "vitest";
 import { describeRecovery } from "./errorRecovery";
+import type { DownloadRow } from "./types";
 
-describe("plain-English error recovery (Phase 10)", () => {
-  it("explains expired links, disk full, rate limits, and missing files clearly", () => {
-    expect(
-      describeRecovery({ state: "AwaitingRefresh", errorCode: null, errorMessage: null, filePresence: "NotFinalized" }),
-    ).toMatchObject({ title: "Download link expired", actionKind: "refresh" });
+const title = (row: Partial<DownloadRow>) =>
+  describeRecovery({
+    state: "Failed",
+    errorCode: null,
+    errorMessage: null,
+    filePresence: "NotFinalized",
+    ...row,
+  })?.title;
 
-    expect(
-      describeRecovery({ state: "Completed", errorCode: null, errorMessage: null, filePresence: "Missing" }),
-    ).toMatchObject({ title: "File was moved or deleted", actionKind: "relink" });
+describe("what to do about a download that needs the user", () => {
+  it("goes by the code of the daemon first", () => {
+    // As dm-protocol writes them.
+    const full = { errorCode: "INSUFFICIENT_DISK_SPACE", errorMessage: "connection to disk" };
+    expect(title(full)).toBe("The disk is full");
+    expect(title({ errorCode: "LOCAL_FILE_CORRUPTED" })).toMatch(/checksum/);
+    expect(title({ errorCode: "VPN_KILL_SWITCH_TRIGGERED" })).toMatch(/network/);
+  });
 
-    expect(
-      describeRecovery({ state: "Failed", errorCode: "InsufficientDiskSpace", errorMessage: "ENOSPC", filePresence: "NotFinalized" }),
-    ).toMatchObject({ title: "Not enough free disk space", actionKind: "settings" });
+  it("reads the answer of the server when there is no telling code", () => {
+    expect(title({ errorMessage: "HTTP 403 Forbidden" })).toMatch(/does not give out/);
+    expect(title({ errorMessage: "HTTP 429 Too Many Requests" })).toBe("The server is busy");
+    expect(title({ errorMessage: "TLS handshake failed" })).toMatch(/could not be reached/);
+    // Not every number is a status code.
+    expect(title({ errorMessage: "stopped at byte 14032" })).toBe("The download stopped");
+  });
 
-    expect(
-      describeRecovery({ state: "Failed", errorCode: null, errorMessage: "HTTP 429 Too Many Requests", filePresence: "NotFinalized" }),
-    ).toMatchObject({ title: "Server asked us to slow down", actionKind: "resume" });
-
-    expect(
-      describeRecovery({ state: "Running", errorCode: null, errorMessage: null, filePresence: "NotFinalized" }),
-    ).toBeNull();
+  it("explains a missing file and an old link, and nothing else", () => {
+    expect(title({ state: "Completed", filePresence: "Missing" })).toMatch(/moved or deleted/);
+    expect(title({ state: "AwaitingRefresh" })).toBe("The link has expired");
+    expect(title({ state: "Running" })).toBeUndefined();
+    expect(title({ state: "Completed", filePresence: "Present" })).toBeUndefined();
   });
 });

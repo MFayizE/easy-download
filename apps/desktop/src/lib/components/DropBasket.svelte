@@ -77,7 +77,7 @@
   <!-- The header moves the window. -->
   <header data-tauri-drag-region>
     <BrandMark size={16} />
-    <span class="speed" data-tauri-drag-region>↓ {formatSpeed(globalBps)}</span>
+    <span class="speed" data-tauri-drag-region>{formatSpeed(globalBps)}</span>
     {#if isWayland}
       <span class="hint" title="On Wayland, other windows may cover this one">Wayland</span>
     {/if}
@@ -110,7 +110,7 @@
     flex-direction: column;
     width: 100%;
     height: 100%;
-    border: var(--hairline) solid var(--line-strong);
+    border: var(--hairline) solid var(--line-control);
     background: var(--bg-surface);
     color: var(--text-primary);
     font-size: var(--fs-xs);
@@ -128,6 +128,7 @@
     gap: var(--sp-2);
     height: 30px;
     padding: 0 3px 0 var(--sp-2);
+    background: var(--bg-app);
     border-bottom: var(--hairline) solid var(--line-hairline);
     cursor: move;
     user-select: none;
@@ -138,7 +139,6 @@
   }
   .speed {
     flex: 1;
-    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
     font-weight: var(--fw-semibold);
   }

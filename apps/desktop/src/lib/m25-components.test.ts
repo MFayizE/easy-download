@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import InspectorDrawer from "./components/InspectorDrawer.svelte";
-import RefreshDialog from "./components/RefreshDialog.svelte";
-import RulesEditor from "./components/RulesEditor.svelte";
-import ScheduleEditor from "./components/ScheduleEditor.svelte";
-import SegmentMap from "./components/SegmentMap.svelte";
+import DetailsPanel from "./components/details/DetailsPanel.svelte";
+import RefreshDialog from "./components/dialogs/RefreshDialog.svelte";
+import RulesEditor from "./components/settings/RulesEditor.svelte";
+import ScheduleEditor from "./components/settings/ScheduleEditor.svelte";
+import SegmentMap from "./components/details/SegmentMap.svelte";
 import type { DownloadRow, RoutingRuleDto, ScheduleConfigDto } from "./types";
 
 const baseRow: DownloadRow = {
@@ -48,7 +48,7 @@ describe("Part A regression tests", () => {
       blake3Hex: "aa".repeat(32),
     });
 
-    render(InspectorDrawer, {
+    render(DetailsPanel, {
       open: true,
       dock: "bottom",
       heightPx: 260,
@@ -73,7 +73,8 @@ describe("Part A regression tests", () => {
     });
 
     expect(screen.getByRole("button", { name: "Locate file" })).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+    await fireEvent.click(screen.getByRole("button", { name: "More" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Verify" }));
     const select = screen.getByLabelText("Checksum algorithm") as HTMLSelectElement;
     await fireEvent.change(select, { target: { value: "sha256" } });
     const hexIn = screen.getByLabelText("Expected checksum hex (optional)");
@@ -114,8 +115,7 @@ describe("Part A regression tests", () => {
       onCopyRange,
     });
 
-    const visual = container.querySelector(".seg-visual");
-    expect(visual?.getAttribute("aria-hidden")).toBe("true");
+    expect(container.querySelector("svg")?.closest('[aria-hidden="true"]')).toBeTruthy();
     const row = container.querySelector("tbody tr");
     expect(row).toBeTruthy();
     if (row) {
@@ -165,8 +165,11 @@ describe("M2.5 RulesEditor and ScheduleEditor", () => {
     });
 
     expect(screen.getByText("Existing ISO")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Test rule" }));
-    expect(await screen.findByText(/Matched: ISOs/)).toBeTruthy();
+    await fireEvent.input(screen.getByLabelText("Where would this link go?"), {
+      target: { value: "https://releases.ubuntu.com/ubuntu.iso" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    expect((await screen.findByRole("status")).textContent).toContain("ISOs: D:/ISOs / ubuntu.iso");
   });
 
   it("edits 7×24 schedule cells via keyboard Space and saves", async () => {
@@ -176,7 +179,7 @@ describe("M2.5 RulesEditor and ScheduleEditor", () => {
       onSave,
     });
 
-    const cell = screen.getByRole("button", { name: "Mon 0:00 — Unlimited" });
+    const cell = screen.getByRole("button", { name: "Mon 0:00, No limit" });
     await fireEvent.keyDown(cell, { key: " " });
     await fireEvent.click(screen.getByRole("button", { name: "Save schedule" }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
@@ -185,7 +188,7 @@ describe("M2.5 RulesEditor and ScheduleEditor", () => {
   });
 });
 
-describe("InspectorDrawer Peers tab (Phase 6 M6.3)", () => {
+describe("DetailsPanel Peers tab (Phase 6 M6.3)", () => {
   const noop = () => {};
   it("loads the swarm view, with web-seed hosts, only on the Peers tab of a torrent", async () => {
     const loadPeers = vi.fn(async (id: string) => ({
@@ -198,7 +201,7 @@ describe("InspectorDrawer Peers tab (Phase 6 M6.3)", () => {
       bytesFromWebseeds: 1024,
       webseeds: [{ host: "mirror.example.org", bytesDownloaded: 1024, evicted: false }],
     }));
-    const { rerender } = render(InspectorDrawer, {
+    const { rerender } = render(DetailsPanel, {
       open: true,
       dock: "bottom",
       heightPx: 260,
@@ -225,7 +228,7 @@ describe("InspectorDrawer Peers tab (Phase 6 M6.3)", () => {
     expect(loadPeers).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole("tab", { name: "Peers" }));
     expect(await screen.findByText(/203\.0\.113\.7:6881/)).toBeTruthy();
-    expect(screen.getByText(/web seed mirror\.example\.org/)).toBeTruthy();
+    expect(screen.getByText("mirror.example.org").closest("tr")?.textContent).toContain("Web server");
     expect(loadPeers).toHaveBeenCalledWith(baseRow.id);
 
     await rerender({ row: baseRow });

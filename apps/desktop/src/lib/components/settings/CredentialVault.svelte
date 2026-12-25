@@ -51,54 +51,61 @@
     : "Kept in the credential store of the system. Saved secrets are never shown again."}
 </p>
 <TaskMessage {task} />
-{#each SECRETS as { kind, label } (kind)}
-  {@const saved = vault?.[kind] === true}
-  <form
-    class="secret"
-    onsubmit={(e) => {
-      e.preventDefault();
-      save(kind, label);
-    }}
-  >
-    <label for={`secret-${kind}`}>{label}</label>
-    <span class="badge" class:ok={saved}>{saved ? "Saved" : "Not set"}</span>
-    <input
-      id={`secret-${kind}`}
-      class="input"
-      type="password"
-      autocomplete="off"
-      placeholder={saved ? "Replace…" : "Enter…"}
-      bind:value={drafts[kind]}
-    />
-    <button
-      type="submit"
-      class="btn"
-      aria-label={`Save: ${label}`}
-      disabled={task.busy || !drafts[kind]?.trim()}
+<div class="secrets">
+  {#each SECRETS as { kind, label } (kind)}
+    {@const saved = vault?.[kind] === true}
+    <form
+      class="secret"
+      onsubmit={(e) => {
+        e.preventDefault();
+        save(kind, label);
+      }}
     >
-      Save
-    </button>
-    <button
-      type="button"
-      class="btn"
-      aria-label={`Clear: ${label}`}
-      disabled={task.busy || !saved}
-      onclick={() => void clear(kind, label)}
-    >
-      Clear
-    </button>
-  </form>
-{/each}
+      <label for={`secret-${kind}`}>{label}</label>
+      {#if saved}<span class="badge ok">Saved</span>{:else}<span></span>{/if}
+      <input
+        id={`secret-${kind}`}
+        class="input"
+        type="password"
+        autocomplete="off"
+        placeholder={saved ? "Replace…" : "Not set"}
+        bind:value={drafts[kind]}
+      />
+      {#if saved && !drafts[kind]?.trim()}
+        <button
+          type="button"
+          class="btn"
+          aria-label={`Clear: ${label}`}
+          disabled={task.busy}
+          onclick={() => void clear(kind, label)}
+        >
+          Clear
+        </button>
+      {:else}
+        <button
+          type="submit"
+          class="btn"
+          aria-label={`Save: ${label}`}
+          disabled={task.busy || !drafts[kind]?.trim()}
+        >
+          Save
+        </button>
+      {/if}
+    </form>
+  {/each}
+</div>
 
 <style>
+  .secrets {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
   .secret {
     display: grid;
-    grid-template-columns: minmax(0, 1.3fr) 64px minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) 52px minmax(0, 1fr) 58px;
     align-items: center;
     gap: var(--sp-2);
     font-size: var(--fs-sm);
-  }
-  .badge {
-    justify-content: center;
   }
 </style>

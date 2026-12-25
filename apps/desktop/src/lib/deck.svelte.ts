@@ -1,4 +1,5 @@
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { addedAfter, filterOf, type AddedSince } from "./filters";
 import { clockTime, shortReason } from "./format";
 import { api } from "./ipc";
 import type { Notices } from "./notices.svelte";
@@ -25,7 +26,6 @@ import {
   type SelectionState,
 } from "./windowCache";
 
-const ACTIVE_STATES: readonly DownloadState[] = ["Running", "Probing", "Verifying", "Finalizing"];
 const SEARCH_LIMIT = 200;
 const SEARCH_DELAY_MS = 120;
 const UNDO_MS = 8000;
@@ -56,6 +56,9 @@ export class Deck {
   loaded = $state(false);
   filter = $state<QueueFilter>("All");
   categories = $state.raw<ReadonlySet<string>>(new SvelteSet());
+  addedSince = $state<AddedSince>("any");
+  /** 0: downloads of any size, also of an unknown one. */
+  minBytes = $state(0);
   /** What stands in the search field. */
   query = $state("");
   /** What the list shows; follows `query` after a short pause. */
@@ -66,6 +69,8 @@ export class Deck {
   undo = $state<{ message: string; ids: string[] } | null>(null);
   meteredOffer = $state(false);
   #searchTotal = $state(0);
+  /** The daemon has more rows for this view. */
+  #hasMore = $state(false);
 
   /** Never drops these rows from memory. */
   pinnedId: string | null = null;
@@ -73,7 +78,20 @@ export class Deck {
   onChanged: (id: string) => void = () => {};
 
   readonly searching = $derived(this.search.trim() !== "");
-  readonly total = $derived(this.searching ? this.#searchTotal : this.count(this.filter));
+  /** Something other than the state decides what the list shows, so no counter knows how much it is. */
+  readonly #narrowed = $derived(
+    this.categories.size > 0 || this.addedSince !== "any" || this.minBytes > 0,
+  );
+  readonly total = $derived.by(() => {
+    if (this.#narrowed) return this.rowOrder.length + (this.#hasMore ? 1 : 0);
+    return this.searching ? this.#searchTotal : this.count(this.filter);
+  });
+  /** The number beside the title of the list. */
+  readonly shownCount = $derived(
+    this.#narrowed && this.#hasMore
+      ? `${this.rowOrder.length.toLocaleString()}+`
+      : this.total.toLocaleString(),
+  );
   /** Nothing was ever downloaded, so there is nothing to filter or search either. */
   readonly isEmpty = $derived(this.loaded && this.count("All") === 0 && this.rowOrder.length === 0);
 
@@ -101,9 +119,9 @@ export class Deck {
 
   count(filter: QueueFilter): number {
     const by = this.stats.countsByState;
-    if (filter === "All") return Object.values(by).reduce((a, b) => a + b, 0);
-    if (filter === "Active") return ACTIVE_STATES.reduce((sum, s) => sum + (by[s] ?? 0), 0);
-    return by[filter] ?? 0;
+    const { states } = filterOf(filter);
+    const counted = states.length > 0 ? states.map((s) => by[s] ?? 0) : Object.values(by);
+    return counted.reduce((sum, n) => sum + n, 0);
   }
 
   // --- Loading -------------------------------------------------------------------------------
@@ -160,7 +178,7 @@ export class Deck {
         });
         if (request !== this.#request) return;
         this.#searchTotal = found.totalEstimate;
-        this.#show(found.items, null);
+        this.#show(found.items.filter(this.#matches), null);
       } else {
         const page = await api.listDownloads(this.#listArgs());
         if (request !== this.#request) return;
@@ -193,7 +211,7 @@ export class Deck {
   resync(payload: ResyncPayload): void {
     this.#coalescer.clear();
     this.stats = payload.stats;
-    if (this.searching || this.filter !== "All" || this.categories.size > 0) {
+    if (this.searching || this.filter !== "All" || this.#narrowed) {
       void this.load();
       return;
     }
@@ -204,22 +222,28 @@ export class Deck {
 
   #listArgs() {
     const [category] = this.categories;
+    const { states } = filterOf(this.filter);
+    const createdAfterMs = addedAfter(this.addedSince);
     return {
       limit: PAGE_SIZE,
-      // The daemon filters by one state and one category; `#matches` does the rest.
-      ...(this.filter !== "All" && this.filter !== "Active" && { state: this.filter }),
+      ...(states.length > 0 && { states: [...states] }),
+      // The daemon knows one type. `#matches` does the rest.
       ...(this.categories.size === 1 && category !== undefined && { category }),
+      ...(this.minBytes > 0 && { minBytes: this.minBytes }),
+      ...(createdAfterMs !== undefined && { createdAfterMs }),
     };
   }
 
+  /** What no request asks for: several types at once, and every filter of a search. */
   readonly #matches = (row: DownloadRow): boolean =>
     !this.#removed.has(row.id) &&
-    (this.filter !== "Active" || this.#inFilter(row.state)) &&
-    (this.categories.size < 2 || this.categories.has(row.category));
+    (this.categories.size === 0 || this.categories.has(row.category)) &&
+    (row.totalBytes ?? 0) >= this.minBytes &&
+    row.createdAt >= (addedAfter(this.addedSince) ?? 0);
 
   #inFilter(state: DownloadState): boolean {
-    if (this.filter === "Active") return ACTIVE_STATES.includes(state);
-    return this.filter === "All" || this.filter === state;
+    const { states } = filterOf(this.filter);
+    return states.length === 0 || states.includes(state);
   }
 
   #knows(id: string): boolean {
@@ -246,6 +270,7 @@ export class Deck {
   /** Copies the cache to the view. Rows that did not change keep their object. */
   #sync(): void {
     this.rowOrder = [...this.cache.order];
+    this.#hasMore = this.cache.nextCursor !== null;
     this.#dropEvicted();
     for (const [id, row] of this.cache.rows) {
       if (this.rowMap.get(id) !== row) this.rowMap.set(id, row);
@@ -291,7 +316,19 @@ export class Deck {
     void this.load();
   }
 
+  /** Shows only downloads that are new enough or large enough. */
+  narrow(to: { addedSince?: AddedSince; minBytes?: number }): void {
+    Object.assign(this, to);
+    this.clearSelection();
+    void this.load();
+  }
+
+  clearSelection(): void {
+    this.selection = createSelection();
+  }
+
   setQuery(text: string): void {
+    if (text === this.query) return;
     this.query = text;
     clearTimeout(this.#searchTimer);
     this.#searchTimer = setTimeout(() => {

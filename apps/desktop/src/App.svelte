@@ -1,26 +1,28 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import Icon from "./lib/brand/Icon.svelte";
-  import AddUrlDialog from "./lib/components/AddUrlDialog.svelte";
-  import CommandPalette from "./lib/components/CommandPalette.svelte";
-  import DeleteFilesDialog from "./lib/components/DeleteFilesDialog.svelte";
-  import DownloadTable from "./lib/components/DownloadTable.svelte";
-  import EmptyDeck from "./lib/components/EmptyDeck.svelte";
-  import HandoffDialog from "./lib/components/HandoffDialog.svelte";
-  import InspectorHost from "./lib/components/InspectorHost.svelte";
-  import PowerCountdownModal from "./lib/components/PowerCountdownModal.svelte";
-  import RefreshDialog from "./lib/components/RefreshDialog.svelte";
-  import RelinkDialog from "./lib/components/RelinkDialog.svelte";
-  import SettingsModal from "./lib/components/SettingsModal.svelte";
-  import ShortcutSheetModal from "./lib/components/ShortcutSheetModal.svelte";
-  import Sidebar from "./lib/components/Sidebar.svelte";
-  import StatusBar from "./lib/components/StatusBar.svelte";
-  import ToastStack from "./lib/components/ToastStack.svelte";
-  import Toolbar from "./lib/components/Toolbar.svelte";
+  import AddUrlDialog from "./lib/components/dialogs/AddUrlDialog.svelte";
+  import CommandPalette from "./lib/components/shell/CommandPalette.svelte";
+  import DeleteFilesDialog from "./lib/components/dialogs/DeleteFilesDialog.svelte";
+  import DownloadTable from "./lib/components/list/DownloadTable.svelte";
+  import EmptyDeck from "./lib/components/shell/EmptyDeck.svelte";
+  import HandoffDialog from "./lib/components/dialogs/HandoffDialog.svelte";
+  import DetailsHost from "./lib/components/details/DetailsHost.svelte";
+  import PowerCountdownModal from "./lib/components/dialogs/PowerCountdownModal.svelte";
+  import RefreshDialog from "./lib/components/dialogs/RefreshDialog.svelte";
+  import RelinkDialog from "./lib/components/dialogs/RelinkDialog.svelte";
+  import SettingsModal from "./lib/components/settings/SettingsModal.svelte";
+  import ShortcutSheetModal from "./lib/components/dialogs/ShortcutSheetModal.svelte";
+  import Sidebar from "./lib/components/shell/Sidebar.svelte";
+  import DeckBar from "./lib/components/shell/DeckBar.svelte";
+  import ToastStack from "./lib/components/shell/ToastStack.svelte";
+  import TopBar from "./lib/components/shell/TopBar.svelte";
+  import ViewBar from "./lib/components/list/ViewBar.svelte";
   import { Deck } from "./lib/deck.svelte";
   import { setupHint, type SetupHint } from "./lib/browsers";
   import { playCompletionChime } from "./lib/chime";
   import { openDialogs } from "./lib/focusTrap";
+  import { formatSpeed, formatStateLabel } from "./lib/format";
   import { Inspector } from "./lib/inspector.svelte";
   import { messageOf } from "./lib/errors";
   import { api } from "./lib/ipc";
@@ -28,7 +30,7 @@
   import { paletteCommands } from "./lib/paletteCommands";
   import { Preferences } from "./lib/preferences.svelte";
   import type { RowActions } from "./lib/rowActions";
-  import { loadUxPrefs } from "./lib/settingsBackup";
+  import { loadSoundPrefs } from "./lib/soundPrefs";
   import type { SettingsTarget } from "./lib/settingsIndex";
   import { shortcutOf, type ShortcutId } from "./lib/shortcuts";
   import { isAddable } from "./lib/smartAdd";
@@ -45,7 +47,12 @@
 
   /** No event reports a change of the connection cost; the daemon looks every 15 s as well. */
   const STATS_POLL_MS = 15_000;
-  const WIDE_WINDOW_PX = 1400;
+  /** From here on, the details have room beside the list. Below the other, they never have. */
+  const WIDE_WINDOW_PX = 1180;
+  const NARROW_WINDOW_PX = 960;
+  /** `--row-h` for each density (tokens.css). */
+  const ROW_PX = { default: 46, compact: 34 } as const;
+  const MAX_COPIED_LINKS = 5;
 
   const prefs = new Preferences();
   const notices = new Notices(prefs);
@@ -55,13 +62,10 @@
 
   let portable = $state<PortableStatus | null>(null);
   let diskSpace = $state<DiskSpaceView | null>(null);
-  let filterToday = $state(false);
-  let filterLarge = $state(false);
   let powerAction = $state<SessionPowerAction>("none");
   let powerCountdown = $state<PowerCountdownPayload | null>(null);
   let clipboardUrl = $state<string | null>(null);
-  let clipboardHistory = $state<string[]>([]);
-  let clipMenuOpen = $state(false);
+  let copiedLinks = $state.raw<string[]>([]);
   let searchInput = $state<HTMLInputElement | null>(null);
   let viewportWidth = $state(window.innerWidth);
   let setup = $state.raw<SetupHint | null>(null);
@@ -80,30 +84,24 @@
     portable?.portable === true ||
       (deck.connection.state === "connected" && deck.connection.portable === true),
   );
-  const dock = $derived(viewportWidth >= WIDE_WINDOW_PX ? "right" : prefs.drawerDock);
+  /** Between the two widths, the user chooses the side. */
+  const dockIsFree = $derived(
+    viewportWidth >= NARROW_WINDOW_PX && viewportWidth < WIDE_WINDOW_PX,
+  );
+  const dock = $derived.by(() => {
+    if (dockIsFree) return prefs.drawerDock;
+    return viewportWidth >= WIDE_WINDOW_PX ? "right" : "bottom";
+  });
   const drawerShown = $derived(
     prefs.drawerOpen && inspector.id !== null && deck.rowMap.has(inspector.id),
   );
   const coveredPx = $derived(drawerShown && dock === "bottom" ? prefs.drawerHeight : 0);
-  const visibleRowOrder = $derived.by(() => {
-    if (!filterToday && !filterLarge) return deck.rowOrder;
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayMs = todayStart.getTime();
-    const LARGE_BYTES = 100 * 1024 * 1024;
-    return deck.rowOrder.filter((id) => {
-      const row = deck.rowMap.get(id);
-      if (!row) return false;
-      if (filterLarge && (row.totalBytes ?? row.downloadedBytes) < LARGE_BYTES) return false;
-      if (filterToday && row.createdAt < todayMs) return false;
-      return true;
-    });
-  });
-
   const emptyMessage = $derived.by(() => {
     if (deck.searching) return `No downloads match “${deck.search.trim()}”`;
-    if (filterToday || filterLarge) return "No downloads match the active quick filters.";
-    return deck.loaded ? "No downloads in this view." : "Waiting for the download daemon…";
+    if (!deck.loaded) return "Waiting for the download service…";
+    return deck.addedSince !== "any" || deck.minBytes > 0
+      ? "No downloads match these filters."
+      : "Nothing here.";
   });
 
   $effect(() => {
@@ -147,11 +145,25 @@
     if (saved) notices.show(`New downloads go to ${saved.defaultDestDir}`, "ok");
   }
 
-  function showInspector(id: string | null) {
-    prefs.update({ drawerOpen: id !== null });
+  function lookAt(id: string | null) {
     deck.pinnedId = id;
     inspector.show(id);
   }
+
+  function showDetails(id: string | null) {
+    prefs.update({ drawerOpen: id !== null });
+    lookAt(id);
+  }
+
+  // The open panel follows the one download that is selected.
+  $effect(() => {
+    const { ids, allMatching } = deck.selection;
+    if (!prefs.drawerOpen || allMatching || ids.size !== 1) return;
+    const [id] = ids;
+    untrack(() => {
+      if (id && id !== inspector.id) lookAt(id);
+    });
+  });
 
   function inspect(row: DownloadRow) {
     const index = deck.cache.indexOf(row.id);
@@ -159,13 +171,15 @@
       deck.focusedIndex = index;
       deck.selection = selectSingle(row.id, index);
     }
-    showInspector(row.id);
-    notices.announce(`Inspecting ${row.filename} (${row.state})`);
+    showDetails(row.id);
+    notices.announce(
+      `Details of ${row.filename}, ${formatStateLabel(row.state, row.pauseReason, row.errorCode)}`,
+    );
   }
 
-  function toggleInspector() {
-    const id = prefs.drawerOpen ? null : deck.targets()[0];
-    if (id !== undefined) showInspector(id);
+  function toggleDetails() {
+    const id = drawerShown ? null : deck.targets()[0];
+    if (id !== undefined) showDetails(id);
   }
 
   function setPowerAction(action: SessionPowerAction) {
@@ -181,7 +195,7 @@
     if (saved) {
       void deck.loadStats();
       notices.show(
-        maxBps === null ? "Speed limit removed." : `Speed limit set to ${Math.round(maxBps / 1000)} KB/s.`,
+        maxBps === null ? "Speed limit removed." : `Speed limit set to ${formatSpeed(maxBps)}.`,
         "ok",
       );
     }
@@ -260,7 +274,7 @@
     paste: pasteLink,
     search: () => searchInput?.focus(),
     palette: () => (paletteOpen = !paletteOpen),
-    inspector: toggleInspector,
+    inspector: toggleDetails,
     sidebar: () => prefs.update({ sidebarCollapsed: !prefs.sidebarCollapsed }),
     settings: () => (settingsAt = "general"),
     "pause-all": () => deck.pauseAll(),
@@ -281,14 +295,22 @@
     paletteCommands({
       deck,
       prefs,
-      notices,
       openAdd: () => openAdd(),
       openSettings: (at) => (settingsAt = at),
       openShortcuts: () => (shortcutsOpen = true),
+      setSpeedLimit,
       toggleBasket,
-      toggleInspector,
+      toggleDetails,
     }),
   );
+
+  async function readDiskSpace() {
+    try {
+      diskSpace = await api.getDiskSpace();
+    } catch {
+      // Not every file system tells. Then the deck does not show it.
+    }
+  }
 
   /** Until the first steps are done or dismissed, the main window looks for a working browser. */
   async function checkBrowsers() {
@@ -314,7 +336,7 @@
       portable = portableStatus;
       prefs.load(stored);
       void checkBrowsers();
-      void api.getDiskSpace?.().then((d) => (diskSpace = d)).catch(() => {});
+      void readDiskSpace();
       if (pending[0]) openAdd(pending[0]);
       if (connection.state === "connected") await deck.refresh();
     } catch {
@@ -336,16 +358,16 @@
       }),
       api.onClipboardUrl(({ url }) => {
         clipboardUrl = url;
-        clipboardHistory = [url, ...clipboardHistory.filter((u) => u !== url)].slice(0, 5);
+        copiedLinks = [url, ...copiedLinks.filter((u) => u !== url)].slice(0, MAX_COPIED_LINKS);
       }),
       api.onProgress((payload) => deck.progress(payload)),
       api.onSegments((payload) => inspector.receiveSegments(payload)),
       api.onDownloadEvent((event) => {
         deck.event(event);
         if (event.type === "completed") {
-          const p = loadUxPrefs();
-          playCompletionChime({ enabled: p.completionSound, quietHours: p.quietHours });
-          void api.getDiskSpace?.().then((d) => (diskSpace = d)).catch(() => {});
+          const { completionSound, quietHours } = loadSoundPrefs();
+          playCompletionChime({ enabled: completionSound, quietHours });
+          void readDiskSpace();
         }
       }),
       api.onResync((payload) => deck.resync(payload)),
@@ -357,7 +379,7 @@
     const poll = setInterval(() => {
       if (deck.connection.state === "connected" && document.visibilityState === "visible") {
         void deck.loadStats();
-        void api.getDiskSpace?.().then((d) => (diskSpace = d)).catch(() => {});
+        void readDiskSpace();
       }
       // The extension can start to work while this window is in view but has no new focus.
       if (setup?.action && document.visibilityState === "visible") void checkBrowsers();
@@ -375,179 +397,120 @@
 <svelte:window {onkeydown} {ondragover} {ondrop} onresize={() => (viewportWidth = window.innerWidth)} onfocus={() => void checkBrowsers()} />
 
 <div class="shell">
-  <Sidebar
-    {deck}
-    {prefs}
-    portable={isPortable ? portable : null}
-    onRetry={() => void retryConnection()}
-    onOpenSettings={() => (settingsAt = "general")}
-  />
+  <div class="window">
+    <Sidebar {deck} {prefs} onOpenSettings={() => (settingsAt = "general")} />
 
-  <div class="content">
-    <Toolbar
-      {deck}
-      {prefs}
-      {actions}
-      bind:searchInput
-      onAdd={() => openAdd()}
-      onOpenPalette={() => (paletteOpen = true)}
-      onToggleBasket={() => void toggleBasket()}
-    />
+    <div class="content">
+      <TopBar
+        {deck}
+        {copiedLinks}
+        bind:searchInput
+        onAdd={openAdd}
+        onOpenPalette={() => (paletteOpen = true)}
+      />
 
-    {#if deck.connection.state === "disconnected"}
-      <div class="banner" role="alert">
-        <span>Downloads are not running. {deck.connection.reason}</span>
-        <button type="button" class="btn small" onclick={() => void retryConnection()}>
-          Retry
-        </button>
-      </div>
-    {/if}
-
-    {#if !deck.isEmpty && !prefs.firstRunDismissed && setup?.action}
-      <section class="banner setup" aria-label="First steps">
-        <Icon name="globe" size={16} />
-        <span>{setup.text}</span>
-        <button type="button" class="btn small" onclick={() => (settingsAt = "extension")}>
-          {setup.action}
-        </button>
-        <button
-          type="button"
-          class="btn ghost icon-only small"
-          aria-label="Dismiss first steps"
-          onclick={() => prefs.update({ firstRunDismissed: true })}
-        >
-          <Icon name="close" size={16} />
-        </button>
-      </section>
-    {/if}
-
-    {#if !deck.isEmpty}
-      <div class="quick-bar" role="toolbar" aria-label="Quick filters">
-        {#each ["Video", "Archives", "Software", "Documents", "Audio"] as cat (cat)}
-          <button
-            type="button"
-            class="q-chip"
-            aria-pressed={deck.categories.has(cat)}
-            onclick={(e) => deck.toggleCategory(cat, e.ctrlKey || e.metaKey)}
-          >
-            {cat}
-          </button>
-        {/each}
-        <button
-          type="button"
-          class="q-chip"
-          aria-pressed={filterToday}
-          onclick={() => (filterToday = !filterToday)}
-        >
-          Today
-        </button>
-        <button
-          type="button"
-          class="q-chip"
-          aria-pressed={filterLarge}
-          onclick={() => (filterLarge = !filterLarge)}
-        >
-          Large &gt; 100 MB
-        </button>
-        {#if clipboardHistory.length > 0}
-          <div class="clip-tray">
-            <button
-              type="button"
-              class="q-chip"
-              aria-expanded={clipMenuOpen}
-              onclick={() => (clipMenuOpen = !clipMenuOpen)}
-            >
-              <Icon name="link" size={12} />
-              <span>Copied ({clipboardHistory.length})</span>
+      <div class="sheet">
+        {#if deck.connection.state === "disconnected"}
+          <div class="banner err" role="alert">
+            <Icon name="alert" size={16} />
+            <span>Downloads are not running. {deck.connection.reason}</span>
+            <button type="button" class="btn small" onclick={() => void retryConnection()}>
+              Retry
             </button>
-            {#if clipMenuOpen}
-              <div class="clip-menu" role="menu" aria-label="Recently copied links">
-                {#each clipboardHistory as url (url)}
-                  <button
-                    type="button"
-                    class="clip-opt ellipsis"
-                    title={url}
-                    onclick={() => {
-                      clipMenuOpen = false;
-                      openAdd(url);
-                    }}
-                  >
-                    {url}
-                  </button>
-                {/each}
-              </div>
-            {/if}
           </div>
         {/if}
+
+        {#if !deck.isEmpty && !prefs.firstRunDismissed && setup?.action}
+          <section class="banner" aria-label="First steps">
+            <Icon name="globe" size={16} />
+            <span>{setup.text}</span>
+            <button type="button" class="btn small" onclick={() => (settingsAt = "extension")}>
+              {setup.action}
+            </button>
+            <button
+              type="button"
+              class="btn ghost icon-only small"
+              aria-label="Dismiss first steps"
+              onclick={() => prefs.update({ firstRunDismissed: true })}
+            >
+              <Icon name="close" size={16} />
+            </button>
+          </section>
+        {/if}
+
+        <main class:dock-right={drawerShown && dock === "right"}>
+          {#if deck.isEmpty}
+            <EmptyDeck
+              firstRun={!prefs.firstRunDismissed}
+              {setup}
+              onAdd={() => openAdd()}
+              onConnectBrowser={() => (settingsAt = "extension")}
+              onChooseFolder={() => void chooseDefaultFolder()}
+              onSetupMedia={() => (settingsAt = "media-tools")}
+              onDismiss={() => prefs.update({ firstRunDismissed: true })}
+            />
+          {:else}
+            <div class="list">
+              <ViewBar {deck} {actions} detailsOpen={drawerShown} onToggleDetails={toggleDetails} />
+              <DownloadTable
+                rowOrder={deck.rowOrder}
+                rowMap={deck.rowMap}
+                totalCount={deck.total}
+                rowHeight={ROW_PX[prefs.density]}
+                bottomPaddingPx={coveredPx}
+                columns={prefs.columns}
+                sort={prefs.sort}
+                selection={deck.selection}
+                focusedIndex={deck.focusedIndex}
+                {emptyMessage}
+                onSelectionChange={(next) => (deck.selection = next)}
+                onFocusIndexChange={(index) => (deck.focusedIndex = index)}
+                onSortChange={(sort) => deck.setSort(sort)}
+                onColumnsChange={(columns) => prefs.update({ columns })}
+                onNeedMore={() => void deck.loadMore()}
+                onVisibleRangeChange={(start, end, rows) => deck.visibleRange(start, end, rows)}
+                {actions}
+              />
+            </div>
+          {/if}
+
+          <DetailsHost
+            {deck}
+            {inspector}
+            {prefs}
+            {notices}
+            {dock}
+            {dockIsFree}
+            {actions}
+            onClose={() => showDetails(null)}
+            onOpenSettings={(at) => (settingsAt = at)}
+          />
+
+          <ToastStack
+            {deck}
+            {notices}
+            {clipboardUrl}
+            offsetPx={coveredPx}
+            onAddClipboardUrl={() => {
+              openAdd(clipboardUrl ?? "");
+              clipboardUrl = null;
+            }}
+            onDismissClipboardUrl={() => (clipboardUrl = null)}
+          />
+        </main>
       </div>
-    {/if}
-
-    <main class:dock-right={drawerShown && dock === "right"}>
-      {#if deck.isEmpty}
-        <EmptyDeck
-          firstRun={!prefs.firstRunDismissed}
-          {setup}
-          onAdd={() => openAdd()}
-          onConnectBrowser={() => (settingsAt = "extension")}
-          onChooseFolder={() => void chooseDefaultFolder()}
-          onSetupMedia={() => (settingsAt = "security")}
-          onDismiss={() => prefs.update({ firstRunDismissed: true })}
-        />
-      {:else}
-        <DownloadTable
-          rowOrder={visibleRowOrder}
-          rowMap={deck.rowMap}
-          totalCount={filterToday || filterLarge ? visibleRowOrder.length : deck.total}
-          rowHeight={prefs.density === "compact" ? 36 : 42}
-          bottomPaddingPx={coveredPx}
-          columns={prefs.columns}
-          sort={prefs.sort}
-          selection={deck.selection}
-          focusedIndex={deck.focusedIndex}
-          {emptyMessage}
-          onSelectionChange={(next) => (deck.selection = next)}
-          onFocusIndexChange={(index) => (deck.focusedIndex = index)}
-          onSortChange={(sort) => deck.setSort(sort)}
-          onColumnsChange={(columns) => prefs.update({ columns })}
-          onNeedMore={() => void deck.loadMore()}
-          onVisibleRangeChange={(start, end, rows) => deck.visibleRange(start, end, rows)}
-          {actions}
-        />
-      {/if}
-
-      <InspectorHost
-        {deck}
-        {inspector}
-        {prefs}
-        {notices}
-        {dock}
-        {actions}
-        onClose={() => showInspector(null)}
-        onOpenSettings={(at) => (settingsAt = at)}
-      />
-
-      <ToastStack
-        {deck}
-        {notices}
-        {clipboardUrl}
-        offsetPx={coveredPx}
-        onAddClipboardUrl={() => {
-          openAdd(clipboardUrl ?? "");
-          clipboardUrl = null;
-        }}
-        onDismissClipboardUrl={() => (clipboardUrl = null)}
-      />
-    </main>
-
-    <StatusBar
-      stats={deck.stats}
-      portable={isPortable}
-      {diskSpace}
-      {powerAction}
-      onPowerAction={setPowerAction}
-      onSetSpeedLimit={(bps) => void setSpeedLimit(bps)}
-    />
+    </div>
   </div>
+
+  <DeckBar
+    {deck}
+    portable={isPortable}
+    {diskSpace}
+    {powerAction}
+    onPowerAction={setPowerAction}
+    onSetSpeedLimit={(bps) => void setSpeedLimit(bps)}
+    onOpenLimits={() => (settingsAt = "limit")}
+  />
 </div>
 
 <div class="sr-only" aria-live="polite">{notices.announcement}</div>
@@ -622,19 +585,20 @@
   <ShortcutSheetModal onClose={() => (shortcutsOpen = false)} />
 {/if}
 
-<CommandPalette
-  open={paletteOpen}
-  {commands}
-  recentCommandIds={prefs.recentCommands}
-  onClose={() => (paletteOpen = false)}
-  onExecuteCommand={(id) =>
-    prefs.update({
-      recentCommands: [id, ...prefs.recentCommands.filter((c) => c !== id)].slice(0, 10),
-    })}
-  onQuickAdd={(url, startPaused) => deck.add({ url, startPaused })}
-  onSearchHistory={(query) => api.searchHistory({ query, limit: 25, offset: 0 })}
-  onSelectRow={inspect}
-/>
+{#if paletteOpen}
+  <CommandPalette
+    {commands}
+    recentCommandIds={prefs.recentCommands}
+    onClose={() => (paletteOpen = false)}
+    onExecuteCommand={(id) =>
+      prefs.update({
+        recentCommands: [id, ...prefs.recentCommands.filter((c) => c !== id)].slice(0, 10),
+      })}
+    onQuickAdd={(url, startPaused) => deck.add({ url, startPaused })}
+    onSearchHistory={(query) => api.searchHistory({ query, limit: 25, offset: 0 })}
+    onSelectRow={inspect}
+  />
+{/if}
 
 <PowerCountdownModal
   payload={powerCountdown}
@@ -652,15 +616,33 @@
 <style>
   .shell {
     display: flex;
+    flex-direction: column;
     width: 100%;
     height: 100%;
     background: var(--bg-app);
+  }
+  .window {
+    display: flex;
+    flex: 1;
+    min-height: 0;
   }
   .content {
     display: flex;
     flex: 1;
     flex-direction: column;
     min-width: 0;
+  }
+  /* The list lies on the window like a sheet: the lines are at its top and its left side only. */
+  .sheet {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    border: solid var(--line-hairline);
+    border-width: var(--hairline) 0 0 var(--hairline);
+    border-top-left-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    overflow: hidden;
   }
   main {
     position: relative;
@@ -673,93 +655,32 @@
   main.dock-right {
     flex-direction: row;
   }
+  .list {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
   .banner {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    padding: 6px var(--sp-3);
-    border-bottom: var(--hairline) solid var(--status-danger);
-    background: var(--bg-subtle);
-    color: var(--status-danger);
+    gap: 10px;
+    padding: 7px var(--sp-3) 7px var(--sp-4);
+    border-bottom: var(--hairline) solid var(--line-hairline);
     font-size: var(--fs-sm);
   }
-  .setup {
-    border-bottom-color: var(--line-hairline);
-    color: var(--text-primary);
-  }
-  .setup span {
+  .banner span {
     flex: 1;
   }
-  .quick-bar {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px var(--sp-4);
-    border-bottom: var(--hairline) solid var(--line-hairline);
-    background: var(--bg-app);
-    flex-wrap: wrap;
-  }
-  .q-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 24px;
-    padding: 0 10px;
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-pill);
-    background: var(--bg-surface);
-    color: var(--text-secondary);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
-    cursor: pointer;
-    transition:
-      background-color var(--t-fast) ease,
-      border-color var(--t-fast) ease,
-      color var(--t-fast) ease;
-  }
-  .q-chip:hover {
-    background: var(--bg-hover);
-    border-color: var(--line-control);
-    color: var(--text-primary);
-  }
-  .q-chip[aria-pressed="true"] {
-    border-color: var(--accent);
-    background: var(--bg-selected);
+  .banner > :global(.icon) {
     color: var(--accent);
-    font-weight: var(--fw-semibold);
   }
-  .clip-tray {
-    position: relative;
-    margin-left: auto;
+  .banner.err {
+    background: var(--status-danger-bg);
+    color: var(--status-danger);
   }
-  .clip-menu {
-    position: absolute;
-    right: 0;
-    top: calc(100% + 6px);
-    z-index: 30;
-    width: 300px;
-    padding: 6px;
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-md);
-    background: var(--bg-surface);
-    box-shadow: var(--shadow-popover);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .clip-opt {
-    padding: 6px 8px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-primary);
-    font-family: var(--font-mono);
-    font-size: var(--fs-xs);
-    text-align: left;
-    cursor: pointer;
-  }
-  .clip-opt:hover {
-    background: var(--bg-hover);
+  .banner.err > :global(.icon) {
+    color: inherit;
   }
 </style>

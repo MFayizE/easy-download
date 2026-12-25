@@ -1,6 +1,6 @@
-/* Downdeck Semantic Design Tokens (Brand Kit v1.0.0 — Single Source of Truth)
- * Zero backdrop-filter, blur, gradients, glows, or remote fonts/CDNs: the only font is bundled.
- * Light defaults + dark emitted twice (`[data-theme="dark"]` and `prefers-color-scheme: dark`).
+/* Design tokens of Downdeck (docs/design/MASTER.md, brand kit 1.0.0). The only place for raw colours.
+ * No gradients, blur, glows or remote fonts: the only font is bundled.
+ * The dark values stand here twice, for the chosen theme and for the theme of the system.
  */
 
 /* Latin subset, OFL-1.1. Source, checksum and command: src/assets/fonts/README.md. */
@@ -15,29 +15,28 @@
 :root {
   color-scheme: light dark;
 
-  /* Surfaces (Brand Kit: Surface Alt #F5F8FF, Pure White #FFFFFF, Pale Blue #E6F0FF) */
+  /* Surfaces. Brand: Surface Alt #F5F8FF, White, Pale Blue #E6F0FF */
   --bg-app: #f5f8ff;
   --bg-surface: #ffffff;
-  --bg-subtle: #eef3fc;
-  --bg-hover: #e6f0ff;
-  --bg-selected: #dbe8ff;
-  --bg-overlay: rgba(11, 18, 32, 0.48);
+  --bg-subtle: #ecf1fa;
+  --bg-hover: #eff5ff;
+  --bg-selected: #dfeaff;
+  --bg-overlay: rgba(11, 18, 32, 0.4);
 
-  /* Lines */
-  --line-hairline: #dde6f5;
-  --line-control: #c5d4ec;
+  /* Lines: hairline separates, control outlines something to type in or to tick (3:1) */
+  --line-hairline: #e2e9f5;
+  --line-control: #8391ad;
   --line-strong: #73839e;
 
-  /* Text (Brand Kit: Ink Slate #0B1220, Slate Secondary #33415C, Slate Muted #52607A) */
+  /* Text. Brand: Ink Slate #0B1220, Slate Secondary #33415C, Slate Muted #52607A */
   --text-primary: #0b1220;
   --text-secondary: #33415c;
   --text-muted: #52607a;
 
-  /* Accent & Status (Brand Kit: Cobalt #1F5FD1, Hover #184DB0, Success #12805C, Warning #B86E00, Error #C9372C) */
+  /* Accent and status. Brand: Cobalt #1F5FD1, hover #184DB0. Status colours are darker than in the kit, for 4.5:1 */
   --accent: #1f5fd1;
   --accent-hover: #184db0;
   --accent-subtle: #e6f0ff;
-  --accent-ring: rgba(31, 95, 209, 0.22);
   --on-accent: #ffffff;
   --status-success: #0f7050;
   --status-success-bg: #e7f6f0;
@@ -50,16 +49,24 @@
   --status-info-bg: #e6f0ff;
   --focus-ring: #1f5fd1;
 
-  /* Typography */
+  /* The deck: the ink base plate at the bottom of the window (docs/design/MASTER.md 5.2) */
+  --deck-bg: #0b1220;
+  --deck-hover: #1e2c45;
+  --deck-line: #2a3b5c;
+  --deck-text: #f1f5fd;
+  --deck-muted: #9aaec9;
+  --deck-accent: #6ea4ff;
+  --deck-warning: #f0b43a;
+
+  /* Typography. Figures are tabular in the interface font; the monospace font is for addresses and checksums */
   --font-system: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "SF Pro Text",
     Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
   --font-sans: "Manrope", var(--font-system);
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas,
     "Liberation Mono", monospace;
-
-  --fs-xs: 11px;
+  --fs-xs: 11.5px;
   --fs-sm: 12.5px;
-  --fs-md: 13.5px;
+  --fs-md: 13px;
   --fs-lg: 15px;
   --fs-xl: 20px;
   --fw-regular: 400;
@@ -67,35 +74,41 @@
   --fw-semibold: 600;
   --fw-bold: 700;
 
-  /* Spacing & sizing */
+  /* Spacing */
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
   --sp-4: 16px;
   --sp-5: 24px;
-  --row-h: 42px;
-  --header-h: 34px;
-  --toolbar-h: 48px;
-  --status-h: 28px;
-  --sidebar-w: 232px;
-  --sidebar-rail-w: 56px;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-pill: 999px;
+  --sp-6: 32px;
+
+  /* Layout */
+  --control-h: 30px;
+  --control-h-small: 26px;
+  --row-h: 46px;
+  --header-h: 30px;
+  --topbar-h: 52px;
+  --viewbar-h: 44px;
+  --deck-h: 52px;
+  --sidebar-w: 208px;
+  --sidebar-rail-w: 52px;
+  --panel-w: 372px;
+
+  /* Shape: small for marks and tags, medium for controls and rows, large for what floats */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
   --hairline: 1px;
-  --shadow-sm: 0 1px 2px rgba(11, 18, 32, 0.06);
-  --shadow-popover: 0 8px 24px rgba(11, 18, 32, 0.14), 0 2px 6px rgba(11, 18, 32, 0.06);
-  --shadow-dialog: 0 18px 48px rgba(11, 18, 32, 0.22), 0 4px 12px rgba(11, 18, 32, 0.08);
+  --shadow-popover: 0 6px 20px rgba(11, 18, 32, 0.16);
+  --shadow-dialog: 0 16px 44px rgba(11, 18, 32, 0.24);
 
   /* Motion */
-  --t-fast: 110ms;
-  --t-ui: 150ms;
+  --t-fast: 100ms;
+  --t-ui: 140ms;
 }
 
 :root[data-density="compact"] {
-  --row-h: 36px;
-  --fs-md: 12.5px;
+  --row-h: 34px;
 }
 
 :root[data-theme="light"] {
@@ -106,23 +119,19 @@
   color-scheme: dark;
   --bg-app: #0b1220;
   --bg-surface: #111b2e;
-  --bg-subtle: #162238;
-  --bg-hover: #1e2c45;
-  --bg-selected: #19325c;
-  --bg-overlay: rgba(4, 8, 16, 0.68);
-
-  --line-hairline: #1f2f4d;
-  --line-control: #2d4268;
+  --bg-subtle: #1a2740;
+  --bg-hover: #18253d;
+  --bg-selected: #1b3560;
+  --bg-overlay: rgba(4, 8, 16, 0.64);
+  --line-hairline: #1f2d47;
+  --line-control: #617599;
   --line-strong: #6c80a1;
-
   --text-primary: #f1f5fd;
   --text-secondary: #c3d2ec;
-  --text-muted: #8ea4c4;
-
+  --text-muted: #9aaec9;
   --accent: #6ea4ff;
   --accent-hover: #8ab6ff;
   --accent-subtle: #162b4d;
-  --accent-ring: rgba(110, 164, 255, 0.28);
   --on-accent: #0b1220;
   --status-success: #3dd69f;
   --status-success-bg: #10322b;
@@ -134,10 +143,15 @@
   --status-info: #6cc0ff;
   --status-info-bg: #142c4c;
   --focus-ring: #6ea4ff;
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
-  --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.24);
-  --shadow-dialog: 0 22px 56px rgba(0, 0, 0, 0.56), 0 4px 14px rgba(0, 0, 0, 0.3);
+  --deck-bg: #1a2740;
+  --deck-hover: #263657;
+  --deck-line: #33486f;
+  --deck-text: #f1f5fd;
+  --deck-muted: #a9bbd4;
+  --deck-accent: #6ea4ff;
+  --deck-warning: #f0b43a;
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-dialog: 0 20px 52px rgba(0, 0, 0, 0.6);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -145,23 +159,19 @@
     color-scheme: dark;
     --bg-app: #0b1220;
     --bg-surface: #111b2e;
-    --bg-subtle: #162238;
-    --bg-hover: #1e2c45;
-    --bg-selected: #19325c;
-    --bg-overlay: rgba(4, 8, 16, 0.68);
-
-    --line-hairline: #1f2f4d;
-    --line-control: #2d4268;
+    --bg-subtle: #1a2740;
+    --bg-hover: #18253d;
+    --bg-selected: #1b3560;
+    --bg-overlay: rgba(4, 8, 16, 0.64);
+    --line-hairline: #1f2d47;
+    --line-control: #617599;
     --line-strong: #6c80a1;
-
     --text-primary: #f1f5fd;
     --text-secondary: #c3d2ec;
-    --text-muted: #8ea4c4;
-
+    --text-muted: #9aaec9;
     --accent: #6ea4ff;
     --accent-hover: #8ab6ff;
     --accent-subtle: #162b4d;
-    --accent-ring: rgba(110, 164, 255, 0.28);
     --on-accent: #0b1220;
     --status-success: #3dd69f;
     --status-success-bg: #10322b;
@@ -173,17 +183,22 @@
     --status-info: #6cc0ff;
     --status-info-bg: #142c4c;
     --focus-ring: #6ea4ff;
-
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
-    --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.24);
-    --shadow-dialog: 0 22px 56px rgba(0, 0, 0, 0.56), 0 4px 14px rgba(0, 0, 0, 0.3);
+    --deck-bg: #1a2740;
+    --deck-hover: #263657;
+    --deck-line: #33486f;
+    --deck-text: #f1f5fd;
+    --deck-muted: #a9bbd4;
+    --deck-accent: #6ea4ff;
+    --deck-warning: #f0b43a;
+    --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5);
+    --shadow-dialog: 0 20px 52px rgba(0, 0, 0, 0.6);
   }
 }
 
 @media (prefers-contrast: more) {
   :root {
     --line-hairline: var(--line-strong);
-    --line-control: var(--line-strong);
+    --line-control: var(--text-secondary);
   }
 }
 
@@ -218,6 +233,12 @@
     --on-accent: Canvas;
     --on-danger: Canvas;
     --focus-ring: Highlight;
+    --deck-bg: Canvas;
+    --deck-hover: Highlight;
+    --deck-line: CanvasText;
+    --deck-text: CanvasText;
+    --deck-muted: CanvasText;
+    --deck-accent: LinkText;
   }
   *:focus-visible {
     outline: 2px solid Highlight !important;

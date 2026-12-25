@@ -3,7 +3,7 @@
   import type { Preferences } from "../../preferences.svelte";
   import { anchor } from "../../settingsIndex";
   import { Task } from "../../task.svelte";
-  import SidecarsTab from "../SidecarsTab.svelte";
+  import MediaTools from "./MediaTools.svelte";
   import BrowserRegistration from "./BrowserRegistration.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
@@ -18,12 +18,13 @@
 </section>
 
 <section class="panel" id={anchor("media-tools")}>
-  <h3>Media tools</h3>
-  <SidecarsTab />
+  <h3>Video sites and media tools</h3>
+  <MediaTools />
 </section>
 
 <section class="panel" id={anchor("player")}>
-  <h3>Media player for previews</h3>
+  <h3>Media player</h3>
+  <p class="hint">For the preview of a video that is still downloading.</p>
   <div class="inline">
     <input
       type="text"

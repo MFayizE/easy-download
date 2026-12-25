@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import HandoffDialog from "./components/HandoffDialog.svelte";
-import InspectorDrawer from "./components/InspectorDrawer.svelte";
-import RemotesTab from "./components/RemotesTab.svelte";
+import HandoffDialog from "./components/dialogs/HandoffDialog.svelte";
+import DetailsPanel from "./components/details/DetailsPanel.svelte";
+import RemotesSettings from "./components/settings/RemotesSettings.svelte";
 import { api } from "./ipc";
 import type { DownloadDetailView, DownloadRow, HandoffResult, SavedRemote } from "./types";
 
@@ -53,20 +53,20 @@ describe("saved remotes", () => {
       .spyOn(api, "addRemote")
       .mockRejectedValueOnce({ message: "use https://" })
       .mockResolvedValueOnce(remote("c", "attic"));
-    render(RemotesTab);
+    render(RemotesSettings);
     await screen.findByText("seedbox");
     expect(field(/API key/).type).toBe("password");
 
     await fireEvent.input(field(/Name/), { target: { value: " attic " } });
     await fireEvent.input(field(/Address/), { target: { value: "https://attic.example" } });
     await fireEvent.input(field(/API key/), { target: { value: "SENTINEL" } });
-    await fireEvent.click(button("Save remote"));
+    await fireEvent.click(button("Save computer"));
     expect((await screen.findByRole("alert")).textContent).toBe("use https://");
     expect(field(/API key/).value).toBe("");
     expect(field(/Address/).value).toBe("https://attic.example");
 
     await fireEvent.input(field(/API key/), { target: { value: "SENTINEL" } });
-    await fireEvent.click(button("Save remote"));
+    await fireEvent.click(button("Save computer"));
     await screen.findByText("Saved attic.");
     expect(save).toHaveBeenLastCalledWith({
       label: "attic",
@@ -78,7 +78,7 @@ describe("saved remotes", () => {
 
   it("removes the chosen remote", async () => {
     const remove = vi.spyOn(api, "deleteRemote").mockResolvedValue();
-    render(RemotesTab);
+    render(RemotesSettings);
     await fireEvent.click(await screen.findByRole("button", { name: "Remove seedbox" }));
     await waitFor(() => expect(remove).toHaveBeenCalledWith("b"));
   });
@@ -137,7 +137,7 @@ describe("hand-off", () => {
   it("leads to the settings when no remote is saved", async () => {
     vi.spyOn(api, "listRemotes").mockResolvedValue([]);
     const { props } = open([]);
-    await fireEvent.click(await screen.findByRole("button", { name: "Add a remote…" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Add a computer…" }));
     expect(props.onManageRemotes).toHaveBeenCalled();
   });
 
@@ -168,15 +168,18 @@ describe("hand-off", () => {
       onCopy: noop,
       onOpenHandoff,
     };
-    const { rerender } = render(InspectorDrawer, props);
-    await fireEvent.click(button("Send to another computer…"));
+    const { rerender } = render(DetailsPanel, props);
+    await fireEvent.click(button("More"));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Send to another computer…" }));
     expect(onOpenHandoff).toHaveBeenCalledWith(row);
     for (const other of [
       { ...row, state: "Completed" as const },
       { ...row, url: "sftp://example.com/file" },
     ]) {
       await rerender({ ...props, row: other });
-      expect(screen.queryByRole("button", { name: "Send to another computer…" })).toBeNull();
+      const more = screen.queryByRole("button", { name: "More" });
+      if (more) await fireEvent.click(more);
+      expect(screen.queryByText("Send to another computer…")).toBeNull();
     }
   });
 });

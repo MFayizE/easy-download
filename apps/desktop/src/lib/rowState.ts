@@ -18,7 +18,10 @@ export const canCancel = (r: Row): boolean => r.state !== "Completed" && r.state
 /** The file is where Downdeck knows it to be. */
 export const canOpen = (r: Row): boolean =>
   r.state === "Completed" && (r.filePresence === "Present" || r.filePresence === "Relocated");
-export const canRefresh = (r: Row): boolean => r.state === "AwaitingRefresh";
+/** A failed download can go on with a new link, too. */
+export const canRefresh = (r: Row): boolean =>
+  r.state === "AwaitingRefresh" ||
+  (r.state === "Failed" && /^https?:/i.test(r.url) && !isTorrent(r));
 export const canRelink = (r: Row): boolean =>
   r.state === "Completed" && (r.filePresence === "Missing" || r.filePresence === "Relocated");
 /** The file is gone from the place where Downdeck left it. */

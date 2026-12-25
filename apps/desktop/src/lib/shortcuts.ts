@@ -25,11 +25,11 @@ export const SHORTCUTS: readonly { group: string; items: readonly Shortcut[] }[]
     items: [
       { id: "add", keys: "Ctrl+N", label: "Add a download" },
       { id: "paste", keys: "Ctrl+V", label: "Add the link in the clipboard" },
-      { id: "search", keys: "Ctrl+F", label: "Search the history" },
+      { id: "search", keys: "Ctrl+F", label: "Search the downloads" },
       { id: "palette", keys: "Ctrl+K", label: "Open the command palette" },
       { id: "pause-all", keys: "Ctrl+Shift+P", label: "Pause all downloads" },
       { id: "resume-all", keys: "Ctrl+Shift+R", label: "Resume all downloads" },
-      { id: "inspector", keys: "Ctrl+I", label: "Show or hide the inspector" },
+      { id: "inspector", keys: "Ctrl+I", label: "Show or hide the details" },
       { id: "sidebar", keys: "Ctrl+B", label: "Make the sidebar narrow or wide" },
       { id: "settings", keys: "Ctrl+,", label: "Open the settings" },
       { id: "help", keys: "F1 or ?", label: "Show this list" },

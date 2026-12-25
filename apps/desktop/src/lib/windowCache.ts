@@ -1,4 +1,4 @@
-import type { DownloadRow, ProgressItemView, ProgressPayload, SortPref } from "./types";
+import type { DownloadRow, DownloadState, ProgressItemView, ProgressPayload, SortPref } from "./types";
 
 export const PAGE_SIZE = 500;
 export const VIEWPORT_EVICT_MULTIPLIER = 3;
@@ -213,6 +213,22 @@ export function selectedCount(sel: SelectionState, totalCount: number): number {
   return sel.ids.size;
 }
 
+/** What needs the user or changes now comes first when the list is sorted by status. */
+const STATE_ORDER: readonly DownloadState[] = [
+  "Running",
+  "Finalizing",
+  "Verifying",
+  "Probing",
+  "AwaitingRefresh",
+  "Failed",
+  "Queued",
+  "Paused",
+  "Completed",
+  "Cancelled",
+];
+const partDone = (row: DownloadRow): number =>
+  row.totalBytes ? row.downloadedBytes / row.totalBytes : 0;
+
 /** Client-side sort strictly for small loaded windows (`<= 500` rows). */
 export function sortLoadedRows(rows: DownloadRow[], sort: SortPref): DownloadRow[] {
   if (rows.length > PAGE_SIZE) return rows;
@@ -223,15 +239,13 @@ export function sortLoadedRows(rows: DownloadRow[], sort: SortPref): DownloadRow
         return a.filename.localeCompare(b.filename) * dir;
       case "totalBytes":
         return ((a.totalBytes ?? -1) - (b.totalBytes ?? -1)) * dir;
-      case "progress": {
-        const pa = a.totalBytes ? a.downloadedBytes / a.totalBytes : 0;
-        const pb = b.totalBytes ? b.downloadedBytes / b.totalBytes : 0;
-        return (pa - pb) * dir;
-      }
       case "speedBps":
         return ((a.speedBps ?? 0) - (b.speedBps ?? 0)) * dir;
       case "state":
-        return a.state.localeCompare(b.state) * dir;
+        return (
+          (STATE_ORDER.indexOf(b.state) - STATE_ORDER.indexOf(a.state) ||
+            partDone(a) - partDone(b)) * dir
+        );
       case "category":
         return a.category.localeCompare(b.category) * dir;
       case "createdAt":

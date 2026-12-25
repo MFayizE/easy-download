@@ -67,8 +67,12 @@ export const api = {
   getConnectionState: () => invoke<ConnectionState>("get_connection_state"),
   retryDaemon: () => invoke<ConnectionState>("retry_daemon"),
   listDownloads: (args?: {
-    state?: DownloadState;
+    /** None: every state. */
+    states?: DownloadState[];
     category?: string;
+    /** Only downloads that are known to be at least this large. */
+    minBytes?: number;
+    createdAfterMs?: number;
     limit?: number;
     cursor?: string;
   }) => invoke<DownloadListView>("list_downloads", { args: args ?? null }),

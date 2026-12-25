@@ -3,7 +3,7 @@
   import { api } from "../../ipc";
   import { Task } from "../../task.svelte";
   import type { NativeHostPlanView, NativeHostStatusRowView } from "../../types";
-  import ExtensionGuide from "../ExtensionGuide.svelte";
+  import ExtensionGuide from "./ExtensionGuide.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
   let rows = $state.raw<NativeHostStatusRowView[]>([]);
@@ -81,27 +81,31 @@
 
 <p class="hint">
   Two parts are needed: the connection, which you make here, and the Downdeck extension in the browser.
-  Nothing changes until you have seen what will be changed and agreed to it.
+  You see each change before it is made.
 </p>
 <TaskMessage {task} />
 
 {#snippet browser(row: NativeHostStatusRowView)}
   {@const status = browserStatus(row)}
   <li>
-    <strong>{browserName(row.browser)}</strong>
-    <span
-      class="badge"
-      class:ok={status.tone === "ok"}
-      class:warn={status.tone === "warn"}
-      class:err={status.tone === "err"}
-    >
-      {status.label}
-    </span>
-    <span class="hint detail">{status.hint}</span>
+    <div class="about">
+      <span class="name">
+        <strong>{browserName(row.browser)}</strong>
+        <span
+          class="badge"
+          class:ok={status.tone === "ok"}
+          class:warn={status.tone === "warn"}
+          class:err={status.tone === "err"}
+        >
+          {status.label}
+        </span>
+      </span>
+      <span class="hint">{status.hint}</span>
+    </div>
     {#if status.step === "connect"}
       <button
         type="button"
-        class="btn small"
+        class="btn"
         disabled={task.busy}
         onclick={() => void preview([row.browser])}
       >
@@ -110,7 +114,7 @@
     {:else if status.step === "add_extension"}
       <button
         type="button"
-        class="btn small primary"
+        class="btn"
         disabled={task.busy}
         aria-label={`Add extension to ${browserName(row.browser)}`}
         onclick={() => void task.run("The extension could not be opened.", () => addExtension(row))}
@@ -119,12 +123,7 @@
       </button>
     {/if}
     {#if row.state === "installed" || row.state === "stale"}
-      <button
-        type="button"
-        class="btn small"
-        disabled={task.busy}
-        onclick={() => disconnect(row)}
-      >
+      <button type="button" class="btn ghost" disabled={task.busy} onclick={() => disconnect(row)}>
         Disconnect
       </button>
     {/if}
@@ -135,8 +134,10 @@
   {#each shown as row (row.browser)}{@render browser(row)}{/each}
 </ul>
 {#if others.length > 0}
-  <details>
-    <summary class="hint">Not found on this computer: {others.map((row) => browserName(row.browser)).join(", ")}</summary>
+  <details class="advanced">
+    <summary>
+      Not found on this computer: {others.map((row) => browserName(row.browser)).join(", ")}
+    </summary>
     <ul>
       {#each others as row (row.browser)}{@render browser(row)}{/each}
     </ul>
@@ -218,33 +219,48 @@
 
 <style>
   ul {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
     margin: 0;
     padding: 0;
+    border-top: var(--hairline) solid var(--line-hairline);
     list-style: none;
   }
   li {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    min-height: 28px;
+    min-height: 54px;
+    border-bottom: var(--hairline) solid var(--line-hairline);
+    font-size: var(--fs-sm);
   }
-  .detail {
+  .about {
+    display: flex;
     flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .name {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
   }
   .plan {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    padding-top: var(--sp-2);
-    border-top: var(--hairline) solid var(--line-hairline);
+    padding: var(--sp-4);
+    border-radius: var(--radius-md);
+    background: var(--bg-app);
+    font-size: var(--fs-sm);
+  }
+  .steps {
+    border: 0;
   }
   .steps li {
     display: list-item;
     min-height: 0;
     margin-left: var(--sp-4);
+    border: 0;
     font-size: var(--fs-xs);
     list-style: disc;
     overflow-wrap: anywhere;

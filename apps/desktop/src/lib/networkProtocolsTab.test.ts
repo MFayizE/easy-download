@@ -9,7 +9,7 @@ const apiMock = vi.hoisted(() => ({
 }));
 vi.mock("./ipc", () => ({ api: apiMock }));
 
-import NetworkProtocolsTab from "./components/NetworkProtocolsTab.svelte";
+import NetworkProtocols from "./components/settings/NetworkProtocols.svelte";
 
 const iface = (over: Record<string, unknown>) => ({
   name: "eth0",
@@ -39,19 +39,19 @@ function prime(bindInterface: string | null) {
   apiMock.getPostprocSettings.mockResolvedValue({ vault_configured: { memory_only: true } });
 }
 
-describe("NetworkProtocolsTab interface binding", () => {
+describe("NetworkProtocols interface binding", () => {
   it("offers OS interface names AND their local IPs as selectable options", async () => {
     prime(null);
-    render(NetworkProtocolsTab);
-    const select = (await screen.findByLabelText(/Bind outbound traffic to interface/i)) as HTMLSelectElement;
+    render(NetworkProtocols);
+    const select = (await screen.findByLabelText(/Download only through this network interface/i)) as HTMLSelectElement;
     const values = Array.from(select.options).map((o) => o.value);
     expect(values).toEqual(["", "eth0", "192.168.1.20", "lo"]);
   });
 
   it("keeps an armed but currently-offline target visible and selected", async () => {
     prime("wg-corp");
-    render(NetworkProtocolsTab);
-    const select = (await screen.findByLabelText(/Bind outbound traffic to interface/i)) as HTMLSelectElement;
+    render(NetworkProtocols);
+    const select = (await screen.findByLabelText(/Download only through this network interface/i)) as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe("wg-corp"));
     const stale = Array.from(select.options).find((o) => o.value === "wg-corp");
     expect(stale?.textContent).toContain("[OFFLINE / NOT FOUND]");

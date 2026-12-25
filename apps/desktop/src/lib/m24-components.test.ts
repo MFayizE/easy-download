@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import CommandPalette from "./components/CommandPalette.svelte";
+import CommandPalette from "./components/shell/CommandPalette.svelte";
 import DropBasket from "./components/DropBasket.svelte";
-import InspectorDrawer from "./components/InspectorDrawer.svelte";
-import RefreshDialog from "./components/RefreshDialog.svelte";
+import DetailsPanel from "./components/details/DetailsPanel.svelte";
+import RefreshDialog from "./components/dialogs/RefreshDialog.svelte";
 import type { DownloadRow } from "./types";
 
 const baseRow: DownloadRow = {
@@ -24,11 +24,11 @@ const baseRow: DownloadRow = {
 
 afterEach(() => cleanup());
 
-describe("InspectorDrawer conditional action-visibility matrix", () => {
+describe("DetailsPanel conditional action-visibility matrix", () => {
   const noop = () => {};
 
   it("shows Open, Show in folder, Verify and Delete for Completed + Present", () => {
-    render(InspectorDrawer, {
+    render(DetailsPanel, {
       open: true,
       dock: "bottom",
       heightPx: 260,
@@ -59,7 +59,7 @@ describe("InspectorDrawer conditional action-visibility matrix", () => {
   });
 
   it("shows Locate file and Remove from list for Completed + Missing", () => {
-    render(InspectorDrawer, {
+    render(DetailsPanel, {
       open: true,
       dock: "bottom",
       heightPx: 260,
@@ -87,8 +87,8 @@ describe("InspectorDrawer conditional action-visibility matrix", () => {
     expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
   });
 
-  it("shows New link for AwaitingRefresh and Restart from 0 for Failed", () => {
-    const first = render(InspectorDrawer, {
+  it("shows New link for AwaitingRefresh and Restart from 0 for Failed", async () => {
+    const first = render(DetailsPanel, {
       open: true,
       dock: "bottom",
       heightPx: 260,
@@ -114,7 +114,7 @@ describe("InspectorDrawer conditional action-visibility matrix", () => {
     expect(screen.getByRole("button", { name: "New link" })).toBeTruthy();
     first.unmount();
 
-    render(InspectorDrawer, {
+    render(DetailsPanel, {
       open: true,
       dock: "bottom",
       heightPx: 260,
@@ -137,8 +137,10 @@ describe("InspectorDrawer conditional action-visibility matrix", () => {
       onDelete: noop,
       onCopy: noop,
     });
-    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Restart from 0" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New link" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.getByRole("menuitem", { name: "Restart from 0" })).toBeTruthy();
   });
 });
 
@@ -177,7 +179,6 @@ describe("CommandPalette modes & hostile FTS5 passthrough", () => {
     const onClose = vi.fn();
 
     render(CommandPalette, {
-      open: true,
       commands: [{ id: "pause-all", label: "Pause all", group: "Queue", run: () => {} }],
       recentCommandIds: [],
       onClose,
@@ -187,7 +188,7 @@ describe("CommandPalette modes & hostile FTS5 passthrough", () => {
       onSelectRow: () => {},
     });
 
-    const input = screen.getByRole("textbox", { name: "Command palette input" });
+    const input = screen.getByRole("combobox", { name: "Command palette input" });
     await fireEvent.input(input, { target: { value: "https://example.com/a.iso" } });
     await fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(onQuickAdd).toHaveBeenCalledWith("https://example.com/a.iso", true));

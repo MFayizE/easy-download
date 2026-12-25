@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import SettingsModal from "./components/SettingsModal.svelte";
+import SettingsModal from "./components/settings/SettingsModal.svelte";
 import { api } from "./ipc";
 import { Preferences } from "./preferences.svelte";
 import { anchor, SECTIONS, searchSettings, sectionOf, type SettingsTarget } from "./settingsIndex";
@@ -121,13 +121,13 @@ describe("settings", () => {
     await open("general");
     const nav = within(screen.getByRole("navigation", { name: "Settings sections" }));
     expect(nav.getAllByRole("button").map((b) => b.textContent?.trim())).toEqual([
-      "General & Appearance",
-      "Network & Speed",
-      "Routing & Automation",
-      "Browser & Media",
-      "Security & Trust",
-      "Saved Remotes",
-      "About Downdeck",
+      "General",
+      "Speed and network",
+      "Rules and automation",
+      "Browser and video",
+      "Security",
+      "Other computers",
+      "About",
     ]);
   });
 
@@ -185,7 +185,7 @@ describe("settings", () => {
       name: /metered connections/,
     });
     expect(box.checked).toBe(false);
-    expect(button("Save settings").hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save settings" })).toBeNull();
     await fireEvent.click(box);
     await fireEvent.input(screen.getByLabelText(/^Speed limit/), { target: { value: "2.5" } });
     await fireEvent.click(button("Save settings"));
@@ -195,17 +195,17 @@ describe("settings", () => {
       globalMaxBps: 2_500_000,
     });
     expect(props.onChanged).toHaveBeenCalled();
-    expect(button("Save settings").hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save settings" })).toBeNull();
   });
 
   it("keeps what was typed when another section is looked at", async () => {
     await open("general");
     const folder = await screen.findByLabelText<HTMLInputElement>("Default folder");
     await fireEvent.input(folder, { target: { value: "E:/New" } });
-    await fireEvent.click(button("About Downdeck"));
+    await fireEvent.click(button("About"));
     expect(await screen.findByText("1.2.3")).toBeTruthy();
     expect(screen.getByText("1.2.2")).toBeTruthy();
-    await fireEvent.click(button("General & Appearance"));
+    await fireEvent.click(button("General"));
     expect(screen.getByLabelText<HTMLInputElement>("Default folder").value).toBe("E:/New");
   });
 
@@ -216,26 +216,27 @@ describe("settings", () => {
     expect(screen.queryByRole("button", { name: "Save network settings" })).toBeNull();
   });
 
-  it("does not undo the virus checks when the automation settings are saved", async () => {
+  it("does not undo the virus checks when a switch of the automation is used", async () => {
     await open("routing");
-    await fireEvent.click(await screen.findByRole("checkbox", { name: "Extract archives" }));
+    const extract = await screen.findByRole("switch", { name: /^Extract archives/ });
     const now = postproc().settings;
     vi.spyOn(api, "getPostprocSettings").mockResolvedValue({
       ...postproc(),
       settings: { ...now, virustotal_enabled: true },
     });
-    await fireEvent.click(button("Save automation settings"));
-    await screen.findByText("Automation settings saved.");
-    expect(api.updatePostprocSettings).toHaveBeenCalledWith({
-      ...now,
-      auto_extract: true,
-      virustotal_enabled: true,
-    });
+    await fireEvent.click(extract);
+    await waitFor(() =>
+      expect(api.updatePostprocSettings).toHaveBeenCalledWith({
+        ...now,
+        auto_extract: true,
+        virustotal_enabled: true,
+      }),
+    );
   });
 
   it("removes a webhook and its secret address", async () => {
     await open("webhooks");
-    await fireEvent.click(await screen.findByRole("button", { name: "Remove: chat" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Remove chat" }));
     await screen.findByText("Removed chat.");
     expect(vi.mocked(api.updatePostprocSettings).mock.calls[0]?.[0].webhooks).toEqual([]);
     expect(api.vaultDeleteSecret).toHaveBeenCalledWith({ kind: "webhook", label: "chat" });
@@ -438,7 +439,7 @@ describe("settings", () => {
 
   it("opens the list of shortcuts", async () => {
     const { props } = await open("about");
-    await fireEvent.click(button("Show shortcuts"));
+    await fireEvent.click(button(/^Show shortcuts/));
     expect(props.onOpenShortcuts).toHaveBeenCalled();
   });
 });

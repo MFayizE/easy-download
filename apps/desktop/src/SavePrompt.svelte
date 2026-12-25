@@ -141,10 +141,6 @@
   <div class="files">
     {#each items as item (item.id)}
       <label class="field">
-        <span class="about">
-          <span class="ellipsis">From {item.site}</span>
-          <span class="size">{progress(item)}</span>
-        </span>
         <input
           type="text"
           aria-label="File name"
@@ -153,6 +149,10 @@
           autocomplete="off"
           spellcheck="false"
         />
+        <span class="hint about">
+          <span class="ellipsis">From {item.site}</span>
+          <span class="size">{progress(item)}</span>
+        </span>
       </label>
     {/each}
   </div>
@@ -160,11 +160,9 @@
   <div class="field">
     <span id="save-folder">Save in</span>
     <div class="inline">
+      <Icon name="folder" size={16} />
       <span class="path" role="group" aria-labelledby="save-folder" title={folder}>{folder}</span>
-      <button type="button" class="btn" onclick={() => void browse()}>
-        <Icon name="folder" size={16} />
-        <span>Browse…</span>
-      </button>
+      <button type="button" class="btn" onclick={() => void browse()}>Browse…</button>
     </div>
     {#if recentFolders.length > 0}
       <div class="recent" role="group" aria-label="Recent folders">
@@ -192,7 +190,7 @@
   {#if error}<p class="message err" role="alert">{error}</p>{/if}
 
   <div class="actions">
-    <button type="button" class="btn" disabled={busy} onclick={() => void discard()}>
+    <button type="button" class="btn ghost" disabled={busy} onclick={() => void discard()}>
       {loading ? "Cancel download" : "Delete file"}
     </button>
     <button bind:this={saveButton} type="submit" class="btn primary" disabled={busy}>Save</button>
@@ -217,36 +215,24 @@
   }
   .actions {
     margin-top: auto;
-    padding-top: var(--sp-2);
-    border-top: var(--hairline) solid var(--line-hairline);
   }
   .about {
     display: flex;
     gap: var(--sp-2);
     justify-content: space-between;
     min-width: 0;
-    font-size: var(--fs-xs);
-    color: var(--text-muted);
   }
   .size {
     flex: none;
-    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    color: var(--text-secondary);
   }
   .path {
     flex: 1;
-    align-self: center;
     min-width: 0;
-    padding: 7px 10px;
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
-    background: var(--bg-app);
+    font-weight: var(--fw-medium);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--fs-sm);
-    color: var(--text-primary);
   }
   .recent {
     display: flex;

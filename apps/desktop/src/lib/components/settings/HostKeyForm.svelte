@@ -24,8 +24,8 @@
 
 <form class="stack" {onsubmit}>
   <p class="hint">
-    Downdeck connects to an SFTP server only if you approved its key here (TOFU, trust on first use).
-    A server that later shows another key is refused. The keys are kept in a
+    Downdeck connects to an SFTP server only if you approved its key here. A server that later shows
+    another key is refused. The keys are kept in a
     <code>known_hosts</code> file of Downdeck; your own <code>~/.ssh</code> is not touched.
   </p>
   <div class="grid2">
@@ -39,11 +39,12 @@
     </label>
   </div>
   <label class="field">
-    <span>Public key of the server (compare its fingerprint with a source you trust)</span>
+    <span>Public key of the server</span>
     <input type="text" class="mono" bind:value={key} required placeholder="ssh-ed25519 AAAA…" />
   </label>
   <TaskMessage {task} />
   <div class="actions">
-    <button type="submit" class="btn primary" disabled={task.busy}>Approve server key</button>
+    <span class="hint">Compare its fingerprint with a source that you trust.</span>
+    <button type="submit" class="btn" disabled={task.busy}>Approve server key</button>
   </div>
 </form>

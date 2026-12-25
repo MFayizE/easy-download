@@ -36,8 +36,8 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 beforeEach(async () => {
   daemon = [row("b", "Running", 2), row("a", "Running", 1)];
   vi.spyOn(api, "getStats").mockImplementation(async () => stats());
-  vi.spyOn(api, "listDownloads").mockImplementation(async ({ state } = {}) => ({
-    items: daemon.filter((r) => !state || r.state === state).map((r) => ({ ...r })),
+  vi.spyOn(api, "listDownloads").mockImplementation(async ({ states } = {}) => ({
+    items: daemon.filter((r) => !states?.length || states.includes(r.state)).map((r) => ({ ...r })),
     nextCursor: null,
   }));
   const prefs = new Preferences();

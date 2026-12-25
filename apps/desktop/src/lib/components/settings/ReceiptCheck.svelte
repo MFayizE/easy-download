@@ -49,7 +49,7 @@
     </span>
   </div>
   {#if result.valid && result.contents}
-    <dl>
+    <dl class="facts">
       <dt>File</dt>
       <dd>{result.contents.filename} ({formatBytes(result.contents.totalBytes)})</dd>
       <dt>From</dt>
@@ -70,19 +70,5 @@
   }
   .message strong {
     display: block;
-  }
-  dl {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: var(--sp-1) var(--sp-3);
-    margin: 0;
-    font-size: var(--fs-xs);
-  }
-  dt {
-    color: var(--text-secondary);
-  }
-  dd {
-    margin: 0;
-    overflow-wrap: anywhere;
   }
 </style>

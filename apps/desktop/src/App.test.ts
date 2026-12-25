@@ -147,7 +147,8 @@ describe("App shell (M2.3)", () => {
     expect(screen.getByRole("banner")).toBeTruthy();
     expect(screen.getByRole("contentinfo")).toBeTruthy();
     expect(screen.getAllByText("Portable").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("Connected")).toBeTruthy();
+    // Only a lost connection is worth a place on the screen.
+    expect(screen.queryByText(/connect/i)).toBeNull();
     expect(await screen.findByText("ubuntu-24.04.iso")).toBeTruthy();
   });
 
@@ -169,7 +170,7 @@ describe("App shell (M2.3)", () => {
     await fireEvent.keyDown(grid, { key: "ArrowDown" });
     await fireEvent.keyDown(grid, { key: "Delete", shiftKey: true });
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
-    expect(screen.getByText("Delete 1 file from disk?")).toBeTruthy();
+    expect(screen.getByText("Delete the file?")).toBeTruthy();
 
     await fireEvent.click(
       within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete" }),
@@ -222,7 +223,7 @@ describe("App shell (M2.3)", () => {
     // Both are plain grid-cell text, so a screen reader reads them with the row.
     expect(await screen.findByText("37%")).toBeTruthy();
     const row = screen.getByText("ubuntu-24.04.iso").closest('[role="row"]');
-    expect(row?.textContent).toContain("Finalizing");
+    expect(row?.textContent).toContain("Finishing");
   });
 
   describe("metered connections (M7.3)", () => {
@@ -314,7 +315,7 @@ describe("App shell (M2.3)", () => {
       expect(await screen.findByRole("menuitem", { name: "Resume anyway" })).toBeTruthy();
 
       change("Paused", "Running");
-      await waitFor(() => expect(row.textContent).toContain("Running"));
+      await waitFor(() => expect(row.textContent).toContain("Downloading"));
       pauseReason = null;
       change("Running", "Paused");
       await waitFor(() => expect(row.textContent).toContain("Paused"));
@@ -345,7 +346,7 @@ describe("App shell (M2.3)", () => {
       const card = await screen.findByRole("region", { name: "First steps" });
       expect(screen.queryByRole("grid")).toBeNull();
 
-      await fireEvent.click(within(card).getByRole("button", { name: /Choose default folder/ }));
+      await fireEvent.click(within(card).getByRole("button", { name: /Choose the default folder/ }));
       await screen.findByText("New downloads go to D:/Files");
       expect(invokeMock).toHaveBeenCalledWith("update_settings", {
         patch: { defaultDestDir: "D:/Files" },
@@ -434,7 +435,7 @@ describe("App shell (M2.3)", () => {
       async (press) => {
         render(App);
         await screen.findByText("ubuntu-24.04.iso");
-        const search = screen.getByLabelText("Search history");
+        const search = screen.getByLabelText("Search downloads, or paste a link");
         const grid = screen.getByRole("grid");
         await fireEvent.keyDown(search, { key: "?", shiftKey: true });
         expect(screen.queryByRole("dialog")).toBeNull();
@@ -553,6 +554,17 @@ describe("App shell (M2.3)", () => {
       expect(screen.queryByRole("menu")).toBeNull();
     });
 
+    it("keeps the keyboard on the list when the clicked row is scrolled away", async () => {
+      const grid = screen.getByRole("grid");
+      const row = rowOf("film.mkv");
+      row.focus();
+      await fireEvent.click(row);
+      expect(document.activeElement).toBe(grid);
+      row.focus();
+      await fireEvent.keyDown(row, { key: "End" });
+      expect(document.activeElement).toBe(grid);
+    });
+
     it("opens the menu with the keyboard and moves in it", async () => {
       const grid = screen.getByRole("grid");
       grid.focus();
@@ -572,15 +584,9 @@ describe("App shell (M2.3)", () => {
       expect(screen.getByRole("button", { name: "Pause all" })).toBeTruthy();
       await fireEvent.click(rowOf("distro"));
       const bar = await screen.findByRole("group", { name: "Selected downloads" });
-      const isOff = (name: string) =>
-        within(bar).getByRole<HTMLButtonElement>("button", { name }).disabled;
+      const names = within(bar).getAllByRole("button").map((b) => b.textContent?.trim());
       // A torrent that runs: no resume, and no remote takes its address.
-      expect(["Resume", "Pause", "Send to another computer", "Remove from list"].map(isOff)).toEqual([
-        true,
-        false,
-        true,
-        false,
-      ]);
+      expect(names).toEqual(["Pause", "Remove from list"]);
       await fireEvent.click(within(bar).getByRole("button", { name: "Pause" }));
       expect(sent("pause_download")).toEqual(["d"]);
     });
@@ -588,14 +594,14 @@ describe("App shell (M2.3)", () => {
     it("opens a complete file with a double click or Enter, and shows details otherwise", async () => {
       await fireEvent.dblClick(rowOf("book.pdf"));
       expect(sent("open_file")).toEqual(["c"]);
-      expect(screen.queryByRole("complementary", { name: "Download inspector" })).toBeNull();
+      expect(screen.queryByRole("complementary", { name: "Download details" })).toBeNull();
       const grid = screen.getByRole("grid");
       await fireEvent.click(rowOf("book.pdf"));
       await fireEvent.keyDown(grid, { key: "Enter" });
       expect(sent("open_file")).toEqual(["c", "c"]);
       await fireEvent.dblClick(rowOf("gone.zip"));
       expect(sent("open_file")).toEqual(["c", "c"]);
-      expect(await screen.findByRole("complementary", { name: "Download inspector" })).toBeTruthy();
+      expect(await screen.findByRole("complementary", { name: "Download details" })).toBeTruthy();
     });
 
     it("says in the row why a download failed, and that a file is gone", () => {

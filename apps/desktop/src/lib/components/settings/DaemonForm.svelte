@@ -8,7 +8,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { Task } from "../../task.svelte";
-  import TaskMessage from "./TaskMessage.svelte";
+  import SettingsForm from "./SettingsForm.svelte";
 
   let {
     settings,
@@ -32,24 +32,18 @@
       ),
     ) as SettingsPatchDto,
   );
-  const unchanged = $derived(Object.keys(patch).length === 0);
 
-  function onsubmit(e: SubmitEvent) {
-    e.preventDefault();
-    if (unchanged) return;
-    void task.run("Could not save the settings.", async () => {
+  const save = () =>
+    task.run("Could not save the settings.", async () => {
       await onSave(patch);
       return "Settings saved.";
     });
-  }
 </script>
 
-<form class="stack" {onsubmit}>
-  {@render children()}
-  <TaskMessage {task} />
-  <div class="actions">
-    <button type="submit" class="btn primary" disabled={task.busy || unchanged}>
-      {task.busy ? "Saving…" : "Save settings"}
-    </button>
-  </div>
-</form>
+<SettingsForm
+  {task}
+  changed={Object.keys(patch).length > 0}
+  save="Save settings"
+  onSave={() => void save()}
+  {children}
+/>

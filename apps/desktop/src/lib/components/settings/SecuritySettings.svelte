@@ -1,15 +1,20 @@
 <script lang="ts">
   import { anchor } from "../../settingsIndex";
-  import SigningKeysTab from "../SigningKeysTab.svelte";
   import CredentialVault from "./CredentialVault.svelte";
   import HostKeyForm from "./HostKeyForm.svelte";
   import ReceiptCheck from "./ReceiptCheck.svelte";
   import ScanSettings from "./ScanSettings.svelte";
+  import SigningKeys from "./SigningKeys.svelte";
 </script>
 
-<section class="panel" id={anchor("keys")}>
-  <h3>Signing keys of publishers</h3>
-  <SigningKeysTab />
+<section class="panel" id={anchor("scan")}>
+  <h3>Virus checks</h3>
+  <ScanSettings />
+</section>
+
+<section class="panel" id={anchor("credentials")}>
+  <h3>Credential vault</h3>
+  <CredentialVault />
 </section>
 
 <section class="panel" id={anchor("receipt")}>
@@ -21,14 +26,9 @@
   <ReceiptCheck />
 </section>
 
-<section class="panel" id={anchor("credentials")}>
-  <h3>Credential vault</h3>
-  <CredentialVault />
-</section>
-
-<section class="panel" id={anchor("scan")}>
-  <h3>Virus checks</h3>
-  <ScanSettings />
+<section class="panel" id={anchor("keys")}>
+  <h3>Signing keys of publishers</h3>
+  <SigningKeys />
 </section>
 
 <section class="panel">
