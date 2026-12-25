@@ -1,11 +1,26 @@
-# Tasks: Phase 10 — Effortless Everyday UX & Delight
+# Tasks: Phase 10 — Everyday Comfort
 
-- [x] Add 1-click Status Bar Speed Limiter popover (`Unlimited`, `Turtle 512 KB/s`, `1 / 5 / 10 / 25 MB/s`) in `apps/desktop/src/lib/components/StatusBar.svelte` and wire `onSetSpeedLimit` in `App.svelte`.
-- [x] Add per-site `"Hide on this site"` mute (`videoButtonMutedHosts`) in `apps/extension/src/lib/types.ts`, `settings.ts`, `videoOffer.ts`, `videoButton.ts`, `entrypoints/background.ts`, and restore button in `entrypoints/popup/App.svelte`.
-- [x] Add plain-English Error Recovery card helper (`apps/desktop/src/lib/errorRecovery.ts` + unit tests) and integrate into `InspectorDrawer.svelte`.
-- [x] Add Copy Link quick-action on completed rows in `DownloadTable.svelte`.
-- [x] Add inline Quick-Filter category chips (`Video`, `Archives`, `Software`, `Documents`, `Audio`, `Today`, `Large > 100 MB`) and Recent Clipboard Links tray (`<= 5` session links) in `App.svelte`.
-- [x] Add secret-free Settings, Rules, Schedule & Queues JSON backup export/import (`apps/desktop/src/lib/settingsBackup.ts`), Auto-Sort by Category, Offline SVG QR code (`apps/desktop/src/lib/qrSvg.ts`) for Mobile Companion PWA, and live Web Audio Completion Sound / Quiet Hours (`apps/desktop/src/lib/chime.ts`) in `GeneralSettings.svelte` and `App.svelte`.
-- [x] Add least-privilege `get_disk_space` Tauri command (`commands.rs`, `lib.rs`, `build.rs`, `capabilities/default.json`) and live free-space readout with low-space warning in `StatusBar.svelte`.
-- [x] Upgrade `EmptyDeck.svelte` First Steps into a 3-step onboarding card (Browser, Default Folder, Video Downloads `yt-dlp`).
-- [x] Verify all Desktop (Rust + Vitest + build + Tauri security), Web parity, and Extension tests, builds, and security gates.
+## 1. Desktop application
+
+- [x] 1.1 Speed limit from the bar at the bottom. Verify: `npx vitest run src/App.test.ts`.
+- [x] 1.2 Reasons with a next step (`errorRecovery.ts`). "New link" was never offered for a failed download; repaired on 2026-12-25. Verify: `npx vitest run src/lib/errorRecovery.test.ts`.
+- [x] 1.3 Backup of rules, schedule, sound and appearance. The import hid its errors; repaired on 2026-12-25. Verify: `npx vitest run src/lib/settingsBackup.test.ts`.
+- [x] 1.4 Sound and quiet hours. Verify: `npx vitest run src/lib/qrAndChime.test.ts`.
+- [x] 1.5 `get_disk_space` and the free space. Verify: `cargo test` in `apps/desktop/src-tauri`, `npm run security` in `apps/desktop`.
+- [x] 1.6 First steps for the browser, the folder and video sites. Verify: `npm run smoke`.
+- [x] 1.7 QR code. It showed an address on this computer that no phone can reach; since 2026-12-25 it belongs to a saved computer. Verify: `npx vitest run src/lib/qrAndChime.test.ts`.
+- [x] 1.8 Filters by date and size. They looked only at the loaded rows; since 2026-12-25 the daemon answers them. Verify: `cargo test -p dm-db`, `npx vitest run src/App.test.ts`.
+
+## 2. Browser extension
+
+- [x] 2.1 "Hide on this site" and "Show again". Verify: `npx vitest run` in `apps/extension`.
+
+## 3. Removed on 2026-12-25
+
+- [x] 3.1 "Auto-sort by category": the setting was saved and never read. Rules do this work.
+- [x] 3.2 The chips "Video", "Software" and others above the list: they used names of categories that do not exist. The sidebar has the real ones.
+- [x] 3.3 Named queues in the sidebar and in the backup: they were only names in the window. See `phase-9-power-features`, task 7.1.
+
+## 4. Specifications
+
+- [x] 4.1 Specs for what is there. Verify: `openspec validate phase-10-everyday-ux --strict`.

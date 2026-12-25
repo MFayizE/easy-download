@@ -19,7 +19,11 @@ The browser extension stream sniffer MUST use only `webRequest` and the optional
 ## ADDED Requirements
 
 ### Requirement: Download Button on Videos
-While the user allows access to sites and has the button switched on, the extension SHALL register its script at run time and show an IDM-style `"Download video"` pill on any non-DRM video of at least `200 x 112` pixels under the pointer or keyboard focus. The script MUST change nothing in the page except for its own closed-shadow Top-Layer popover, and MUST only ask the background page, which decides. Direct single-file videos download in one click; HLS/DASH and page-fed (MSE/blob) videos open an in-page quality dropdown showing human-readable resolutions, format, estimated size, and an audio-only option, where one click on any row starts the download in Downdeck.
+While the user allows access to sites and has the button switched on, the extension SHALL register its script at run time and show a "Download" button on a video without DRM, of at least `200 x 112` pixels, that is under the pointer or has the focus. The script MUST change nothing in the page except for its own popover with a closed shadow root. It MUST only ask the background page, which decides.
+
+#### Scenario: What the menu shows
+- **WHEN** a video needs a choice, because it is an HLS or DASH stream or the page feeds it
+- **THEN** a menu shows the resolutions, the format, the size if it is known, and sound only, and one click on a line starts the download
 
 #### Scenario: Video with its own address
 - **WHEN** the user clicks the button on a video whose source is an `http` or `https` file

@@ -1,24 +1,44 @@
-# Proposal: Phase 9 — Power-User & Ecosystem Features (Tiers 1–3)
+# Proposal: Phase 9 — Power Features
 
-## Motivation
+> **Status:** partly connected. The review of 2026-12-25 found that several parts of this change exist only as tested library code that no program calls. This text and `tasks.md` were corrected on the same day. What the application really does is in `specs/`. The Architect has not reviewed this change yet.
 
-Downdeck Phases 1–8 established a high-performance Rust download engine, cross-platform Tauri v2 desktop app, Remote Web UI, TUI, CLI, MCP server, and WXT browser extension with an IDM-style in-page video quality picker.
+## Why
 
-Phase 9 closes the remaining high-value capability gaps compared to IDM, JDownloader 2, AB Download Manager, and Downie across three structured tiers while preserving Downdeck's strict security gates, zero-gradient/zero-blur design system, and memory/bundle budgets.
+Downdeck lacked some things that users of IDM, JDownloader 2, AB Download Manager and Downie know: lists of numbered links, a graph of the speed, options for a video, and links that a phone shares with the server.
 
-## Milestones
+## What Changes
 
-| Milestone | Scope | Tier |
-| :--- | :--- | :--- |
-| **M9.1** | Smart Batch Wildcard URL Generator (`[01-24]`, `[a-z]`, `:step`) + In-Page Video Dropdown Subtitles / Thumbnail / Playlist toggles | Tier 1 |
-| **M9.2** | Live Global & Per-Download Speed Sparklines (pure SVG, zero extra deps) + Connection/Disk Diagnostics | Tier 2 / 3 |
-| **M9.3** | Named Download Queues (independent concurrency, speed caps, schedules, and post-queue power actions) | Tier 1 |
-| **M9.4** | Watch Folder Auto-Import (`.torrent`, `.metalink`, `.txt`) + Smart Filename/Path Templates (`{category}/{host}/{year}-{month}/{title}.{ext}`) | Tier 2 / 3 |
-| **M9.5** | One-Click FFmpeg Conversion / Audio Extraction Presets + Ephemeral Consented Cookie Handoff for `yt-dlp` | Tier 1 / 2 |
-| **M9.6** | Pre-Add Duplicate & Manual Mirror Detection + LinkGrabber `HEAD` Probing + Mobile PWA Web Share Target | Tier 2 / 3 |
+Connected and in use:
 
-## Non-Negotiable Constraints
+- **Numbered links:** `part[01-24].rar`, `[a-z]` and `[001-100:2]` stand for up to 500 links, on the desktop and on the web page.
+- **Options in the menu on videos:** subtitles, thumbnail, and the whole playlist where there is one.
+- **Speed graph** of the last minute, for all downloads and for one.
+- **Folder templates of rules** also know `{category}`, `{host}`, `{year}`, `{month}`, `{day}` and `{title}`.
+- **A link that is already in the list** is named before it is added again.
+- **Links shared from a phone** open "Add download" of the installed web page.
 
-- Zero new npm runtime dependencies; keep Desktop, Web, and Extension security gates (`R-1..R-14`, `W-1..W-10`, Tauri security) green.
-- All batch expansions, crawlers, and watch folders are strictly bounded (max 500 expanded URLs/line, SSRF-safe HTTP(S) only).
-- Zero gradients, zero blur, zero `backdrop-filter`; all new UI components follow `Downdeck-Brand-Kit` tokens verbatim.
+Library code only, without any caller (see `tasks.md`, section 7):
+
+- Named queues, the watch folder, the presets for FFmpeg, the cookie file for `yt-dlp`, `dedup_mirrors` and the list of further pages in the link page.
+
+## Capabilities
+
+### New Capabilities
+
+None.
+
+### Modified Capabilities
+
+- `high-density-download-ui`: numbered links, the speed graph and duplicates.
+- `remote-web-ui`: shared links.
+- `routing-scheduling-and-throttling`: placeholders of templates.
+- `stream-sniffer-and-linkgrabber-v2`: options in the menu on videos.
+
+## Impact
+
+- **ADRs affected but unchanged:** ADR-004 (IPC), ADR-011 (extension).
+- **SLOs** (`docs/architecture/01_PRODUCT_SCOPE_AND_SLOS.md`): unchanged. No npm runtime dependency and no crate is added.
+
+## Non-Goals
+
+- No interface for the parts that are not connected. An interface that promises what the engine does not do was removed by `product-redesign`.

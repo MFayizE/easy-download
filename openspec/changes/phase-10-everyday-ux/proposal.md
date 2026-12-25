@@ -1,19 +1,39 @@
-# Proposal: Phase 10 — Effortless Everyday UX & Delight
+# Proposal: Phase 10 — Everyday Comfort
 
-## Motivation
+> **Status:** done, corrected on 2026-12-25. The review found parts that looked finished and did not work. They were repaired or removed by `product-redesign`; `tasks.md` names them. The Architect has not reviewed this change yet.
 
-Phases 1–9 delivered a high-performance Rust engine, brand-aligned UI redesign, IDM-style in-page video quality picker, named queues, watch folders, smart templates, and PWA Share Target.
+## Why
 
-Phase 10 eliminates the remaining everyday friction points that normal users encounter in traditional download managers (IDM, JDownloader, FDM): buried speed limits, intrusive video buttons on unwanted sites, cryptic HTTP error codes, tedious first-time setup, and lack of portable settings backup.
+Some everyday steps took too long or were hard to understand: a speed limit was deep in the settings, the button on videos could not be hidden on one site, an error was a code, and the settings could not be taken to another computer.
 
-## Deliverables
+## What Changes
 
-1. **1-Click Status Bar Speed Limiter & Turtle Mode** — instant popover presets (`Unlimited`, `Turtle 512 KB/s`, `1 / 5 / 10 / 25 MB/s`) directly in `StatusBar.svelte`.
-2. **Per-Site "Hide Video Button" Quick Mute** — 1-click `"Hide on this site"` inside the in-page video dropdown + 1-click restore in the extension popup (`videoButtonMutedHosts`).
-3. **Plain-English Error Recovery Cards** — maps cryptic error states (`403/410`, `429/503`, `ENOSPC`, `Missing`) into plain-English explanations with 1-click recovery actions inside `InspectorDrawer`.
-4. **Settings, Rules, Schedule & Queues Backup Export/Import (`.json`)** — secret-free export/import of daemon routing rules, schedule, UI preferences, and named queues in `GeneralSettings.svelte`.
-5. **3-Step Guided Onboarding** — expands `EmptyDeck` First Steps to include **Video downloads (`yt-dlp` + `FFmpeg`)** alongside Browser Connection and Default Folder.
-6. **Live Completion Sound & Quiet Hours (`22:00–07:00`)** — pure Web Audio API completion chime triggered on `completed` events while respecting Quiet Hours (`apps/desktop/src/lib/chime.ts`).
-7. **Live Free Disk Space Readout (`get_disk_space`)** — least-privilege Tauri command probing the active download volume via `dm_platform::probe_volume` (no arbitrary WebView paths), rendered in `StatusBar.svelte` with low-space warning below 5 GiB.
-8. **Offline SVG QR Code for Mobile Companion PWA** — zero-dependency ISO/IEC 18004 Byte-mode QR encoder (`apps/desktop/src/lib/qrSvg.ts`) rendering an inline `<svg>` QR code in `GeneralSettings.svelte`.
-9. **Inline Quick-Filter Smart Chips** — `Video`, `Archives`, `Software`, `Documents`, `Audio`, `Today`, and `Large > 100 MB` chips plus Recent Clipboard Links tray in `App.svelte`.
+- **Speed limit from the bar at the bottom.**
+- **"Hide on this site"** in the menu of the button on videos, and a way to show it again.
+- **A card in the details that says what went wrong** and offers the step that helps.
+- **Backup** of rules, schedule, sound and appearance as a file, without secrets.
+- **First steps** for the browser, the folder and video sites.
+- **A sound** when downloads are complete, with quiet hours. It is off at first.
+- **Free space** of the download folder, with a warning when it is low.
+- **QR code** for the address of a saved computer, made without any request.
+
+## Capabilities
+
+### New Capabilities
+
+None.
+
+### Modified Capabilities
+
+- `high-density-download-ui`: speed limit, reasons with a next step, backup, sound, free space and QR code.
+- `stream-sniffer-and-linkgrabber-v2`: hiding the button on one site.
+
+## Impact
+
+- One command is added to the shell: `get_disk_space`. It takes no path.
+- **ADRs affected but unchanged:** ADR-005 (desktop shell), ADR-011 (extension).
+- **SLOs** (`docs/architecture/01_PRODUCT_SCOPE_AND_SLOS.md`): unchanged. No npm runtime dependency and no crate is added.
+
+## Non-Goals
+
+- Secrets in a backup, a backup in the cloud, and sounds from files of the user.
