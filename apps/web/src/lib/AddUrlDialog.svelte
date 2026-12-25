@@ -19,11 +19,14 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
 
-  let urls = $derived(parseUrls(text));
+  let { urls, problem } = $derived(parseUrls(text));
 
-  async function submit(e: SubmitEvent) {
-    e.preventDefault();
-    if (urls.length === 0 || busy) return;
+  async function submit() {
+    if (busy) return;
+    if (problem || urls.length === 0) {
+      error = problem ?? "Enter a link first.";
+      return;
+    }
     busy = true;
     error = null;
     const total = urls.length;
@@ -39,17 +42,42 @@
   }
 </script>
 
-<Dialog title="Add downloads" width={520} {onClose}>
-  <form class="stack" onsubmit={submit}>
-    <div class="field">
-      <label for="add-urls">One URL per line (http, https; supports [01-24] batch wildcards)</label>
-      <textarea id="add-urls" class="mono" rows="6" bind:value={text} spellcheck="false" autocapitalize="none" data-autofocus></textarea>
-    </div>
-    <label class="check"><input type="checkbox" bind:checked={paused} /> Add paused</label>
-    {#if error}<p class="message err" role="alert">{error}</p>{/if}
-    <div class="actions">
-      <button type="button" class="btn" onclick={onClose}>Cancel</button>
-      <button type="submit" class="btn primary" disabled={busy || urls.length === 0}>{busy ? "Adding…" : "Add"}</button>
-    </div>
-  </form>
+<Dialog title="Add download" width={520} {onClose} onSubmit={() => void submit()}>
+  <div class="field">
+    <label for="add-urls">Links</label>
+    <textarea
+      id="add-urls"
+      rows={Math.min(8, Math.max(3, text.split("\n").length))}
+      bind:value={text}
+      placeholder="Paste one or more links"
+      spellcheck="false"
+      autocapitalize="none"
+      aria-describedby="add-hint"
+      aria-invalid={error !== null}
+      data-autofocus
+      oninput={() => (error = null)}
+    ></textarea>
+    <span id="add-hint" class="hint">
+      One link in each line. part[01-24].rar stands for 24 links. The files go to this server.
+    </span>
+  </div>
+  {#if error}<p class="message err" role="alert">{error}</p>{/if}
+  {#snippet footer()}
+    <label class="check"><input type="checkbox" bind:checked={paused} /> Start paused</label>
+    <button type="button" class="btn" onclick={onClose}>Cancel</button>
+    <button type="submit" class="btn primary" disabled={busy}>
+      {busy ? "Adding…" : urls.length > 1 ? `Add ${urls.length} downloads` : "Add download"}
+    </button>
+  {/snippet}
 </Dialog>
+
+<style>
+  .check {
+    margin-right: auto;
+  }
+  @media (max-width: 719px) {
+    .check {
+      flex: 1 0 100%;
+    }
+  }
+</style>

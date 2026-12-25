@@ -30,8 +30,13 @@ export const SHARED_FILES = [
   "src/lib/focusTrap.ts",
   "src/lib/fileKind.ts",
   "src/lib/slowness.ts",
+  "src/lib/format.ts",
+  "src/lib/errorRecovery.ts",
+  "src/lib/wildcards.ts",
   "src/lib/components/Dialog.svelte",
+  "src/lib/components/Menu.svelte",
   "src/lib/components/WhySlow.svelte",
+  "src/lib/components/shell/SpeedSparkline.svelte",
 ];
 
 /** Returns the differences between two `{ name: Buffer }` folders. */

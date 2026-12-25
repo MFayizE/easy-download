@@ -40,10 +40,23 @@ export function formatPercent(downloaded: number, total: number | null): number 
   return Math.max(0, Math.min(100, (downloaded / total) * 100));
 }
 
-export function formatTime(epochMs: number): string {
-  if (!epochMs || !Number.isFinite(epochMs)) return "—";
-  const d = new Date(epochMs);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+const SAME_YEAR = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+const OTHER_YEAR = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
+/** The time of today, and the day of anything older. */
+export function formatWhen(epochMs: number, now = new Date()): string {
+  if (!epochMs || !Number.isFinite(epochMs)) return "";
+  const at = new Date(epochMs);
+  if (at.toDateString() === now.toDateString()) {
+    return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  }
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (at.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return (at.getFullYear() === now.getFullYear() ? SAME_YEAR : OTHER_YEAR).format(at);
 }
 
 export function formatProtocol(proto: string | undefined): string {
@@ -53,10 +66,22 @@ export function formatProtocol(proto: string | undefined): string {
   return "—";
 }
 
-export function formatStateLabel(state: string, pauseReason?: string | null): string {
-  if (state === "AwaitingRefresh") return "Link expired";
+const STATE_LABELS: Partial<Record<string, string>> = {
+  Running: "Downloading",
+  Probing: "Connecting",
+  Verifying: "Checking",
+  Finalizing: "Finishing",
+  AwaitingRefresh: "Needs a new link",
+};
+
+export function formatStateLabel(
+  state: string,
+  pauseReason?: string | null,
+  errorCode?: string | null,
+): string {
   if (state === "Paused" && pauseReason === "metered") return "Metered pause";
-  return state;
+  if (state === "Queued" && errorCode) return "Trying again";
+  return STATE_LABELS[state] ?? state;
 }
 
 export function stateTone(state: string): "success" | "warning" | "danger" | "info" | "muted" {
@@ -76,3 +101,10 @@ export function stateTone(state: string): "success" | "warning" | "danger" | "in
       return "muted";
   }
 }
+
+/** Why a download failed or waits, without the technical part. */
+export const shortReason = (message: string | null | undefined): string =>
+  message?.split(" Details: ")[0] ?? "";
+
+/** The time of day, now. */
+export const clockTime = (): string => new Date().toLocaleTimeString();

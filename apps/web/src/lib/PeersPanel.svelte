@@ -5,10 +5,15 @@
 
   let { id }: { id: string } = $props();
 
-  let peers = $state<DownloadPeers | null>(null);
+  let peers = $state.raw<DownloadPeers | null>(null);
   let error = $state<string | null>(null);
 
-  // Poll while mounted; a different download id restarts the loop.
+  let sources = $derived([
+    ...(peers?.webseeds ?? []).map((w) => ({ ...w, name: w.host, kind: "Web server" })),
+    ...(peers?.peers ?? []).map((p) => ({ ...p, name: p.addr, kind: "Peer" })),
+  ]);
+
+  // Polls while it is shown; another download starts it again.
   $effect(() => {
     const current = id;
     let cancelled = false;
@@ -17,12 +22,15 @@
     const tick = async () => {
       try {
         const next = await api.peers(current);
-        if (!cancelled) {
-          peers = next;
-          error = null;
-        }
+        if (cancelled) return;
+        peers = next;
+        error = null;
       } catch (err) {
-        if (!cancelled) error = err instanceof ApiError && err.status === 403 ? "Your key's scope does not allow this view." : "Peers are unavailable right now.";
+        if (cancelled) return;
+        error =
+          err instanceof ApiError && err.status === 403
+            ? "Your key's scope does not allow this view."
+            : "Peers are unavailable right now.";
       }
     };
     void tick();
@@ -34,51 +42,59 @@
   });
 </script>
 
-<section aria-label="Peers">
-  {#if error}
-    <p class="muted">{error}</p>
-  {:else if peers === null}
-    <p class="muted">Loading peers…</p>
-  {:else if !peers.is_torrent}
-    <p class="muted">Peers are only shown for BitTorrent downloads.</p>
-  {:else}
-    <p>
-      <strong>{peers.peer_count}</strong> peers · {formatBytes(peers.bytes_from_peers)} from peers ·
-      {formatBytes(peers.bytes_from_webseeds)} from web seeds
-    </p>
-    {#if peers.peers_redacted}
-      <p class="muted">Peer addresses are only visible to local clients of the daemon.</p>
-    {/if}
-    {#if peers.webseeds.length > 0}
-      <h3>Web seeds</h3>
-      <ul aria-label="Web seeds">
-        {#each peers.webseeds as w (w.host)}
-          <li class="mono">{w.host} · {formatBytes(w.bytes_downloaded)}{w.evicted ? " · evicted" : ""}</li>
-        {/each}
-      </ul>
-    {/if}
-    {#if peers.peers.length > 0}
-      <h3>Peers</h3>
-      <ul aria-label="Peer addresses">
-        {#each peers.peers as p (p.addr)}
-          <li class="mono">{p.addr} · {formatBytes(p.bytes_downloaded)}{p.evicted ? " · evicted" : ""}</li>
-        {/each}
-      </ul>
-    {/if}
+{#if error}
+  <p class="hint">{error}</p>
+{:else if peers === null}
+  <p class="hint">Loading peers…</p>
+{:else if !peers.is_torrent}
+  <p class="hint">Peers are only shown for BitTorrent downloads.</p>
+{:else}
+  <p class="hint">
+    {peers.peer_count} peers · {formatBytes(peers.bytes_from_peers)} from peers ·
+    {formatBytes(peers.bytes_from_webseeds)} from web servers
+  </p>
+  {#if peers.peers_redacted}
+    <p class="hint">Peer addresses are only visible to local clients of the daemon.</p>
   {/if}
-</section>
+  {#if sources.length > 0}
+    <table aria-label="Peers">
+      <thead>
+        <tr><th>Address</th><th>Kind</th><th class="num">Received</th></tr>
+      </thead>
+      <tbody>
+        {#each sources as source (source.kind + source.name)}
+          <tr>
+            <td class="mono">{source.name}</td>
+            <td>{source.kind}{source.evicted ? " (dropped)" : ""}</td>
+            <td class="num">{formatBytes(source.bytes_downloaded)}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+{/if}
 
 <style>
-  p,
-  h3 {
-    margin: 0 0 var(--sp-2);
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-xs);
   }
-  h3 {
-    font-size: var(--fs-sm);
-    color: var(--text-secondary);
+  th {
+    color: var(--text-muted);
+    font-weight: var(--fw-semibold);
+    text-align: left;
   }
-  ul {
-    margin: 0 0 var(--sp-2);
-    padding-left: var(--sp-4);
+  th,
+  td {
+    height: 26px;
+    padding: 0 var(--sp-2) 0 0;
+    border-bottom: var(--hairline) solid var(--line-hairline);
+  }
+  td:first-child {
+    overflow-wrap: anywhere;
+  }
+  .num {
+    text-align: right;
   }
 </style>

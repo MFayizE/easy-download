@@ -78,7 +78,7 @@ export function applyEvent(rows: Row[], index: Map<string, number>, evt: Downloa
       if (i === undefined) return rows;
       const next = rows.slice();
       const cur = next[i] as Row;
-      next[i] = { ...cur, state: "Failed", error_code: e.code, speed_bps: 0, eta_secs: null };
+      next[i] = { ...cur, state: "Failed", error_code: e.code, error_message: e.message, speed_bps: 0, eta_secs: null };
       return next;
     }
     default:
@@ -90,6 +90,8 @@ export function applyEvent(rows: Row[], index: Map<string, number>, evt: Downloa
 export class Workspace {
   scope = $state<Scope>("read");
   rows = $state.raw<Row[]>([]);
+  /** Whether the list was loaded once. */
+  loaded = $state(false);
   stats = $state.raw<StatsResponse | null>(null);
   link = $state<LinkStatus>("connecting");
   filter = $state<StateFilter>("all");
@@ -159,11 +161,22 @@ export class Workspace {
     if (evt.type === "ProgressBatch") {
       this.globalBps = (evt as Extract<DownloadEvent, { type: "ProgressBatch" }>).global_bps;
     }
+    if (evt.type === "StateChanged") this.recount(evt as Extract<DownloadEvent, { type: "StateChanged" }>);
     const next = applyEvent(this.rows, this.index, evt);
     if (next !== this.rows) this.rows = next;
     // New downloads appear via StateChanged/Queued for an unknown id: pick them up.
     if (evt.type === "StateChanged" && !this.index.has((evt as { id: string }).id)) void this.resync();
     if (evt.type === "Completed" || evt.type === "DownloadFailed") void this.loadStats();
+  }
+
+  /** Moves one download from its old state to the new one, so that the counts need no request. */
+  private recount({ id, to }: { id: string; to: DownloadState }): void {
+    const from = this.rows[this.index.get(id) ?? -1]?.state;
+    if (!this.stats || !from || from === to) return;
+    const counts = { ...this.stats.counts_by_state };
+    counts[from] = Math.max(0, (counts[from] ?? 0) - 1);
+    counts[to] = (counts[to] ?? 0) + 1;
+    this.stats = { ...this.stats, counts_by_state: counts };
   }
 
   /** Full reload of the list and stats (initial load, reconnect, `Lagged`, after a mutation). */
@@ -181,6 +194,7 @@ export class Workspace {
       }
       this.rows = all;
       this.reindex();
+      this.loaded = true;
       this.loadError = null;
       await this.loadStats();
     } catch (err) {

@@ -25,6 +25,8 @@ export interface DownloadSummary {
   downloaded_bytes: number;
   category: string;
   error_code?: string;
+  /** Why it failed or waits, in a sentence for the user. */
+  error_message?: string;
   created_at: number;
   updated_at: number;
   completed_at?: number;

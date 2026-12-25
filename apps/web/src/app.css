@@ -33,22 +33,11 @@ textarea {
   outline-offset: 2px;
 }
 
-.muted {
-  color: var(--text-muted);
-}
-
 /* Phones, and every screen that is used with a finger. */
 @media (max-width: 719px), (pointer: coarse) {
-  .btn,
-  .btn.small,
-  .input,
-  .field :is(input:not([type="checkbox"]), select) {
-    min-width: 40px;
-    height: 40px;
-  }
-  .btn.icon-only,
-  .btn.icon-only.small {
-    width: 40px;
+  :root {
+    --control-h: 40px;
+    --control-h-small: 36px;
   }
   /* A smaller text makes iOS zoom into the field. */
   .input,
@@ -58,8 +47,14 @@ textarea {
   .check {
     min-height: 40px;
   }
-  .check input {
+  .check input[type="checkbox"] {
     width: 20px;
     height: 20px;
+  }
+  .check input[type="checkbox"]:checked::after {
+    top: 2px;
+    left: 5px;
+    width: 5px;
+    height: 10px;
   }
 }

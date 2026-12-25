@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { applyEvent, matchesFilter, toRow } from "./store.svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "./api";
+import { applyEvent, matchesFilter, toRow, Workspace } from "./store.svelte";
 import type { DownloadSummary, Row } from "./types";
 
 const summary = (id: string, over: Partial<DownloadSummary> = {}): DownloadSummary => ({
@@ -63,5 +64,43 @@ describe("applyEvent reducer", () => {
     expect(matchesFilter(r, "all", "Video")).toBe(true);
     expect(matchesFilter(r, "all", "Audio")).toBe(false);
     expect(matchesFilter(toRow(summary("b", { state: "Cancelled" })), "failed", null)).toBe(true);
+  });
+});
+
+describe("counts", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("follow a new state at once, without a request", async () => {
+    class Socket {
+      static last: Socket | null = null;
+      onmessage: (message: { data: string }) => void = () => {};
+      constructor() {
+        Socket.last = this;
+      }
+      close() {}
+    }
+    vi.stubGlobal("WebSocket", Socket);
+    vi.spyOn(api, "list").mockResolvedValue({ items: [summary("a"), summary("b", { state: "Paused" })] });
+    const stats = vi.spyOn(api, "stats").mockResolvedValue({
+      counts_by_state: { Running: 1, Paused: 1 },
+      counts_by_category: {},
+      global_bps: 0,
+      active: 1,
+      queued: 0,
+    });
+    const store = new Workspace();
+    store.start("control");
+    await store.resync();
+    const asked = stats.mock.calls.length;
+
+    const event = { type: "StateChanged", id: "a", from: "Running", to: "Paused", ts_ms: 1 };
+    Socket.last?.onmessage({ data: JSON.stringify(event) });
+
+    expect([store.count("active"), store.count("paused"), store.count("all")]).toEqual([0, 2, 2]);
+    expect(stats).toHaveBeenCalledTimes(asked);
+    store.stop();
   });
 });

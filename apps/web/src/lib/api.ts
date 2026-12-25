@@ -126,7 +126,8 @@ export const api = {
   pauseAll: () => call<{ affected: number }>("POST", "v1/downloads/pause-all"),
   resumeAll: () =>
     call<{ affected: number }>("POST", "v1/downloads/resume-all", { body: { restart_from_zero: false } }),
-  updateSettings: (patch: Partial<SettingsView>) =>
+  /** `null` removes the speed limit; a field that is absent stays as it is. */
+  updateSettings: (patch: Partial<Omit<SettingsView, "global_max_bps">> & { global_max_bps?: number | null }) =>
     call<SettingsView>("PUT", "v1/settings", { body: patch }),
 };
 

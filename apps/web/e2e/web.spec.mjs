@@ -42,9 +42,9 @@ const rowOf = (page, name) => page.getByRole("row", { name: new RegExp(name.repl
 /** Adds a paused download, which needs no network, and returns its row. */
 async function addPaused(page, name) {
   await page.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByLabel(/One URL per line/).fill(`https://example.com/${name}`);
-  await page.getByLabel("Add paused").check();
-  await page.getByRole("dialog", { name: "Add downloads" }).getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByLabel("Links").fill(`https://example.com/${name}`);
+  await page.getByLabel("Start paused").check();
+  await page.getByRole("dialog", { name: "Add download" }).getByRole("button", { name: "Add download" }).click();
   const row = rowOf(page, name);
   await expect(row).toBeVisible();
   await expect(row).toContainText("Paused");
@@ -255,7 +255,7 @@ test("on a phone the filters stay usable, targets are large enough and nothing o
   await filters.getByRole("button", { name: /^All/ }).click();
   await expect(slow).toBeVisible();
   // The strip scrolls to the categories; the page itself does not move.
-  const category = filters.getByRole("list", { name: "Categories" }).getByRole("button").last();
+  const category = filters.getByRole("list", { name: "Types" }).getByRole("button").last();
   await category.scrollIntoViewIfNeeded();
   await category.click();
   await expect(category).toHaveAttribute("aria-pressed", "true");

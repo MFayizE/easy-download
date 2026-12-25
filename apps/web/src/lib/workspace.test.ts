@@ -100,23 +100,35 @@ describe("removing a download", () => {
   });
 });
 
+describe("the list", () => {
+  it("keeps the keyboard when the clicked row is scrolled away", async () => {
+    await openWorkspace([summary(), summary({ id: "2", filename: "other.zip" })]);
+    const row = screen.getByRole("row", { name: /setup\.exe/ });
+    row.focus();
+    await fireEvent.click(row);
+    expect(document.activeElement).toBe(screen.getByRole("grid", { name: "Downloads" }));
+  });
+});
+
 describe("dialogs", () => {
   it("keep Tab inside and give the focus back", async () => {
     await openWorkspace([summary()]);
     const add = screen.getByRole("button", { name: "Add" });
     add.focus();
     await fireEvent.click(add);
-    const dialog = screen.getByRole("dialog", { name: "Add downloads" });
-    expect(document.activeElement).toBe(within(dialog).getByLabelText(/One URL per line/));
+    const dialog = screen.getByRole("dialog", { name: "Add download" });
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("Links"));
     const close = within(dialog).getByRole("button", { name: "Close" });
-    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
-    cancel.focus();
-    // "Add" is disabled while the field is empty, so this is the last control.
-    await fireEvent.keyDown(cancel, { key: "Tab" });
+    const last = within(dialog).getByRole("button", { name: "Add download" });
+    // Nothing is added without a link, and the dialog says so.
+    await fireEvent.click(last);
+    expect(within(dialog).getByRole("alert").textContent).toBe("Enter a link first.");
+    last.focus();
+    await fireEvent.keyDown(last, { key: "Tab" });
     expect(document.activeElement).toBe(close);
     await fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(cancel);
-    await fireEvent.keyDown(cancel, { key: "Escape" });
+    expect(document.activeElement).toBe(last);
+    await fireEvent.keyDown(last, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(add);
   });
@@ -125,9 +137,9 @@ describe("dialogs", () => {
     const onAdd = vi.fn().mockResolvedValue(["https://b.example/2"]);
     const onClose = vi.fn();
     render(AddUrlDialog, { onAdd, onClose });
-    const field = screen.getByLabelText(/One URL per line/) as HTMLTextAreaElement;
+    const field = screen.getByLabelText("Links") as HTMLTextAreaElement;
     await fireEvent.input(field, { target: { value: "https://a.example/1\nhttps://b.example/2" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Add 2 downloads" }));
     expect((await screen.findByRole("alert")).textContent).toContain("1 of 2 could not be added");
     expect(field.value).toBe("https://b.example/2");
     expect(onClose).not.toHaveBeenCalled();
@@ -137,12 +149,12 @@ describe("dialogs", () => {
 describe("filters", () => {
   it("show counts, choose one state, and switch a category on and off", async () => {
     await openWorkspace([summary(), summary({ id: "2", filename: "other.zip", category: "archives", state: "Completed" })]);
-    const queue = screen.getByRole("list", { name: "Queue" });
+    const queue = screen.getByRole("list", { name: "States" });
     const completed = await within(queue).findByRole("button", { name: /Completed\s*1/ });
     await fireEvent.click(completed);
     expect(completed.getAttribute("aria-current")).toBe("true");
     expect(screen.queryByRole("row", { name: /setup\.exe/ })).toBeNull();
-    await fireEvent.click(within(queue).getByRole("button", { name: /^All\s*2/ }));
+    await fireEvent.click(within(queue).getByRole("button", { name: /^All downloads\s*2/ }));
     const programs = screen.getByRole("button", { name: /programs/ });
     await fireEvent.click(programs);
     expect(programs.getAttribute("aria-pressed")).toBe("true");
@@ -178,7 +190,7 @@ describe("why is this slow", () => {
     pane(row({ state: "Running" }));
     await vi.advanceTimersByTimeAsync(0);
     expect(screen.getByText("The server limits the speed of each connection.")).toBeTruthy();
-    expect(screen.getByText(/4 of 8 connections · 100 KB\/s for each connection/)).toBeTruthy();
+    expect(screen.getByText(/4 of 8 connections, 100 KB\/s for each connection/)).toBeTruthy();
     expect(diagnostics).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(2000);
     expect(diagnostics).toHaveBeenCalledTimes(2);

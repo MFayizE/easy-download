@@ -25,7 +25,16 @@ describe("login error guidance", () => {
 
 describe("parseUrls", () => {
   it("keeps one trimmed URL per non-empty line", () => {
-    expect(parseUrls(" https://a/x \r\n\n  magnet:?xt=urn:btih:abc\n")).toEqual(["https://a/x", "magnet:?xt=urn:btih:abc"]);
-    expect(parseUrls("   \n")).toEqual([]);
+    const text = " https://a/x \r\n\n  magnet:?xt=urn:btih:abc\nhttps://a/x";
+    expect(parseUrls(text)).toEqual({ urls: ["https://a/x", "magnet:?xt=urn:btih:abc"], problem: null });
+    expect(parseUrls("   \n")).toEqual({ urls: [], problem: null });
+  });
+
+  it("writes out a pattern, and says what it cannot use", () => {
+    expect(parseUrls("https://a.test/p[08-10].zip").urls).toEqual(["08", "09", "10"].map((n) => `https://a.test/p${n}.zip`));
+    expect(parseUrls("https://a.test/[1-9999]").problem).toContain("more than 500 links");
+    const mixed = parseUrls("hello\nhttps://a.test/1");
+    expect(mixed.urls).toEqual(["https://a.test/1"]);
+    expect(mixed.problem).toContain("“hello” is not a link");
   });
 });

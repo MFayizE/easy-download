@@ -5,7 +5,10 @@
   import { explainLoginError as explain } from "./explain";
   import type { Scope } from "./types";
 
-  let { onSignedIn, banner = null }: { onSignedIn: (s: Scope) => void; banner?: string | null } = $props();
+  let {
+    onSignedIn,
+    banner = null,
+  }: { onSignedIn: (s: Scope) => void; banner?: string | null } = $props();
 
   let key = $state("");
   let busy = $state(false);
@@ -13,7 +16,11 @@
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
-    if (busy || key.trim() === "") return;
+    if (busy) return;
+    if (key.trim() === "") {
+      error = "Enter your API key first.";
+      return;
+    }
     busy = true;
     error = null;
     try {
@@ -28,12 +35,12 @@
   }
 </script>
 
-<main class="login">
-  <form class="card" onsubmit={submit}>
-    <div class="lockup">
-      <BrandMark size={64} />
-      <h1>Downdeck</h1>
-      <p class="subtitle">Sign in to manage the downloads of this server.</p>
+<main>
+  <form onsubmit={submit} novalidate>
+    <div><BrandMark wordmark size={34} /></div>
+    <div>
+      <h1>Sign in</h1>
+      <p class="about">to the downloads of <strong>{location.host}</strong></p>
     </div>
     {#if banner}
       <p class="message warn" role="status">{banner}</p>
@@ -46,74 +53,75 @@
         id="api-key"
         name="password"
         type="password"
-        class="mono"
         bind:value={key}
         autocomplete="current-password"
         spellcheck="false"
-        placeholder="ddk_xxxxxxxx_…"
-        aria-describedby={error ? "login-error" : undefined}
+        placeholder="ddk_…"
+        aria-invalid={error !== null}
+        aria-describedby={error ? "login-error" : "login-hint"}
       />
+      <span id="login-hint" class="hint">Make one on the server: <code>downdeck-daemon remote-key create</code></span>
     </div>
     {#if error}
       <p id="login-error" class="message err" role="alert">{error}</p>
     {/if}
-    <button class="btn primary" type="submit" disabled={busy || key.trim() === ""}>
-      {busy ? "Signing in…" : "Sign in"}
-    </button>
-    <p class="hint note"><Icon name="lock" size={16} /> The key is sent once. This page never stores it.</p>
+    <button class="btn primary" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
   </form>
+  <footer>
+    <Icon name="lock" size={16} />
+    <span>The key is sent once. This page never stores it.</span>
+  </footer>
 </main>
 
 <style>
-  .login {
+  main {
+    display: flex;
+    flex-direction: column;
     height: 100%;
-    display: grid;
-    /* Centred, but never cut off at the top on a low screen. */
-    align-items: safe center;
-    justify-items: center;
-    padding: var(--sp-4);
-    background: var(--bg-app);
+    background: var(--bg-surface);
     overflow-y: auto;
   }
-  .card {
-    width: min(400px, 100%);
+  form {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-4);
-    padding: 28px;
-    background: var(--bg-surface);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-dialog);
-  }
-  .lockup {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    text-align: center;
+    gap: var(--sp-5);
+    width: min(340px, 100% - 2 * var(--sp-4));
+    margin: auto;
+    padding: var(--sp-5) 0;
   }
   h1 {
-    margin: var(--sp-3) 0 var(--sp-1);
-    font-size: 24px;
-    font-weight: 800;
-    letter-spacing: -0.035em;
-    line-height: 30px;
-  }
-  p {
     margin: 0;
+    font-size: var(--fs-xl);
+    font-weight: var(--fw-bold);
+    letter-spacing: -0.015em;
+    line-height: 28px;
   }
-  .subtitle {
-    color: var(--text-muted);
-    font-size: var(--fs-sm);
+  .about {
+    margin: 0;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
   }
-  .field input,
-  .btn {
+  .about strong {
+    font-weight: var(--fw-semibold);
+  }
+  form :is(.field input, .btn) {
     height: 38px;
   }
-  .note {
+  code {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  footer {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: var(--sp-2);
+    min-height: var(--deck-h);
+    padding: 0 var(--sp-4);
+    background: var(--deck-bg);
+    color: var(--deck-muted);
+    font-size: var(--fs-sm);
   }
 </style>

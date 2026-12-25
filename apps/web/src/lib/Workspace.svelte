@@ -1,16 +1,19 @@
 <script lang="ts">
   import { tick } from "svelte";
   import AddUrlDialog from "./AddUrlDialog.svelte";
-  import DetailPane from "./DetailPane.svelte";
-  import DownloadTable from "./DownloadTable.svelte";
-  import FilterBar from "./FilterBar.svelte";
+  import { api } from "./api";
   import BrandMark from "./brand/BrandMark.svelte";
   import Icon from "./brand/Icon.svelte";
+  import Menu, { type MenuItem } from "./components/Menu.svelte";
+  import DeckBar from "./DeckBar.svelte";
+  import DetailPane from "./DetailPane.svelte";
+  import DownloadTable from "./DownloadTable.svelte";
+  import EmptyList from "./EmptyList.svelte";
+  import FilterBar from "./FilterBar.svelte";
+  import { FILTERS } from "./filters";
+  import { narrow, systemDark } from "./media";
   import RemoveDialog from "./RemoveDialog.svelte";
   import SettingsDialog from "./SettingsDialog.svelte";
-  import { api } from "./api";
-  import { formatSpeed } from "./format";
-  import { systemDark } from "./media";
   import { Workspace } from "./store.svelte";
   import type { Row, Scope } from "./types";
 
@@ -100,73 +103,136 @@
     if (done && selectedId === row.id) await closeDetails();
   }
 
-  let empty = $derived(
-    ws.loadError ?? (ws.query.trim() ? "No downloads match your search." : "No downloads here yet."),
-  );
+  let title = $derived.by(() => {
+    if (ws.query.trim() !== "") return "Search results";
+    const state = FILTERS.find((f) => f.id === ws.filter)?.label ?? "";
+    if (ws.category === null) return state;
+    const type = ws.category.charAt(0).toUpperCase() + ws.category.slice(1);
+    return ws.filter === "all" ? type : `${type}, ${state.toLowerCase()}`;
+  });
+
+  /** What is not about one download. A phone has no sidebar, so there it is a menu. */
+  let general = $derived<MenuItem[]>([
+    ...(ws.isAdmin
+      ? [{ label: "Settings", icon: "settings" as const, run: () => (settingsOpen = true) }]
+      : []),
+    {
+      label: dark ? "Light theme" : "Dark theme",
+      icon: dark ? "sun" : "moon",
+      run: () => (theme = dark ? "light" : "dark"),
+    },
+    { label: "Sign out", icon: "lock", run: () => void signOut() },
+  ]);
+  let menu = $state<{ x: number; y: number } | null>(null);
+  let menuWasOpen = false;
+
+  function openMenu(e: MouseEvent & { currentTarget: HTMLElement }) {
+    const { left, bottom } = e.currentTarget.getBoundingClientRect();
+    menu = menuWasOpen ? null : { x: left, y: bottom + 4 };
+    menuWasOpen = false;
+  }
 </script>
 
 <div class="app">
-  <header class="toolbar" role="toolbar" aria-label="Main toolbar">
-    <span class="brand"><BrandMark wordmark size={22} /></span>
-    <div class="group commands">
-      {#if ws.canControl}
-        <button class="btn primary" type="button" onclick={() => (adding = true)}><Icon name="plus" size={16} /> Add</button>
-        <button class="btn icon-only" type="button" aria-label="Pause all" title="Pause all" onclick={() => void ws.act(() => api.pauseAll(), "Paused all active downloads.")}><Icon name="pause" size={16} /></button>
-        <button class="btn icon-only" type="button" aria-label="Resume all" title="Resume all" onclick={() => void ws.act(() => api.resumeAll(), "Resumed all paused downloads.")}><Icon name="play" size={16} /></button>
-      {:else}
-        <span class="badge" title="This key can only view"><Icon name="eye" size={16} /> view only</span>
-      {/if}
-    </div>
-    <label class="search">
-      <span class="sr-only">Search history</span>
-      <Icon name="search" size={16} />
-      <input type="search" class="input" placeholder="Search" value={ws.query} oninput={(e) => ws.setQuery(e.currentTarget.value)} />
-    </label>
-    <div class="group status">
-      <span class="num" title="Speed of all downloads">{formatSpeed(ws.globalBps)}</span>
-      <span class={`link ${ws.link}`} role="status" aria-label={`Live updates: ${ws.link}`} title={`Live updates: ${ws.link}`}>
-        <Icon name={ws.link === "live" ? "connection" : ws.link === "closed" ? "alert" : "refresh"} size={16} />
-        <span class="link-text">{ws.link}</span>
-      </span>
-      {#if ws.canControl}<span class="badge scope" title="What your key may do" aria-label={`Key scope ${scope}`}>{scope}</span>{/if}
-    </div>
-    <div class="group">
-      <button class="btn ghost icon-only" type="button" aria-label="Toggle theme" title={dark ? "Light theme" : "Dark theme"} onclick={() => (theme = dark ? "light" : "dark")}>
-        <Icon name={dark ? "sun" : "moon"} size={16} />
-      </button>
-      {#if ws.isAdmin}
-        <button class="btn ghost icon-only" type="button" aria-label="Settings" title="Settings" onclick={() => (settingsOpen = true)}><Icon name="settings" size={16} /></button>
-      {/if}
-      <button class="btn ghost" type="button" onclick={() => void signOut()}>Sign out</button>
-    </div>
-  </header>
+  <div class="window">
+    {#if !narrow.current}
+      <div class="side">
+        <span class="brand"><BrandMark wordmark size={22} /></span>
+        <FilterBar {ws} />
+        <div class="foot">
+          {#each general as item (item.label)}
+            <button type="button" onclick={item.run}>
+              {#if item.icon}<Icon name={item.icon} size={16} />{/if}
+              {item.label}
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
 
-  <div class="main">
-    <FilterBar {ws} />
-    <section class="content">
-      <DownloadTable rows={ws.visible} {selectedId} onSelect={(row) => (selectedId = row.id)} emptyMessage={empty} />
-      {#if selected}
-        {#key selected.id}
-          <DetailPane
-            row={selected}
-            canControl={ws.canControl}
-            onAct={(run, done) => void ws.act(run, done)}
-            onRemove={() => (removing = selected)}
-            onClose={() => void closeDetails()}
+    <div class="content">
+      <header class="topbar" role="toolbar" aria-label="Main toolbar">
+        {#if narrow.current}<BrandMark size={26} />{/if}
+        <label class="search">
+          <span class="sr-only">Search the downloads</span>
+          <Icon name="search" size={16} />
+          <input
+            type="search"
+            class="input"
+            placeholder="Search"
+            value={ws.query}
+            oninput={(e) => ws.setQuery(e.currentTarget.value)}
           />
-        {/key}
-      {/if}
-    </section>
+        </label>
+        {#if ws.canControl}
+          <button class="btn primary" type="button" onclick={() => (adding = true)}>
+            <Icon name="plus" size={16} /> Add
+          </button>
+        {:else}
+          <span class="badge" title="This key can only view"><Icon name="eye" size={16} /> view only</span>
+        {/if}
+        {#if narrow.current}
+          <button
+            type="button"
+            class="btn ghost icon-only"
+            aria-label="Menu"
+            aria-haspopup="menu"
+            aria-expanded={menu !== null}
+            onpointerdown={() => (menuWasOpen = menu !== null)}
+            onclick={openMenu}
+          >
+            <Icon name="more" size={20} />
+          </button>
+        {/if}
+      </header>
+      {#if narrow.current}<FilterBar {ws} />{/if}
+
+      <main class="sheet">
+        <div class="list">
+          <div class="viewbar">
+            <h1>{title}</h1>
+            <span class="total num" role="status">{ws.visible.length.toLocaleString()}</span>
+          </div>
+          {#if ws.visible.length > 0}
+            <DownloadTable rows={ws.visible} {selectedId} onSelect={(row) => (selectedId = row.id)} />
+          {:else}
+            <EmptyList {ws} onAdd={() => (adding = true)} />
+          {/if}
+        </div>
+        {#if selected}
+          {#key selected.id}
+            <DetailPane
+              row={selected}
+              canControl={ws.canControl}
+              onAct={(run, done) => void ws.act(run, done)}
+              onRemove={() => (removing = selected)}
+              onClose={() => void closeDetails()}
+            />
+          {/key}
+        {/if}
+      </main>
+    </div>
   </div>
+  <DeckBar {ws} />
 
   {#if ws.notice}
     <div class="toast" role="status">
       <span>{ws.notice}</span>
-      <button class="btn ghost icon-only" type="button" aria-label="Dismiss" onclick={() => (ws.notice = null)}><Icon name="close" size={16} /></button>
+      <button
+        class="btn ghost icon-only small"
+        type="button"
+        aria-label="Dismiss"
+        onclick={() => (ws.notice = null)}
+      >
+        <Icon name="close" size={16} />
+      </button>
     </div>
   {/if}
 </div>
 
+{#if menu}
+  <Menu {...menu} label="Menu" items={general} onClose={() => (menu = null)} />
+{/if}
 {#if adding}
   <AddUrlDialog
     initialText={sharedUrl}
@@ -178,7 +244,10 @@
   />
 {/if}
 {#if settingsOpen}
-  <SettingsDialog onClose={() => (settingsOpen = false)} onError={(e) => ws.handleError(e, "Request failed.")} />
+  <SettingsDialog
+    onClose={() => (settingsOpen = false)}
+    onError={(e) => ws.handleError(e, "Request failed.")}
+  />
 {/if}
 {#if removing}
   {@const row = removing}
@@ -187,137 +256,176 @@
 
 <style>
   .app {
-    height: 100%;
     display: flex;
+    flex-direction: column;
+    height: 100%;
+    background: var(--bg-app);
+  }
+  .window {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+  .side {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: var(--sidebar-w);
+  }
+  .brand {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: var(--topbar-h);
+    padding: 0 18px;
+  }
+  .foot {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: var(--sp-2);
+  }
+  .foot button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 30px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+  }
+  .foot button:hover {
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+  }
+  .foot button:focus-visible {
+    outline-offset: -2px;
+  }
+  .foot button > :global(.icon) {
+    color: var(--text-muted);
+  }
+  .content {
+    display: flex;
+    flex: 1;
     flex-direction: column;
     min-width: 0;
   }
-  .toolbar {
-    min-height: var(--toolbar-h);
-    flex-shrink: 0;
+  .topbar {
     display: flex;
-    flex-wrap: wrap;
+    flex: none;
     align-items: center;
-    gap: var(--sp-2) var(--sp-3);
-    padding: var(--sp-2) var(--sp-4);
-    background: var(--bg-surface);
-    border-bottom: var(--hairline) solid var(--line-hairline);
-  }
-  .brand {
-    margin-right: var(--sp-2);
-  }
-  .group {
-    display: flex;
-    align-items: center;
-    gap: 6px;
+    gap: var(--sp-2);
+    height: var(--topbar-h);
+    padding: 0 var(--sp-3) 0 0;
   }
   .search {
     position: relative;
-    flex: 1 1 140px;
-    max-width: 280px;
+    display: flex;
+    flex: 1;
+    align-items: center;
+    max-width: 560px;
+    margin-right: auto;
   }
   .search > :global(.icon) {
     position: absolute;
-    left: 10px;
-    top: calc(50% - 8px);
+    left: 11px;
     color: var(--text-muted);
     pointer-events: none;
   }
   .search input {
     width: 100%;
-    padding-left: 32px;
+    height: 34px;
+    padding-left: 36px;
   }
-  .status {
-    margin-left: auto;
-    font-size: var(--fs-sm);
-  }
-  .status .num {
-    min-width: 72px;
-    font-weight: var(--fw-semibold);
-  }
-  .badge {
-    text-transform: capitalize;
-  }
-  .link {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 2px 8px;
-    border-radius: var(--radius-pill);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-semibold);
-    text-transform: capitalize;
-  }
-  .link.live {
-    background: var(--status-success-bg);
-    color: var(--status-success);
-  }
-  .link.reconnecting,
-  .link.connecting {
-    background: var(--status-warning-bg);
-    color: var(--status-warning);
-  }
-  .link.closed {
-    background: var(--status-danger-bg);
-    color: var(--status-danger);
-  }
-  .main {
+  /* The list lies on the page like a sheet: the lines are at its top and its left side only. */
+  .sheet {
+    display: flex;
     flex: 1;
     min-height: 0;
-    display: flex;
+    border: solid var(--line-hairline);
+    border-width: var(--hairline) 0 0 var(--hairline);
+    border-top-left-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    overflow: hidden;
   }
-  .content {
-    position: relative;
+  .list {
+    display: flex;
     flex: 1;
+    flex-direction: column;
     min-width: 0;
     min-height: 0;
+  }
+  .viewbar {
     display: flex;
-    flex-direction: column;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-2);
+    height: var(--viewbar-h);
+    padding: 0 var(--sp-4);
+  }
+  h1 {
+    margin: 0;
+    font-size: var(--fs-lg);
+    font-weight: var(--fw-bold);
+    letter-spacing: -0.01em;
+  }
+  .total {
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
   }
   .toast {
     position: fixed;
-    bottom: var(--sp-4);
-    left: 50%;
-    transform: translateX(-50%);
-    width: max-content;
-    max-width: calc(100vw - 24px);
+    right: var(--sp-3);
+    bottom: calc(var(--deck-h) + var(--sp-3));
+    z-index: 20;
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
+    gap: 10px;
+    max-width: min(440px, 100vw - 2 * var(--sp-3));
+    min-height: 40px;
+    padding: 6px 8px 6px var(--sp-3);
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: 8px;
     background: var(--bg-surface);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-md);
     box-shadow: var(--shadow-popover);
+    font-size: var(--fs-sm);
     overflow-wrap: anywhere;
-    z-index: 20;
   }
-  @media (max-width: 899px) {
-    .status .num {
-      min-width: 0;
-    }
-    .link-text,
-    .scope {
-      display: none;
+  @media (pointer: coarse) {
+    .foot button {
+      height: 40px;
     }
   }
-  /* Two rows: the name with the commands, then the search with the rest. */
-  @media (max-width: 719px) {
-    .toolbar {
-      gap: var(--sp-2);
-    }
-    .commands {
-      margin-left: auto;
-    }
-    .search {
-      flex-basis: 96px;
-      max-width: none;
-    }
-    .group {
-      gap: var(--sp-1);
-    }
-    .main {
+  @media (max-width: 979px) {
+    .sheet {
       flex-direction: column;
+    }
+  }
+  @media (max-width: 719px) {
+    .topbar {
+      height: 56px;
+      padding: 0 var(--sp-3);
+    }
+    .search input {
+      height: 40px;
+    }
+    .sheet {
+      border-left: 0;
+      border-top-left-radius: 0;
+    }
+    /* The chosen entry of the strip above says the same. */
+    .viewbar {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
     }
   }
 </style>
