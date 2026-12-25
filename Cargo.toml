@@ -220,6 +220,32 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.secret-service]
 opt-level = "s"
+# Routes, names, settings and connection setup: they run once for each request or start, not for each
+# block of data. This keeps the daemon and the container image within their limits.
+[profile.release.package.axum]
+opt-level = "s"
+[profile.release.package.axum-core]
+opt-level = "s"
+[profile.release.package.hickory-net]
+opt-level = "s"
+[profile.release.package.hickory-proto]
+opt-level = "s"
+[profile.release.package.hickory-resolver]
+opt-level = "s"
+[profile.release.package.jiff]
+opt-level = "s"
+[profile.release.package.regex-syntax]
+opt-level = "s"
+[profile.release.package.roxmltree]
+opt-level = "s"
+[profile.release.package.rusqlite]
+opt-level = "s"
+[profile.release.package.ssh-key]
+opt-level = "s"
+[profile.release.package.suppaftp]
+opt-level = "s"
+[profile.release.package.tracing-subscriber]
+opt-level = "s"
 
 # Phase 6 M6.6: keep the plugin sandbox engine fast in debug/test builds so the hostile-plugin suite
 # measures the real containment timing (fuel traps, watchdog) instead of unoptimised interpreter speed.
