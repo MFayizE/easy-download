@@ -31,11 +31,11 @@ The first version of this list marked everything as done. The review of 2026-12-
 
 ## 7. Library parts without a caller
 
-Each of these has code and unit tests, but no route, setting or program uses it. It is not a feature until the task is done, or the code is removed.
+Each of these had code and unit tests, but no route, setting or program used it. The change `helpers-and-connected-features` connected all but 7.4.
 
-- [ ] 7.1 Named queues (`dm-core/src/queues.rs`, `DownloadQueueSpec`): scheduler, routes, storage and interface.
-- [ ] 7.2 Watch folder (`dm-daemon/src/watch_folder.rs`): setting, start in the daemon and interface.
-- [ ] 7.3 Presets for FFmpeg (`ExtractMp3`, `ConvertMp4H264`, `Trim`): route and interface.
+- [x] 7.1 Named queues (`dm-core/src/queues.rs`, `DownloadQueueSpec`): scheduler, routes, storage and interface.
+- [x] 7.2 Watch folder (`dm-daemon/src/watch_folder.rs`): setting, start in the daemon and interface.
+- [x] 7.3 Presets for FFmpeg (`ExtractMp3`, `ConvertMp4H264`, `Trim`): route and interface.
 - [ ] 7.4 Cookie file for `yt-dlp` (`write_ephemeral_netscape_cookies`): the consent of the user and the way from the extension.
-- [ ] 7.5 Mirrors of one file in a list of links (`dedup_mirrors`).
-- [ ] 7.6 Further pages of a list in the link page (`expandPaginationSeries`).
+- [x] 7.5 Mirrors of one file in a list of links (`dedup_mirrors`).
+- [x] 7.6 Further pages of a list in the link page (`expandPaginationSeries`).

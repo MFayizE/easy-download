@@ -52,6 +52,10 @@ Everything that listens on a network or runs third-party code is off by default.
 - **Terminal:** `downdeck tui` has the same status colours and respects `NO_COLOR`.
 - **Works offline:** the font (Manrope, OFL-1.1) and the icons (Feather, MIT) are part of the program. Their licences ship with it.
 
+- **First start:** one screen shows which browsers are connected and offers the free helpers (`yt-dlp` with Deno, `FFmpeg`). The Windows installer asks the same with two ticks. Downdeck loads only what you tick, and checks it; no installer contains a helper.
+- **Archives:** extract one now or when it is complete, with a password, from the save window, the list or the details. Each archive gets a folder of its own.
+- **More for power users:** named queues with their own limits and hours, a watch folder for lists of links, MP3, MP4 and cutting with `FFmpeg`, several addresses for one file, and the links of all pages of a list in the browser.
+
 ---
 
 ## Locked SLO Targets

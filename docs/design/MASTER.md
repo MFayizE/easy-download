@@ -150,6 +150,7 @@ Raw colours stand only in `src/styles/tokens.css`. The desktop app and the web p
 - From left to right: graph of the last minute (one point for each second, growing from the right), speed, limit; what is running; free space of the download folder; what happens when all is done; "Resume all" and "Pause all".
 - The speed is a button that opens the speed limits. The words "by schedule" or "busy connection" say who set a limit.
 - A command that would do nothing is not shown. Below 900 px the commands become icons.
+- Beside the free space stand two small counts with marks: browsers that are connected, and helper programs that are ready. The first opens "Browser and video", the second the list of helpers. The word is there as well as the colour.
 - The web page has the same bar without the space and the power action. The popup and the link page of the extension end with it as well; on the link page it holds the number of selected links and the primary button.
 
 ### 5.3 View bar
@@ -160,6 +161,8 @@ Raw colours stand only in `src/styles/tokens.css`. The desktop app and the web p
 - Rows of one height, and only those in view plus 10 on each side are in the document (`rowWindow.ts`; the web page uses `@tanstack/svelte-virtual`); pages of 500 rows in a cache of at most three view heights.
 - **Name** has the file icon and a second line: the site, or the reason when something is wrong. **Status** is one column: a bar with percent while it runs, otherwise icon and word. Speed, time left, size and added follow; type, protocol and folder can be switched on.
 - When the window is too narrow, columns go in this order: folder, type, protocol, added, time left, size, speed. Name and status stay. The saved choice does not change.
+- **Actions** come from one list (`commandsFor` in `rowActions.ts`) for the menu, the bar and the details: the same words and the same rules everywhere. "Extract…" is there only for archives, "Convert or cut…" only for complete video and sound files.
+- Work after a download, such as extracting, shows in the status column like a download: a word, a percent and "Stop".
 - A click selects, a click on the checkbox adds, `Shift` takes a range, `Ctrl+A` all that match the filter. Double click or `Enter` opens a complete file, and otherwise the details.
 - `role="grid"` with the full number of rows; the focused row is announced; one polite live region.
 - **Empty:** a list without any download shows the base plate of the mark, one sentence and one button, and below it the first steps that are still open (browser, folder, video sites). A filter without a result shows one sentence.
@@ -171,7 +174,7 @@ Raw colours stand only in `src/styles/tokens.css`. The desktop app and the web p
 
 ### 5.6 Small windows
 - **Drop basket:** `280 × 184`, always on top, accepts links and text, shows the last five downloads. It exists only while it is switched on.
-- **Save window:** `460 × 330`, asks for the name and folder of a download from the browser while it already loads. The answer is visible without scrolling.
+- **Save window:** `460 × 330`, asks for the name and folder of a download from the browser while it already loads. For an archive it is `460 × 396` and also has "Extract" with a field for the password. The answer is visible without scrolling.
 
 ### 5.7 Details
 - Beside the list from 1180 px on, below it under 960 px, and between the two where the user puts them. `Ctrl+I`, `Enter` or the button in the view bar.
@@ -210,6 +213,12 @@ Raw colours stand only in `src/styles/tokens.css`. The desktop app and the web p
 - **Popup, 348 px:** connection, what needs attention, videos on this page, the switches, the deck. When the application does not answer, the popup says what to do, not which command to type.
 - **Settings and link page** have the layout of the desktop settings and list.
 - **Button on videos:** lives in a closed shadow root and needs no file from the page. It is small, it stays away from the controls of the player, and "Hide on this site" is in its menu.
+
+### 5.14 Start screen and installers
+- **Start screen,** once, over the whole window: the ink panel with the mark and two counts on the left, the browsers and the helpers on the right. The counts change while the user works on them. "Start using Downdeck" is always there and has the focus.
+- **Windows installer:** ink panel with the mark and the plate lines on the first and the last page, the mark in the head of the others, `--bg-app` as the ground, cobalt for the progress, Manrope for the titles, Segoe UI for the text. With a contrast theme the installer keeps the colours of Windows.
+- **MSI and disk image:** the same pictures, as far as the format allows them. All pictures come from `scripts/installer-art.mjs`.
+- A question about programs of others names purpose, publisher, licence and size. The installer has no tick in advance; the start screen has a button that names the size.
 
 ---
 

@@ -19,7 +19,9 @@ Connected and in use:
 
 Library code only, without any caller (see `tasks.md`, section 7):
 
-- Named queues, the watch folder, the presets for FFmpeg, the cookie file for `yt-dlp`, `dedup_mirrors` and the list of further pages in the link page.
+- The cookie file for `yt-dlp`.
+
+Named queues, the watch folder, the presets for FFmpeg, mirrors and the further pages of the link page were connected later, by `helpers-and-connected-features`.
 
 ## Capabilities
 
