@@ -48,6 +48,27 @@
     ],
     "resources": {
       "../public/licenses/*": "licenses/"
+    },
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "windows/installer-header.bmp",
+        "sidebarImage": "windows/installer-sidebar.bmp",
+        "installerHooks": "windows/installer-hooks.nsh"
+      },
+      "wix": {
+        "bannerPath": "windows/msi-banner.bmp",
+        "dialogImagePath": "windows/msi-dialog.bmp"
+      }
+    },
+    "macOS": {
+      "dmg": {
+        "background": "macos/dmg-background.png",
+        "windowSize": { "width": 660, "height": 400 },
+        "appPosition": { "x": 170, "y": 220 },
+        "applicationFolderPosition": { "x": 490, "y": 220 }
+      }
     }
   }
 }
