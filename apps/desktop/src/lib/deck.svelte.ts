@@ -1,9 +1,11 @@
-import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { SvelteMap } from "svelte/reactivity";
+import { isArchive } from "./fileKind";
 import { addedAfter, filterOf, type AddedSince } from "./filters";
 import { clockTime, shortReason } from "./format";
 import { api } from "./ipc";
-import type { Notices } from "./notices.svelte";
+import type { Notices, ToastAction } from "./notices.svelte";
 import type { Preferences } from "./preferences.svelte";
+import { canExtract } from "./rowState";
 import type {
   AddUrlArgs,
   AddUrlResult,
@@ -12,6 +14,7 @@ import type {
   DownloadRow,
   DownloadState,
   ProgressPayload,
+  QueueDto,
   QueueFilter,
   ResyncPayload,
   SortPref,
@@ -41,6 +44,8 @@ export class Deck {
   readonly cache = new WindowedRowCache();
   readonly rowMap = new SvelteMap<string, DownloadRow>();
   readonly logs = new SvelteMap<string, string[]>();
+  /** What is done with a file now, such as "Extracting". */
+  readonly doing = new SvelteMap<string, string>();
   readonly #coalescer = new FrameProgressCoalescer();
 
   connection = $state<ConnectionState>({ state: "starting" });
@@ -55,7 +60,7 @@ export class Deck {
   /** The first answer of the daemon has arrived. */
   loaded = $state(false);
   filter = $state<QueueFilter>("All");
-  categories = $state.raw<ReadonlySet<string>>(new SvelteSet());
+  categories = $state.raw<readonly string[]>([]);
   addedSince = $state<AddedSince>("any");
   /** 0: downloads of any size, also of an unknown one. */
   minBytes = $state(0);
@@ -68,6 +73,10 @@ export class Deck {
   /** Removed from the list; the daemon hears of it when the time for "Undo" is over. */
   undo = $state<{ message: string; ids: string[] } | null>(null);
   meteredOffer = $state(false);
+  /** The named queues, beside the main one. */
+  queues = $state.raw<QueueDto[]>([]);
+  /** The settings extract every archive. */
+  autoExtract = $state(false);
   #searchTotal = $state(0);
   /** The daemon has more rows for this view. */
   #hasMore = $state(false);
@@ -76,11 +85,13 @@ export class Deck {
   pinnedId: string | null = null;
   /** Something happened to this download. */
   onChanged: (id: string) => void = () => {};
+  /** Asks how to extract this archive. */
+  onExtract: (row: DownloadRow) => void = () => {};
 
   readonly searching = $derived(this.search.trim() !== "");
   /** Something other than the state decides what the list shows, so no counter knows how much it is. */
   readonly #narrowed = $derived(
-    this.categories.size > 0 || this.addedSince !== "any" || this.minBytes > 0,
+    this.categories.length > 0 || this.addedSince !== "any" || this.minBytes > 0,
   );
   readonly total = $derived.by(() => {
     if (this.#narrowed) return this.rowOrder.length + (this.#hasMore ? 1 : 0);
@@ -111,6 +122,9 @@ export class Deck {
   /** Taken out of the list here. The daemon may not know it yet. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- plain lookup, never read reactively
   readonly #removed = new Set<string>();
+  /** Work that the user asked for here. The answer is shown in silent mode too. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- plain lookup, never read reactively
+  readonly #asked = new Set<string>();
 
   constructor(prefs: Preferences, notices: Notices) {
     this.#prefs = prefs;
@@ -129,6 +143,16 @@ export class Deck {
   /** Reads the counts and the list again. */
   async refresh(): Promise<void> {
     await Promise.all([this.loadStats(), this.load()]);
+  }
+
+  /** Reads the settings that the list needs. */
+  async loadSettings(): Promise<void> {
+    const [general, after] = await Promise.all([
+      api.getSettings().catch(() => null),
+      api.getPostprocSettings().catch(() => null),
+    ]);
+    this.queues = general?.queues ?? this.queues;
+    this.autoExtract = after?.settings.auto_extract ?? this.autoExtract;
   }
 
   /** Reads the counts. `changed` is the download that an event was about, with its new state. */
@@ -210,6 +234,8 @@ export class Deck {
 
   resync(payload: ResyncPayload): void {
     this.#coalescer.clear();
+    // The end of some of it may have been missed.
+    this.doing.clear();
     this.stats = payload.stats;
     if (this.searching || this.filter !== "All" || this.#narrowed) {
       void this.load();
@@ -228,7 +254,7 @@ export class Deck {
       limit: PAGE_SIZE,
       ...(states.length > 0 && { states: [...states] }),
       // The daemon knows one type. `#matches` does the rest.
-      ...(this.categories.size === 1 && category !== undefined && { category }),
+      ...(this.categories.length === 1 && category !== undefined && { category }),
       ...(this.minBytes > 0 && { minBytes: this.minBytes }),
       ...(createdAfterMs !== undefined && { createdAfterMs }),
     };
@@ -237,7 +263,7 @@ export class Deck {
   /** What no request asks for: several types at once, and every filter of a search. */
   readonly #matches = (row: DownloadRow): boolean =>
     !this.#removed.has(row.id) &&
-    (this.categories.size === 0 || this.categories.has(row.category)) &&
+    (this.categories.length === 0 || this.categories.includes(row.category)) &&
     (row.totalBytes ?? 0) >= this.minBytes &&
     row.createdAt >= (addedAfter(this.addedSince) ?? 0);
 
@@ -309,10 +335,10 @@ export class Deck {
 
   /** Shows one category, or adds it to the shown ones. A second click takes it back. */
   toggleCategory(category: string, several: boolean): void {
-    const chosen = [...this.categories];
+    const chosen = this.categories;
     const others = several ? chosen.filter((c) => c !== category) : [];
-    const alreadyOn = this.categories.has(category) && (several || chosen.length === 1);
-    this.categories = new SvelteSet(alreadyOn ? others : [...others, category]);
+    const alreadyOn = chosen.includes(category) && (several || chosen.length === 1);
+    this.categories = alreadyOn ? others : [...others, category];
     void this.load();
   }
 
@@ -406,6 +432,30 @@ export class Deck {
   async cancel(ids: readonly string[]): Promise<void> {
     for (const id of ids) await api.cancelDownload(id, true).catch(() => {});
     await this.refresh();
+  }
+
+  /** The daemon extracts or converts these files now, or extracts them when they are complete. */
+  workStarted(ids: readonly string[]): void {
+    for (const id of ids) {
+      this.#asked.add(id);
+      if (this.cache.rows.get(id)?.state !== "Completed") this.#patch(id, { extract: true });
+    }
+  }
+
+  /** Whether this archive is extracted when it is complete. */
+  readonly willExtract = (row: DownloadRow): boolean =>
+    row.state !== "Completed" && canExtract(row) && (row.extract ?? this.autoExtract);
+
+  /** Ends the work on these files, or keeps them from being extracted later. */
+  async stopWork(rows: readonly DownloadRow[]): Promise<void> {
+    for (const { id, state } of rows) {
+      try {
+        await api.workOnMedia(id, { kind: "stop" });
+        if (state !== "Completed") this.#patch(id, { extract: false });
+      } catch {
+        this.#notices.show("Action failed.", "err");
+      }
+    }
   }
 
   async restartFromZero(id: string): Promise<void> {
@@ -597,7 +647,7 @@ export class Deck {
         const name = this.#patch(evt.id, change);
         if (name) {
           notices.announce(`${name} completed`);
-          notices.notify(`Completed: ${name}`, "ok");
+          notices.notify(`Completed: ${name}`, "ok", this.#offerExtraction(evt.id));
         }
         this.#log(evt.id, `Completed (${totalBytes} bytes)`);
         this.#changed(evt.id, "Completed");
@@ -624,6 +674,9 @@ export class Deck {
         notices.notify(`New link needed: ${evt.filename}`);
         this.#changed(evt.downloadId, "AwaitingRefresh");
         break;
+      case "actions_changed":
+        this.#worked(evt.id, evt.status, evt.message);
+        break;
       case "rule_applied":
         this.#log(evt.id, `Routed to ${evt.category}${evt.ruleName ? ` (${evt.ruleName})` : ""}`);
         if (evt.ruleId === null) {
@@ -633,6 +686,43 @@ export class Deck {
         }
         void this.#readFolder(evt.id);
         break;
+    }
+  }
+
+  /** For a new archive that nothing extracts by itself. */
+  #offerExtraction(id: string) {
+    const row = this.cache.rows.get(id);
+    if (!row || !isArchive(row.filename) || (row.extract ?? this.autoExtract)) return undefined;
+    return { label: "Extract…", run: () => this.onExtract(row) };
+  }
+
+  /** The daemon says how the checks, an extraction or a conversion go. */
+  #worked(id: string, status: string, message: string | null): void {
+    this.onChanged(id);
+    if (status === "running") {
+      if (message) this.doing.set(id, message);
+      return;
+    }
+    this.doing.delete(id);
+    this.#patch(id, { extract: status === "needs_password" });
+    const asked = this.#asked.delete(id);
+    if (message) this.#log(id, message);
+    if (!message || message === "Stopped") return;
+    const row = this.cache.rows.get(id);
+    const text = row ? `${row.filename}: ${message}` : message;
+    const good = ["ok", "extracted", "converted"].includes(status);
+    const tell = (action?: ToastAction) => {
+      const tone = good ? "ok" : "err";
+      if (asked) this.#notices.show(text, tone, action);
+      else this.#notices.notify(text, tone, action);
+    };
+    this.#notices.announce(text);
+    if (status === "needs_password") {
+      tell(row && { label: "Enter password…", run: () => this.onExtract(row) });
+    } else if (good) {
+      tell({ label: "Show", run: () => void api.revealInFolder(id).catch(() => {}) });
+    } else {
+      tell();
     }
   }
 

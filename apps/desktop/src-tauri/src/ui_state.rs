@@ -155,6 +155,10 @@ pub struct UiPreferencesView {
     /// The user closed the welcome card of the empty list.
     pub first_run_dismissed: bool,
     pub ask_where_to_save: bool,
+    /// The user has closed the start screen, which is shown once.
+    pub welcome_seen: bool,
+    /// Those that the user agreed to and that are not installed yet.
+    pub helpers_wanted: Vec<String>,
 }
 
 /// Partial update patch for `update_ui_preferences`.
@@ -178,6 +182,20 @@ pub struct UiPreferencesPatch {
     pub metered_offer_seen: Option<bool>,
     pub first_run_dismissed: Option<bool>,
     pub ask_where_to_save: Option<bool>,
+    pub welcome_seen: Option<bool>,
+    pub helpers_wanted: Option<Vec<String>>,
+}
+
+/// Names of the helper programs that the daemon can install.
+const HELPERS: [&str; 3] = ["yt-dlp", "deno", "ffmpeg"];
+
+fn known_helpers<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let names: Vec<&str> = names.collect();
+    HELPERS
+        .into_iter()
+        .filter(|h| names.contains(h))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn default_sidebar_width() -> f64 {
@@ -225,6 +243,10 @@ pub struct UiState {
     pub first_run_dismissed: bool,
     /// Ask for the folder of each download that comes from the browser.
     pub ask_where_to_save: bool,
+    #[serde(default)]
+    pub welcome_seen: bool,
+    #[serde(default)]
+    pub helpers_wanted: Vec<String>,
     /// The user has been told once that Downdeck goes on when its window is closed.
     pub tray_hint_shown: bool,
 }
@@ -252,6 +274,8 @@ impl Default for UiState {
             metered_offer_seen: false,
             first_run_dismissed: false,
             ask_where_to_save: true,
+            welcome_seen: false,
+            helpers_wanted: Vec::new(),
             tray_hint_shown: false,
         }
     }
@@ -347,6 +371,8 @@ fn overlap(a_start: i64, a_end: i64, b_start: i64, b_end: i64) -> i64 {
 
 /// Inner size of the window that asks where to save, in logical pixels.
 pub const SAVE_SIZE: (f64, f64) = (460.0, 330.0);
+/// What the choice to extract an archive takes there.
+pub const EXTRACT_HEIGHT: f64 = 66.0;
 
 /// Width and height of the Drop Basket in logical pixels: a header, a hint and five downloads.
 pub const BASKET_SIZE: (f64, f64) = (280.0, 184.0);
@@ -513,6 +539,8 @@ impl From<UiState> for UiPreferencesView {
             metered_offer_seen: state.metered_offer_seen,
             first_run_dismissed: state.first_run_dismissed,
             ask_where_to_save: state.ask_where_to_save,
+            welcome_seen: state.welcome_seen,
+            helpers_wanted: state.helpers_wanted,
         }
     }
 }
@@ -708,10 +736,25 @@ impl UiStore {
             if let Some(ask) = patch.ask_where_to_save {
                 g.state.ask_where_to_save = ask;
             }
+            if let Some(asked) = patch.welcome_seen {
+                g.state.welcome_seen = asked;
+            }
+            if let Some(names) = patch.helpers_wanted {
+                g.state.helpers_wanted = known_helpers(names.iter().map(String::as_str));
+            }
             g.state.clone().into()
         };
         self.persist()?;
         Ok(view)
+    }
+
+    /// Saves which helper programs the user agreed to in the installer, separated by spaces.
+    pub fn accept_helper_choice(&self, names: &str) -> io::Result<()> {
+        self.apply_preferences_patch(UiPreferencesPatch {
+            helpers_wanted: Some(names.split_whitespace().map(str::to_owned).collect()),
+            ..UiPreferencesPatch::default()
+        })
+        .map(|_| ())
     }
 
     /// Applies `f` to the geometry tracker.

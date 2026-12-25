@@ -1,4 +1,6 @@
 <script lang="ts">
+  import type { BrowserLinks } from "../../browserLinks.svelte";
+  import type { Helpers } from "../../helpers.svelte";
   import { api } from "../../ipc";
   import type { Preferences } from "../../preferences.svelte";
   import { anchor } from "../../settingsIndex";
@@ -7,19 +9,20 @@
   import BrowserRegistration from "./BrowserRegistration.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
-  let { prefs }: { prefs: Preferences } = $props();
+  let { prefs, links, helpers }: { prefs: Preferences; links: BrowserLinks; helpers: Helpers } =
+    $props();
 
   const player = new Task();
 </script>
 
 <section class="panel" id={anchor("extension")}>
   <h3>Browser extension</h3>
-  <BrowserRegistration />
+  <BrowserRegistration {links} />
 </section>
 
 <section class="panel" id={anchor("media-tools")}>
-  <h3>Video sites and media tools</h3>
-  <MediaTools />
+  <h3>Video sites and helpers</h3>
+  <MediaTools {helpers} />
 </section>
 
 <section class="panel" id={anchor("player")}>

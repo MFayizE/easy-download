@@ -1,12 +1,20 @@
 <script lang="ts">
+  import Icon from "../../brand/Icon.svelte";
+  import type { BrowserLinks } from "../../browserLinks.svelte";
   import { browserName, browserStatus, isShown, listNames } from "../../browsers";
   import { api } from "../../ipc";
   import { Task } from "../../task.svelte";
   import type { NativeHostPlanView, NativeHostStatusRowView } from "../../types";
+  import StateIcon from "../StateIcon.svelte";
   import ExtensionGuide from "./ExtensionGuide.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
-  let rows = $state.raw<NativeHostStatusRowView[]>([]);
+  let { links }: { links: BrowserLinks } = $props();
+
+  /** An extension that was just added shows up by itself. */
+  const POLL_MS = 3000;
+
+  const rows = $derived(links.rows);
   /** The change that waits for the consent of the user. */
   let pending = $state.raw<{ plan: NativeHostPlanView; browsers: string[] } | null>(null);
   /** Browsers that share one entry, waiting for the consent to disconnect them together. */
@@ -23,15 +31,20 @@
 
   const list = (browsers: string[]) => listNames(browsers.map(browserName));
 
-  const readStatus = async () => {
-    rows = await api.nativeHostStatus();
-  };
+  const readStatus = () => links.load();
   void task.run("The browsers could not be checked.", readStatus);
 
   /** The person comes back from the browser, where the extension may work by now. */
   function onfocus() {
     if (!task.busy) void readStatus().catch(() => {});
   }
+
+  $effect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") onfocus();
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  });
 
   const preview = (browsers: string[]) =>
     task.run("The plan could not be made.", async () => {
@@ -88,6 +101,7 @@
 {#snippet browser(row: NativeHostStatusRowView)}
   {@const status = browserStatus(row)}
   <li>
+    <StateIcon tone={status.tone} />
     <div class="about">
       <span class="name">
         <strong>{browserName(row.browser)}</strong>
@@ -192,7 +206,8 @@
       disabled={task.busy}
       onclick={() => void task.run("The browsers could not be checked.", readStatus)}
     >
-      Check again
+      <Icon name="refresh" size={16} />
+      <span>Check again</span>
     </button>
     {#if toConnect.length > 1}
       <button
@@ -229,6 +244,7 @@
     align-items: center;
     gap: var(--sp-2);
     min-height: 54px;
+    padding: 6px 0;
     border-bottom: var(--hairline) solid var(--line-hairline);
     font-size: var(--fs-sm);
   }
@@ -259,6 +275,7 @@
   .steps li {
     display: list-item;
     min-height: 0;
+    padding: 0;
     margin-left: var(--sp-4);
     border: 0;
     font-size: var(--fs-xs);

@@ -23,7 +23,7 @@
   }
 
   onMount(async () => {
-    await refresh();
+    // Before the first reading, so that no change is lost in between.
     unlisteners = await Promise.all([
       api.onProgress((p) => {
         globalBps = p.globalBps;
@@ -33,6 +33,7 @@
       }),
       api.onThemeChanged(applyTheme),
     ]).catch(() => [] as (() => void)[]);
+    await refresh();
   });
 
   onDestroy(() => {

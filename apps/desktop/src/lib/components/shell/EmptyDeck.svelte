@@ -8,6 +8,7 @@
   let {
     firstRun,
     setup,
+    helpersReady,
     onAdd,
     onConnectBrowser,
     onChooseFolder,
@@ -18,6 +19,7 @@
     firstRun: boolean;
     /** How far the browsers are. `null` until it is known. */
     setup: SetupHint | null;
+    helpersReady: boolean;
     onAdd: () => void;
     onConnectBrowser: () => void;
     onChooseFolder: () => void;
@@ -80,9 +82,11 @@
             onChooseFolder,
           )}
           {@render step(
-            "video",
-            "Set up video sites",
-            "Two free tools are needed for sites like YouTube. You see them before anything is loaded.",
+            helpersReady ? "check-circle" : "video",
+            helpersReady ? "Video sites are set up" : "Set up video sites",
+            helpersReady
+              ? "Videos from sites like YouTube can be saved."
+              : "Free helpers are needed for sites like YouTube. You see them before anything is loaded.",
             onSetupMedia,
           )}
         </ul>

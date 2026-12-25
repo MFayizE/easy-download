@@ -5,8 +5,10 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use dm_protocol::Redacted;
 use dm_protocol::v1::{
-    CancelRequest, DownloadDetail, DownloadState, DownloadSummary, RelinkRequest,
+    CancelRequest, DownloadDetail, DownloadState, DownloadSummary, ExtractDownloadRequest,
+    MediaRecipe, RelinkRequest,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -158,6 +160,7 @@ async fn offer<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
+    let mut archive = false;
     for look in 1..=LAST_LOOK {
         tokio::time::sleep(LOOK_INTERVAL).await;
         let Some(client) = state.supervisor.client() else {
@@ -169,6 +172,7 @@ async fn offer<R: Runtime>(app: &AppHandle<R>, id: &str) {
         if !state.save_prompt.concerns(&download) {
             return;
         }
+        archive = is_archive(&download.summary.filename);
         match download.summary.state {
             DownloadState::Completed => break,
             DownloadState::Running if download.summary.downloaded_bytes > 0 => break,
@@ -179,9 +183,19 @@ async fn offer<R: Runtime>(app: &AppHandle<R>, id: &str) {
     }
     state.save_prompt.add(id);
     let _ = app.emit(CHANGED_EVENT, ());
-    if crate::window::create_save_window(app).is_err() {
+    if crate::window::create_save_window(app, archive).is_err() {
         state.save_prompt.clear();
     }
+}
+
+/// Whether the window offers to extract this file (`isArchive` in the web part).
+fn is_archive(name: &str) -> bool {
+    const ENDS: [&str; 12] = [
+        ".zip", ".7z", ".rar", ".tar", ".tgz", ".tbz2", ".tzst", ".txz", ".tar.gz", ".tar.bz2",
+        ".tar.zst", ".tar.xz",
+    ];
+    let name = name.to_ascii_lowercase();
+    ENDS.iter().any(|end| name.ends_with(end)) || name.contains(".7z.")
 }
 
 fn forget<R: Runtime>(app: &AppHandle<R>, id: &str) {
@@ -229,17 +243,23 @@ impl From<DownloadSummary> for SaveItemView {
 pub struct SavePromptView {
     pub items: Vec<SaveItemView>,
     pub recent_folders: Vec<String>,
+    /// Archives are extracted if nothing else is chosen.
+    pub auto_extract: bool,
     pub theme: ThemePref,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SaveItemArgs {
     pub id: String,
     pub filename: String,
+    /// The choice for an archive. Absent: as the settings say.
+    pub extract: Option<bool>,
+    #[serde(default, with = "dm_protocol::redacted::wire_secret_opt")]
+    pub password: Option<Redacted<String>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FinishSaveArgs {
     pub items: Vec<SaveItemArgs>,
@@ -275,12 +295,17 @@ pub async fn view(state: &AppState) -> Result<SavePromptView, CommandError> {
     )
     .await
     .unwrap_or_default();
+    let settings = with_client(&state.supervisor, |c| async move {
+        c.get_postproc_settings().await
+    });
+    let auto_extract = settings.await.is_ok_and(|view| view.settings.auto_extract);
     state
         .save_prompt
         .with(|lists| lists.recent.clone_from(&recent_folders));
     Ok(SavePromptView {
         items,
         recent_folders,
+        auto_extract,
         theme: state.ui.preferences().theme,
     })
 }
@@ -332,6 +357,23 @@ pub async fn finish(state: &AppState, args: FinishSaveArgs) -> Result<(), Comman
                 c.relink(id, &request).await
             })
             .await?;
+        }
+        if let Some(wanted) = item.extract {
+            let request = ExtractDownloadRequest {
+                password: item.password,
+                media: (!wanted).then_some(MediaRecipe::Stop),
+                background: true,
+                ..ExtractDownloadRequest::default()
+            };
+            let answer = with_client(&state.supervisor, |c| async move {
+                c.extract_download(id, &request).await
+            });
+            match answer.await {
+                // The settings had it extracted already, or a check refused the file. The list
+                // says so.
+                Ok(_) | Err(CommandError::Api { status: 409, .. }) => {}
+                Err(error) => return Err(error),
+            }
         }
         state.save_prompt.remove(id);
     }

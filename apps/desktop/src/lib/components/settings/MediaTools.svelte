@@ -1,33 +1,23 @@
 <script lang="ts">
+  import type { Helpers } from "../../helpers.svelte";
   import { api } from "../../ipc";
   import { Task } from "../../task.svelte";
-  import type { SidecarStatusDto, SidecarUpdateDto } from "../../types";
-  import MediaToolsDialog from "./MediaToolsDialog.svelte";
+  import type { SidecarUpdateDto } from "../../types";
+  import HelpersDialog from "../dialogs/HelpersDialog.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
-  let rows = $state.raw<SidecarStatusDto[]>([]);
+  let { helpers }: { helpers: Helpers } = $props();
+
   let updates = $state.raw<Record<string, SidecarUpdateDto>>({});
   let ffmpegVariant = $state<"lgpl" | "gpl">("lgpl");
   let ffmpegAccepted = $state(false);
   let setupOpen = $state(false);
   const task = new Task();
 
-  const usable = (row: SidecarStatusDto) => row.installed && !row.below_minimum;
-
-  /** The tools the setup dialog would install; empty when both are in place. */
-  const missing = $derived(
-    rows
-      .filter((r) => r.managed_install && !usable(r))
-      // Deno is only one of two possible runtimes.
-      .filter((r) => r.name !== "deno" || !rows.some((n) => n.name === "node" && usable(n)))
-      .map((r) => r.name),
-  );
-
+  const rows = $derived(helpers.rows);
   const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`;
 
-  const read = async () => {
-    rows = await api.listSidecars();
-  };
+  const read = () => helpers.load();
   void task.run("Could not read which tools there are.", read);
 
   /** Runs one action. The list is read again either way. */
@@ -52,16 +42,10 @@
       return `Downdeck now uses this ${name}, and only as long as the file does not change.`;
     });
 
-  /** Only called from the accept button of the setup dialog. */
-  function setUp() {
-    const names = missing;
+  /** Only called from the accept button of the dialog. It goes on when the settings close. */
+  function setUp(names: string[]) {
     setupOpen = false;
-    void act("Could not install the media tools.", async () => {
-      for (const name of names) {
-        await api.installSidecar({ name, variant: "upstream", licenseAccepted: true });
-      }
-      return `Installed and verified ${names.join(" and ")}.`;
-    });
+    void task.run("Could not install the helpers.", () => helpers.setUp(names));
   }
 
   function forgetUpdate(name: string) {
@@ -100,13 +84,15 @@
 
 <div class="setting">
   <span>
-    <strong>Video sites, such as YouTube</strong>
+    <strong>Free helpers for video</strong>
     <span class="hint">
-      They need yt-dlp and a JavaScript runtime. HLS and DASH streams are saved by the built-in engine
-      and need no extra tools.
+      Sites such as YouTube need yt-dlp and Deno. FFmpeg is for the best quality, MP3 and cutting. HLS and
+      DASH streams are saved by the built-in engine and need no extra tools.
     </span>
   </span>
-  {#if missing.length > 0}
+  {#if helpers.loading}
+    <span class="badge">Getting {helpers.loading.label}…</span>
+  {:else if helpers.missing.length > 0}
     <button type="button" class="btn primary" disabled={task.busy} onclick={() => (setupOpen = true)}>
       Set up…
     </button>
@@ -114,6 +100,23 @@
     <span class="badge ok">Ready</span>
   {/if}
 </div>
+{#if helpers.loading}
+  <progress
+    aria-label={`Loading ${helpers.loading.label}`}
+    max="100"
+    value={helpers.loading.percent ?? undefined}
+  ></progress>
+{/if}
+{#if rows.length > 0}
+  <ul class="parts" aria-label="Helpers">
+    {#each helpers.parts as part (part.name)}
+      <li>
+        {part.label}
+        <span class="badge" class:ok={part.ready}>{part.ready ? "Ready" : "Not there"}</span>
+      </li>
+    {/each}
+  </ul>
+{/if}
 <TaskMessage {task} />
 
 {#if rows.length > 0}
@@ -208,7 +211,9 @@
   </details>
 {/if}
 
-<MediaToolsDialog open={setupOpen} onDecline={() => (setupOpen = false)} onAccept={setUp} />
+{#if setupOpen}
+  <HelpersDialog {helpers} onDecline={() => (setupOpen = false)} onAccept={setUp} />
+{/if}
 
 <style>
   ul {
@@ -223,6 +228,18 @@
     padding: 10px 0;
     border-top: var(--hairline) solid var(--line-hairline);
     font-size: var(--fs-sm);
+  }
+  .parts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-4);
+  }
+  .parts li {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 0;
+    border: 0;
   }
   .head,
   .buttons,

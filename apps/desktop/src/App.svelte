@@ -2,27 +2,32 @@
   import { onMount, untrack } from "svelte";
   import Icon from "./lib/brand/Icon.svelte";
   import AddUrlDialog from "./lib/components/dialogs/AddUrlDialog.svelte";
+  import ConvertDialog from "./lib/components/dialogs/ConvertDialog.svelte";
   import CommandPalette from "./lib/components/shell/CommandPalette.svelte";
   import DeleteFilesDialog from "./lib/components/dialogs/DeleteFilesDialog.svelte";
   import DownloadTable from "./lib/components/list/DownloadTable.svelte";
   import EmptyDeck from "./lib/components/shell/EmptyDeck.svelte";
+  import ExtractDialog from "./lib/components/dialogs/ExtractDialog.svelte";
   import HandoffDialog from "./lib/components/dialogs/HandoffDialog.svelte";
   import DetailsHost from "./lib/components/details/DetailsHost.svelte";
   import PowerCountdownModal from "./lib/components/dialogs/PowerCountdownModal.svelte";
+  import QueueDialog from "./lib/components/dialogs/QueueDialog.svelte";
   import RefreshDialog from "./lib/components/dialogs/RefreshDialog.svelte";
   import RelinkDialog from "./lib/components/dialogs/RelinkDialog.svelte";
   import SettingsModal from "./lib/components/settings/SettingsModal.svelte";
   import ShortcutSheetModal from "./lib/components/dialogs/ShortcutSheetModal.svelte";
+  import StartScreen from "./lib/components/dialogs/StartScreen.svelte";
   import Sidebar from "./lib/components/shell/Sidebar.svelte";
   import DeckBar from "./lib/components/shell/DeckBar.svelte";
   import ToastStack from "./lib/components/shell/ToastStack.svelte";
   import TopBar from "./lib/components/shell/TopBar.svelte";
   import ViewBar from "./lib/components/list/ViewBar.svelte";
   import { Deck } from "./lib/deck.svelte";
-  import { setupHint, type SetupHint } from "./lib/browsers";
+  import { BrowserLinks } from "./lib/browserLinks.svelte";
   import { playCompletionChime } from "./lib/chime";
   import { openDialogs } from "./lib/focusTrap";
   import { formatSpeed, formatStateLabel } from "./lib/format";
+  import { Helpers } from "./lib/helpers.svelte";
   import { Inspector } from "./lib/inspector.svelte";
   import { messageOf } from "./lib/errors";
   import { api } from "./lib/ipc";
@@ -58,7 +63,10 @@
   const notices = new Notices(prefs);
   const deck = new Deck(prefs, notices);
   const inspector = new Inspector();
+  const links = new BrowserLinks();
+  const helpers = new Helpers(prefs);
   deck.onChanged = (id) => void inspector.reload(id);
+  deck.onExtract = (row) => (extractRows = [row]);
 
   let portable = $state<PortableStatus | null>(null);
   let diskSpace = $state<DiskSpaceView | null>(null);
@@ -68,7 +76,6 @@
   let copiedLinks = $state.raw<string[]>([]);
   let searchInput = $state<HTMLInputElement | null>(null);
   let viewportWidth = $state(window.innerWidth);
-  let setup = $state.raw<SetupHint | null>(null);
 
   // Open dialogs. A value is what the dialog is about.
   let addText = $state<string | null>(null);
@@ -76,10 +83,15 @@
   let refreshRow = $state<DownloadRow | null>(null);
   let relinkRow = $state<DownloadRow | null>(null);
   let handoffRows = $state.raw<DownloadRow[]>([]);
+  let extractRows = $state.raw<DownloadRow[]>([]);
+  let convertRow = $state.raw<DownloadRow | null>(null);
+  let queueRows = $state.raw<DownloadRow[]>([]);
   let deleteIds = $state<string[] | null>(null);
   let paletteOpen = $state(false);
   let shortcutsOpen = $state(false);
+  let startOpen = $state(false);
 
+  const setup = $derived(links.setup);
   const isPortable = $derived(
     portable?.portable === true ||
       (deck.connection.state === "connected" && deck.connection.portable === true),
@@ -235,6 +247,10 @@
     refresh: (row) => (refreshRow = row),
     relink: (row) => (relinkRow = row),
     handOff: (rows) => (handoffRows = rows),
+    extract: (rows) => (extractRows = rows),
+    stopWork: (rows) => void deck.stopWork(rows),
+    convert: (row) => (convertRow = row),
+    moveToQueue: (rows) => (queueRows = rows),
     copyUrls: (rows) =>
       void notices.copy(
         rows.map((r) => r.url).join("\n"),
@@ -309,6 +325,7 @@
       openAdd: () => openAdd(),
       openSettings: (at) => (settingsAt = at),
       openShortcuts: () => (shortcutsOpen = true),
+      openStart: () => (startOpen = true),
       setSpeedLimit,
       toggleBasket,
       toggleDetails,
@@ -317,6 +334,8 @@
 
   async function connected() {
     void readDiskSpace();
+    void checkHelpers();
+    void deck.loadSettings();
     await deck.refresh();
   }
 
@@ -328,39 +347,35 @@
     }
   }
 
-  /** Until the first steps are done or dismissed, the main window looks for a working browser. */
-  async function checkBrowsers() {
-    if (prefs.firstRunDismissed || setup?.done) return;
+  /** Where a browser cannot be asked, the settings say why. */
+  const checkBrowsers = () => links.load().catch(() => {});
+
+  /** Loads the helpers that the user ticked in the installer. */
+  async function checkHelpers() {
     try {
-      setup = setupHint(await api.nativeHostStatus());
+      await helpers.load();
     } catch {
-      // The settings say why, when somebody opens them.
+      return;
     }
+    if (prefs.helpersWanted.length > 0) void setUpHelpers(helpers.finish());
+  }
+
+  async function setUpHelpers(work: Promise<string>) {
+    const done = await notices.attempt(work, "The helpers could not be set up.");
+    if (done) notices.show(done, "ok");
   }
 
   // --- Daemon --------------------------------------------------------------------------------
 
   async function start() {
-    try {
-      const [connection, portableStatus, stored, pending] = await Promise.all([
-        api.getConnectionState(),
-        api.getPortableStatus(),
-        api.getUiPreferences(),
-        api.takePendingUrls(),
-      ]);
-      deck.connection = connection;
-      portable = portableStatus;
-      prefs.load(stored);
-      void checkBrowsers();
-      if (pending[0]) openAdd(pending[0]);
-      if (connection.state === "connected") await connected();
-    } catch {
-      // Shown outside of Tauri, or the daemon is not ready yet; an event follows.
-    }
-    return Promise.all([
+    // Before the state is read: a change between the question and the first event would be lost.
+    let told = false;
+    let ready = false;
+    const listeners = await Promise.all([
       api.onConnectionState((state) => {
+        told = true;
         deck.connection = state;
-        if (state.state === "connected") void connected();
+        if (ready && state.state === "connected") void connected();
       }),
       api.onSilentModeChanged((silent) => (prefs.silentMode = silent)),
       api.onAskWhereToSaveChanged((ask) => (prefs.askWhereToSave = ask)),
@@ -387,6 +402,26 @@
       }),
       api.onResync((payload) => deck.resync(payload)),
     ]);
+    try {
+      const [connection, portableStatus, stored, pending] = await Promise.all([
+        api.getConnectionState(),
+        api.getPortableStatus(),
+        api.getUiPreferences(),
+        api.takePendingUrls(),
+      ]);
+      if (!told) deck.connection = connection;
+      portable = portableStatus;
+      prefs.load(stored);
+      void checkBrowsers();
+      if (pending[0]) openAdd(pending[0]);
+      else startOpen = !prefs.welcomeSeen;
+    } catch {
+      // What the shell does not tell stays as it is.
+    }
+    // Not earlier: this needs the preferences.
+    ready = true;
+    if (deck.connection.state === "connected") void connected();
+    return listeners;
   }
 
   onMount(() => {
@@ -397,7 +432,7 @@
         void readDiskSpace();
       }
       // The extension can start to work while this window is in view but has no new focus.
-      if (setup?.action && document.visibilityState === "visible") void checkBrowsers();
+      if (document.visibilityState === "visible") void checkBrowsers();
     }, STATS_POLL_MS);
     return () => {
       clearInterval(poll);
@@ -458,6 +493,7 @@
             <EmptyDeck
               firstRun={!prefs.firstRunDismissed}
               {setup}
+              helpersReady={helpers.parts.length > 0 && helpers.missing.length === 0}
               onAdd={() => openAdd()}
               onConnectBrowser={() => (settingsAt = "extension")}
               onChooseFolder={() => void chooseDefaultFolder()}
@@ -478,6 +514,7 @@
                 selection={deck.selection}
                 focusedIndex={deck.focusedIndex}
                 {emptyMessage}
+                work={deck}
                 onSelectionChange={(next) => (deck.selection = next)}
                 onFocusIndexChange={(index) => (deck.focusedIndex = index)}
                 onSortChange={(sort) => deck.setSort(sort)}
@@ -522,10 +559,13 @@
     {deck}
     portable={isPortable}
     {diskSpace}
+    {links}
+    {helpers}
     {powerAction}
     onPowerAction={setPowerAction}
     onSetSpeedLimit={(bps) => void setSpeedLimit(bps)}
     onOpenLimits={() => (settingsAt = "limit")}
+    onOpenSettings={(at) => (settingsAt = at)}
   />
 </div>
 
@@ -534,8 +574,11 @@
 {#if addText !== null}
   <AddUrlDialog
     initialText={addText}
+    queues={deck.queues}
+    autoExtract={deck.autoExtract}
     onClose={() => (addText = null)}
     onAdded={(added) => void deck.added(added)}
+    onProblem={(message) => notices.show(message, "err")}
   />
 {/if}
 
@@ -560,6 +603,37 @@
   />
 {/if}
 
+{#if extractRows.length > 0}
+  <ExtractDialog
+    rows={extractRows}
+    {helpers}
+    onStarted={(ids) => deck.workStarted(ids)}
+    onClose={() => (extractRows = [])}
+  />
+{/if}
+
+{#if convertRow}
+  <ConvertDialog
+    row={convertRow}
+    {helpers}
+    onStarted={(ids) => deck.workStarted(ids)}
+    onGetHelper={() => {
+      convertRow = null;
+      settingsAt = "media-tools";
+    }}
+    onClose={() => (convertRow = null)}
+  />
+{/if}
+
+{#if queueRows.length > 0}
+  <QueueDialog
+    rows={queueRows}
+    queues={deck.queues}
+    onMoved={() => void deck.refresh()}
+    onClose={() => (queueRows = [])}
+  />
+{/if}
+
 <RelinkDialog
   open={relinkRow !== null}
   row={relinkRow}
@@ -573,6 +647,8 @@
   <SettingsModal
     target={settingsAt}
     {prefs}
+    {links}
+    {helpers}
     {portable}
     {powerAction}
     onPowerAction={setPowerAction}
@@ -580,7 +656,20 @@
     onOpenShortcuts={() => (shortcutsOpen = true)}
     onClose={() => {
       settingsAt = null;
+      void deck.loadSettings();
       void checkBrowsers();
+    }}
+  />
+{/if}
+
+{#if startOpen}
+  <StartScreen
+    {links}
+    {helpers}
+    onSetUp={(names) => void setUpHelpers(helpers.setUp(names))}
+    onClose={() => {
+      startOpen = false;
+      prefs.update({ welcomeSeen: true });
     }}
   />
 {/if}

@@ -15,6 +15,7 @@ pub mod clipboard;
 pub mod commands;
 pub mod daemon;
 pub mod extension_files;
+mod helper_choice;
 pub mod lifecycle;
 pub mod notifications;
 pub mod portable;
@@ -225,10 +226,14 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = handle.emit("daemon-connection", state);
                 }),
             ));
+            let ui = UiStore::load(ui_path);
+            if matches!(setup_dirs.mode, dm_platform::AppMode::Standard) {
+                helper_choice::take_installer_choice(&ui);
+            }
             app.manage(AppState::new(
                 Arc::clone(&supervisor),
                 PortableInfo::from_dirs(&setup_dirs),
-                UiStore::load(ui_path),
+                ui,
                 launch_urls.clone(),
             ));
 

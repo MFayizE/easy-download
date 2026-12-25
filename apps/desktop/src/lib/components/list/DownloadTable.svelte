@@ -25,11 +25,12 @@
   import Icon from "../../brand/Icon.svelte";
   import type { IconName } from "../../brand/icons";
   import { fileIcon, isTorrent } from "../../fileKind";
-  import type { RowActions } from "../../rowActions";
-  import { canOpen, canPause, canResume, isMissing } from "../../rowState";
+  import { queueNote } from "../../queues";
+  import { commandsFor, type RowActions, type Work } from "../../rowActions";
+  import { canExtract, canOpen, canPause, canResume, isMissing } from "../../rowState";
   import { rowWindow, scrollTopFor } from "../../rowWindow";
   import ColumnMenu from "./ColumnMenu.svelte";
-  import RowMenu from "./RowMenu.svelte";
+  import Menu from "../Menu.svelte";
   import StatusCell from "./StatusCell.svelte";
 
   let {
@@ -43,6 +44,7 @@
     selection,
     focusedIndex,
     emptyMessage,
+    work,
     onSelectionChange,
     onFocusIndexChange,
     onSortChange,
@@ -62,6 +64,7 @@
     selection: SelectionState;
     focusedIndex: number;
     emptyMessage: string;
+    work: Work;
     onSelectionChange: (next: SelectionState) => void;
     onFocusIndexChange: (index: number) => void;
     onSortChange: (next: SortPref) => void;
@@ -190,16 +193,23 @@
   /** Why a download did not work. */
   function reasonOf(row: DownloadRow): string {
     if (isMissing(row)) return "The file was moved or deleted.";
+    if (row.state === "Completed" && row.extract) return "Needs its password to be extracted.";
     return ["Failed", "AwaitingRefresh", "Queued"].includes(row.state)
       ? shortReason(row.errorMessage)
       : "";
   }
 
   /** The website that a download comes from. */
-  function sourceOf(row: DownloadRow): string {
+  function siteOf(row: DownloadRow): string {
     if (isTorrent(row)) return "Torrent";
     return URL.canParse(row.url) ? new URL(row.url).hostname.replace(/^www\./, "") : "";
   }
+
+  /** Where it comes from, its queue, and what follows. */
+  const sourceOf = (row: DownloadRow): string =>
+    [siteOf(row), queueNote(row, work.queues), work.willExtract(row) ? "Extracted when done" : ""]
+      .filter(Boolean)
+      .join(" · ");
 
   /** A row leaves the document when it is scrolled away, and would take the keyboard focus with it. */
   const focusGrid = () => scrollEl?.focus({ preventScroll: true });
@@ -499,7 +509,11 @@
                     {#if canOpen(row)}
                       {@render quick("Open", "external", () => actions.open(row.id))}
                       {@render quick("Show in folder", "folder", () => actions.reveal(row.id))}
-                      {@render quick("Copy link", "copy", () => actions.copyUrls([row]))}
+                      {#if canExtract(row)}
+                        {@render quick("Extract", "extract", () => actions.extract([row]))}
+                      {:else}
+                        {@render quick("Copy link", "copy", () => actions.copyUrls([row]))}
+                      {/if}
                     {/if}
                   </span>
                 </div>
@@ -508,13 +522,13 @@
                   {row.totalBytes === null ? "" : formatBytes(row.totalBytes)}
                 </div>
               {:else if col.id === "speed"}
-                <div class="td num" role="gridcell">{row.speedBps ? formatSpeed(row.speedBps) : ""}</div>
+                <div class="td num" role="gridcell">{row.state === "Running" && row.speedBps ? formatSpeed(row.speedBps) : ""}</div>
               {:else if col.id === "eta"}
-                <div class="td num" role="gridcell">{row.etaSecs == null ? "" : formatEta(row.etaSecs)}</div>
+                <div class="td num" role="gridcell">{row.state !== "Running" || row.etaSecs == null ? "" : formatEta(row.etaSecs)}</div>
               {:else if col.id === "protocol"}
                 <div class="td" role="gridcell">{row.protocol ? formatProtocol(row.protocol) : ""}</div>
               {:else if col.id === "status"}
-                <div class="td status-cell" role="gridcell"><StatusCell {row} /></div>
+                <div class="td status-cell" role="gridcell"><StatusCell {row} doing={work.doing.get(row.id)} /></div>
               {:else if col.id === "added"}
                 <div class="td num" role="gridcell" title={new Date(row.createdAt).toLocaleString()}>
                   {formatWhen(row.createdAt)}
@@ -545,12 +559,12 @@
 {/if}
 
 {#if rowMenu}
-  <RowMenu
+  {@const ids = selectedIds()}
+  <Menu
     x={rowMenu.x}
     y={rowMenu.y}
-    rows={selectedRows()}
-    ids={selectedIds()}
-    {actions}
+    label={ids.length > 1 ? `Actions for ${ids.length} downloads` : "Actions"}
+    items={commandsFor(selectedRows(), ids, actions, work)}
     onClose={() => (rowMenu = null)}
   />
 {/if}

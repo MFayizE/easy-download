@@ -68,6 +68,39 @@ describe("the window that asks where to save", () => {
     ]);
   });
 
+  it("asks about extracting only for an archive, and sends the password", async () => {
+    render(SavePrompt);
+    const name = await screen.findByRole("textbox", { name: "File name" });
+    expect(screen.queryByRole("checkbox", { name: "Extract when done" })).toBeNull();
+    // The new name counts.
+    await fireEvent.input(name, { target: { value: "film.zip" } });
+    await fireEvent.click(screen.getByRole("checkbox", { name: "Extract when done" }));
+    const password = screen.getByLabelText<HTMLInputElement>("Password of the archive");
+    expect(password.type).toBe("password");
+    await fireEvent.input(password, { target: { value: "open-sesame" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(sent("finish_save_prompt")).toMatchObject([
+      { args: { items: [{ id: "a", filename: "film.zip", extract: true, password: "open-sesame" }] } },
+    ]);
+  });
+
+  it("starts with what the settings say, and tells only a difference", async () => {
+    answers.get_save_prompt = {
+      items: [{ ...film, filename: "photos.zip" }],
+      recentFolders: [],
+      theme: "dark",
+      autoExtract: true,
+    };
+    render(SavePrompt);
+    const extract = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Extract when done" });
+    expect(extract.checked).toBe(true);
+    await fireEvent.click(extract);
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(sent("finish_save_prompt")).toMatchObject([
+      { args: { items: [{ id: "a", filename: "photos.zip", extract: false }] } },
+    ]);
+  });
+
   it("uses the folder that was picked, and can stop asking", async () => {
     render(SavePrompt);
     await screen.findByRole("textbox", { name: "File name" });

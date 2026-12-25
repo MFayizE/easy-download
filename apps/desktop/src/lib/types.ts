@@ -61,6 +61,10 @@ export interface UiPreferencesView {
   meteredOfferSeen?: boolean;
   firstRunDismissed?: boolean;
   askWhereToSave?: boolean;
+  /** The user has closed the start screen. */
+  welcomeSeen?: boolean;
+  /** Those that the user agreed to and that are not installed yet. */
+  helpersWanted?: string[];
 }
 
 export interface UiPreferencesPatch {
@@ -81,6 +85,8 @@ export interface UiPreferencesPatch {
   meteredOfferSeen?: boolean;
   firstRunDismissed?: boolean;
   askWhereToSave?: boolean;
+  welcomeSeen?: boolean;
+  helpersWanted?: string[];
 }
 
 /** A browser download whose folder the user is asked for. */
@@ -97,22 +103,24 @@ export interface SaveItemView {
 export interface SavePromptView {
   items: SaveItemView[];
   recentFolders: string[];
+  /** Archives are extracted if nothing else is chosen. */
+  autoExtract: boolean;
   theme: ThemePref;
 }
 
+export interface SaveItemArgs {
+  id: string;
+  filename: string;
+  /** Only when it differs from what the settings say. */
+  extract?: boolean;
+  password?: string;
+}
+
 export interface FinishSaveArgs {
-  items: { id: string; filename: string }[];
+  items: SaveItemArgs[];
   /** `null`: each file stays in the folder it already has. */
   folder: FolderChoice | null;
   stopAsking: boolean;
-}
-
-export interface HealthView {
-  apiVersion: number;
-  daemonVersion: string;
-  portable: boolean;
-  uptimeMs: number;
-  activeDownloads: number;
 }
 
 /** `unknown` counts as not metered. */
@@ -336,6 +344,10 @@ export interface DownloadRow {
   completedAt: number | null;
   /** Set while the daemon itself paused the download and will resume it. */
   pauseReason?: "metered" | null;
+  /** The id of its named queue; nothing for the main one. */
+  queue?: string | null;
+  /** Whether it is extracted when it is complete, if the user chose that for this download. */
+  extract?: boolean | null;
   // Live telemetry overlays patched from ProgressBatch (never written to DB)
   speedBps?: number;
   etaSecs?: number | null;
@@ -491,6 +503,21 @@ export interface SettingsViewDto {
   pauseOnMetered: boolean;
   /** Used when a new download does not fit in its normal folder. */
   overflowDir?: string | null;
+  /** Beside the main queue. */
+  queues?: QueueDto[];
+  /** Torrent, Metalink and link files in this folder are added. */
+  watchDir?: string | null;
+}
+
+/** A named queue. Both or none of the hours are set. */
+export interface QueueDto {
+  id: string;
+  name: string;
+  maxConcurrent: number;
+  maxBps: number | null;
+  startHour: number | null;
+  endHour: number | null;
+  enabled: boolean;
 }
 
 export interface SettingsPatchDto {
@@ -504,6 +531,8 @@ export interface SettingsPatchDto {
   sqliteSynchronousFull?: boolean;
   pauseOnMetered?: boolean;
   overflowDir?: string | null;
+  queues?: QueueDto[];
+  watchDir?: string | null;
 }
 
 export interface BasketItemView {
@@ -611,6 +640,8 @@ export type DiscreteEventView =
   | { type: "smart_refresh_required"; downloadId: string; originalUrl: string; filename: string }
   | { type: "media_preview_ready"; id: string }
   | { type: "completed"; id: string; totalBytes: number; blake3Hex: string }
+  /** Checks, an extraction or a conversion: how it goes. */
+  | { type: "actions_changed"; id: string; status: string; message: string | null }
   | { type: "download_failed"; id: string; code: string; message: string; retryable: boolean }
   | {
       type: "rule_applied";
@@ -704,6 +735,13 @@ export interface SidecarStatusDto {
   minimum_version?: string | null;
   below_minimum: boolean;
   previous_version?: string | null;
+  /** Set while the daemon loads and checks it. */
+  installing?: SidecarProgressDto | null;
+}
+
+export interface SidecarProgressDto {
+  done_bytes: number;
+  total_bytes?: number | null;
 }
 
 export interface SidecarUpdateDto {
@@ -780,6 +818,14 @@ export interface PostProcSettingsView {
   settings: PostProcSettingsDto;
   vault_configured: VaultConfiguredView;
 }
+
+/** What to make of a complete video or sound file. */
+export type MediaRecipe =
+  | { kind: "mp3" }
+  | { kind: "mp4" }
+  | { kind: "cut"; start_secs: number; end_secs: number }
+  /** Ends the work on the file. Before the download is complete: does not extract it. */
+  | { kind: "stop" };
 
 export interface ExtractDownloadResponse {
   format: string;

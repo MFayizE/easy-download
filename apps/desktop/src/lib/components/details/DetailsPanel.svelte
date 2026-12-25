@@ -3,15 +3,8 @@
   import Icon from "../../brand/Icon.svelte";
   import { isTorrent } from "../../fileKind";
   import { formatBytes, formatEta, formatSpeed } from "../../format";
-  import {
-    canCancel,
-    canHandOff,
-    canOpen,
-    canPause,
-    canRefresh,
-    canRelink,
-    canResume,
-  } from "../../rowState";
+  import { commandsFor, type CommandId, type RowActions, type Work } from "../../rowActions";
+  import { canOpen } from "../../rowState";
   import type { SettingsTarget } from "../../settingsIndex";
   import type {
     ChecksumAlgo,
@@ -31,11 +24,10 @@
   import VerifyForm from "./VerifyForm.svelte";
 
   type Tab = "overview" | "segments" | "peers" | "log";
+  type ActionId = CommandId | "verify" | "preview" | "restart";
   interface Action extends MenuItem {
-    primary?: boolean;
+    id: ActionId;
     expanded?: boolean;
-    /** Only in the menu, even when there is room for a button. */
-    rare?: boolean;
   }
 
   const TABS: readonly { id: Tab; label: string }[] = [
@@ -44,9 +36,26 @@
     { id: "peers", label: "Peers" },
     { id: "log", label: "Log" },
   ];
+  /** The first three of these that apply are buttons. The others are in the menu. */
+  const BUTTONS: readonly ActionId[] = [
+    "resume",
+    "pause",
+    "refresh",
+    "stop",
+    "skip",
+    "open",
+    "relink",
+    "extract",
+    "reveal",
+    "verify",
+    "preview",
+    "cancel",
+    "remove",
+  ];
   const MAX_BUTTONS = 3;
+  /** These stand out when they are the first button. */
+  const MAIN: readonly ActionId[] = ["resume", "refresh", "open", "relink"];
   const MIN_HEIGHT = 200;
-  const ARCHIVE_FILE = /\.(zip|7z|tar|tgz|tbz2|tzst|txz|gz|bz2|zst|xz|rar)$/i;
   const MEDIA_FILE = /\.(mp4|mkv|webm|mov|avi|mp3|flac|ogg|wav|m4a|aac|opus)$/i;
   /** Samples of the speed, about one each second. */
   const SAMPLES = 60;
@@ -63,23 +72,15 @@
     onClose,
     onHeightChange,
     onDockToggle,
-    onPause,
-    onResume,
+    actions,
+    work,
     onRestartFromZero,
-    onCancel,
-    onOpenFile,
-    onRevealInFolder,
     onVerify,
-    onOpenRefresh,
-    onOpenRelink,
-    onDelete,
     onCopy,
-    onExtract,
     onPreviewMedia,
     loadPeers,
     loadDiagnostics,
     onOpenSettings,
-    onOpenHandoff,
     onExportReceipt,
   }: {
     open: boolean;
@@ -93,28 +94,20 @@
     onHeightChange: (px: number) => void;
     /** Missing when the window has room for one side only. */
     onDockToggle?: (() => void) | undefined;
-    onPause: (row: DownloadRow) => void;
-    onResume: (row: DownloadRow) => void;
+    actions: RowActions;
+    work: Work;
     onRestartFromZero: (row: DownloadRow) => void;
-    onCancel: (row: DownloadRow) => void;
-    onOpenFile: (id: string) => void;
-    onRevealInFolder: (id: string) => void;
     onVerify: (
       id: string,
       algo?: ChecksumAlgo,
       expectedHex?: string,
       checkSignature?: boolean,
     ) => Promise<VerifyView | null>;
-    onOpenRefresh: (row: DownloadRow) => void;
-    onOpenRelink: (row: DownloadRow) => void;
-    onDelete: (ids: string[], deleteFile: boolean) => void;
     onCopy: (text: string, label: string) => void;
-    onExtract?: (id: string) => void;
-    onPreviewMedia?: (id: string) => void;
+    onPreviewMedia: (id: string) => void;
     loadPeers?: (id: string) => Promise<DownloadPeersView>;
     loadDiagnostics?: (id: string) => Promise<DownloadDiagnostics>;
     onOpenSettings?: (at: SettingsTarget) => void;
-    onOpenHandoff?: (row: DownloadRow) => void;
     onExportReceipt?: (id: string) => void;
   } = $props();
 
@@ -168,98 +161,38 @@
         (own?.signature?.status === "failed" && shown.filePresence === "Present")),
   );
 
-  /** What can be done now, the most useful first. */
-  const actions = $derived.by((): Action[] => {
+  /** What can be done now. */
+  const commands = $derived.by((): Action[] => {
     const r = shown;
     if (!r) return [];
-    const usable = canOpen(r);
-    const expired = r.state === "AwaitingRefresh";
-    const newLink: Action = {
-      label: "New link",
-      icon: "refresh",
-      primary: expired,
-      run: () => onOpenRefresh(r),
-    };
-    const playable =
-      ["Completed", "Running", "Paused"].includes(r.state) && MEDIA_FILE.test(r.filename);
-    const resumeLabel =
-      r.pauseReason === "metered" ? "Resume anyway" : r.state === "Failed" ? "Try again" : "Resume";
-    const list: (Action | false | undefined)[] = [
-      expired && newLink,
-      canResume(r) && {
-        label: resumeLabel,
-        icon: "play",
-        primary: true,
-        run: () => onResume(r),
-      },
-      canPause(r) && { label: "Pause", icon: "pause", run: () => onPause(r) },
-      usable && { label: "Open", icon: "external", primary: true, run: () => onOpenFile(r.id) },
-      canRelink(r) && {
-        label: "Locate file",
-        icon: "link",
-        primary: !usable,
-        run: () => onOpenRelink(r),
-      },
-      usable && { label: "Show in folder", icon: "folder", run: () => onRevealInFolder(r.id) },
-      !expired && canRefresh(r) && newLink,
-      verifiable && {
+    const list: Action[] = commandsFor([r], [r.id], actions, work).filter((c) => c.id !== "inspect");
+    if (verifiable) {
+      list.push({
+        id: "verify",
         label: "Verify",
         icon: "shield-check",
+        first: true,
         expanded: verifyOpen,
         run: () => {
           verifyOpen = !verifyOpen;
           activeTab = "overview";
         },
-      },
-      r.state === "Failed" && {
-        label: "Restart from 0",
-        icon: "history",
-        rare: true,
-        run: () => onRestartFromZero(r),
-      },
-      playable &&
-        !!onPreviewMedia && {
-          label: "Preview in player",
-          icon: "video",
-          run: () => onPreviewMedia(r.id),
-        },
-      usable &&
-        ARCHIVE_FILE.test(r.filename) &&
-        !!onExtract && { label: "Extract", icon: "extract", run: () => onExtract(r.id) },
-      canHandOff(r) &&
-        !!onOpenHandoff && {
-          label: "Send to another computer…",
-          icon: "server",
-          rare: true,
-          run: () => onOpenHandoff(r),
-        },
-      canCancel(r) && {
-        label: "Cancel",
-        icon: "ban",
-        danger: true,
-        first: true,
-        run: () => onCancel(r),
-      },
-      usable && {
-        label: "Delete file…",
-        icon: "trash",
-        danger: true,
-        first: true,
-        run: () => onDelete([r.id], true),
-      },
-      canRelink(r) &&
-        !usable && {
-          label: "Remove from list",
-          icon: "trash",
-          danger: true,
-          first: true,
-          run: () => onDelete([r.id], false),
-        },
-    ];
-    return list.filter((item): item is Action => !!item);
+      });
+    }
+    if (["Completed", "Running", "Paused"].includes(r.state) && MEDIA_FILE.test(r.filename)) {
+      const run = () => onPreviewMedia(r.id);
+      list.push({ id: "preview", label: "Preview in player", icon: "video", run });
+    }
+    if (r.state === "Failed") {
+      const run = () => onRestartFromZero(r);
+      list.push({ id: "restart", label: "Restart from 0", icon: "history", first: true, run });
+    }
+    return list;
   });
-  const buttons = $derived(actions.filter((a) => !a.rare).slice(0, MAX_BUTTONS));
-  const more = $derived(actions.filter((a) => !buttons.includes(a)));
+  const buttons = $derived(
+    BUTTONS.flatMap((id) => commands.find((c) => c.id === id) ?? []).slice(0, MAX_BUTTONS),
+  );
+  const more = $derived(commands.filter((c) => !buttons.includes(c)));
 
   let menuAt = $state<{ x: number; y: number } | null>(null);
   let menuWasOpen = false;
@@ -355,7 +288,7 @@
       </div>
 
       <div class="progress">
-        <div class="status"><StatusCell row={shown} /></div>
+        <div class="status"><StatusCell row={shown} doing={work.doing.get(shown.id)} /></div>
         <span class="num">{amount}</span>
         {#if pace}<span class="num">{pace}</span>{/if}
         {#if running && samples.length > 1}
@@ -364,11 +297,11 @@
       </div>
 
       <div class="buttons">
-        {#each buttons as action (action.label)}
+        {#each buttons as action, i (action.id)}
           <button
             type="button"
             class="btn small"
-            class:primary={action.primary}
+            class:primary={i === 0 && MAIN.includes(action.id)}
             class:ghost={action.danger}
             class:danger={action.danger}
             aria-expanded={action.expanded}
@@ -424,7 +357,7 @@
           row={shown}
           detail={own}
           protocol={live?.protocol ?? own?.protocol ?? shown.protocol}
-          {onResume}
+          onResume={(row) => actions.resume([row.id])}
           {onCopy}
           {onOpenSettings}
           {onExportReceipt}

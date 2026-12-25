@@ -23,7 +23,7 @@ use dm_protocol::v1::{
     ScheduleConfig, ScheduleSlot, SearchResponse, SegmentState, SettingsPatch, SettingsView,
     SignatureStatus, ThrottleReason, VerifyRequest,
 };
-use dm_protocol::v1::{DownloadDiagnostics, MeteredStatus, PauseReason};
+use dm_protocol::v1::{DownloadDiagnostics, DownloadQueueSpec, MeteredStatus, PauseReason};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_dialog::DialogExt;
@@ -459,6 +459,50 @@ pub struct SettingsViewDto {
     pub sqlite_synchronous_full: bool,
     pub pause_on_metered: bool,
     pub overflow_dir: Option<String>,
+    pub queues: Vec<QueueDto>,
+    pub watch_dir: Option<String>,
+}
+
+/// A named queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct QueueDto {
+    pub id: String,
+    pub name: String,
+    pub max_concurrent: u8,
+    pub max_bps: Option<u64>,
+    /// Both or none of the hours are set.
+    pub start_hour: Option<u8>,
+    pub end_hour: Option<u8>,
+    pub enabled: bool,
+}
+
+impl From<DownloadQueueSpec> for QueueDto {
+    fn from(q: DownloadQueueSpec) -> Self {
+        Self {
+            id: q.id,
+            name: q.name,
+            max_concurrent: q.max_concurrent,
+            max_bps: q.max_bps,
+            start_hour: q.schedule_start_hour,
+            end_hour: q.schedule_end_hour,
+            enabled: q.enabled,
+        }
+    }
+}
+
+impl From<QueueDto> for DownloadQueueSpec {
+    fn from(q: QueueDto) -> Self {
+        Self {
+            id: q.id,
+            name: q.name,
+            max_concurrent: q.max_concurrent,
+            max_bps: q.max_bps,
+            schedule_start_hour: q.start_hour,
+            schedule_end_hour: q.end_hour,
+            enabled: q.enabled,
+        }
+    }
 }
 
 impl From<SettingsView> for SettingsViewDto {
@@ -474,6 +518,8 @@ impl From<SettingsView> for SettingsViewDto {
             sqlite_synchronous_full: s.sqlite_synchronous_full,
             pause_on_metered: s.pause_on_metered,
             overflow_dir: s.overflow_dir,
+            queues: s.queues.into_iter().map(QueueDto::from).collect(),
+            watch_dir: s.watch_dir,
         }
     }
 }
@@ -495,6 +541,11 @@ pub struct SettingsPatchDto {
     /// `null` removes the folder.
     #[serde(default, deserialize_with = "dm_protocol::v1::present")]
     pub overflow_dir: Option<Option<String>>,
+    /// Replaces all named queues.
+    pub queues: Option<Vec<QueueDto>>,
+    /// `null` stops watching.
+    #[serde(default, deserialize_with = "dm_protocol::v1::present")]
+    pub watch_dir: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -688,6 +739,10 @@ pub struct DownloadRow {
     pub completed_at: Option<i64>,
     /// Set while the daemon itself paused the download and will resume it.
     pub pause_reason: Option<PauseReason>,
+    /// The id of its named queue; absent in the main queue.
+    pub queue: Option<String>,
+    /// Whether it is extracted when it is complete, if the user chose that for this download.
+    pub extract: Option<bool>,
 }
 
 impl From<DownloadSummary> for DownloadRow {
@@ -709,6 +764,8 @@ impl From<DownloadSummary> for DownloadRow {
             updated_at: s.updated_at,
             completed_at: s.completed_at,
             pause_reason: s.pause_reason,
+            queue: s.queue,
+            extract: s.extract,
         }
     }
 }
@@ -812,6 +869,8 @@ pub struct IdArgs {
 pub struct ResumeArgs {
     pub id: String,
     pub restart_from_zero: Option<bool>,
+    /// Moves the download to this queue. `default` is the main one.
+    pub queue: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1023,6 +1082,10 @@ pub async fn update_settings_impl(
         Some(Some(dir)) => Some(Some(validate_display_path(dir)?)),
         other => other.clone(),
     };
+    let watch_dir = match &patch.watch_dir {
+        Some(Some(dir)) => Some(Some(validate_display_path(dir)?)),
+        other => other.clone(),
+    };
     if let Some(n) = patch.max_concurrent_downloads
         && !(1..=16).contains(&n)
     {
@@ -1055,6 +1118,10 @@ pub async fn update_settings_impl(
         sqlite_synchronous_full: patch.sqlite_synchronous_full,
         pause_on_metered: patch.pause_on_metered,
         overflow_dir,
+        queues: patch
+            .queues
+            .map(|all| all.into_iter().map(DownloadQueueSpec::from).collect()),
+        watch_dir,
     };
     with_client(sup, |c| async move { c.update_settings(&req).await })
         .await
@@ -1350,6 +1417,10 @@ pub async fn resume_impl(sup: &Supervisor, args: ResumeArgs) -> Result<(), Comma
     let id = validate_download_id(&args.id)?.to_owned();
     let req = ResumeRequest {
         restart_from_zero: args.restart_from_zero.unwrap_or(false),
+        queue: args
+            .queue
+            .map(|queue| validate_small_string("queue", &queue))
+            .transpose()?,
     };
     with_client(sup, |c| async move { c.resume(&id, req).await }).await
 }
@@ -2776,6 +2847,8 @@ pub struct ExtractArgs {
     #[serde(default, with = "dm_protocol::redacted::wire_secret_opt")]
     pub password: Option<dm_protocol::Redacted<String>>,
     pub delete_archive: Option<bool>,
+    /// Work on a video or sound file instead.
+    pub media: Option<dm_protocol::v1::MediaRecipe>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3028,6 +3101,8 @@ pub async fn extract_download(
     let req = dm_protocol::v1::ExtractDownloadRequest {
         password: args.password,
         delete_archive: args.delete_archive.unwrap_or(false),
+        media: args.media,
+        background: true,
     };
     with_client(&state.supervisor, move |c| async move {
         c.extract_download(&id, &req).await

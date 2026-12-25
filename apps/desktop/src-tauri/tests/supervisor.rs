@@ -297,6 +297,7 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
         ResumeArgs {
             id: SAMPLE_ID.into(),
             restart_from_zero: Some(false),
+            queue: None,
         },
     )
     .await

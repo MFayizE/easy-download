@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fixture from "./__fixtures__/dm-protocol-samples.json";
 import { describeEvidence, explainCause } from "./slowness";
-import type { DownloadDiagnostics } from "./types";
+import type { DownloadDiagnostics, MediaRecipe } from "./types";
 
 describe("dm-protocol <-> desktop contract fixture", () => {
   it("matches Rust-verified dm-protocol v1 shapes for health, stats, list, search, and events", () => {
@@ -47,5 +47,13 @@ describe("dm-protocol <-> desktop contract fixture", () => {
     const diagnostics = fixture.diagnostics as DownloadDiagnostics;
     expect(explainCause(diagnostics)).toContain("speed limit");
     expect(describeEvidence(diagnostics)).toHaveLength(11);
+
+    expect(item.queue).toBe("night");
+    expect(item.extract).toBe(true);
+    expect(types).toContain("ActionsChanged");
+    expect(fixture.queues[0]?.schedule_start_hour).toBe(23);
+    const recipes = fixture.mediaRecipes as MediaRecipe[];
+    expect(recipes.map((recipe) => recipe.kind)).toEqual(["mp3", "mp4", "cut", "stop"]);
+    expect(fixture.sidecarStatus.installing.total_bytes).toBe(82_800_000);
   });
 });

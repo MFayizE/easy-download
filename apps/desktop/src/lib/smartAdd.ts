@@ -13,6 +13,7 @@ export interface InputLine {
 
 /** The daemon downloads these. A web link can also be a stream. */
 const LINK_SCHEMES = ["http", "https", "sftp", "ftp", "ftps", "s3", "hf", "gh"];
+const MAX_MIRRORS = 16;
 export const isCurlCommand = (text: string): boolean => /^\s*curl(\.exe)?\s/i.test(text);
 
 /** `URL.parse` is missing in the web view of older macOS versions. */
@@ -76,6 +77,25 @@ export function readInput(text: string): InputLine[] {
 export function isOneSite(lines: readonly InputLine[]): boolean {
   const hosts = lines.map(({ text }) => (/^https?:/i.test(text) ? parse(text)?.host : null));
   return lines.length > 0 && !!hosts[0] && hosts.every((host) => host === hosts[0]);
+}
+
+/** The name at the end of a link, as the server will probably call the file. */
+export function fileNameOf(text: string): string {
+  const last = parse(text)?.pathname.split("/").at(-1) ?? "";
+  try {
+    return decodeURIComponent(last);
+  } catch {
+    return last;
+  }
+}
+
+/** Whether all lines can be one file on several servers: the same name on different hosts. */
+export function areMirrors(lines: readonly InputLine[]): boolean {
+  if (lines.length < 2 || lines.length > MAX_MIRRORS) return false;
+  if (!lines.every(({ text, kind }) => kind === "link" && /^https?:/i.test(text))) return false;
+  const names = new Set(lines.map(({ text }) => fileNameOf(text).toLowerCase()));
+  const hosts = new Set(lines.map(({ text }) => parse(text)?.host));
+  return names.size === 1 && !names.has("") && hosts.size === lines.length;
 }
 
 /** Whether the "Add download" dialog can do something with this text. */

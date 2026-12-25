@@ -1,12 +1,20 @@
 <script lang="ts">
   import Icon from "../../brand/Icon.svelte";
   import type { IconName } from "../../brand/icons";
+  import { shortWork } from "../../checkLabels";
   import { formatPercent, formatStateLabel, stateTone } from "../../format";
   import { isMissing } from "../../rowState";
   import type { DownloadRow, DownloadState } from "../../types";
 
   /** How far a download is, or what became of it. */
-  let { row }: { row: DownloadRow } = $props();
+  let {
+    row,
+    doing,
+  }: {
+    row: DownloadRow;
+    /** What is done with the complete file now. */
+    doing?: string | undefined;
+  } = $props();
 
   const ICONS: Partial<Record<DownloadState, IconName>> = {
     Completed: "check",
@@ -31,7 +39,12 @@
   );
 </script>
 
-{#if row.state === "Running" && percent !== null}
+{#if doing}
+  <span class="state info" title={doing}>
+    <Icon name={doing.startsWith("Extract") ? "extract" : "refresh"} size={16} />
+    <span class="ellipsis">{shortWork(doing)}</span>
+  </span>
+{:else if row.state === "Running" && percent !== null}
   <span class="track" aria-hidden="true">
     <span class="fill" style:transform={`scaleX(${percent / 100})`}></span>
   </span>

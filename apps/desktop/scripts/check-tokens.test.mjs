@@ -66,6 +66,7 @@ describe("Design tokens WCAG AA contrast & forbidden CSS rules", () => {
     ["--deck-muted", "--deck-bg"],
     ["--deck-muted", "--deck-hover"],
     ["--deck-warning", "--deck-bg"],
+    ["--deck-success", "--deck-bg"],
   ];
 
   const graphicPairs = [
@@ -84,8 +85,8 @@ describe("Design tokens WCAG AA contrast & forbidden CSS rules", () => {
     ...graphicPairs.map(([fg, bg]) => ({ mode, vars, fg, bg, min: 3 })),
   ]);
 
-  it("covers 30 different pairs in 2 themes", () => {
-    expect(new Set(checks.map((c) => `${c.mode} ${c.fg} ${c.bg}`)).size).toBe(60);
+  it("covers 31 different pairs in 2 themes", () => {
+    expect(new Set(checks.map((c) => `${c.mode} ${c.fg} ${c.bg}`)).size).toBe(62);
   });
 
   it.each(checks)("$mode: $fg on $bg is at least $min:1", ({ vars, fg, bg, min }) => {

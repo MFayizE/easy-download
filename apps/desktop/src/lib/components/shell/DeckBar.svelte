@@ -1,8 +1,12 @@
 <script lang="ts">
   import Icon from "../../brand/Icon.svelte";
   import type { IconName } from "../../brand/icons";
+  import type { BrowserLinks } from "../../browserLinks.svelte";
+  import { listNames } from "../../browsers";
   import type { Deck } from "../../deck.svelte";
   import { formatBytes, formatSpeed } from "../../format";
+  import type { Helpers } from "../../helpers.svelte";
+  import type { SettingsTarget } from "../../settingsIndex";
   import { keysHere } from "../../shortcuts";
   import type { DiskSpaceView, SessionPowerAction } from "../../types";
   import Menu, { type MenuItem } from "../Menu.svelte";
@@ -12,18 +16,24 @@
     deck,
     portable,
     diskSpace,
+    links,
+    helpers,
     powerAction,
     onPowerAction,
     onSetSpeedLimit,
     onOpenLimits,
+    onOpenSettings,
   }: {
     deck: Deck;
     portable: boolean;
     diskSpace: DiskSpaceView | null;
+    links: BrowserLinks;
+    helpers: Helpers;
     powerAction: SessionPowerAction;
     onPowerAction: (action: SessionPowerAction) => void;
     onSetSpeedLimit: (maxBps: number | null) => void;
     onOpenLimits: () => void;
+    onOpenSettings: (at: SettingsTarget) => void;
   } = $props();
 
   const LIMITS_MB = [null, 0.5, 1, 5, 10, 25];
@@ -59,6 +69,12 @@
     if (limit === null) return "No speed limit";
     const reason = LIMIT_REASONS[stats.throttleReason ?? ""];
     return `Limit ${formatSpeed(limit)}${reason ? `, ${reason}` : ""}`;
+  });
+
+  /** Which helpers work and which do not. */
+  const helped = $derived({
+    on: helpers.parts.filter((part) => part.ready).map((part) => part.label),
+    off: helpers.parts.filter((part) => !part.ready).map((part) => part.label),
   });
 
   let samples = $state.raw<number[]>([]);
@@ -112,6 +128,35 @@
   </button>
 {/snippet}
 
+{#snippet parts(
+  icon: IconName,
+  what: string,
+  works: string,
+  { on, off }: { on: string[]; off: string[] },
+  at: SettingsTarget,
+)}
+  {#if on.length + off.length > 0}
+    {@const details = [
+      on.length > 0 && `${works}: ${listNames(on)}.`,
+      off.length > 0 && `Not ${works.toLowerCase()}: ${listNames(off)}.`,
+    ]
+      .filter(Boolean)
+      .join(" ")}
+    <button
+      type="button"
+      class="key parts"
+      aria-label={`${what}. ${details} Open the settings`}
+      title={details}
+      onclick={() => onOpenSettings(at)}
+    >
+      <Icon name={icon} size={16} />
+      <span class="wide">{what}</span>
+      {#if on.length > 0}<span class="count on">{on.length}</span>{/if}
+      {#if off.length > 0}<span class="count">{off.length}</span>{/if}
+    </button>
+  {/if}
+{/snippet}
+
 <footer class="deck">
   <button
     type="button"
@@ -138,6 +183,16 @@
   {#if portable}<span class="flag wide">Portable</span>{/if}
 
   <div class="right">
+    {@render parts("globe", "Browsers", "Connected", links.names, "extension")}
+    {#if helpers.loading}
+      <button type="button" class="key on" onclick={() => onOpenSettings("media-tools")}>
+        <Icon name="download" size={16} />
+        <span class="wide">Getting {helpers.loading.label}</span>
+        {helpers.loading.percent === null ? "…" : `${helpers.loading.percent}%`}
+      </button>
+    {:else}
+      {@render parts("video", "Helpers", "Ready", helped, "media-tools")}
+    {/if}
     {#if diskSpace && diskSpace.availableBytes > 0}
       <span
         class="disk"
@@ -153,7 +208,7 @@
         type="button"
         class="key"
         class:on={powerAction !== "none"}
-        class:wide={powerAction === "none"}
+        class:spare={powerAction === "none"}
         aria-haspopup="menu"
         onpointerdown={() => (menuWasOpen = menu !== null)}
         onclick={(e) => openMenu(e, "When all downloads are done", powerItems())}
@@ -278,14 +333,45 @@
   .key:hover {
     color: var(--deck-text);
   }
+  .count {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .count::before {
+    width: 7px;
+    height: 7px;
+    border: 1.5px solid var(--deck-warning);
+    border-radius: 50%;
+    content: "";
+  }
+  .count.on::before {
+    border-color: var(--deck-success);
+    background: var(--deck-success);
+  }
   .key.strong {
     color: var(--deck-text);
   }
-  @media (max-width: 900px) {
+  @media (max-width: 1240px) {
+    .deck .spare {
+      display: none;
+    }
+  }
+  @media (max-width: 1080px) {
     .deck {
       gap: var(--sp-2);
     }
     .deck .wide {
+      display: none;
+    }
+  }
+  @media (max-width: 800px) {
+    .key,
+    .meter {
+      padding: 0 6px;
+    }
+    .meter > :global(:first-child) {
       display: none;
     }
   }

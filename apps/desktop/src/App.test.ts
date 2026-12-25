@@ -116,6 +116,8 @@ describe("App shell (M2.3)", () => {
             pauseOnMetered: true,
           };
         case "list_rules":
+        case "list_sidecars":
+        case "native_host_status":
           return [];
         case "delete_download":
           return null;
@@ -422,6 +424,88 @@ describe("App shell (M2.3)", () => {
       expect(screen.queryByRole("region", { name: "First steps" })).toBeNull();
     });
 
+    it("counts in the bottom bar which browsers of this computer are connected", async () => {
+      answer({
+        native_host_status: [
+          browser({ state: "installed", lastContactMs: Date.now() }),
+          browser({ browser: "chrome", state: "installed" }),
+          browser({ browser: "firefox", onThisComputer: false }),
+        ],
+      });
+      render(App);
+      const button = await screen.findByRole("button", {
+        name: "Browsers. Connected: Edge. Not connected: Chrome. Open the settings",
+      });
+      expect(button.textContent?.replace(/\s+/g, " ").trim()).toBe("Browsers 1 1");
+      await fireEvent.click(button);
+      expect(await screen.findByRole("heading", { name: "Browser extension" })).toBeTruthy();
+    });
+
+    const helper = (name: string, over = {}) => ({
+      name,
+      installed: false,
+      managed_install: true,
+      below_minimum: false,
+      license_disclosure: "",
+      ...over,
+    });
+    const preferences = async (over = {}) => ({
+      ...(await invokeMock.getMockImplementation()?.("get_ui_preferences")),
+      ...over,
+    });
+
+    it("shows once what can be set up, and what works gets green", async () => {
+      const list = [helper("yt-dlp"), helper("deno"), helper("ffmpeg")];
+      const rows = [browser({ state: "installed" }), browser({ browser: "chrome" })];
+      const stored = await preferences({ welcomeSeen: false });
+      answer({ list_sidecars: list, get_ui_preferences: stored, native_host_status: rows });
+      render(App);
+      const start = await screen.findByRole("dialog", { name: "Welcome to Downdeck" });
+      await within(start).findByText("0 of 2 connected");
+      await within(start).findByText("0 of 3 ready");
+      expect(within(start).getByRole("button", { name: "Accept and download, about 153 MB" })).toBeTruthy();
+
+      rows[0] = browser({ state: "installed", lastContactMs: Date.now() });
+      answer({ native_host_status: [...rows] });
+      await fireEvent.click(within(start).getByRole("button", { name: "Check again" }));
+      await within(start).findByText("1 of 2 connected");
+      expect(start.querySelectorAll(".state.ok")).toHaveLength(1);
+
+      await fireEvent.click(within(start).getByRole("button", { name: "Start using Downdeck" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(invokeMock).toHaveBeenCalledWith("update_ui_preferences", {
+        patch: { welcomeSeen: true },
+      });
+      expect(invokeMock).not.toHaveBeenCalledWith("install_sidecar", expect.anything());
+
+      const bar = screen.getByRole("button", { name: /^Helpers/ });
+      expect(bar.title).toBe("Not ready: yt-dlp, Deno and FFmpeg.");
+      await fireEvent.click(bar);
+      expect(await screen.findByRole("heading", { name: "Video sites and helpers" })).toBeTruthy();
+    });
+
+    it("loads what was ticked in the installer, and shows how far it is", async () => {
+      let list = [helper("yt-dlp", { installed: true }), helper("deno", { installed: true }), helper("ffmpeg")];
+      let finish = () => {};
+      const base = invokeMock.getMockImplementation();
+      const stored = await preferences({ helpersWanted: ["ffmpeg"] });
+      invokeMock.mockImplementation((cmd: string, ...rest: unknown[]) => {
+        if (cmd === "list_sidecars") return Promise.resolve(list);
+        if (cmd === "get_ui_preferences") return Promise.resolve(stored);
+        if (cmd !== "install_sidecar") return base?.(cmd, ...rest);
+        list = [...list.slice(0, 2), helper("ffmpeg", { installing: { done_bytes: 45, total_bytes: 100 } })];
+        return new Promise((resolve) => (finish = () => resolve(null)));
+      });
+      render(App);
+      const button = await screen.findByRole("button", { name: /Getting FFmpeg\s+45%/ }, { timeout: 3000 });
+      expect(button).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      list = [...list.slice(0, 2), helper("ffmpeg", { installed: true })];
+      finish();
+      expect(await screen.findByText("Installed and verified FFmpeg.")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^Helpers/ }).title).toBe("Ready: yt-dlp, Deno and FFmpeg.");
+    });
+
     it("does not show the first steps again", async () => {
       const base = await invokeMock.getMockImplementation()?.("get_ui_preferences");
       answer({ ...empty, get_ui_preferences: { ...base, firstRunDismissed: true } });
@@ -684,6 +768,25 @@ describe("App shell (M2.3)", () => {
     });
   });
 
+  it("notices a daemon that is ready while the window asks for its state", async () => {
+    let tell: ((event: { payload: unknown }) => void) | undefined;
+    listenMock.mockImplementation(async (name: string, callback: typeof tell) => {
+      if (name === "daemon-connection") tell = callback;
+      return () => {};
+    });
+    const answer = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (cmd: string, args: unknown) => {
+      if (cmd !== "get_connection_state") return answer?.(cmd, args);
+      // The answer is from before the event, and arrives after it.
+      tell?.({ payload: { state: "connected", daemonVersion: "0.1.0", portable: false } });
+      return { state: "starting" };
+    });
+    render(App);
+    const grid = await screen.findByRole("grid", { name: "Downloads" });
+    await waitFor(() => expect(grid.getAttribute("aria-rowcount")).toBe("50000"));
+    expect(screen.queryByText("Starting…")).toBeNull();
+  });
+
   it("shows Disconnected banner with Retry when daemon is unavailable", async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "get_connection_state") {
@@ -702,6 +805,7 @@ describe("App shell (M2.3)", () => {
       }
       if (cmd === "get_ui_preferences") {
         return {
+          welcomeSeen: true,
           theme: "system",
           density: "default",
           sidebarCollapsed: false,
@@ -712,6 +816,7 @@ describe("App shell (M2.3)", () => {
         };
       }
       if (cmd === "take_pending_urls") return [];
+      if (cmd === "native_host_status" || cmd === "list_sidecars") return [];
       return null;
     });
 

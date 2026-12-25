@@ -2,24 +2,51 @@
   import { onMount, untrack } from "svelte";
   import Icon from "../../brand/Icon.svelte";
   import { messageOf } from "../../errors";
+  import { wishFor } from "../../extractChoice";
+  import { canHavePassword, isArchive } from "../../fileKind";
   import { formatStateLabel } from "../../format";
   import { api } from "../../ipc";
+  import { MAIN_QUEUE } from "../../queues";
   import { headersToSend, type HeaderDraft } from "../../requestHeaders";
-  import { isCurlCommand, isOneSite, readInput, splitHosts, type InputLine } from "../../smartAdd";
-  import type { AddUrlArgs, AddUrlResult, ChecksumAlgo, FolderChoice } from "../../types";
+  import {
+    areMirrors,
+    fileNameOf,
+    isCurlCommand,
+    isOneSite,
+    readInput,
+    splitHosts,
+    type InputLine,
+  } from "../../smartAdd";
+  import type {
+    AddUrlArgs,
+    AddUrlResult,
+    ChecksumAlgo,
+    FolderChoice,
+    QueueDto,
+  } from "../../types";
   import Dialog from "../Dialog.svelte";
+  import ExtractChoice from "../ExtractChoice.svelte";
   import HeaderEditor from "./HeaderEditor.svelte";
   import StreamPicker from "./StreamPicker.svelte";
 
   let {
     initialText = "",
+    queues = [],
+    autoExtract = false,
     onClose,
     onAdded,
+    onProblem,
   }: {
     /** Goes into the field. A later value is added below what is there. */
     initialText?: string;
+    /** The named queues, beside the main one. */
+    queues?: readonly QueueDto[];
+    /** The settings extract every archive. */
+    autoExtract?: boolean;
     onClose: () => void;
     onAdded: (added: AddUrlResult[]) => void;
+    /** Something that belongs to an added download did not work. */
+    onProblem?: (message: string) => void;
   } = $props();
 
   const MAX_RECENT = 5;
@@ -42,6 +69,10 @@
   let checksumHex = $state("");
   let allowedHosts = $state("");
   let startPaused = $state(false);
+  let queue = $state(MAIN_QUEUE);
+  let extractChosen = $state<boolean | null>(null);
+  let password = $state("");
+  let asMirrors = $state(false);
   let advancedOpen = $state(false);
   let variantId = $state<number>();
   let audioId = $state<number>();
@@ -71,6 +102,12 @@
   const canPause = $derived(lines.length === 0 || lines.some((l) => l.kind !== "magnet"));
   const hasFilename = $derived(!!single && !single.problem && single.kind !== "magnet");
   const sentHeaders = $derived(oneSite ? headersToSend(headers) : []);
+  const nameOf = (line: InputLine) =>
+    (hasFilename && filename.trim()) || (line.kind === "link" && fileNameOf(line.text)) || "";
+  const archives = $derived(good.map(nameOf).filter(isArchive));
+  const extract = $derived(extractChosen ?? autoExtract);
+  const canBeMirrors = $derived(good.length === lines.length && areMirrors(lines));
+  const oneFile = $derived(canBeMirrors && asMirrors);
 
   const detected = $derived.by(() => {
     if (isCurl) return "curl command";
@@ -84,7 +121,7 @@
   });
   const action = $derived.by(() => {
     if (isCurl) return "Read command";
-    return good.length > 1 ? `Add ${good.length} downloads` : "Add download";
+    return good.length > 1 && !oneFile ? `Add ${good.length} downloads` : "Add download";
   });
 
   $effect(() => {
@@ -180,12 +217,23 @@
     return { folder };
   }
 
+  /** Puts a new download in its queue, and says what to do with an archive. */
+  async function finish({ id }: AddUrlResult, name: string) {
+    if (!startPaused && queue !== MAIN_QUEUE) await api.resumeDownload(id, false, queue);
+    const wish = wishFor(name, { extract, usual: autoExtract, password });
+    if (wish.extract === false) await api.workOnMedia(id, { kind: "stop" });
+    else if (wish.extract) {
+      await api.extractDownload({ id, ...(wish.password && { password: wish.password }) });
+    }
+  }
+
   async function addLine({ text: url, kind }: InputLine): Promise<AddUrlResult> {
     const dest = destDir.trim() && { destDir: destDir.trim() };
     if (kind === "magnet") return api.enqueueTorrent({ magnetOrTorrentB64: url, ...dest });
     const shared = {
       url,
-      startPaused,
+      // The queue decides when it starts.
+      startPaused: startPaused || queue !== MAIN_QUEUE,
       ...(hasFilename && filename.trim() && { filename: filename.trim() }),
       ...(sentHeaders.length > 0 && { headers: sentHeaders }),
     };
@@ -221,15 +269,37 @@
     busy = true;
     const added: AddUrlResult[] = [];
     const failed: typeof refused = [];
-    for (const line of lines) {
+    let problem = "";
+    const keep = async (result: AddUrlResult, name: string) => {
+      added.push(result);
       try {
-        if (line.problem) throw { message: line.problem };
-        added.push(await addLine(line));
+        await finish(result, name);
       } catch (err) {
-        failed.push({ text: line.text, reason: messageOf(err, "It could not be added.") });
+        problem ||= messageOf(err, "The queue or the extraction could not be set.");
+      }
+    };
+    if (oneFile) {
+      const xmlOrUrl = lines.map((line) => line.text).join("\n");
+      const dest = destDir.trim() && { destDir: destDir.trim() };
+      try {
+        await keep(await api.enqueueMetalink({ xmlOrUrl, ...dest }), lines[0] ? nameOf(lines[0]) : "");
+      } catch (err) {
+        busy = false;
+        error = messageOf(err, "It could not be added.");
+        return;
+      }
+    } else {
+      for (const line of lines) {
+        try {
+          if (line.problem) throw { message: line.problem };
+          await keep(await addLine(line), nameOf(line));
+        } catch (err) {
+          failed.push({ text: line.text, reason: messageOf(err, "It could not be added.") });
+        }
       }
     }
     busy = false;
+    if (problem) onProblem?.(`Added, but: ${problem}`);
     if (added.length > 0) onAdded(added);
     if (failed.length === 0) {
       onClose();
@@ -335,6 +405,13 @@
     </div>
   {/if}
 
+  {#if canBeMirrors}
+    <label class="check">
+      <input type="checkbox" bind:checked={asMirrors} />
+      <span>These links are the same file on several servers. Load it once, from all of them.</span>
+    </label>
+  {/if}
+
   {#if stream}
     <StreamPicker
       url={stream.text}
@@ -395,6 +472,25 @@
       </div>
     {/if}
   </div>
+
+  {#if archives.length > 0}
+    <ExtractChoice
+      {extract}
+      bind:password
+      several={archives.length > 1 && !oneFile}
+      withPassword={archives.some(canHavePassword)}
+      onChange={(on) => (extractChosen = on)}
+    />
+  {/if}
+  {#if queues.length > 0 && !startPaused}
+    <label class="field">
+      <span>Queue</span>
+      <select bind:value={queue}>
+        <option value={MAIN_QUEUE}>Main queue</option>
+        {#each queues as { id, name } (id)}<option value={id}>{name}</option>{/each}
+      </select>
+    </label>
+  {/if}
 
   <details class="advanced" bind:open={advancedOpen}>
     <summary>

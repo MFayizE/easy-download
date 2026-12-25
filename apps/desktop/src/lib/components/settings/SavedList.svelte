@@ -15,7 +15,7 @@
     disabled: boolean;
     onRemove: (item: T) => unknown;
     /** What stands below the name. */
-    children: Snippet<[T]>;
+    children?: Snippet<[T]>;
     /** More buttons. */
     extra?: Snippet<[T]>;
   } = $props();
@@ -27,7 +27,7 @@
       <li>
         <div class="about">
           <strong>{nameOf(item)}</strong>
-          {@render children(item)}
+          {@render children?.(item)}
         </div>
         {@render extra?.(item)}
         <button

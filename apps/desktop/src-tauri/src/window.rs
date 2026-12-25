@@ -15,7 +15,8 @@ use url::Url;
 use crate::notifications::{NotificationMessage, send_os_notification};
 use crate::state::AppState;
 use crate::ui_state::{
-    BASKET_SIZE, MonitorRect, SAVE_SIZE, validate_basket_position, validate_geometry,
+    BASKET_SIZE, EXTRACT_HEIGHT, MonitorRect, SAVE_SIZE, validate_basket_position,
+    validate_geometry,
 };
 use crate::validate::validate_url;
 
@@ -399,14 +400,19 @@ pub fn destroy_drop_basket_window<R: Runtime>(app: &AppHandle<R>) {
 
 /// Shows the window that asks where to save browser downloads, above the browser. Closing it keeps
 /// the files where they are.
-pub fn create_save_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+pub fn create_save_window<R: Runtime>(app: &AppHandle<R>, archive: bool) -> tauri::Result<()> {
+    let height = SAVE_SIZE.1 + if archive { EXTRACT_HEIGHT } else { 0.0 };
     if let Some(existing) = app.get_webview_window(SAVE_LABEL) {
+        if archive {
+            let size = tauri::LogicalSize::new(SAVE_SIZE.0, height);
+            existing.set_min_size(Some(size))?;
+        }
         return existing.show();
     }
     let window = WebviewWindowBuilder::new(app, SAVE_LABEL, WebviewUrl::App("save.html".into()))
         .title("Save download")
-        .inner_size(SAVE_SIZE.0, SAVE_SIZE.1)
-        .min_inner_size(SAVE_SIZE.0, SAVE_SIZE.1)
+        .inner_size(SAVE_SIZE.0, height)
+        .min_inner_size(SAVE_SIZE.0, height)
         .maximizable(false)
         .minimizable(false)
         .always_on_top(true)

@@ -62,7 +62,7 @@
           <button
             type="button"
             class="item type"
-            aria-pressed={deck.categories.has(category)}
+            aria-pressed={deck.categories.includes(category)}
             title={keysHere("Ctrl+click to choose several")}
             onclick={(e) => deck.toggleCategory(category, e.ctrlKey || e.metaKey)}
           >

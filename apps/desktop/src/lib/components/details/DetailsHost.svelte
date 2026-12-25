@@ -53,11 +53,6 @@
     return result;
   }
 
-  async function extract(id: string) {
-    const done = await notices.attempt(api.extractDownload({ id }), "Extraction failed.");
-    if (done) notices.show(`Extracted ${done.files_extracted} file(s).`, "ok");
-  }
-
   async function exportReceipt(id: string) {
     const written = await notices.attempt(api.exportReceipt(id), "Could not export the receipt.");
     if (written) notices.show("Receipt written.", "ok");
@@ -78,22 +73,14 @@
   onDockToggle={dockIsFree
     ? () => prefs.update({ drawerDock: dock === "bottom" ? "right" : "bottom" })
     : undefined}
-  onPause={actions.togglePause}
-  onResume={actions.togglePause}
+  {actions}
+  work={deck}
   onRestartFromZero={(row) =>
     void notices.attempt(deck.restartFromZero(row.id), "Could not start the download again.")}
-  onCancel={(row) => actions.cancel([row.id])}
-  onOpenFile={actions.open}
-  onRevealInFolder={actions.reveal}
   onPreviewMedia={(id) => void notices.attempt(api.previewMedia(id), "Preview failed.")}
   onCopy={(text, label) => void notices.copy(text, `Copied ${label}`)}
   onVerify={verify}
-  onExtract={(id) => void extract(id)}
   onExportReceipt={(id) => void exportReceipt(id)}
   {onClose}
-  onOpenRefresh={actions.refresh}
-  onOpenRelink={actions.relink}
-  onOpenHandoff={(row) => actions.handOff([row])}
-  onDelete={actions.remove}
   {onOpenSettings}
 />

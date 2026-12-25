@@ -9,6 +9,7 @@ export interface PaletteContext {
   openAdd: () => void;
   openSettings: (at: SettingsTarget) => void;
   openShortcuts: () => void;
+  openStart: () => void;
   setSpeedLimit: (maxBps: number | null) => void;
   toggleBasket: () => void;
   toggleDetails: () => void;
@@ -59,6 +60,13 @@ export function paletteCommands(ctx: PaletteContext): PaletteCommand[] {
       group: "Window",
       shortcut: "Ctrl+B",
       run: () => prefs.update({ sidebarCollapsed: !prefs.sidebarCollapsed }),
+    },
+    {
+      id: "start-screen",
+      label: "Show the start screen",
+      group: "Window",
+      words: "welcome first setup browser helpers connect",
+      run: ctx.openStart,
     },
     {
       id: "toggle-basket",

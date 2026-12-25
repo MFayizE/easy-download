@@ -16,6 +16,7 @@ pub enum NotifyKind {
     Completed { filename: String },
     Failed { filename: String, reason: String },
     RefreshRequired { filename: String },
+    PasswordRequired { filename: String },
 }
 
 /// Ready-to-display coalesced OS notification payload.
@@ -38,9 +39,11 @@ pub struct NotificationCoalescer {
     completed_count: u32,
     failed_count: u32,
     refresh_count: u32,
+    password_count: u32,
     last_completed_name: Option<String>,
     last_failed_name: Option<String>,
     last_refresh_name: Option<String>,
+    last_password_name: Option<String>,
 }
 
 impl NotificationCoalescer {
@@ -69,6 +72,10 @@ impl NotificationCoalescer {
                 self.refresh_count = self.refresh_count.saturating_add(1);
                 self.last_refresh_name = Some(filename);
             }
+            NotifyKind::PasswordRequired { filename } => {
+                self.password_count = self.password_count.saturating_add(1);
+                self.last_password_name = Some(filename);
+            }
         }
         self.flush_if_due(now)
     }
@@ -93,17 +100,20 @@ impl NotificationCoalescer {
         self.completed_count
             .saturating_add(self.failed_count)
             .saturating_add(self.refresh_count)
+            .saturating_add(self.password_count)
     }
 
     fn drain_message(&mut self) -> NotificationMessage {
         let c = std::mem::take(&mut self.completed_count);
         let f = std::mem::take(&mut self.failed_count);
         let r = std::mem::take(&mut self.refresh_count);
+        let p = std::mem::take(&mut self.password_count);
         let c_name = self.last_completed_name.take();
         let f_name = self.last_failed_name.take();
         let r_name = self.last_refresh_name.take();
+        let p_name = self.last_password_name.take();
 
-        if c > 0 && f == 0 && r == 0 {
+        if c > 0 && f == 0 && r == 0 && p == 0 {
             if c == 1 {
                 return NotificationMessage {
                     title: "Download completed".to_owned(),
@@ -115,7 +125,7 @@ impl NotificationCoalescer {
                 body: format!("{c} downloads completed"),
             };
         }
-        if f > 0 && c == 0 && r == 0 {
+        if f > 0 && c == 0 && r == 0 && p == 0 {
             if f == 1 {
                 return NotificationMessage {
                     title: "Download failed".to_owned(),
@@ -127,7 +137,7 @@ impl NotificationCoalescer {
                 body: format!("{f} downloads failed"),
             };
         }
-        if r > 0 && c == 0 && f == 0 {
+        if r > 0 && c == 0 && f == 0 && p == 0 {
             if r == 1 {
                 return NotificationMessage {
                     title: "A download needs a new link".to_owned(),
@@ -137,6 +147,12 @@ impl NotificationCoalescer {
             return NotificationMessage {
                 title: "Downloads need a new link".to_owned(),
                 body: format!("{r} downloads need a new link"),
+            };
+        }
+        if p == 1 && c == 0 && f == 0 && r == 0 {
+            return NotificationMessage {
+                title: "An archive needs its password".to_owned(),
+                body: p_name.unwrap_or_else(|| "1 archive needs a password".to_owned()),
             };
         }
 
@@ -149,6 +165,9 @@ impl NotificationCoalescer {
         }
         if r > 0 {
             parts.push(format!("{r} need a new link"));
+        }
+        if p > 0 {
+            parts.push(format!("{p} need a password"));
         }
         NotificationMessage {
             title: "Downdeck".to_owned(),
@@ -214,6 +233,33 @@ mod tests {
         let rollup = c.flush_if_due(t0 + Duration::from_secs(2)).expect("rollup");
         assert_eq!(rollup.body, "12 downloads completed");
         assert_eq!(c.pending_total(), 0);
+    }
+
+    #[test]
+    fn an_archive_with_a_password_is_named() {
+        let mut c = NotificationCoalescer::new();
+        let t0 = Instant::now();
+        let filename = || "photos.zip".to_owned();
+        let asked = c.record(
+            NotifyKind::PasswordRequired {
+                filename: filename(),
+            },
+            t0,
+        );
+        assert_eq!(asked.map(|m| m.body).as_deref(), Some("photos.zip"));
+
+        for kind in [
+            NotifyKind::Completed {
+                filename: filename(),
+            },
+            NotifyKind::PasswordRequired {
+                filename: filename(),
+            },
+        ] {
+            assert_eq!(c.record(kind, t0), None);
+        }
+        let both = c.flush_if_due(t0 + COALESCE_WINDOW).map(|m| m.body);
+        assert_eq!(both.as_deref(), Some("1 completed · 1 need a password"));
     }
 
     #[test]

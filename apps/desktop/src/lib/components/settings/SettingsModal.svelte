@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import Icon from "../../brand/Icon.svelte";
+  import type { BrowserLinks } from "../../browserLinks.svelte";
+  import type { Helpers } from "../../helpers.svelte";
   import { api } from "../../ipc";
   import type { Preferences } from "../../preferences.svelte";
   import {
@@ -31,6 +33,8 @@
   let {
     target,
     prefs,
+    links,
+    helpers,
     portable,
     powerAction,
     onPowerAction,
@@ -41,6 +45,8 @@
     /** What to show first: a section or one setting. */
     target: SettingsTarget;
     prefs: Preferences;
+    links: BrowserLinks;
+    helpers: Helpers;
     portable: PortableStatus | null;
     powerAction: SessionPowerAction;
     onPowerAction: (action: SessionPowerAction) => void;
@@ -165,9 +171,9 @@
                 <NetworkSettings {settings} onSave={save} {onChanged} />
               {/if}
             {:else if id === "routing"}
-              <RoutingSettings {powerAction} {onPowerAction} />
+              <RoutingSettings {settings} onSave={save} {powerAction} {onPowerAction} />
             {:else if id === "browser"}
-              <BrowserSettings {prefs} />
+              <BrowserSettings {prefs} {links} {helpers} />
             {:else if id === "security"}
               <SecuritySettings />
             {:else if id === "remotes"}

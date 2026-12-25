@@ -4,6 +4,7 @@ import HandoffDialog from "./components/dialogs/HandoffDialog.svelte";
 import DetailsPanel from "./components/details/DetailsPanel.svelte";
 import RemotesSettings from "./components/settings/RemotesSettings.svelte";
 import { api } from "./ipc";
+import { detailsProps } from "./__fixtures__/details";
 import type { DownloadDetailView, DownloadRow, HandoffResult, SavedRemote } from "./types";
 
 const remote = (id: string, label: string): SavedRemote => ({
@@ -142,36 +143,11 @@ describe("hand-off", () => {
   });
 
   it("is offered for unfinished web downloads only", async () => {
-    const noop = () => {};
-    const onOpenHandoff = vi.fn();
-    const props = {
-      open: true,
-      dock: "bottom" as const,
-      heightPx: 260,
-      row,
-      detail: null,
-      liveSegments: null,
-      logs: [],
-      onClose: noop,
-      onHeightChange: noop,
-      onDockToggle: noop,
-      onPause: noop,
-      onResume: noop,
-      onRestartFromZero: noop,
-      onCancel: noop,
-      onOpenFile: noop,
-      onRevealInFolder: noop,
-      onVerify: async () => null,
-      onOpenRefresh: noop,
-      onOpenRelink: noop,
-      onDelete: noop,
-      onCopy: noop,
-      onOpenHandoff,
-    };
+    const props = detailsProps(row);
     const { rerender } = render(DetailsPanel, props);
     await fireEvent.click(button("More"));
     await fireEvent.click(screen.getByRole("menuitem", { name: "Send to another computer…" }));
-    expect(onOpenHandoff).toHaveBeenCalledWith(row);
+    expect(props.actions.handOff).toHaveBeenCalledWith([row]);
     for (const other of [
       { ...row, state: "Completed" as const },
       { ...row, url: "sftp://example.com/file" },

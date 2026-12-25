@@ -571,6 +571,7 @@ fn m44_args_redact_secrets_and_responses_stay_clean() {
         id: SAMPLE_ID.to_owned(),
         password: Some(dm_protocol::Redacted::new(pw_sentinel.to_owned())),
         delete_archive: Some(false),
+        media: None,
     };
     let extract_dbg = format!("{extract_args:?}");
     assert!(!extract_dbg.contains(pw_sentinel), "{extract_dbg}");

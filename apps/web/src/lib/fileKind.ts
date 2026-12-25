@@ -37,6 +37,13 @@ const BY_CATEGORY: Record<string, IconName> = {
 export const isTorrent = (row: Pick<FileLike, "url" | "category">): boolean =>
   row.category === "torrent" || /^https:\/\/torrent\.local\//.test(row.url);
 
+/** What Downdeck can extract (`ArchiveFormat::detect` in the daemon). */
+export const isArchive = (name: string): boolean =>
+  /\.(zip|7z(\.\d{3})?|rar|tar|t(gz|bz2|zst|xz)|tar\.(gz|bz2|zst|xz))$/i.test(name);
+/** The other archives have no password. */
+export const canHavePassword = (name: string): boolean =>
+  /\.(zip|7z(\.\d{3})?|rar)$/i.test(name);
+
 /** The icon for the type of a download: torrent, then file name, then category. */
 export function fileIcon(row: FileLike): IconName {
   if (isTorrent(row)) return "torrent";

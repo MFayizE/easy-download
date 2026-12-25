@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import DetailsPanel from "./components/details/DetailsPanel.svelte";
 import SigningKeys from "./components/settings/SigningKeys.svelte";
 import { api } from "./ipc";
+import { detailsProps } from "./__fixtures__/details";
 import type { DownloadDetailView, DownloadRow, SignatureStatus, SigningKey } from "./types";
 
 const key: SigningKey = {
@@ -53,28 +54,8 @@ const detail = (extra: Partial<DownloadDetailView>, state = row.state): Download
 
 function inspect(extra: Partial<DownloadDetailView>, state = row.state) {
   const props = {
-    open: true,
-    dock: "bottom" as const,
-    heightPx: 300,
-    row: { ...row, state },
+    ...detailsProps({ ...row, state }),
     detail: detail(extra, state),
-    liveSegments: null,
-    logs: [],
-    onClose: vi.fn(),
-    onHeightChange: vi.fn(),
-    onDockToggle: vi.fn(),
-    onPause: vi.fn(),
-    onResume: vi.fn(),
-    onRestartFromZero: vi.fn(),
-    onCancel: vi.fn(),
-    onOpenFile: vi.fn(),
-    onRevealInFolder: vi.fn(),
-    onVerify: vi.fn().mockResolvedValue(null),
-    onOpenRefresh: vi.fn(),
-    onOpenRelink: vi.fn(),
-    onDelete: vi.fn(),
-    onCopy: vi.fn(),
-    onExtract: vi.fn(),
     onExportReceipt: vi.fn(),
   };
   render(DetailsPanel, props);

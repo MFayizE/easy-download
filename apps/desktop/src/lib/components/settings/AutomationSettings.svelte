@@ -3,12 +3,14 @@
   import { anchor } from "../../settingsIndex";
   import { Task } from "../../task.svelte";
   import type { PostProcSettingsDto } from "../../types";
+  import ArchivePasswords from "./ArchivePasswords.svelte";
   import SettingsForm from "./SettingsForm.svelte";
   import SwitchRow from "./SwitchRow.svelte";
   import TaskMessage from "./TaskMessage.svelte";
   import Webhooks from "./Webhooks.svelte";
 
   let settings = $state.raw<PostProcSettingsDto | null>(null);
+  let passwordNames = $state.raw<string[]>([]);
   let runs = $state(false);
   let program = $state("");
   let args = $state("");
@@ -21,8 +23,13 @@
     program = next.hook.executable;
     args = next.hook.args_template.join("\n");
   }
+  async function readPasswordNames() {
+    passwordNames = (await api.getPostprocSettings()).vault_configured.archive_passwords;
+  }
   void task.run("Could not load the automation settings.", async () => {
-    show((await api.getPostprocSettings()).settings);
+    const found = await api.getPostprocSettings();
+    show(found.settings);
+    passwordNames = found.vault_configured.archive_passwords;
   });
 
   const argList = $derived(
@@ -64,8 +71,8 @@
   <h3>After a download</h3>
   {#if settings}
     <SwitchRow
-      label="Extract archives"
-      hint="Into the same folder as the archive."
+      label="Extract all archives"
+      hint="Each one into a new folder beside it. You can also choose this for one download, in the list and when you add or save it."
       checked={settings.auto_extract}
       disabled={task.busy}
       onChange={(auto_extract) => change({ auto_extract })}
@@ -79,6 +86,7 @@
         onChange={(delete_archive_after_extract) => change({ delete_archive_after_extract })}
       />
     {/if}
+    <ArchivePasswords names={passwordNames} onChanged={readPasswordNames} />
     <SwitchRow
       label="Look for a checksum on the same website"
       hint="A .sha256 or .sha512 file beside the download is used to check it."

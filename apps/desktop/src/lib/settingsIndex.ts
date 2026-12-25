@@ -25,6 +25,7 @@ export const SECTIONS = [
       { id: "density", label: "Row height", words: "density compact comfortable" },
       { id: "folder", label: "Default folder", words: "destination directory path save" },
       { id: "overflow", label: "Overflow folder", words: "disk full space second drive" },
+      { id: "watch-folder", label: "Watch folder", words: "torrent metalink text links import automatic" },
       { id: "overwrite", label: "Overwrite existing files", words: "replace rename duplicate" },
       { id: "clipboard", label: "Watch the clipboard", words: "copy url link monitor" },
       { id: "ask-where", label: "Ask where to save", words: "browser folder location prompt window" },
@@ -57,7 +58,8 @@ export const SECTIONS = [
     icon: "filter",
     items: [
       { id: "rules", label: "Routing rules", words: "category folder sort filename template" },
-      { id: "extract", label: "Extract archives", words: "unzip zip rar 7z checksum sibling" },
+      { id: "queues", label: "Queues", words: "named night hours schedule limit order" },
+      { id: "extract", label: "Extract archives", words: "unzip zip rar 7z password unpack checksum sibling" },
       { id: "webhooks", label: "Webhooks", words: "discord telegram ntfy notify" },
       { id: "hook", label: "Run a program", words: "advanced hook script argv command" },
       { id: "power", label: "When all downloads are done", words: "power sleep shut down queue" },
@@ -69,7 +71,7 @@ export const SECTIONS = [
     icon: "globe",
     items: [
       { id: "extension", label: "Browser extension", words: "chrome edge firefox native host" },
-      { id: "media-tools", label: "Media tools", words: "yt-dlp deno node ffmpeg sidecar video" },
+      { id: "media-tools", label: "Helpers for video", words: "yt-dlp deno node ffmpeg sidecar media tools youtube" },
       { id: "player", label: "Media player", words: "preview vlc mpv" },
     ],
   },
@@ -127,6 +129,8 @@ export interface Match {
 export function searchSettings(query: string): Match[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
+  // What has the word in its name comes before what only has to do with it.
+  const named = ({ label }: Match) => Number(words.every((word) => label.toLowerCase().includes(word)));
   return SECTIONS.flatMap((section) =>
     section.items
       .filter((item) => {
@@ -134,5 +138,5 @@ export function searchSettings(query: string): Match[] {
         return words.every((word) => text.includes(word));
       })
       .map(({ id, label }) => ({ id, label, section: section.label })),
-  );
+  ).sort((a, b) => named(b) - named(a));
 }

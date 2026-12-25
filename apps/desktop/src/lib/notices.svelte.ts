@@ -7,9 +7,18 @@ export interface Toast {
   id: number;
   message: string;
   tone: Tone;
+  /** A button for what the user may want to do next. */
+  action?: ToastAction | undefined;
+}
+
+export interface ToastAction {
+  label: string;
+  run: () => void;
 }
 
 const TOAST_MS = 5000;
+/** Time to read the message and to reach its button. */
+const ACTION_TOAST_MS = 12_000;
 const MAX_TOASTS = 3;
 
 /** Short messages for the user: visible ones, and ones for screen readers only. */
@@ -27,17 +36,18 @@ export class Notices {
   }
 
   /** The answer to something that the user did. Shown in silent mode too. */
-  show(message: string, tone: Tone = "info"): void {
+  show(message: string, tone: Tone = "info", action?: ToastAction): void {
     const id = ++this.#lastId;
-    this.#timers[id] = setTimeout(() => this.dismiss(id), TOAST_MS);
-    this.toasts = [...this.toasts, { id, message, tone }];
+    const ms = action ? ACTION_TOAST_MS : TOAST_MS;
+    this.#timers[id] = setTimeout(() => this.dismiss(id), ms);
+    this.toasts = [...this.toasts, { id, message, tone, action }];
     const oldest = this.toasts[0];
     if (this.toasts.length > MAX_TOASTS && oldest) this.dismiss(oldest.id);
   }
 
   /** News from the daemon. Not shown in silent mode. */
-  notify(message: string, tone: Tone = "info"): void {
-    if (!this.#prefs.silentMode) this.show(message, tone);
+  notify(message: string, tone: Tone = "info", action?: ToastAction): void {
+    if (!this.#prefs.silentMode) this.show(message, tone, action);
   }
 
   dismiss(id: number): void {

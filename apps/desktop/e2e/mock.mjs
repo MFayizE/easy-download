@@ -2,7 +2,8 @@
  * Stands in for Tauri in the page: answers every command from memory and records the calls in
  * `window.__calls`. It runs inside the page, so it must not use anything from outside.
  *
- * @param {{ empty?: boolean, browserWorks?: boolean, theme?: string, prefs?: object }} options
+ * @param {{ empty?: boolean, browserWorks?: boolean, theme?: string, prefs?: object,
+ *   saveArchive?: boolean, queues?: object[], autoExtract?: boolean, archivePasswords?: string[] }} options
  */
 export function mockTauri(options) {
   const now = Date.now();
@@ -97,6 +98,7 @@ export function mockTauri(options) {
     mediaPlayerPath: null,
     meteredOfferSeen: true,
     firstRunDismissed: false,
+    welcomeSeen: true,
     ...options.prefs,
   };
   const settings = {
@@ -110,6 +112,8 @@ export function mockTauri(options) {
     overwriteExisting: false,
     sqliteSynchronousFull: false,
     pauseOnMetered: false,
+    queues: options.queues ?? [],
+    watchDir: null,
   };
   const segments = Array.from({ length: 8 }, (_, i) => ({
     segmentId: i,
@@ -260,7 +264,7 @@ export function mockTauri(options) {
     get_postproc_settings: () => ({
       settings: {
         sibling_checksum_autofetch: true,
-        auto_extract: false,
+        auto_extract: options.autoExtract ?? false,
         delete_archive_after_extract: false,
         av: { enabled: false, engine: "auto", executable: null },
         virustotal_enabled: false,
@@ -270,7 +274,7 @@ export function mockTauri(options) {
       vault_configured: {
         virustotal_api_key: false,
         webhooks: [],
-        archive_passwords: [],
+        archive_passwords: options.archivePasswords ?? [],
         s3_access_key: false,
         s3_secret_key: false,
         hf_token: false,
@@ -283,10 +287,12 @@ export function mockTauri(options) {
       },
     }),
     list_sidecars: () => [
-      { name: "yt-dlp", managed_install: true },
-      { name: "deno", managed_install: true },
+      { name: "yt-dlp", managed_install: true, installed: options.helpers === "ready" },
+      { name: "deno", managed_install: true, installed: options.helpers === "ready" },
       { name: "node" },
-      { name: "ffmpeg", installed: true, version: "8.0.1", path: "C:\\Tools\\ffmpeg.exe" },
+      options.helpers === "none"
+        ? { name: "ffmpeg", managed_install: true }
+        : { name: "ffmpeg", managed_install: true, installed: true, version: "9.1", path: "C:\\Tools\\ffmpeg.exe" },
     ].map((tool) => ({
       installed: false,
       version: null,
@@ -338,12 +344,13 @@ export function mockTauri(options) {
       },
     }),
     get_save_prompt: () => ({
-      items: rows.slice(0, 1).map((r) => ({
+      items: (options.saveArchive ? rows.slice(5, 6) : rows.slice(0, 1)).map((r) => ({
         ...r,
         site: "downloads.example.com",
         folder: r.destDir,
       })),
       recentFolders: ["D:\\Downloads", "D:\\Videos", "E:\\Work\\Projects"],
+      autoExtract: options.autoExtract ?? false,
       theme: prefs.theme,
     }),
     pick_save_folder: () => ({ path: "E:\\Archive" }),

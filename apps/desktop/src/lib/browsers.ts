@@ -102,6 +102,14 @@ export function isShown(row: NativeHostStatusRowView, all: NativeHostStatusRowVi
   return row.state !== "absent" && !shared;
 }
 
+/** The browsers of this computer, by whether the extension in them has reached Downdeck. */
+export function connections(rows: NativeHostStatusRowView[]): { on: string[]; off: string[] } {
+  const shown = rows.filter((row) => isShown(row, rows));
+  const names = (on: boolean) =>
+    shown.filter((row) => (browserStatus(row).tone === "ok") === on).map((r) => browserName(r.browser));
+  return { on: names(true), off: names(false) };
+}
+
 /** What is left to do before downloads can come from a browser. `done` as soon as one works. */
 function setupState(rows: NativeHostStatusRowView[]): {
   step: BrowserStep | "done";

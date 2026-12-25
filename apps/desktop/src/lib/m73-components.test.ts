@@ -4,6 +4,7 @@ import AddUrlDialog from "./components/dialogs/AddUrlDialog.svelte";
 import DetailsPanel from "./components/details/DetailsPanel.svelte";
 import { headersToSend, isSensitiveHeader } from "./requestHeaders";
 import { ACTIONS, describeEvidence, explainCause } from "./slowness";
+import { detailsProps } from "./__fixtures__/details";
 import type {
   AddUrlArgs,
   AddUrlResult,
@@ -135,8 +136,8 @@ describe("Smart add dialog (M8.2)", () => {
     expect(button("E:/Media").getAttribute("aria-pressed")).toBe("true");
     await add();
     expect(sent("add_url")).toEqual([{ url: LINK, destDir: "E:/Media", startPaused: false }]);
+    await waitFor(() => expect(props.onClose).toHaveBeenCalled());
     expect(props.onAdded).toHaveBeenCalledWith([added]);
-    expect(props.onClose).toHaveBeenCalled();
   });
 
   it("offers at most five folders, and none when the daemon knows none", async () => {
@@ -184,7 +185,7 @@ describe("Smart add dialog (M8.2)", () => {
     expect(screen.queryByRole("button", { name: "Add header" })).toBeNull();
     await add();
     expect(sent("enqueue_torrent")).toEqual([{ magnetOrTorrentB64: "magnet:?xt=urn:btih:0123" }]);
-    expect(props.onClose).toHaveBeenCalled();
+    await waitFor(() => expect(props.onClose).toHaveBeenCalled());
   });
 
   it("lets Rust pick a torrent or Metalink file and sends no path", async () => {
@@ -392,29 +393,8 @@ const slow = (over: Partial<DownloadDiagnostics>): DownloadDiagnostics => ({
 });
 
 function inspect(over: Record<string, unknown>) {
-  const noop = () => {};
   const props = {
-    open: true,
-    dock: "bottom",
-    heightPx: 260,
-    row,
-    detail: null,
-    liveSegments: null,
-    logs: [],
-    onClose: noop,
-    onHeightChange: noop,
-    onDockToggle: noop,
-    onPause: noop,
-    onResume: vi.fn(),
-    onRestartFromZero: noop,
-    onCancel: noop,
-    onOpenFile: noop,
-    onRevealInFolder: noop,
-    onVerify: async () => null,
-    onOpenRefresh: noop,
-    onOpenRelink: noop,
-    onDelete: noop,
-    onCopy: noop,
+    ...detailsProps(row),
     onOpenSettings: vi.fn(),
     loadDiagnostics: vi.fn(async () => slow({})),
     ...over,
@@ -497,7 +477,7 @@ describe("Why is this slow?", () => {
     expect(screen.getByText("Metered pause")).toBeTruthy();
     const region = await why();
     await fireEvent.click(await within(region).findByRole("button", { name: "Resume anyway" }));
-    expect(props.onResume).toHaveBeenCalledWith(metered);
+    expect(props.actions.resume).toHaveBeenCalledWith([metered.id]);
     expect(screen.getAllByRole("button", { name: "Resume anyway" })).toHaveLength(2);
   });
 

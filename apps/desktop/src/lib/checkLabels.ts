@@ -23,9 +23,22 @@ const POSTPROC_LABELS: Record<string, string> = {
   completed_with_warnings: "Finished with warnings",
   blocked: "Stopped by a check",
   interrupted: "Interrupted before it finished",
+  // These come with a sentence of their own.
+  extracted: "",
+  not_extracted: "",
+  needs_password: "",
+  converted: "",
+  not_converted: "",
 };
 
 export function formatPostproc(status: string, message?: string | null): string {
   const label = POSTPROC_LABELS[status] ?? status;
-  return message ? `${label}: ${message}` : label;
+  return [label, message].filter(Boolean).join(": ");
+}
+
+/** What is done with a file now, short enough for the list. */
+export function shortWork(doing: string): string {
+  const percent = /(\d+) %$/.exec(doing)?.[1];
+  const what = doing.startsWith("Making ") ? "Converting" : doing;
+  return percent ? `${what} ${percent}%` : `${what}…`;
 }

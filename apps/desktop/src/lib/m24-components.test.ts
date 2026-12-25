@@ -4,6 +4,7 @@ import CommandPalette from "./components/shell/CommandPalette.svelte";
 import DropBasket from "./components/DropBasket.svelte";
 import DetailsPanel from "./components/details/DetailsPanel.svelte";
 import RefreshDialog from "./components/dialogs/RefreshDialog.svelte";
+import { detailsProps } from "./__fixtures__/details";
 import type { DownloadRow } from "./types";
 
 const baseRow: DownloadRow = {
@@ -25,120 +26,30 @@ const baseRow: DownloadRow = {
 afterEach(() => cleanup());
 
 describe("DetailsPanel conditional action-visibility matrix", () => {
-  const noop = () => {};
-
   it("shows Open, Show in folder, Verify and Delete for Completed + Present", () => {
-    render(DetailsPanel, {
-      open: true,
-      dock: "bottom",
-      heightPx: 260,
-      row: { ...baseRow, state: "Completed", filePresence: "Present" },
-      detail: null,
-      liveSegments: null,
-      logs: [],
-      onClose: noop,
-      onHeightChange: noop,
-      onDockToggle: noop,
-      onPause: noop,
-      onResume: noop,
-      onRestartFromZero: noop,
-      onCancel: noop,
-      onOpenFile: noop,
-      onRevealInFolder: noop,
-      onVerify: async () => null,
-      onOpenRefresh: noop,
-      onOpenRelink: noop,
-      onDelete: noop,
-      onCopy: noop,
-    });
+    render(DetailsPanel, detailsProps({ ...baseRow, state: "Completed", filePresence: "Present" }));
     expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Show in folder" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Verify" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Locate file" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "New link" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Locate file…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New link…" })).toBeNull();
   });
 
   it("shows Locate file and Remove from list for Completed + Missing", () => {
-    render(DetailsPanel, {
-      open: true,
-      dock: "bottom",
-      heightPx: 260,
-      row: { ...baseRow, state: "Completed", filePresence: "Missing" },
-      detail: null,
-      liveSegments: null,
-      logs: [],
-      onClose: noop,
-      onHeightChange: noop,
-      onDockToggle: noop,
-      onPause: noop,
-      onResume: noop,
-      onRestartFromZero: noop,
-      onCancel: noop,
-      onOpenFile: noop,
-      onRevealInFolder: noop,
-      onVerify: async () => null,
-      onOpenRefresh: noop,
-      onOpenRelink: noop,
-      onDelete: noop,
-      onCopy: noop,
-    });
-    expect(screen.getByRole("button", { name: "Locate file" })).toBeTruthy();
+    render(DetailsPanel, detailsProps({ ...baseRow, state: "Completed", filePresence: "Missing" }));
+    expect(screen.getByRole("button", { name: "Locate file…" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove from list" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
   });
 
   it("shows New link for AwaitingRefresh and Restart from 0 for Failed", async () => {
-    const first = render(DetailsPanel, {
-      open: true,
-      dock: "bottom",
-      heightPx: 260,
-      row: { ...baseRow, state: "AwaitingRefresh", filePresence: "NotFinalized" },
-      detail: null,
-      liveSegments: null,
-      logs: [],
-      onClose: noop,
-      onHeightChange: noop,
-      onDockToggle: noop,
-      onPause: noop,
-      onResume: noop,
-      onRestartFromZero: noop,
-      onCancel: noop,
-      onOpenFile: noop,
-      onRevealInFolder: noop,
-      onVerify: async () => null,
-      onOpenRefresh: noop,
-      onOpenRelink: noop,
-      onDelete: noop,
-      onCopy: noop,
-    });
-    expect(screen.getByRole("button", { name: "New link" })).toBeTruthy();
+    const first = render(DetailsPanel, detailsProps({ ...baseRow, state: "AwaitingRefresh", filePresence: "NotFinalized" }));
+    expect(screen.getByRole("button", { name: "New link…" })).toBeTruthy();
     first.unmount();
 
-    render(DetailsPanel, {
-      open: true,
-      dock: "bottom",
-      heightPx: 260,
-      row: { ...baseRow, state: "Failed", filePresence: "NotFinalized" },
-      detail: null,
-      liveSegments: null,
-      logs: [],
-      onClose: noop,
-      onHeightChange: noop,
-      onDockToggle: noop,
-      onPause: noop,
-      onResume: noop,
-      onRestartFromZero: noop,
-      onCancel: noop,
-      onOpenFile: noop,
-      onRevealInFolder: noop,
-      onVerify: async () => null,
-      onOpenRefresh: noop,
-      onOpenRelink: noop,
-      onDelete: noop,
-      onCopy: noop,
-    });
+    render(DetailsPanel, detailsProps({ ...baseRow, state: "Failed", filePresence: "NotFinalized" }));
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "New link" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New link…" })).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "More" }));
     expect(screen.getByRole("menuitem", { name: "Restart from 0" })).toBeTruthy();
   });

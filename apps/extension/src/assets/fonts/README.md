@@ -24,4 +24,9 @@ pyftsubset Manrope-400-800.ttf \
   --flavor=woff2 --no-recalc-timestamp --output-file=Manrope-Variable.woff2
 ```
 
+The Windows installer writes its titles with `src-tauri/windows/Manrope-Bold.ttf` (17,360 B), because
+Windows cannot read WOFF2. It is the weight 700 of the file above with the characters `U+0020-007E`:
+`varLib.instancer` with `wght=700`, `pyftsubset` with the same layout features, and the names
+"Manrope", "Bold".
+
 The files here and in `apps/web/src/assets/fonts/` are identical (`npm run tokens:parity` in `apps/web`).

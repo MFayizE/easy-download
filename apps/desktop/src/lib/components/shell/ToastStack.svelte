@@ -30,6 +30,19 @@
     <div class={`toast ${t.tone}`}>
       <span class="tone"><Icon name={ICONS[t.tone]} size={16} /></span>
       <span class="text">{t.message}</span>
+      {#if t.action}
+        {@const { label, run } = t.action}
+        <button
+          type="button"
+          class="btn small"
+          onclick={() => {
+            notices.dismiss(t.id);
+            run();
+          }}
+        >
+          {label}
+        </button>
+      {/if}
       <button
         type="button"
         class="btn ghost icon-only small"

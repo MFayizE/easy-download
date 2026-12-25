@@ -479,6 +479,82 @@ for (const theme of ["light", "dark"]) {
   );
 }
 
+jobs.push(() =>
+  check("save window, archive", { width: 460, height: 396, path: "save.html", saveArchive: true }, async (page, shoot) => {
+    const form = page.getByRole("form", { name: "Save download" });
+    await form.getByRole("checkbox", { name: "Extract", exact: true }).check();
+    await form.getByLabel("Password of the archive").fill("open-sesame");
+    const save = form.getByRole("button", { name: "Save", exact: true });
+    const box = await save.boundingBox();
+    assert(box.y + box.height <= 396, "the answer is visible without scrolling");
+    await shoot("save-archive");
+    await save.click();
+    const calls = await page.evaluate(() => window.__calls);
+    const { args } = calls.find((c) => c.cmd === "finish_save_prompt").args;
+    assert.deepEqual(
+      args.items.map(({ extract, password }) => [extract, password]),
+      [[true, "open-sesame"]],
+    );
+  }),
+);
+
+const NIGHT = { id: "night", name: "Night", maxConcurrent: 1, maxBps: null, startHour: 23, endHour: 7, enabled: true };
+for (const [theme, width, forcedColors] of [
+  ["light", 720, "none"],
+  ["dark", 1200, "none"],
+  ["light", 1200, "active"],
+]) {
+  const look = forcedColors === "active" ? "forced colours" : `${theme} ${width}`;
+  jobs.push(() =>
+    check(`what a file can become, ${look}`, { theme, width, forcedColors, queues: [NIGHT] }, async (page, shoot) => {
+      const fits = async (name, scope) => {
+        await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+        assert.deepEqual(await clipped(page, scope), [], name);
+        if (forcedColors === "active") assert.deepEqual(await illegible(page, scope), [], name);
+        await shoot(name);
+      };
+      const choose = async (file, item) => {
+        await page.getByText(file).first().click({ button: "right" });
+        await page.getByRole("menuitem", { name: item, exact: true }).click();
+        await page.getByRole("dialog").waitFor();
+      };
+      await choose("holiday-photos.zip", "Extract…");
+      await page.getByLabel(/^Password/).fill("open-sesame");
+      await fits("extract", '[role="dialog"]');
+      await page.keyboard.press("Escape");
+      await choose("ubuntu-26.04-desktop-amd64.iso", "Move to queue…");
+      await fits("queue", '[role="dialog"]');
+      await page.keyboard.press("Escape");
+      const emit = (event) => page.evaluate((e) => window.__emit("download-event", e), event);
+      await emit({ type: "completed", id: "r2", totalBytes: 4_831_838_208, blake3Hex: "ab".repeat(32) });
+      await choose("conference-keynote-2160p.mkv", "Convert or cut…");
+      await page.getByText("Only a part").click();
+      await fits("convert", '[role="dialog"]');
+      await page.keyboard.press("Escape");
+      await emit({ type: "actions_changed", id: "r2", status: "running", message: "Making keynote.mp3, 45 %" });
+      await page.getByText("Converting 45%").waitFor();
+      await emit({ type: "actions_changed", id: "r6", status: "needs_password", message: "This archive needs a password" });
+      await page.getByRole("button", { name: "Enter password…" }).waitFor();
+      await page.getByRole("grid").getByText("Needs its password to be extracted.").waitFor();
+      await fits("list with a question");
+    }),
+  );
+  jobs.push(() =>
+    check(
+      `start screen, ${look}`,
+      { theme, width, forcedColors, empty: true, helpers: "none", browserWorks: true, prefs: { welcomeSeen: false } },
+      async (page, shoot) => {
+        const start = page.getByRole("dialog");
+        await start.waitFor();
+        await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+        assert.deepEqual(await clipped(page, '[role="dialog"]'), []);
+        if (forcedColors === "active") assert.deepEqual(await illegible(page, '[role="dialog"]'), []);
+        await shoot("start");
+      },
+    ),
+  );
+}
+
 // A few at a time: every page has its own state.
 const LANES = 4;
 const queue = jobs.values();

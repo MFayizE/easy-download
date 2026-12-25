@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsModal from "./components/settings/SettingsModal.svelte";
+import { BrowserLinks } from "./browserLinks.svelte";
+import { Helpers } from "./helpers.svelte";
 import { api } from "./ipc";
 import { Preferences } from "./preferences.svelte";
 import { anchor, SECTIONS, searchSettings, sectionOf, type SettingsTarget } from "./settingsIndex";
@@ -98,9 +100,12 @@ afterEach(() => {
 });
 
 async function open(target: SettingsTarget) {
+  const prefs = new Preferences();
   const props = {
     target,
-    prefs: new Preferences(),
+    prefs,
+    links: new BrowserLinks(),
+    helpers: new Helpers(prefs),
     portable: null,
     powerAction: "none" as const,
     onPowerAction: vi.fn(),
@@ -162,6 +167,7 @@ describe("settings", () => {
     expect(searchSettings("tofu").map((m) => m.id)).toEqual(["host-keys"]);
     expect(searchSettings("argv").map((m) => m.id)).toEqual(["hook"]);
     expect(searchSettings("VPN kill").map((m) => m.id)).toEqual(["interface"]);
+    expect(searchSettings("queue")[0]?.id).toBe("queues");
     expect(sectionOf("host-keys")).toBe("security");
   });
 
@@ -215,7 +221,7 @@ describe("settings", () => {
 
   it("does not undo the virus checks when a switch of the automation is used", async () => {
     await open("routing");
-    const extract = await screen.findByRole("switch", { name: /^Extract archives/ });
+    const extract = await screen.findByRole("switch", { name: /^Extract all archives/ });
     const now = postproc().settings;
     vi.spyOn(api, "getPostprocSettings").mockResolvedValue({
       ...postproc(),

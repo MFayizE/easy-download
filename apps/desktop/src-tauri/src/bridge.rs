@@ -157,6 +157,11 @@ pub enum DiscreteEventView {
         action: String,
         countdown_secs: u64,
     },
+    ActionsChanged {
+        id: String,
+        status: String,
+        message: Option<String>,
+    },
 }
 
 /// Single windowed resync payload emitted to the WebView as `"resync"`.
@@ -347,6 +352,15 @@ pub fn to_discrete_view(evt: DownloadEvent) -> Option<DiscreteEventView> {
         } => Some(DiscreteEventView::QueueDrainedPowerAction {
             action: format!("{action:?}").to_ascii_lowercase(),
             countdown_secs,
+        }),
+        DownloadEvent::ActionsChanged {
+            id,
+            status,
+            message,
+        } => Some(DiscreteEventView::ActionsChanged {
+            id,
+            status,
+            message: message.map(|text| text.chars().take(512).collect()),
         }),
         DownloadEvent::ProgressBatch(_) | DownloadEvent::Lagged { .. } => None,
     }
@@ -616,6 +630,13 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
                 DiscreteEventView::SmartRefreshRequired { filename, .. } => {
                     let filename = filename.clone();
                     record_notification(&self.app, NotifyKind::RefreshRequired { filename });
+                }
+                DiscreteEventView::ActionsChanged { id, status, .. }
+                    if status == "needs_password" =>
+                {
+                    self.notify_about(id, basket_label, |filename| NotifyKind::PasswordRequired {
+                        filename,
+                    });
                 }
                 _ => {}
             }

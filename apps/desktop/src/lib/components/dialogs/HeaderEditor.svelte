@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { SvelteSet } from "svelte/reactivity";
   import { isSensitiveHeader, type HeaderDraft } from "../../requestHeaders";
   import Icon from "../../brand/Icon.svelte";
 
   let { headers = $bindable() }: { headers: HeaderDraft[] } = $props();
 
   let nextKey = $derived(headers.reduce((max, h) => Math.max(max, h.key), 0) + 1);
-  const revealed = new SvelteSet<number>();
+  /** The headers whose secret value is shown. */
+  let revealed = $state.raw<readonly number[]>([]);
   let listEl = $state<HTMLElement | null>(null);
   let problem = $state<string | null>(null);
 
@@ -27,12 +27,11 @@
   }
 
   function remove(key: number) {
-    revealed.delete(key);
     headers = headers.filter((h) => h.key !== key);
   }
 
   function toggle(key: number) {
-    if (!revealed.delete(key)) revealed.add(key);
+    revealed = revealed.includes(key) ? revealed.filter((k) => k !== key) : [...revealed, key];
   }
 </script>
 
@@ -53,7 +52,7 @@
       />
       <input
         class="input value"
-        type={sensitive && !revealed.has(header.key) ? "password" : "text"}
+        type={sensitive && !revealed.includes(header.key) ? "password" : "text"}
         bind:value={header.value}
         placeholder="Value"
         aria-label={`Value of ${label}`}
@@ -64,7 +63,7 @@
         <button
           type="button"
           class="btn"
-          aria-pressed={revealed.has(header.key)}
+          aria-pressed={revealed.includes(header.key)}
           aria-label={`Show value of ${label}`}
           onclick={() => toggle(header.key)}
         >

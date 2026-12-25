@@ -1,7 +1,10 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import Icon from "./lib/brand/Icon.svelte";
+  import ExtractChoice from "./lib/components/ExtractChoice.svelte";
   import { messageOf } from "./lib/errors";
+  import { wishFor } from "./lib/extractChoice";
+  import { canHavePassword, isArchive } from "./lib/fileKind";
   import { formatBytes, formatPercent } from "./lib/format";
   import { api } from "./lib/ipc";
   import { applyTheme } from "./lib/theme";
@@ -15,6 +18,10 @@
   let recentFolders = $state<string[]>([]);
   let chosen = $state<{ path: string; choice: FolderChoice } | null>(null);
   let stopAsking = $state(false);
+  /** What the settings say about archives. */
+  let autoExtract = $state(false);
+  let extractChosen = $state<boolean | null>(null);
+  let password = $state("");
   let busy = $state(false);
   let error = $state<string | null>(null);
   let saveButton = $state<HTMLButtonElement | null>(null);
@@ -26,6 +33,9 @@
     chosen?.path ?? (own.length > 1 ? "Each file in its own folder" : (own[0] ?? "")),
   );
   const loading = $derived(items.some((i) => i.state !== "Completed"));
+  const nameOf = ({ id, filename }: SaveItemView) => names[id] ?? filename;
+  const archives = $derived(items.map(nameOf).filter(isArchive));
+  const extract = $derived(extractChosen ?? autoExtract);
 
   async function refresh() {
     try {
@@ -33,6 +43,7 @@
       if (closed) return;
       items = shown.items;
       recentFolders = shown.recentFolders.slice(0, MAX_RECENT);
+      autoExtract = shown.autoExtract;
       // The place in the list may have changed.
       const { choice, path } = chosen ?? {};
       if (typeof choice === "object") {
@@ -81,7 +92,11 @@
     answer(
       () =>
         api.finishSavePrompt({
-          items: items.map(({ id, filename }) => ({ id, filename: names[id] ?? filename })),
+          items: items.map((item) => ({
+            id: item.id,
+            filename: nameOf(item),
+            ...wishFor(nameOf(item), { extract, usual: autoExtract, password }),
+          })),
           folder: chosen?.choice ?? null,
           stopAsking,
         }),
@@ -101,9 +116,7 @@
   const discard = () => answer(api.discardSavePrompt, "The download could not be cancelled.");
 
   onMount(async () => {
-    await refresh();
-    // Not the name: the user may still be typing for the browser.
-    saveButton?.focus();
+    // Before the first reading, so that no change is lost in between.
     const added = await Promise.all([
       api.onSavePromptChanged(() => void refresh()),
       api.onDownloadEvent(() => void refresh()),
@@ -115,8 +128,11 @@
         }
       }),
     ]).catch(() => [] as (() => void)[]);
-    if (closed) for (const u of added) u();
-    else unlisteners = added;
+    if (closed) return added.forEach((u) => u());
+    unlisteners = added;
+    await refresh();
+    // Not the name: the user may still be typing for the browser.
+    saveButton?.focus();
   });
 
   onDestroy(() => {
@@ -144,7 +160,7 @@
         <input
           type="text"
           aria-label="File name"
-          value={names[item.id] ?? item.filename}
+          value={nameOf(item)}
           oninput={(e) => (names[item.id] = e.currentTarget.value)}
           autocomplete="off"
           spellcheck="false"
@@ -181,6 +197,17 @@
       </div>
     {/if}
   </div>
+
+  {#if archives.length > 0}
+    <ExtractChoice
+      {extract}
+      bind:password
+      several={archives.length > 1}
+      complete={!loading}
+      withPassword={archives.some(canHavePassword)}
+      onChange={(on) => (extractChosen = on)}
+    />
+  {/if}
 
   <label class="check">
     <input type="checkbox" bind:checked={stopAsking} />

@@ -130,6 +130,8 @@ pub fn sample_summary() -> DownloadSummary {
         updated_at: 2,
         completed_at: None,
         pause_reason: None,
+        queue: None,
+        extract: None,
     }
 }
 
@@ -397,6 +399,8 @@ impl DaemonService for MockDaemon {
                 sqlite_synchronous_full: false,
                 pause_on_metered: false,
                 overflow_dir: None,
+                queues: Vec::new(),
+                watch_dir: None,
             })
         })
     }
@@ -418,6 +422,8 @@ impl DaemonService for MockDaemon {
                 sqlite_synchronous_full: patch.sqlite_synchronous_full.unwrap_or(false),
                 pause_on_metered: patch.pause_on_metered.unwrap_or(false),
                 overflow_dir: patch.overflow_dir.flatten(),
+                queues: patch.queues.unwrap_or_default(),
+                watch_dir: patch.watch_dir.flatten(),
             })
         })
     }

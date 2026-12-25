@@ -1,5 +1,5 @@
 /** What the user can do with a download now. The daemon checks it again. */
-import { isTorrent } from "./fileKind";
+import { fileIcon, isArchive, isTorrent } from "./fileKind";
 import type { DownloadRow, DownloadState } from "./types";
 
 type Row = Pick<DownloadRow, "state" | "filePresence" | "url" | "category">;
@@ -27,5 +27,14 @@ export const canRelink = (r: Row): boolean =>
 /** The file is gone from the place where Downdeck left it. */
 export const isMissing = (r: Row): boolean =>
   r.state === "Completed" && r.filePresence === "Missing";
+/** At once, or as soon as the download is complete. */
+export const canExtract = (r: Row & Pick<DownloadRow, "filename">): boolean =>
+  isArchive(r.filename) &&
+  !isTorrent(r) &&
+  (canOpen(r) || (canCancel(r) && r.state !== "Failed"));
+/** To another format, or to a part of it. */
+export const canConvert = (r: Row & Pick<DownloadRow, "filename">): boolean =>
+  canOpen(r) && ["video", "audio"].includes(fileIcon(r));
+export const canQueue = (r: Row): boolean => canCancel(r) && r.state !== "AwaitingRefresh";
 /** This only hides the action where a hand-off makes no sense. */
 export const canHandOff = (r: Row): boolean => canCancel(r) && /^https?:/i.test(r.url) && !isTorrent(r);

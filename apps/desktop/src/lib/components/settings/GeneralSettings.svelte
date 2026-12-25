@@ -33,6 +33,7 @@
   const saved = untrack(() => settings);
   let destDir = $state(saved.defaultDestDir);
   let overflowDir = $state(saved.overflowDir ?? "");
+  let watchDir = $state(saved.watchDir ?? "");
   let overwriteExisting = $state(saved.overwriteExisting);
   const clipboard = new Task();
   let sound = $state.raw<SoundPrefs>(loadSoundPrefs());
@@ -68,6 +69,7 @@
     edited={{
       defaultDestDir: destDir.trim(),
       overflowDir: overflowDir.trim() || null,
+      watchDir: watchDir.trim() || null,
       overwriteExisting,
     }}
     {onSave}
@@ -85,6 +87,13 @@
       hint="Used when a download does not fit in its normal folder."
       placeholder="None"
       bind:value={overflowDir}
+    />
+    <FolderField
+      id={anchor("watch-folder")}
+      label="Watch folder (optional)"
+      hint="Put a torrent, a Metalink file or a text file with links in it, and Downdeck adds the downloads. The file then goes into “processed” there, or into “failed”."
+      placeholder="None"
+      bind:value={watchDir}
     />
     <label class="check" id={anchor("overwrite")}>
       <input type="checkbox" bind:checked={overwriteExisting} />

@@ -5,6 +5,7 @@ import RefreshDialog from "./components/dialogs/RefreshDialog.svelte";
 import RulesEditor from "./components/settings/RulesEditor.svelte";
 import ScheduleEditor from "./components/settings/ScheduleEditor.svelte";
 import SegmentMap from "./components/details/SegmentMap.svelte";
+import { detailsProps } from "./__fixtures__/details";
 import type { DownloadRow, RoutingRuleDto, ScheduleConfigDto } from "./types";
 
 const baseRow: DownloadRow = {
@@ -48,31 +49,9 @@ describe("Part A regression tests", () => {
       blake3Hex: "aa".repeat(32),
     });
 
-    render(DetailsPanel, {
-      open: true,
-      dock: "bottom",
-      heightPx: 260,
-      row: baseRow,
-      detail: null,
-      liveSegments: null,
-      logs: [],
-      onClose: noop,
-      onHeightChange: noop,
-      onDockToggle: noop,
-      onPause: noop,
-      onResume: noop,
-      onRestartFromZero: noop,
-      onCancel: noop,
-      onOpenFile: noop,
-      onRevealInFolder: noop,
-      onVerify,
-      onOpenRefresh: noop,
-      onOpenRelink: noop,
-      onDelete: noop,
-      onCopy: noop,
-    });
+    render(DetailsPanel, { ...detailsProps(baseRow), onVerify });
 
-    expect(screen.getByRole("button", { name: "Locate file" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Locate file…" })).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "More" }));
     await fireEvent.click(screen.getByRole("menuitem", { name: "Verify" }));
     const select = screen.getByLabelText("Checksum algorithm") as HTMLSelectElement;
@@ -189,7 +168,6 @@ describe("M2.5 RulesEditor and ScheduleEditor", () => {
 });
 
 describe("DetailsPanel Peers tab (Phase 6 M6.3)", () => {
-  const noop = () => {};
   it("loads the swarm view, with web-seed hosts, only on the Peers tab of a torrent", async () => {
     const loadPeers = vi.fn(async (id: string) => ({
       id,
@@ -202,27 +180,7 @@ describe("DetailsPanel Peers tab (Phase 6 M6.3)", () => {
       webseeds: [{ host: "mirror.example.org", bytesDownloaded: 1024, evicted: false }],
     }));
     const { rerender } = render(DetailsPanel, {
-      open: true,
-      dock: "bottom",
-      heightPx: 260,
-      row: { ...baseRow, category: "torrent" },
-      detail: null,
-      liveSegments: null,
-      logs: [],
-      onClose: noop,
-      onHeightChange: noop,
-      onDockToggle: noop,
-      onPause: noop,
-      onResume: noop,
-      onRestartFromZero: noop,
-      onCancel: noop,
-      onOpenFile: noop,
-      onRevealInFolder: noop,
-      onVerify: async () => null,
-      onOpenRefresh: noop,
-      onOpenRelink: noop,
-      onDelete: noop,
-      onCopy: noop,
+      ...detailsProps({ ...baseRow, category: "torrent" }),
       loadPeers,
     });
     expect(loadPeers).not.toHaveBeenCalled();

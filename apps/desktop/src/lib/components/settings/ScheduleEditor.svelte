@@ -110,7 +110,7 @@
     <div class="segmented" role="group" aria-label="Paint with">
       {#each PAINTS as { label, slot }, i (label)}
         <button type="button" aria-pressed={paint === i} onclick={() => (paint = i)}>
-          <i class={look(slot)}></i>{label}
+          <i class={`mark ${look(slot)}`}></i>{label}
         </button>
       {/each}
     </div>

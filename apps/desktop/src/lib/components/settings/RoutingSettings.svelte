@@ -2,16 +2,23 @@
   import { api } from "../../ipc";
   import { anchor } from "../../settingsIndex";
   import { Task } from "../../task.svelte";
-  import type { RoutingRuleDto, SessionPowerAction } from "../../types";
+  import type { RoutingRuleDto, SessionPowerAction, SettingsViewDto } from "../../types";
   import PowerActionSelect from "../shell/PowerActionSelect.svelte";
   import AutomationSettings from "./AutomationSettings.svelte";
+  import type { SaveSettings } from "./DaemonForm.svelte";
+  import QueueSettings from "./QueueSettings.svelte";
   import RulesEditor from "./RulesEditor.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
   let {
+    settings,
+    onSave,
     powerAction,
     onPowerAction,
   }: {
+    /** Nothing while the daemon has not answered. */
+    settings: SettingsViewDto | null;
+    onSave: SaveSettings;
     powerAction: SessionPowerAction;
     onPowerAction: (action: SessionPowerAction) => void;
   } = $props();
@@ -48,6 +55,8 @@
     />
   {/if}
 </section>
+
+{#if settings}<QueueSettings {settings} {onSave} />{/if}
 
 <AutomationSettings />
 

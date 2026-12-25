@@ -1,10 +1,8 @@
 <script lang="ts">
   import Icon from "../../brand/Icon.svelte";
-  import type { IconName } from "../../brand/icons";
   import type { Deck } from "../../deck.svelte";
   import { ADDED_SINCE, filterOf, MIN_SIZES, type AddedSince } from "../../filters";
-  import type { RowActions } from "../../rowActions";
-  import { canHandOff, canOpen, canPause, canResume } from "../../rowState";
+  import { commandsFor, type CommandId, type RowActions } from "../../rowActions";
   import { keysHere } from "../../shortcuts";
 
   let {
@@ -29,41 +27,26 @@
   });
 
   const rows = $derived(deck.selectedIds.flatMap((id) => deck.rowMap.get(id) ?? []));
-  const resumable = $derived(rows.filter(canResume).map((r) => r.id));
-  const pausable = $derived(rows.filter(canPause).map((r) => r.id));
-  const sendable = $derived(rows.filter(canHandOff));
-  const shown = $derived(rows.length === 1 ? rows.filter(canOpen) : []);
-  /** Only what applies to the selection. */
-  const starts = $derived(
-    [
-      { label: "Resume", icon: "play", ids: resumable, run: actions.resume },
-      { label: "Pause", icon: "pause", ids: pausable, run: actions.pause },
-    ].filter(({ ids }) => ids.length > 0),
+  /** What the bar has room for. The menu of the list has the rest. */
+  const IN_BAR: readonly CommandId[] = ["resume", "pause", "reveal", "extract", "handOff", "remove"];
+  const commands = $derived(
+    commandsFor(rows, deck.selectedIds, actions, deck).filter(
+      ({ id }) => IN_BAR.includes(id) && (id !== "reveal" || rows.length === 1),
+    ),
   );
 </script>
-
-{#snippet act(label: string, icon: IconName, run: () => void)}
-  <button type="button" class="btn ghost small" title={label} onclick={run}>
-    <Icon name={icon} size={16} />
-    <span class="text">{label}</span>
-  </button>
-{/snippet}
 
 <div class="viewbar">
   {#if deck.selectedIds.length > 0}
     <div class="part" role="group" aria-label="Selected downloads">
       <span class="count" role="status">{deck.selectedIds.length.toLocaleString()} selected</span>
       <!-- By position: "Pause" turns into "Resume" and keeps the focus. -->
-      {#each starts as { label, icon, ids, run }, i (i)}
-        {@render act(label, icon as IconName, () => run(ids))}
+      {#each commands as { label, icon, run }, i (i)}
+        <button type="button" class="btn ghost small" title={label} onclick={run}>
+          {#if icon}<Icon name={icon} size={16} />{/if}
+          <span class="text">{label}</span>
+        </button>
       {/each}
-      {#each shown as row (row.id)}
-        {@render act("Show in folder", "folder", () => actions.reveal(row.id))}
-      {/each}
-      {#if sendable.length > 0}
-        {@render act("Send to another computer", "server", () => actions.handOff(sendable))}
-      {/if}
-      {@render act("Remove from list", "trash", () => actions.remove(deck.selectedIds, false))}
     </div>
     <button
       type="button"

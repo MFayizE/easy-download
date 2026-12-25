@@ -23,8 +23,8 @@ import type {
   FolderChoice,
   HandoffResult,
   HeaderDto,
-  HealthView,
   InspectedSegmentsPayload,
+  MediaRecipe,
   NativeHostPlanView,
   NativeHostStatusRowView,
   NetworkInterfaceDto,
@@ -61,7 +61,6 @@ import type {
 } from "./types";
 
 export const api = {
-  getHealth: () => invoke<HealthView>("get_health"),
   getStats: () => invoke<StatsView>("get_stats"),
   getDiskSpace: () => invoke<DiskSpaceView>("get_disk_space"),
   getConnectionState: () => invoke<ConnectionState>("get_connection_state"),
@@ -89,8 +88,11 @@ export const api = {
   getDownloadDiagnostics: (id: string) =>
     invoke<DownloadDiagnostics>("get_download_diagnostics", { args: { id } }),
   pauseDownload: (id: string) => invoke<void>("pause_download", { args: { id } }),
-  resumeDownload: (id: string, restartFromZero = false) =>
-    invoke<void>("resume_download", { args: { id, restartFromZero } }),
+  /** `queue`: moves it there first. `default` is the main queue. */
+  resumeDownload: (id: string, restartFromZero = false, queue?: string) =>
+    invoke<void>("resume_download", {
+      args: { id, restartFromZero, ...(queue !== undefined && { queue }) },
+    }),
   cancelDownload: (id: string, deletePartial = true) =>
     invoke<void>("cancel_download", { args: { id, deletePartial } }),
   deleteDownload: (id: string, deleteFile = false) =>
@@ -193,14 +195,19 @@ export const api = {
     invoke<void>("vault_set_secret", { args }),
   vaultDeleteSecret: (args: { kind: string; label?: string }) =>
     invoke<void>("vault_delete_secret", { args }),
+  /**
+   * Answers at once; the event `actions_changed` tells how it goes. A download that is not
+   * complete is extracted as soon as it is.
+   */
   extractDownload: (args: { id: string; password?: string; deleteArchive?: boolean }) =>
     invoke<ExtractDownloadResponse>("extract_download", { args }),
+  workOnMedia: (id: string, media: MediaRecipe) =>
+    invoke<ExtractDownloadResponse>("extract_download", { args: { id, media } }),
   previewMedia: (id: string) => invoke<void>("preview_media", { args: { id } }),
   setPowerAction: (action: SessionPowerAction) =>
     invoke<{ action: SessionPowerAction }>("set_power_action", { args: { action } }),
   triggerPowerActionNow: (action: "sleep" | "shutdown") =>
     invoke<void>("trigger_power_action_now", { args: { action } }),
-  getClipboardMonitor: () => invoke<boolean>("get_clipboard_monitor"),
   setClipboardMonitor: (enabled: boolean) =>
     invoke<boolean>("set_clipboard_monitor", { args: { enabled } }),
 

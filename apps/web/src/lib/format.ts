@@ -106,5 +106,18 @@ export function stateTone(state: string): "success" | "warning" | "danger" | "in
 export const shortReason = (message: string | null | undefined): string =>
   message?.split(" Details: ")[0] ?? "";
 
+/** Seconds from `90`, `1:30` or `1:02:03`; `null` for anything else. */
+export function parseClock(text: string): number | null {
+  const match = /^(?:(?:(\d+):)?(\d{1,2}):)?(\d+)$/.exec(text.trim());
+  if (!match) return null;
+  const [hours, minutes, seconds] = match.slice(1).map((part) => Number(part ?? 0));
+  if (minutes !== undefined && match[2] !== undefined && (seconds ?? 0) > 59) return null;
+  return (hours ?? 0) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0);
+}
+
+/** The full hour as people write it here, such as `23:00` or `11 PM`. */
+export const formatHour = (hour: number): string =>
+  new Date(2000, 0, 1, hour).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
 /** The time of day, now. */
 export const clockTime = (): string => new Date().toLocaleTimeString();
