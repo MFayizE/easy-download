@@ -522,6 +522,7 @@ impl DaemonPostProc {
             embed_thumbnail: req.embed_thumbnail,
             verified_ffmpeg: None,
             js_runtime: None,
+            cookies_file: None,
         };
         // Reports a missing, changed or outdated tool now. The job verifies again when it starts.
         prepare_ytdlp(&self.processor.sidecars, &opts).map_err(|e| match e {

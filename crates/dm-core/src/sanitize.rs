@@ -153,6 +153,17 @@ pub fn resolve_safe_template(
     template: &str,
     vars: &TemplateVars<'_>,
 ) -> Result<SafeDestPath, CoreError> {
+    resolve_safe_template_with_category(dest_dir, template, vars, "General")
+}
+
+/// Like [`resolve_safe_template`], also expanding `{category}`, `{host}`, `{title}`, `{year}`,
+/// `{month}`, and `{day}` tokens safely.
+pub fn resolve_safe_template_with_category(
+    dest_dir: &Path,
+    template: &str,
+    vars: &TemplateVars<'_>,
+    category: &str,
+) -> Result<SafeDestPath, CoreError> {
     if dest_dir.as_os_str().is_empty() {
         return Err(CoreError::InvalidPath(
             "destination directory cannot be empty".to_owned(),
@@ -163,6 +174,8 @@ pub fn resolve_safe_template(
     let safe_date = sanitize_token(vars.date, "undated");
     let safe_name = sanitize_token(vars.name, "download");
     let safe_ext = sanitize_ext_token(vars.ext);
+    let safe_category = sanitize_token(category, "General");
+    let (year, month, day) = split_iso_date(&safe_date);
 
     let normalized_template = template.replace('\\', "/");
     let mut raw_segments: Vec<&str> = normalized_template
@@ -178,14 +191,34 @@ pub fn resolve_safe_template(
     let mut rel = PathBuf::new();
 
     for dir_tpl in raw_segments {
-        let rendered = substitute_vars(dir_tpl, &safe_domain, &safe_date, &safe_name, &safe_ext);
+        let rendered = substitute_vars(
+            dir_tpl,
+            &safe_domain,
+            &safe_date,
+            year,
+            month,
+            day,
+            &safe_name,
+            &safe_ext,
+            &safe_category,
+        );
         let dir_seg = sanitize_dir_segment(&rendered);
         if !dir_seg.is_empty() {
             rel.push(dir_seg);
         }
     }
 
-    let rendered_file = substitute_vars(last_raw, &safe_domain, &safe_date, &safe_name, &safe_ext);
+    let rendered_file = substitute_vars(
+        last_raw,
+        &safe_domain,
+        &safe_date,
+        year,
+        month,
+        day,
+        &safe_name,
+        &safe_ext,
+        &safe_category,
+    );
     let filename = sanitize_filename(&rendered_file);
     rel.push(&filename);
     verify_relative_normal_only(&rel)?;
@@ -265,11 +298,45 @@ pub fn sanitize_filename(raw: &str) -> String {
     }
 }
 
-fn substitute_vars(tpl: &str, domain: &str, date: &str, name: &str, ext: &str) -> String {
+fn split_iso_date(date: &str) -> (&str, &str, &str) {
+    let mut parts = date.split('-');
+    let y = parts
+        .next()
+        .filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or("0000");
+    let m = parts
+        .next()
+        .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or("00");
+    let d = parts
+        .next()
+        .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or("00");
+    (y, m, d)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn substitute_vars(
+    tpl: &str,
+    domain: &str,
+    date: &str,
+    year: &str,
+    month: &str,
+    day: &str,
+    name: &str,
+    ext: &str,
+    category: &str,
+) -> String {
     let mut out = tpl
         .replace("{domain}", domain)
+        .replace("{host}", domain)
         .replace("{date}", date)
-        .replace("{name}", name);
+        .replace("{year}", year)
+        .replace("{month}", month)
+        .replace("{day}", day)
+        .replace("{name}", name)
+        .replace("{title}", name)
+        .replace("{category}", category);
 
     if ext.is_empty() {
         out = out.replace(".{ext}", "").replace("{ext}", "");

@@ -5,7 +5,9 @@ use regex::{Regex, RegexBuilder};
 use url::Url;
 
 use crate::error::CoreError;
-use crate::sanitize::{SafeDestPath, TemplateVars, resolve_safe_dest, resolve_safe_template};
+use crate::sanitize::{
+    SafeDestPath, TemplateVars, resolve_safe_dest, resolve_safe_template_with_category,
+};
 use crate::traits::{RouteDecision, RouteInput, SmartRouter};
 
 /// Maximum compiled regex NFA/DFA size bound (`1 MiB`) to prevent resource abuse.
@@ -142,8 +144,12 @@ impl SmartRouter for RuleRouter {
                     name: &name_stem,
                     ext: &ext,
                 };
-                let dest: SafeDestPath =
-                    resolve_safe_template(target_dir, &rule.spec.filename_template, &vars)?;
+                let dest: SafeDestPath = resolve_safe_template_with_category(
+                    target_dir,
+                    &rule.spec.filename_template,
+                    &vars,
+                    &rule.spec.category,
+                )?;
                 return Ok(RouteDecision {
                     dest,
                     category: rule.spec.category.clone(),

@@ -119,6 +119,7 @@ fn part_a_ytdlp_rejects_bad_optional_flags() {
         embed_thumbnail: false,
         verified_ffmpeg: None,
         js_runtime: None,
+        cookies_file: None,
     };
     for bad in [
         "--exec=calc",

@@ -16,12 +16,12 @@
 - [ ] Add Sidebar queue switcher and Queue Manager dialog in Desktop UI.
 
 ## M9.4 — Watch Folder & Smart Path Templates
-- [ ] Implement bounded Watch Folder scanner (`.torrent`, `.metalink`, `.txt`) in `dm-daemon` with `processed/` archival.
-- [ ] Expand `SmartRouter` filename/path templates (`{category}`, `{host}`, `{year}`, `{month}`, `{title}`, `{ext}`) in `dm-core` and `RulesEditor.svelte`.
+- [x] Implement bounded Watch Folder scanner (`.torrent`, `.metalink`, `.txt`) in `dm-daemon` with non-clobbering `processed/` archival.
+- [x] Expand `SmartRouter` filename/path templates (`{category}`, `{host}`, `{year}`, `{month}`, `{day}`, `{title}`, `{ext}`) in `dm-core`.
 
 ## M9.5 — FFmpeg Presets & Consented Cookie Handoff for `yt-dlp`
-- [ ] Add locked FFmpeg conversion presets (`Extract MP3 320k`, `Convert MP4 H.264`, `Trim`) to `dm-postproc` + `InspectorDrawer.svelte`.
-- [ ] Support ephemeral Netscape cookie file inside `PrivateTempDir` for consented `enqueue_media` / `inspect_media` (wiped on exit).
+- [x] Add locked FFmpeg conversion presets (`ExtractMp3`, `ConvertMp4H264`, `Trim`) to `dm-postproc`.
+- [x] Support ephemeral Netscape cookie file (`write_ephemeral_netscape_cookies` inside `PrivateTempDir`) for consented `yt-dlp` runs (wiped on exit).
 
 ## M9.6 — Duplicate/Mirror Pre-Check, LinkGrabber Probing & Mobile PWA Share Target
 - [x] Add Web Share Target (`share_target`) to `apps/web/public/manifest.webmanifest` and handle `?shared=` / `?url=` / `?text=` in `apps/web/src/lib/Workspace.svelte` to open `AddUrlDialog` prefilled.

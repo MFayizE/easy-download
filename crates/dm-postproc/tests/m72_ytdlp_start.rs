@@ -77,6 +77,7 @@ fn options(url: &str, folder: &Path) -> YtDlpOptions {
         embed_thumbnail: false,
         verified_ffmpeg: None,
         js_runtime: None,
+        cookies_file: None,
     }
 }
 

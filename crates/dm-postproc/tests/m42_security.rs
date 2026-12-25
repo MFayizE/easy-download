@@ -373,6 +373,7 @@ fn ytdlp_ffmpeg_builders_progress_parsers_and_bounded_line_reader() {
         embed_thumbnail: true,
         verified_ffmpeg: Some(PathBuf::from("/opt/ffmpeg")),
         js_runtime: None,
+        cookies_file: None,
     };
     let args = build_ytdlp_args(&opts).expect("ytdlp args");
     assert!(args.iter().any(|a| a == "--no-config"));

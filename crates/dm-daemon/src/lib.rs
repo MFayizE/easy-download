@@ -16,6 +16,7 @@ pub mod recovery;
 pub mod remote_boot;
 pub mod resume;
 pub mod verify_receipt;
+pub mod watch_folder;
 
 use std::path::PathBuf;
 use std::sync::Arc;

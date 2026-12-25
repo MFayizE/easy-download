@@ -95,9 +95,52 @@ pub struct YtDlpOptions {
     pub embed_thumbnail: bool,
     pub verified_ffmpeg: Option<PathBuf>,
     pub js_runtime: Option<JsRuntime>,
+    /// Ephemeral Netscape `cookies.txt` inside the job's [`PrivateTempDir`] (wiped on exit).
+    pub cookies_file: Option<PathBuf>,
 }
 
-/// Options controlling lossless `FFmpeg` remux recipes (`OD-4.1`).
+/// One consented browser cookie written to an ephemeral Netscape `cookies.txt` for `yt-dlp`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetscapeCookie {
+    pub domain: String,
+    pub include_subdomains: bool,
+    pub path: String,
+    pub secure: bool,
+    pub expires: u64,
+    pub name: String,
+    pub value: String,
+}
+
+/// Writes consented cookies to an ephemeral `cookies.txt` inside `temp` (automatically deleted
+/// when `temp` is dropped at job exit).
+pub fn write_ephemeral_netscape_cookies(
+    temp: &PrivateTempDir,
+    cookies: &[NetscapeCookie],
+) -> Result<PathBuf, RunnerError> {
+    let mut out = String::from("# Netscape HTTP Cookie File\n");
+    for c in cookies {
+        if [c.domain.as_str(), c.path.as_str(), c.name.as_str(), c.value.as_str()]
+            .iter()
+            .any(|s| s.bytes().any(|b| b <= 0x1F || b == 0x7F))
+        {
+            return Err(RunnerError::InvalidOption(
+                "cookies",
+                "cookie fields must not contain control characters".to_owned(),
+            ));
+        }
+        let flag = if c.include_subdomains { "TRUE" } else { "FALSE" };
+        let sec = if c.secure { "TRUE" } else { "FALSE" };
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            c.domain, flag, c.path, sec, c.expires, c.name, c.value
+        ));
+    }
+    let path = temp.path().join("cookies.txt");
+    std::fs::write(&path, out)?;
+    Ok(path)
+}
+
+/// Options controlling locked `FFmpeg` remux & conversion recipes (`OD-4.1`, Phase 9 M9.5).
 #[derive(Debug, Clone)]
 pub enum FfmpegRecipe {
     /// Lossless stream copy to MP4 with web-friendly faststart moov atom.
@@ -113,6 +156,21 @@ pub enum FfmpegRecipe {
         video: PathBuf,
         thumbnail: PathBuf,
         dst: PathBuf,
+    },
+    /// Extract audio to MP3 (`bitrate_kbps` clamped to `64..=320`).
+    ExtractMp3 {
+        src: PathBuf,
+        dst: PathBuf,
+        bitrate_kbps: u16,
+    },
+    /// Transcode to broadly compatible H.264/AAC MP4 with `+faststart`.
+    ConvertMp4H264 { src: PathBuf, dst: PathBuf },
+    /// Lossless stream-copy trim from `start_secs` for `duration_secs`.
+    Trim {
+        src: PathBuf,
+        dst: PathBuf,
+        start_secs: u64,
+        duration_secs: u64,
     },
 }
 
@@ -220,6 +278,10 @@ pub fn build_ytdlp_args(opts: &YtDlpOptions) -> Result<Vec<OsString>, RunnerErro
     if opts.embed_thumbnail {
         args.push(OsString::from("--embed-thumbnail"));
     }
+    if let Some(ref cookies) = opts.cookies_file {
+        args.push(OsString::from("--cookies"));
+        args.push(cookies.as_os_str().to_os_string());
+    }
     // Strictly opt-in: NEVER added unless user explicitly configured SponsorBlock.
     if let Some(ref sb) = opts.sponsorblock_remove
         && !sb.trim().is_empty()
@@ -301,6 +363,73 @@ pub fn build_ffmpeg_remux_args(recipe: &FfmpegRecipe) -> Vec<OsString> {
             OsString::from("copy"),
             OsString::from("-disposition:v:1"),
             OsString::from("attached_pic"),
+            OsString::from("--"),
+            dst.as_os_str().to_os_string(),
+        ],
+        FfmpegRecipe::ExtractMp3 {
+            src,
+            dst,
+            bitrate_kbps,
+        } => {
+            let kbps = (*bitrate_kbps).clamp(64, 320);
+            vec![
+                OsString::from("-nostdin"),
+                OsString::from("-y"),
+                OsString::from("-progress"),
+                OsString::from("pipe:1"),
+                OsString::from("-i"),
+                src.as_os_str().to_os_string(),
+                OsString::from("-vn"),
+                OsString::from("-c:a"),
+                OsString::from("libmp3lame"),
+                OsString::from("-b:a"),
+                OsString::from(format!("{kbps}k")),
+                OsString::from("--"),
+                dst.as_os_str().to_os_string(),
+            ]
+        }
+        FfmpegRecipe::ConvertMp4H264 { src, dst } => vec![
+            OsString::from("-nostdin"),
+            OsString::from("-y"),
+            OsString::from("-progress"),
+            OsString::from("pipe:1"),
+            OsString::from("-i"),
+            src.as_os_str().to_os_string(),
+            OsString::from("-c:v"),
+            OsString::from("libx264"),
+            OsString::from("-preset"),
+            OsString::from("medium"),
+            OsString::from("-crf"),
+            OsString::from("20"),
+            OsString::from("-c:a"),
+            OsString::from("aac"),
+            OsString::from("-b:a"),
+            OsString::from("192k"),
+            OsString::from("-movflags"),
+            OsString::from("+faststart"),
+            OsString::from("--"),
+            dst.as_os_str().to_os_string(),
+        ],
+        FfmpegRecipe::Trim {
+            src,
+            dst,
+            start_secs,
+            duration_secs,
+        } => vec![
+            OsString::from("-nostdin"),
+            OsString::from("-y"),
+            OsString::from("-progress"),
+            OsString::from("pipe:1"),
+            OsString::from("-ss"),
+            OsString::from(start_secs.to_string()),
+            OsString::from("-i"),
+            src.as_os_str().to_os_string(),
+            OsString::from("-t"),
+            OsString::from((*duration_secs).max(1).to_string()),
+            OsString::from("-c"),
+            OsString::from("copy"),
+            OsString::from("-movflags"),
+            OsString::from("+faststart"),
             OsString::from("--"),
             dst.as_os_str().to_os_string(),
         ],
