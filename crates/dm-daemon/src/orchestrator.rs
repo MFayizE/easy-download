@@ -26,11 +26,11 @@ use dm_net::{AllowedHosts, SecureHttpTransport, TransferMeter, validate_request_
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, DownloadDetail, DownloadEvent, DownloadProgressItem,
     DownloadState, DownloadStatsResponse, EnqueueRequest, EnqueueResponse, FilePresence,
-    HealthResponse, Http3Mode, ListDownloadsResponse, PriorityMode, ProtocolKind, ProxySpec,
-    RefreshRequest, RefreshResponse, RefreshVerificationMethod, RelinkRequest, RelinkResponse,
-    ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse, ScheduleConfig,
-    SearchResponse, SegmentProgress, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest,
-    VerifyResponse,
+    HealthResponse, Http3Mode, ListDownloadsResponse, ListFilter, PriorityMode, ProtocolKind,
+    ProxySpec, RefreshRequest, RefreshResponse, RefreshVerificationMethod, RelinkRequest,
+    RelinkResponse, ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse,
+    ScheduleConfig, SearchResponse, SegmentProgress, SettingsPatch, SettingsView, ShutdownRequest,
+    VerifyRequest, VerifyResponse,
 };
 use dm_protocol::{ErrorCode, Redacted};
 use dm_storage::integrity::LocalIntegrityVerifier;
@@ -172,6 +172,8 @@ pub struct DownloadManager {
     /// [`Self::commit_refresh`] writes both and [`Self::job_snapshot`] reads both under it.
     refresh_lock: tokio::sync::Mutex<()>,
     running: Mutex<HashMap<String, RunningTaskEntry>>,
+    /// Downloads that a shutdown stopped before [`Self::drain_for_shutdown`] took over `running`.
+    stopped_early: Mutex<Vec<String>>,
     pending_queue: Mutex<VecDeque<queue::Waiting>>,
     /// Failed tries of downloads that wait after a network failure.
     tries: Mutex<HashMap<String, queue::Tries>>,
@@ -288,6 +290,7 @@ impl DownloadManager {
             ephemeral: Mutex::new(HashMap::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
             running: Mutex::new(HashMap::new()),
+            stopped_early: Mutex::new(Vec::new()),
             pending_queue: Mutex::new(VecDeque::new()),
             tries: Mutex::new(HashMap::new()),
             target_lock: tokio::sync::Mutex::new(()),
@@ -349,9 +352,7 @@ impl DownloadManager {
             let outcome = work.await;
             mgr.finish_protocol_job(&id_task, outcome, &cancel_task, &pause_task)
                 .await;
-            if let Ok(mut map) = mgr.running.lock() {
-                map.remove(&id_task);
-            }
+            mgr.leave_registry(&id_task);
             mgr.transfer_ended(&id_task);
             mgr.scrub_ephemeral(&id_task);
             mgr.drain_queue();
@@ -364,6 +365,20 @@ impl DownloadManager {
                 handle,
             },
         );
+    }
+
+    /// The last step of a running download. One that the shutdown has stopped before
+    /// [`Self::drain_for_shutdown`] could look is remembered for it.
+    fn leave_registry(&self, id: &str) {
+        let Ok(mut running) = self.running.lock() else {
+            return;
+        };
+        if running.remove(id).is_some()
+            && self.shutdown_token.is_cancelled()
+            && let Ok(mut stopped) = self.stopped_early.lock()
+        {
+            stopped.push(id.to_owned());
+        }
     }
 
     async fn finish_protocol_job(
@@ -490,7 +505,11 @@ impl DownloadManager {
             entry.pause_requested.store(true, Ordering::SeqCst);
             entry.cancel.cancel();
         }
-        let stopped: Vec<String> = entries.iter().map(|(id, _)| id.clone()).collect();
+        let mut stopped: Vec<String> = entries.iter().map(|(id, _)| id.clone()).collect();
+        // After `running` was emptied: whoever is not in one of the two is in the other.
+        if let Ok(mut early) = self.stopped_early.lock() {
+            stopped.append(&mut early);
+        }
 
         let _ = tokio::time::timeout(timeout, async {
             for (_, entry) in entries {
@@ -743,9 +762,7 @@ impl DownloadManager {
                 pause_clone,
             ))
             .await;
-            if let Ok(mut map) = mgr.running.lock() {
-                map.remove(&id_clone);
-            }
+            mgr.leave_registry(&id_clone);
             mgr.transfer_ended(&id_clone);
             mgr.drain_queue();
         });
@@ -911,6 +928,7 @@ impl DownloadManager {
                 &pause_requested,
             )
             .await;
+            self.scrub_ephemeral(id);
             return;
         }
         let settings = self.current_settings();
@@ -2970,8 +2988,7 @@ impl DaemonService for DaemonServiceAdapter {
 
     fn list_downloads(
         &self,
-        state: Option<DownloadState>,
-        category: Option<String>,
+        filter: ListFilter,
         limit: u32,
         cursor: Option<String>,
     ) -> BoxFuture<'_, Result<ListDownloadsResponse, ApiError>> {
@@ -2979,7 +2996,7 @@ impl DaemonService for DaemonServiceAdapter {
         Box::pin(async move {
             let mut items = mgr
                 .store
-                .list_downloads(state, category.as_deref(), limit, cursor.as_deref())
+                .list_downloads(&filter, limit, cursor.as_deref())
                 .await
                 .map_err(db_to_api_error)?;
             mgr.add_pause_reasons(&mut items);
@@ -4011,7 +4028,7 @@ impl DaemonService for DaemonServiceAdapter {
             }
             req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
             dm_ipc::caller::check_remote_file_name(req.filename.as_deref())?;
-            if dm_ipc::caller::is_remote() {
+            if dm_ipc::caller::is_remote() || !req.allow_private_network {
                 // `yt-dlp` does its own networking, so this checks the address it is given (not
                 // later redirects, which is why the route also needs the `admin` scope).
                 let url = validate_request_url(&req.url, false).map_err(net_to_api_error)?;
@@ -4031,12 +4048,13 @@ impl DaemonService for DaemonServiceAdapter {
                 .as_deref()
                 .unwrap_or(&settings.default_dest_dir)
                 .to_owned();
-            let filename = req
-                .filename
-                .clone()
-                .unwrap_or_else(|| "media-stream.mp4".to_owned());
-            let scheme = url::Url::parse(&req.url)
-                .map_or_else(|_| "https".to_owned(), |u| u.scheme().to_owned());
+            let parsed = url::Url::parse(&req.url).ok();
+            // `yt-dlp` chooses the name. This one is shown until it has.
+            let filename = req.filename.clone().unwrap_or_else(|| {
+                let host = parsed.as_ref().and_then(url::Url::host_str);
+                format!("Video from {}", host.unwrap_or("a page"))
+            });
+            let scheme = parsed.map_or_else(|| "https".to_owned(), |u| u.scheme().to_owned());
             // Checked now, so that a bad request is refused; the runner builds them again.
             drop(options);
             // The runner finds the request here, now and when a paused job is resumed. It holds

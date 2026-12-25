@@ -19,7 +19,7 @@ use dm_platform::resolve_app_dirs;
 use dm_postproc::sidecars::{SidecarKind, SidecarManager, SidecarVariant};
 use dm_protocol::ErrorCode;
 use dm_protocol::v1::{
-    CancelRequest, DownloadDetail, DownloadState, EnqueueRequest, MediaEnqueueRequest,
+    CancelRequest, DownloadDetail, DownloadState, EnqueueRequest, ListFilter, MediaEnqueueRequest,
     ResumeRequest, StreamEnqueueRequest, StreamInspectRequest,
 };
 use http::{Request, Response, StatusCode};
@@ -455,7 +455,9 @@ async fn a_daemon_killed_while_downloading_fetches_only_the_missing_segments() {
     .await;
     // Bytes count as soon as they arrive. The list shows only what is safe on the disk.
     for _ in 0..200 {
-        let list = client.list_downloads(None, None, Some(10), None).await;
+        let list = client
+            .list_downloads(&ListFilter::default(), Some(10), None)
+            .await;
         if list.expect("list").items[0].downloaded_bytes == half {
             break;
         }
@@ -619,7 +621,7 @@ async fn refused_streams_create_no_download() {
     );
 
     let list = client
-        .list_downloads(None, None, Some(10), None)
+        .list_downloads(&ListFilter::default(), Some(10), None)
         .await
         .expect("list");
     assert_eq!(list.items.len(), 0);
@@ -715,6 +717,7 @@ async fn stream_routes_start_no_program() {
             embed_subtitles: false,
             embed_chapters: false,
             embed_thumbnail: false,
+            allow_private_network: true,
         })
         .await
         .expect("media job");

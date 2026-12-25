@@ -90,9 +90,15 @@ pub struct MediaItem {
     pub dest_dir: Option<String>,
     pub format_selector: Option<String>,
     pub allow_playlist: bool,
-    pub embed_subtitles: bool,
-    pub embed_chapters: bool,
-    pub embed_thumbnail: bool,
+    pub embed: Embed,
+}
+
+/// What `yt-dlp` puts into the file of a video, where the site has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Embed {
+    pub subtitles: bool,
+    pub chapters: bool,
+    pub thumbnail: bool,
 }
 
 /// What `enqueue_stream` asks for. `Request` lists the same fields itself because flattened
@@ -456,9 +462,7 @@ pub struct ValidatedMedia {
     pub dest_dir: Option<PathBuf>,
     pub format_selector: Option<String>,
     pub allow_playlist: bool,
-    pub embed_subtitles: bool,
-    pub embed_chapters: bool,
-    pub embed_thumbnail: bool,
+    pub embed: Embed,
 }
 
 impl MediaItem {
@@ -470,7 +474,9 @@ impl MediaItem {
             .as_deref()
             .map(sanitize::sanitize_filename_hint)
             .transpose()
-            .map_err(ErrorCode::from_sanitize)?;
+            .map_err(ErrorCode::from_sanitize)?
+            // `yt-dlp` would read these as a template and as a variable.
+            .map(|name| name.replace(['%', '$'], "_"));
         let dest_dir = self
             .dest_dir
             .as_deref()
@@ -495,9 +501,7 @@ impl MediaItem {
             dest_dir,
             format_selector,
             allow_playlist: self.allow_playlist,
-            embed_subtitles: self.embed_subtitles,
-            embed_chapters: self.embed_chapters,
-            embed_thumbnail: self.embed_thumbnail,
+            embed: self.embed,
         })
     }
 }
@@ -970,6 +974,9 @@ pub struct InspectMediaOk {
     pub duration_ms: Option<u64>,
     pub drm: bool,
     pub is_live: bool,
+    /// `ffmpeg` when the page has better qualities that need it and it is not installed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_tool: Option<&'static str>,
     pub options: Vec<InspectMediaOptionOut>,
 }
 

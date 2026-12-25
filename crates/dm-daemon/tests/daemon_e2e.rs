@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use dm_core::scheduler::BLOCK_SIZE;
+use dm_core::traits::MetadataStore as _;
 use dm_daemon::{DaemonConfig, DaemonRuntime};
 use dm_ipc::{IpcClient, IpcError};
 use dm_platform::resolve_app_dirs;
@@ -518,6 +519,16 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
 
 #[tokio::test]
 async fn graceful_shutdown_mid_transfer_commits_dirty_zero_and_resumes_cleanly_after_restart() {
+    stop_mid_transfer_and_start_again(false).await;
+}
+
+/// The transfer sees the shutdown before the daemon looks at what is running.
+#[tokio::test]
+async fn a_download_that_stops_before_the_daemon_does_goes_on_after_the_restart_too() {
+    stop_mid_transfer_and_start_again(true).await;
+}
+
+async fn stop_mid_transfer_and_start_again(transfer_ends_first: bool) {
     let dir = TempDir::new().expect("tempdir");
     let app_dirs = resolve_app_dirs(Some(dir.path()), None).expect("portable dirs");
     let payload = make_payload(2 * usize::try_from(BLOCK_SIZE).expect("usize"), 5);
@@ -563,10 +574,29 @@ async fn graceful_shutdown_mid_transfer_commits_dirty_zero_and_resumes_cleanly_a
 
     tokio::time::sleep(Duration::from_millis(80)).await;
     let token_path = runtime1.token_path.clone();
-    client1
-        .shutdown(ShutdownRequest::default())
-        .await
-        .expect("request shutdown");
+    if transfer_ends_first {
+        runtime1.shutdown.cancel();
+        let store = Arc::clone(runtime1.manager.store());
+        let paused = async {
+            while store
+                .get_download(&enq.id)
+                .await
+                .is_ok_and(|d| d.summary.state != DownloadState::Paused)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), paused)
+            .await
+            .expect("the transfer stops by itself");
+        // The task has some steps left after it stored the state.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    } else {
+        client1
+            .shutdown(ShutdownRequest::default())
+            .await
+            .expect("request shutdown");
+    }
     runtime1
         .wait_and_shutdown()
         .await

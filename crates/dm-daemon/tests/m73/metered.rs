@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use dm_platform::metered::ConnectionCost::{Metered, Unmetered};
 use dm_protocol::v1::{
-    DownloadState, MeteredStatus, NetworkSettingsDto, PauseReason, ResumeRequest, SettingsPatch,
-    SlowAction, SlowCause,
+    DownloadState, ListFilter, MeteredStatus, NetworkSettingsDto, PauseReason, ResumeRequest,
+    SettingsPatch, SlowAction, SlowCause,
 };
 use dm_storage::CoalescedPositionedStorage;
 
@@ -78,7 +78,7 @@ async fn running_and_queued_downloads_pause_and_only_they_resume() {
     // The list tells the two pauses apart as well.
     let listed = bed
         .client
-        .list_downloads(None, None, Some(10), None)
+        .list_downloads(&ListFilter::default(), Some(10), None)
         .await
         .expect("list")
         .items;

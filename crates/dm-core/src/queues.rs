@@ -1,12 +1,14 @@
 //! Named Download Queues & schedule window evaluation (Phase 9, Milestone 9.3).
 //!
+//! Nothing calls this yet: the daemon has one queue, and no setting creates another.
+//!
 //! Pure, I/O-free queue registry supporting independent concurrency limits, speed caps,
 //! and overnight/custom hour windows (`schedule_start_hour..schedule_end_hour`), plus
 //! safe mirror URL deduplication.
 
 use dm_protocol::v1::DownloadQueueSpec;
 
-/// Maximum user-defined queues alongside the built-in `"default"` queue.
+/// The most queues there can be, with the built-in `"default"` queue.
 pub const MAX_QUEUES: usize = 16;
 
 /// Pure in-memory registry of named download queues.
@@ -51,10 +53,19 @@ impl QueueRegistry {
             return Err("queue id must be 1..32 lowercase ASCII letters, digits, '-' or '_'");
         }
         spec.name = spec.name.trim().chars().take(64).collect();
+        if spec.name.chars().any(char::is_control) {
+            return Err("queue name must not contain control characters");
+        }
         if spec.name.is_empty() {
             return Err("queue name cannot be empty");
         }
         spec.max_concurrent = spec.max_concurrent.clamp(1, 16);
+        if spec.max_bps == Some(0) {
+            return Err("a speed limit of 0 would never load anything");
+        }
+        if spec.schedule_start_hour.is_some() != spec.schedule_end_hour.is_some() {
+            return Err("a schedule needs a first and a last hour");
+        }
         if spec.schedule_start_hour.is_some_and(|h| h > 23)
             || spec.schedule_end_hour.is_some_and(|h| h > 23)
         {
@@ -89,8 +100,9 @@ impl QueueRegistry {
             return false;
         }
         match (queue.schedule_start_hour, queue.schedule_end_hour) {
-            (Some(start), Some(end)) if start <= end => local_hour >= start && local_hour < end,
-            // Overnight wrap-around (e.g. 23:00 -> 06:00).
+            (Some(start), Some(end)) if start < end => (start..end).contains(&local_hour),
+            // Overnight wrap-around (e.g. 23:00 -> 06:00). From an hour to the same hour is the
+            // whole day.
             (Some(start), Some(end)) => local_hour >= start || local_hour < end,
             _ => true,
         }
@@ -152,6 +164,31 @@ mod tests {
         assert!(QueueRegistry::is_active_at_hour(&overnight, 2));
         assert!(!QueueRegistry::is_active_at_hour(&overnight, 14));
         assert!(reg.remove("overnight").unwrap());
+
+        let whole_day = DownloadQueueSpec {
+            schedule_start_hour: Some(8),
+            schedule_end_hour: Some(8),
+            ..overnight.clone()
+        };
+        assert!((0..24).all(|hour| QueueRegistry::is_active_at_hour(&whole_day, hour)));
+
+        for bad in [
+            DownloadQueueSpec {
+                schedule_end_hour: None,
+                ..overnight.clone()
+            },
+            DownloadQueueSpec {
+                max_bps: Some(0),
+                ..overnight.clone()
+            },
+            DownloadQueueSpec {
+                name: "a\nb".to_owned(),
+                ..overnight
+            },
+        ] {
+            assert!(reg.upsert(bad.clone()).is_err(), "{bad:?}");
+        }
+        assert_eq!(reg.list().len(), 1);
     }
 
     #[test]

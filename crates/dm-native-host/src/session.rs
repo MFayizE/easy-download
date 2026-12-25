@@ -16,10 +16,10 @@ use dm_platform::AppDirs;
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
-    EnqueueRequest, EnqueueResponse, HealthResponse, ListDownloadsResponse, MediaEnqueueRequest,
-    MediaInspectRequest, MediaInspectResponse, RefreshRequest, RefreshResponse,
-    RefreshVerificationMethod, SettingsView, StreamEnqueueRequest, StreamInspectRequest,
-    StreamInspectResponse, StreamKind,
+    EnqueueRequest, EnqueueResponse, HealthResponse, ListDownloadsResponse, ListFilter,
+    MediaEnqueueRequest, MediaInspectRequest, MediaInspectResponse, RefreshRequest,
+    RefreshResponse, RefreshVerificationMethod, SettingsView, StreamEnqueueRequest,
+    StreamInspectRequest, StreamInspectResponse, StreamKind,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -30,9 +30,9 @@ use url::Url;
 use crate::frame::{self, FrameError, MAX_IN, MAX_OUT};
 use crate::protocol::{
     AbortOk, Accepted, AffectedOk, AttentionEvent, AttentionItem, ClientKind, ConfirmOk,
-    DaemonInfo, DaemonState, DaemonStateEvent, DedupInfo, DrmStatus, EmptyOk, EnqueueMediaOk,
-    EnqueueOk, EnqueueStreamOk, ErrorCode, ErrorFrame, ExpectedFile, HelloOk, InspectMediaOk,
-    InspectMediaOptionOut, InspectStreamOk, ListAttentionOk, Match, MediaItem,
+    DaemonInfo, DaemonState, DaemonStateEvent, DedupInfo, DrmStatus, Embed, EmptyOk,
+    EnqueueMediaOk, EnqueueOk, EnqueueStreamOk, ErrorCode, ErrorFrame, ExpectedFile, HelloOk,
+    InspectMediaOk, InspectMediaOptionOut, InspectStreamOk, ListAttentionOk, Match, MediaItem,
     NATIVE_PROTOCOL_VERSION, RefreshOk, Rejected, Request, Source, StartDaemonOk, StatusOk,
     StreamAudioOut, StreamItem, StreamVariantOut, SummaryEvent, VerifiedBy, parse_request,
     to_frame_bytes, validate_inspect_stream, validate_refresh,
@@ -309,13 +309,12 @@ impl DaemonApi for LocalDaemonApi {
     ) -> BoxFut<'_, Result<ListDownloadsResponse, IpcError>> {
         let cursor = cursor.map(str::to_owned);
         Box::pin(self.call(move |c| async move {
-            c.list_downloads(
-                Some(DownloadState::AwaitingRefresh),
-                None,
-                Some(limit),
-                cursor.as_deref(),
-            )
-            .await
+            let filter = ListFilter {
+                states: vec![DownloadState::AwaitingRefresh],
+                ..ListFilter::default()
+            };
+            c.list_downloads(&filter, Some(limit), cursor.as_deref())
+                .await
         }))
     }
 
@@ -580,6 +579,16 @@ impl SessionState {
             Request::Subscribe { rid, .. } => self.handle_subscribe(rid).await,
             Request::Unsubscribe { rid, .. } => self.handle_unsubscribe(rid).await,
             Request::StartDaemon { rid, .. } => self.handle_start_daemon(rid).await,
+            req @ (Request::InspectStream { .. }
+            | Request::EnqueueStream { .. }
+            | Request::InspectMedia { .. }
+            | Request::EnqueueMedia { .. }) => self.handle_video_request(req).await,
+        }
+    }
+
+    /// The requests about streams and video pages.
+    async fn handle_video_request(&self, req: Request) -> Result<(), FrameError> {
+        match req {
             Request::EnqueueStream {
                 rid,
                 url,
@@ -625,9 +634,11 @@ impl SessionState {
                     dest_dir,
                     format_selector,
                     allow_playlist,
-                    embed_subtitles,
-                    embed_chapters,
-                    embed_thumbnail,
+                    embed: Embed {
+                        subtitles: embed_subtitles,
+                        chapters: embed_chapters,
+                        thumbnail: embed_thumbnail,
+                    },
                 };
                 self.handle_enqueue_media(rid, &item).await
             }
@@ -647,6 +658,10 @@ impl SessionState {
                     consent,
                 )
                 .await
+            }
+            other => {
+                let code = ErrorCode::InvalidRequest;
+                self.send_err(Some(other.rid()), code).await
             }
         }
     }
@@ -1054,6 +1069,30 @@ impl SessionState {
         }
     }
 
+    /// An extension may choose a folder only inside the user's own download folder. The daemon is
+    /// given the folder that was checked, with every link on the way already followed. `false`:
+    /// refused, and the extension has been told.
+    async fn confine_folder(
+        &self,
+        rid: u32,
+        folder: &mut Option<PathBuf>,
+    ) -> Result<bool, FrameError> {
+        let Some(wanted) = folder else {
+            return Ok(true);
+        };
+        let settings = match self.api.get_settings().await {
+            Ok(settings) => settings,
+            Err(err) => return self.send_daemon_err(rid, &err).await.map(|()| false),
+        };
+        let root = Path::new(&settings.default_dest_dir);
+        if let Ok(resolved) = sanitize::resolve_inside_folder(wanted, root) {
+            *wanted = resolved;
+            return Ok(true);
+        }
+        let code = ErrorCode::InvalidRequest;
+        self.send_err(Some(rid), code).await.map(|()| false)
+    }
+
     async fn handle_enqueue_stream(&self, rid: u32, item: &StreamItem) -> Result<(), FrameError> {
         let allowed = self.enqueue_limiter.lock().is_ok_and(|mut b| b.try_take());
         if !allowed {
@@ -1063,18 +1102,8 @@ impl SessionState {
             Ok(v) => v,
             Err(code) => return self.send_err(Some(rid), code).await,
         };
-        // An extension may choose a folder only inside the user's own download folder. The daemon
-        // is given the folder that was checked, with every link on the way already followed.
-        if let Some(folder) = &valid.dest_dir {
-            let settings = match self.api.get_settings().await {
-                Ok(s) => s,
-                Err(err) => return self.send_daemon_err(rid, &err).await,
-            };
-            let root = Path::new(&settings.default_dest_dir);
-            match sanitize::resolve_inside_folder(folder, root) {
-                Ok(resolved) => valid.dest_dir = Some(resolved),
-                Err(_) => return self.send_err(Some(rid), ErrorCode::InvalidRequest).await,
-            }
+        if !self.confine_folder(rid, &mut valid.dest_dir).await? {
+            return Ok(());
         }
         let req = StreamEnqueueRequest {
             url: valid.source.url,
@@ -1123,56 +1152,7 @@ impl SessionState {
             allow_private_network: false,
         };
         match self.api.inspect_media(&req).await {
-            Ok(resp) => {
-                let drm = resp.drm_status == "drm_unsupported";
-                let options = resp
-                    .variants
-                    .into_iter()
-                    .take(MAX_STREAM_CHOICES)
-                    .filter_map(|v| {
-                        let format_selector = v.format_selector?;
-                        let label = v
-                            .label
-                            .or(v.resolution)
-                            .unwrap_or_else(|| "Best quality".to_owned())
-                            .chars()
-                            .filter(|c| !c.is_control())
-                            .take(64)
-                            .collect();
-                        let ext = v
-                            .ext
-                            .unwrap_or_else(|| "MP4".to_owned())
-                            .chars()
-                            .filter(|c| !c.is_control())
-                            .take(16)
-                            .collect();
-                        Some(InspectMediaOptionOut {
-                            label,
-                            ext,
-                            format_selector,
-                            estimated_bytes: v.estimated_bytes,
-                            audio_only: v.audio_only,
-                        })
-                    })
-                    .collect();
-                let title = resp.title.map(|t| {
-                    t.chars()
-                        .filter(|c| !c.is_control())
-                        .take(MAX_STREAM_TEXT_CHARS)
-                        .collect()
-                });
-                self.send_json(&InspectMediaOk {
-                    v: NATIVE_PROTOCOL_VERSION,
-                    rid,
-                    ok: true,
-                    title,
-                    duration_ms: resp.duration_ms,
-                    drm,
-                    is_live: resp.is_live,
-                    options,
-                })
-                .await
-            }
+            Ok(resp) => self.send_json(&media_reply(rid, resp)).await,
             Err(err) => self.send_daemon_err(rid, &err).await,
         }
     }
@@ -1186,16 +1166,8 @@ impl SessionState {
             Ok(v) => v,
             Err(code) => return self.send_err(Some(rid), code).await,
         };
-        if let Some(folder) = &valid.dest_dir {
-            let settings = match self.api.get_settings().await {
-                Ok(s) => s,
-                Err(err) => return self.send_daemon_err(rid, &err).await,
-            };
-            let root = Path::new(&settings.default_dest_dir);
-            match sanitize::resolve_inside_folder(folder, root) {
-                Ok(resolved) => valid.dest_dir = Some(resolved),
-                Err(_) => return self.send_err(Some(rid), ErrorCode::InvalidRequest).await,
-            }
+        if !self.confine_folder(rid, &mut valid.dest_dir).await? {
+            return Ok(());
         }
         let req = MediaEnqueueRequest {
             url: valid.url,
@@ -1203,9 +1175,10 @@ impl SessionState {
             filename: valid.filename,
             format_selector: valid.format_selector,
             allow_playlist: valid.allow_playlist,
-            embed_subtitles: valid.embed_subtitles,
-            embed_chapters: valid.embed_chapters,
-            embed_thumbnail: valid.embed_thumbnail,
+            embed_subtitles: valid.embed.subtitles,
+            embed_chapters: valid.embed.chapters,
+            embed_thumbnail: valid.embed.thumbnail,
+            allow_private_network: false,
         };
         match self.api.enqueue_media(&req).await {
             Ok(resp) => {
@@ -1375,6 +1348,39 @@ fn redacted_headers(headers: BTreeMap<String, String>) -> BTreeMap<String, Redac
         .into_iter()
         .map(|(name, value)| (name, Redacted::new(value)))
         .collect()
+}
+
+/// The daemon's answer without control characters and with bounded texts, as the extension shows it.
+fn media_reply(rid: u32, found: MediaInspectResponse) -> InspectMediaOk {
+    let text = |raw: String, max: usize| -> String {
+        raw.chars().filter(|c| !c.is_control()).take(max).collect()
+    };
+    let options = found
+        .variants
+        .into_iter()
+        .take(MAX_STREAM_CHOICES)
+        .filter_map(|v| {
+            let label = v.label.or(v.resolution);
+            Some(InspectMediaOptionOut {
+                format_selector: v.format_selector?,
+                label: text(label.unwrap_or_else(|| "Best quality".to_owned()), 64),
+                ext: text(v.ext.unwrap_or_else(|| "MP4".to_owned()), 16),
+                estimated_bytes: v.estimated_bytes,
+                audio_only: v.audio_only,
+            })
+        })
+        .collect();
+    InspectMediaOk {
+        v: NATIVE_PROTOCOL_VERSION,
+        rid,
+        ok: true,
+        title: found.title.map(|t| text(t, MAX_STREAM_TEXT_CHARS)),
+        duration_ms: found.duration_ms,
+        drm: found.drm_status == "drm_unsupported",
+        is_live: found.is_live,
+        missing_tool: found.needs_ffmpeg.then_some("ffmpeg"),
+        options,
+    }
 }
 
 /// Playlist text is chosen by the site, so every list and text in the reply is bounded.
@@ -1716,7 +1722,10 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use dm_protocol::ErrorCode as DaemonErrCode;
-    use dm_protocol::v1::{DedupWarning, DownloadSummary, FilePresence, PriorityMode};
+    use dm_protocol::v1::{
+        DedupWarning, DownloadSummary, FilePresence, MediaVariantDto, PriorityMode,
+    };
+    use serde_json::json;
     use tokio::io::AsyncWriteExt as _;
 
     use super::*;
@@ -2194,7 +2203,7 @@ mod tests {
     #[tokio::test]
     async fn enqueue_media_forwards_valid_urls_and_rejects_bad_schemes() {
         let api = Arc::new(MockDaemon::new());
-        let good = r#"{"v":1,"rid":1,"op":"enqueue_media","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}"#;
+        let good = r#"{"v":1,"rid":1,"op":"enqueue_media","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","filename":"$HOME 100%(title)s.mp4"}"#;
         let bad = r#"{"v":1,"rid":2,"op":"enqueue_media","url":"file:///etc/passwd"}"#;
         let (_, out) = run_frames(Arc::clone(&api), &[good, bad]).await;
         assert_eq!(out[0]["ok"], true, "{}", out[0]);
@@ -2204,6 +2213,53 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
         assert!(!sent[0].allow_playlist);
+        // Neither a private address nor a name that is a template.
+        assert!(!sent[0].allow_private_network);
+        assert_eq!(sent[0].filename.as_deref(), Some("_HOME 100_(title)s.mp4"));
+    }
+
+    #[test]
+    fn a_media_reply_holds_only_choices_with_a_selector_and_clean_texts() {
+        let variant = |label: Option<&str>, selector: Option<&str>| MediaVariantDto {
+            label: label.map(str::to_owned),
+            resolution: Some("1920x1080".to_owned()),
+            format_selector: selector.map(str::to_owned),
+            estimated_bytes: Some(7),
+            ..MediaVariantDto::default()
+        };
+        let mut found = MediaInspectResponse {
+            drm_status: "clear".to_owned(),
+            title: Some("A\u{7}\ntitle".to_owned()),
+            duration_ms: Some(5),
+            variants: vec![
+                variant(Some("1080p\u{0}"), Some("b")),
+                variant(None, Some("bv")),
+                variant(Some("a stream"), None),
+            ],
+            ..MediaInspectResponse::default()
+        };
+        let reply = serde_json::to_value(media_reply(4, found.clone())).unwrap();
+        assert_eq!(
+            reply,
+            json!({
+                "v": NATIVE_PROTOCOL_VERSION, "rid": 4, "ok": true,
+                "title": "Atitle", "duration_ms": 5, "drm": false, "is_live": false,
+                "options": [
+                    {"label": "1080p", "ext": "MP4", "format_selector": "b", "estimated_bytes": 7, "audio_only": false},
+                    {"label": "1920x1080", "ext": "MP4", "format_selector": "bv", "estimated_bytes": 7, "audio_only": false},
+                ],
+            })
+        );
+        found.drm_status = "drm_unsupported".to_owned();
+        found.needs_ffmpeg = true;
+        found.variants = vec![variant(Some("x"), Some("b")); MAX_STREAM_CHOICES + 1];
+        let reply = serde_json::to_value(media_reply(4, found)).unwrap();
+        assert_eq!(reply["drm"], true);
+        assert_eq!(reply["missing_tool"], "ffmpeg");
+        assert_eq!(
+            reply["options"].as_array().unwrap().len(),
+            MAX_STREAM_CHOICES
+        );
     }
 
     #[tokio::test]

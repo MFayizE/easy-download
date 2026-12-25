@@ -11,13 +11,14 @@ use dm_protocol::receipt::{RECEIPT_SCHEMA, Receipt};
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
     DownloadSummary, EnqueueRequest, EnqueueResponse, FilePresence, HandoffRequest,
-    HandoffResponse, HandoffView, HealthResponse, ListDownloadsResponse, MetalinkEnqueueRequest,
-    PriorityMode, RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest,
-    RoutingRuleSpec, SavedRemoteCreateRequest, SavedRemoteListResponse, SavedRemoteView,
-    SearchResponse, SettingsPatch, SettingsView, ShutdownRequest, SignatureStatus,
-    SigningKeyCreateRequest, SigningKeyListResponse, SigningKeyView, StreamAudioDto,
-    StreamEnqueueRequest, StreamInspectRequest, StreamInspectResponse, StreamKind,
-    StreamVariantDto, TorrentEnqueueRequest, VerifyRequest, VerifyResponse,
+    HandoffResponse, HandoffView, HealthResponse, ListDownloadsResponse, ListFilter,
+    MetalinkEnqueueRequest, PriorityMode, RefreshRequest, RefreshResponse, RelinkRequest,
+    RelinkResponse, ResumeRequest, RoutingRuleSpec, SavedRemoteCreateRequest,
+    SavedRemoteListResponse, SavedRemoteView, SearchResponse, SettingsPatch, SettingsView,
+    ShutdownRequest, SignatureStatus, SigningKeyCreateRequest, SigningKeyListResponse,
+    SigningKeyView, StreamAudioDto, StreamEnqueueRequest, StreamInspectRequest,
+    StreamInspectResponse, StreamKind, StreamVariantDto, TorrentEnqueueRequest, VerifyRequest,
+    VerifyResponse,
 };
 use tempfile::TempDir;
 use tokio::sync::broadcast;
@@ -228,8 +229,7 @@ impl DaemonService for MockDaemon {
     }
     fn list_downloads(
         &self,
-        _state: Option<DownloadState>,
-        _category: Option<String>,
+        _filter: ListFilter,
         _limit: u32,
         _cursor: Option<String>,
     ) -> BoxFuture<'_, Result<ListDownloadsResponse, ApiError>> {

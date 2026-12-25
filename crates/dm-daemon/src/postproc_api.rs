@@ -1,7 +1,7 @@
 //! Phase 4 M4.3 daemon IPC handlers (`sidecars`, `media`, `extract`, `preview`,
 //! `postproc/settings`, write-only `vault`, and session-only `power-action`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
@@ -15,13 +15,8 @@ use dm_postproc::archive::{
 };
 use dm_postproc::av::{AvConfig, AvEngine};
 use dm_postproc::hooks::HookConfig;
-use dm_postproc::media::manifest::{
-    DrmVerdict, MAX_MANIFEST_BYTES, ManifestKind, inspect_manifest,
-};
 use dm_postproc::media::private_temp::sweep_stale;
-use dm_postproc::media::runner::{
-    RunnerError, YtDlpOptions, prepare_ytdlp, probe_ytdlp_formats,
-};
+use dm_postproc::media::runner::{RunnerError, YtDlpOptions, prepare_ytdlp};
 use dm_postproc::postproc::{PostProcSettings, PostProcessor, SessionPowerAction};
 use dm_postproc::sidecars::{
     ReleaseSource, SidecarError, SidecarKind, SidecarManager, SidecarOrigin, SidecarRecord,
@@ -31,14 +26,15 @@ use dm_postproc::vault::{SecretKind, SecretVault, build_default_vault};
 use dm_postproc::webhooks::{WebhookConfig, WebhookTemplate};
 use dm_protocol::ErrorCode;
 use dm_protocol::v1::{
-    AvConfigDto, DownloadEvent, DownloadState, EnqueueResponse, ExtractDownloadRequest,
-    ExtractDownloadResponse, HookConfigDto, MediaEnqueueRequest, MediaInspectRequest,
-    MediaInspectResponse, MediaVariantDto, PostProcSettingsDto, PostProcSettingsView,
+    AvConfigDto, DownloadEvent, DownloadState, ExtractDownloadRequest, ExtractDownloadResponse,
+    HookConfigDto, MediaEnqueueRequest, PostProcSettingsDto, PostProcSettingsView,
     PowerActionRequest, PowerActionResponse, PreviewDownloadResponse, SessionPowerActionDto,
     SidecarApprovePathRequest, SidecarInstallRequest, SidecarStatusDto, SidecarUpdateDto,
     VaultConfiguredView, VaultWriteRequest, WebhookConfigDto,
 };
 use tokio_util::sync::CancellationToken;
+
+mod media;
 
 pub const POSTPROC_SETTINGS_DB_KEY: &str = "postproc_settings";
 
@@ -75,6 +71,7 @@ pub struct DaemonPostProc {
     pub processor: Arc<PostProcessor>,
     settings: RwLock<PostProcSettingsDto>,
     vault_labels: Mutex<VaultLabelIndex>,
+    probes: tokio::sync::Semaphore,
     /// Lets webhooks reach a private address. Only tests set it.
     pub webhooks_reach_private_for_test: AtomicBool,
 }
@@ -147,6 +144,7 @@ impl DaemonPostProc {
             processor,
             settings: RwLock::new(loaded_settings),
             vault_labels: Mutex::new(labels),
+            probes: tokio::sync::Semaphore::new(media::PARALLEL_PROBES),
             webhooks_reach_private_for_test: AtomicBool::new(false),
         }
     }
@@ -387,119 +385,6 @@ impl DaemonPostProc {
             .map_err(|e| ApiError::internal(e.to_string()))?
             .map_err(|e| sidecar_error(&e))?;
         self.current_sidecar(kind)
-    }
-
-    pub async fn inspect_media(
-        &self,
-        req: MediaInspectRequest,
-        cancel: CancellationToken,
-    ) -> Result<MediaInspectResponse, ApiError> {
-        let resp = self
-            .processor
-            .transport
-            .get_bounded(
-                &req.url,
-                req.headers,
-                req.referrer_url.as_deref(),
-                None,
-                req.allow_private_network,
-                None,
-                MAX_MANIFEST_BYTES,
-                cancel.clone(),
-            )
-            .await
-            .map_err(|e| ApiError::bad_request(e.to_error_code(), e.to_string()))?;
-
-        if resp.status >= 400 {
-            return Err(ApiError::bad_request(
-                ErrorCode::InternalError,
-                format!("manifest fetch returned HTTP {}", resp.status),
-            ));
-        }
-
-        let inspected = inspect_manifest(&resp.body, Some(&resp.final_url))
-            .map_err(|e| ApiError::bad_request(ErrorCode::Conflict, e.to_string()))?;
-
-        // HTML video pages (YouTube, Vimeo, Twitch, etc.) are not HLS/DASH manifests;
-        // probe their real qualities via the verified `yt-dlp` sidecar instead.
-        if matches!(inspected.kind, ManifestKind::Unknown) {
-            let probed = probe_ytdlp_formats(&self.processor.sidecars, &req.url, cancel)
-                .await
-                .map_err(|e| match e {
-                    RunnerError::Sidecar(e) => {
-                        ApiError::conflict(ErrorCode::Conflict, e.to_string())
-                    }
-                    RunnerError::InvalidUrl(e) => ApiError::bad_request(ErrorCode::InvalidUrl, e),
-                    e => ApiError::bad_request(ErrorCode::InternalError, e.to_string()),
-                })?;
-            let drm_status = if probed.drm_protected {
-                "drm_unsupported"
-            } else {
-                "clear"
-            }
-            .to_owned();
-            let variants = probed
-                .formats
-                .into_iter()
-                .map(|f| MediaVariantDto {
-                    url: None,
-                    bandwidth: f.bandwidth,
-                    resolution: f.resolution,
-                    codecs: None,
-                    mime_type: None,
-                    format_selector: Some(f.format_selector),
-                    label: Some(f.label),
-                    ext: Some(f.ext),
-                    estimated_bytes: f.estimated_bytes,
-                    audio_only: f.audio_only,
-                })
-                .collect();
-            return Ok(MediaInspectResponse {
-                kind: "media".to_owned(),
-                is_live: probed.is_live,
-                drm_status,
-                drm_systems: Vec::new(),
-                variants,
-                title: probed.title,
-                duration_ms: probed.duration_ms,
-            });
-        }
-
-        let kind = match inspected.kind {
-            ManifestKind::Hls => "hls",
-            ManifestKind::Dash => "dash",
-            ManifestKind::Unknown => "unknown",
-        }
-        .to_owned();
-
-        let (drm_status, drm_systems) = match inspected.drm {
-            DrmVerdict::Clear => ("clear".to_owned(), Vec::new()),
-            DrmVerdict::ClearKeyAes128 => ("clear_key_aes128".to_owned(), Vec::new()),
-            DrmVerdict::DrmUnsupported { systems } => ("drm_unsupported".to_owned(), systems),
-        };
-
-        let variants = inspected
-            .variants
-            .into_iter()
-            .map(|v| MediaVariantDto {
-                url: v.url,
-                bandwidth: v.bandwidth,
-                resolution: v.resolution,
-                codecs: v.codecs,
-                mime_type: v.mime_type,
-                ..MediaVariantDto::default()
-            })
-            .collect();
-
-        Ok(MediaInspectResponse {
-            kind,
-            is_live: inspected.is_live,
-            drm_status,
-            drm_systems,
-            variants,
-            title: None,
-            duration_ms: None,
-        })
     }
 
     pub fn validate_media_enqueue(
@@ -966,10 +851,6 @@ fn dto_to_runtime(dto: &PostProcSettingsDto) -> PostProcSettings {
             .collect(),
     }
 }
-
-/// Unused helper import guard kept clean.
-#[allow(dead_code)]
-fn _unused_enqueue_resp(_: EnqueueResponse, _: BTreeMap<String, String>) {}
 
 /// `yt-dlp -o` expands `%(field)s`, `$VAR` and a leading `~` wherever they appear, but the folder
 /// is a literal path. `%%` is a literal `%`; there is no escape for `$` (`$$HOME` still expands), so

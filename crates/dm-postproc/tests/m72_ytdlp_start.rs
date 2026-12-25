@@ -104,7 +104,7 @@ async fn run(
     })
     .await
     .expect("the run ends");
-    (result.map(|_| ()), seen)
+    (result, seen)
 }
 
 #[tokio::test]
@@ -221,11 +221,17 @@ async fn ytdlp_gets_only_the_verified_runtime_and_a_private_folder() {
             "--no-exec",
             "--newline",
             "--progress",
+            "--progress-template",
+            "download:downdeck-progress:%(progress.downloaded_bytes)s/%(progress.total_bytes,progress.total_bytes_estimate)s",
+            "--print",
+            "after_move:downdeck-saved:%(filepath)j",
             "--no-js-runtimes",
             "--js-runtimes",
             &runtime,
             "--no-remote-components",
             "--no-playlist",
+            "--playlist-items",
+            "1",
             "--ffmpeg-location",
             &none.display().to_string(),
             "-o",

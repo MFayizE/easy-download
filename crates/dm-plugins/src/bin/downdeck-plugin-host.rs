@@ -9,7 +9,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -145,7 +145,8 @@ fn done(tx: &mut impl Write, outcome: Outcome) {
 
 fn main() -> ExitCode {
     let mut tx = BufWriter::new(io::stdout());
-    let mut rx = BufReader::new(io::stdin());
+    // Has a buffer of its own.
+    let mut rx = io::stdin();
     let Some((module, sha)) = parse_args() else {
         done(&mut tx, Outcome::failure(ErrorCode::InvalidRequest, 0));
         return ExitCode::from(2);

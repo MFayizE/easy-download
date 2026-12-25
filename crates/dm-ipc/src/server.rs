@@ -21,7 +21,7 @@ use dm_protocol::v1::RemoteScope;
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
     EnqueueRequest, EnqueueResponse, ExtractDownloadRequest, ExtractDownloadResponse, FilePresence,
-    HealthResponse, ListDownloadsResponse, MediaEnqueueRequest, MediaInspectRequest,
+    HealthResponse, ListDownloadsResponse, ListFilter, MediaEnqueueRequest, MediaInspectRequest,
     MediaInspectResponse, MetalinkEnqueueRequest, NetworkInterfaceDto, NetworkSettingsDto,
     PostProcSettingsDto, PostProcSettingsView, PowerActionRequest, PowerActionResponse,
     PreviewDownloadResponse, RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse,
@@ -203,8 +203,7 @@ pub trait DaemonService: Send + Sync + 'static {
     fn enqueue(&self, req: EnqueueRequest) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>>;
     fn list_downloads(
         &self,
-        state: Option<DownloadState>,
-        category: Option<String>,
+        filter: ListFilter,
         limit: u32,
         cursor: Option<String>,
     ) -> BoxFuture<'_, Result<ListDownloadsResponse, ApiError>>;
@@ -1103,8 +1102,11 @@ async fn handle_enqueue(
 
 #[derive(Debug, Deserialize)]
 struct ListQuery {
+    /// One state, or several with commas between them.
     state: Option<String>,
     category: Option<String>,
+    min_bytes: Option<u64>,
+    created_after_ms: Option<i64>,
     limit: Option<u32>,
     cursor: Option<String>,
 }
@@ -1113,16 +1115,16 @@ async fn handle_list(
     State(state): State<AppState>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<ListDownloadsResponse>, ApiError> {
-    let parsed_state = match q.state.as_deref() {
-        None | Some("") => None,
-        Some(raw) => Some(parse_download_state(raw).ok_or_else(|| {
-            ApiError::bad_request(ErrorCode::InvalidUrl, format!("unknown state `{raw}`"))
-        })?),
+    let filter = ListFilter {
+        states: parse_state_list(q.state.as_deref().unwrap_or_default())?,
+        category: q.category,
+        min_bytes: q.min_bytes,
+        created_after_ms: q.created_after_ms,
     };
     let limit = q.limit.unwrap_or(50).clamp(1, 500);
     let resp = state
         .service
-        .list_downloads(parsed_state, q.category, limit, q.cursor)
+        .list_downloads(filter, limit, q.cursor)
         .await?;
     Ok(Json(resp))
 }
@@ -1752,6 +1754,23 @@ async fn handle_list_network_interfaces(
     Ok(Json(state.service.list_network_interfaces().await?))
 }
 
+/// `Running` or `Queued,Running`; nothing means every state. Each state is kept once.
+fn parse_state_list(raw: &str) -> Result<Vec<DownloadState>, ApiError> {
+    let mut states = Vec::new();
+    if raw.is_empty() {
+        return Ok(states);
+    }
+    for name in raw.split(',') {
+        let state = parse_download_state(name).ok_or_else(|| {
+            ApiError::bad_request(ErrorCode::InvalidUrl, format!("unknown state `{name}`"))
+        })?;
+        if !states.contains(&state) {
+            states.push(state);
+        }
+    }
+    Ok(states)
+}
+
 fn parse_download_state(raw: &str) -> Option<DownloadState> {
     match raw.to_ascii_lowercase().as_str() {
         "queued" => Some(DownloadState::Queued),
@@ -2018,6 +2037,33 @@ mod unix_sock {
 
         fn local_addr(&self) -> io::Result<Self::Addr> {
             Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod state_list_tests {
+    use super::*;
+
+    #[test]
+    fn one_state_or_a_list_or_none() {
+        let parsed = |raw: &str| parse_state_list(raw).map_err(|e| e.envelope.error.message);
+        assert_eq!(parsed(""), Ok(Vec::new()));
+        assert_eq!(parsed("Running"), Ok(vec![DownloadState::Running]));
+        assert_eq!(
+            parsed("queued,Running,awaiting_refresh,QUEUED"),
+            Ok(vec![
+                DownloadState::Queued,
+                DownloadState::Running,
+                DownloadState::AwaitingRefresh,
+            ])
+        );
+        for (raw, unknown) in [
+            ("Sleeping", "Sleeping"),
+            ("Running,x", "x"),
+            ("Running,", ""),
+        ] {
+            assert_eq!(parsed(raw), Err(format!("unknown state `{unknown}`")));
         }
     }
 }

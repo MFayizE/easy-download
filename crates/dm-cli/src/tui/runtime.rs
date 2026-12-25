@@ -15,7 +15,7 @@ use crossterm::terminal::{
 use dm_ipc::{IpcClient, IpcError};
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadPeersResponse, DownloadStatsResponse,
-    DownloadSummary, ResumeRequest,
+    DownloadSummary, ListFilter, ResumeRequest,
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -149,7 +149,7 @@ pub async fn load_snapshot(
     let mut cursor: Option<String> = None;
     while rows.len() < MAX_ROWS {
         let page = client
-            .list_downloads(None, None, Some(PAGE), cursor.as_deref())
+            .list_downloads(&ListFilter::default(), Some(PAGE), cursor.as_deref())
             .await?;
         rows.extend(page.items);
         match page.next_cursor {

@@ -12,9 +12,9 @@ use dm_platform::resolve_app_dirs;
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
     EnqueueRequest, EnqueueResponse, FilePresence, HealthResponse, ListDownloadsResponse,
-    ProgressBatch, RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest,
-    RoutingRuleSpec, SearchResponse, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest,
-    VerifyResponse,
+    ListFilter, ProgressBatch, RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse,
+    ResumeRequest, RoutingRuleSpec, SearchResponse, SettingsPatch, SettingsView, ShutdownRequest,
+    VerifyRequest, VerifyResponse,
 };
 use http::{Method, StatusCode};
 use tempfile::TempDir;
@@ -70,8 +70,7 @@ impl DaemonService for MockDaemon {
 
     fn list_downloads(
         &self,
-        _state: Option<DownloadState>,
-        _category: Option<String>,
+        _filter: ListFilter,
         _limit: u32,
         _cursor: Option<String>,
     ) -> BoxFuture<'_, Result<ListDownloadsResponse, ApiError>> {

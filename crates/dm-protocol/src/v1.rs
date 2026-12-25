@@ -286,6 +286,18 @@ pub struct DownloadDetail {
     pub segments: Vec<SegmentView>,
 }
 
+/// Which downloads `GET /v1/downloads` lists. The default lists all of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListFilter {
+    /// In one of these states; empty means in any state.
+    pub states: Vec<DownloadState>,
+    pub category: Option<String>,
+    /// At least this large. A download of unknown size does not match.
+    pub min_bytes: Option<u64>,
+    /// Added at this time or later (Unix epoch milliseconds, like `created_at`).
+    pub created_after_ms: Option<i64>,
+}
+
 /// Paginated response for `GET /v1/downloads`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListDownloadsResponse {
@@ -1047,6 +1059,9 @@ pub struct MediaInspectResponse {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// The page has better qualities that need `FFmpeg`, which is not installed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_ffmpeg: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1067,6 +1082,9 @@ pub struct MediaEnqueueRequest {
     pub embed_chapters: bool,
     #[serde(default)]
     pub embed_thumbnail: bool,
+    /// `false` refuses an address in a private network. A remote caller never gets there.
+    #[serde(default = "default_true")]
+    pub allow_private_network: bool,
 }
 
 /// `POST /v1/streams/inspect`: what a stream offers to the native engine.
@@ -1678,6 +1696,7 @@ pub struct AuthSessionInfo {
 }
 
 /// Named download queue configuration with independent concurrency, speed cap, and schedule window.
+/// Only `dm_core::queues` uses it, and nothing calls that yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadQueueSpec {
     pub id: String,

@@ -877,9 +877,7 @@ async fn read_bounded_body(
     while let Some(chunk_res) = stream.next_chunk().await {
         let chunk = chunk_res?;
         if out.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(NetError::Transport(format!(
-                "HTTP response body exceeded safety bound ({max_bytes} B)"
-            )));
+            return Err(NetError::BodyTooLarge { max_bytes });
         }
         out.extend_from_slice(&chunk);
     }

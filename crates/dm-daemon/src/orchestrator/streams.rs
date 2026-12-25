@@ -340,7 +340,7 @@ impl Write for HashingFile {
 
 /// Sends progress of one stream job at most every [`PROGRESS_INTERVAL`].
 #[derive(Clone)]
-struct Reporter {
+pub(super) struct Reporter {
     id: String,
     events: tokio::sync::broadcast::Sender<DownloadEvent>,
     seq: Arc<std::sync::atomic::AtomicU64>,
@@ -349,8 +349,21 @@ struct Reporter {
     speeds: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
 }
 
+impl DownloadManager {
+    /// `held`: the bytes that are there already, which do not count for the speed.
+    pub(super) fn reporter(&self, id: &str, held: u64) -> Reporter {
+        Reporter {
+            id: id.to_owned(),
+            events: self.events_tx.clone(),
+            seq: Arc::clone(&self.progress_seq),
+            state: Arc::new(Mutex::new((Instant::now(), held))),
+            speeds: Arc::clone(&self.active_bps),
+        }
+    }
+}
+
 impl Reporter {
-    fn send(&self, done: u64, total: Option<u64>, workers: u8, last: bool) {
+    pub(super) fn send(&self, done: u64, total: Option<u64>, workers: u8, last: bool) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -780,13 +793,7 @@ impl DownloadManager {
             .await
             .map_err(|e| internal(&e))?;
 
-        let report = Reporter {
-            id: id.to_owned(),
-            events: self.events_tx.clone(),
-            seq: Arc::clone(&self.progress_seq),
-            state: Arc::new(Mutex::new((Instant::now(), held))),
-            speeds: Arc::clone(&self.active_bps),
-        };
+        let report = self.reporter(id, held);
         let parallel = self.stream_parallelism(&url).await;
         let ledger = Arc::new(DbLedger {
             store: Arc::clone(&self.store),

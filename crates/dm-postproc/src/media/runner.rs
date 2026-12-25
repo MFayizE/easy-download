@@ -13,10 +13,12 @@
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::time::Duration;
 
 use dm_platform::{ProcessTreeGuard, configure_command_process_group};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -29,14 +31,6 @@ pub const MAX_PROGRESS_LINE_BYTES: usize = 16 * 1024;
 pub const MAX_STDERR_TAIL_BYTES: usize = 4 * 1024;
 /// Hard maximum length for optional `yt-dlp` value flags (`format_selector`, `sponsorblock_remove`).
 pub const MAX_YTDLP_OPT_BYTES: usize = 256;
-
-/// Structured progress emitted by `yt-dlp` or `FFmpeg`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum MediaProgress {
-    Percent { percent: f32, raw_line: String },
-    OutTimeUs { microseconds: u64 },
-    Line(String),
-}
 
 /// A verified JavaScript runtime for `yt-dlp`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,7 +58,7 @@ impl JsRuntime {
         })
     }
 
-    fn argument(&self) -> OsString {
+    pub(super) fn argument(&self) -> OsString {
         let mut value = OsString::from(self.name);
         value.push(":");
         value.push(&self.exe);
@@ -95,52 +89,12 @@ pub struct YtDlpOptions {
     pub embed_thumbnail: bool,
     pub verified_ffmpeg: Option<PathBuf>,
     pub js_runtime: Option<JsRuntime>,
-    /// Ephemeral Netscape `cookies.txt` inside the job's [`PrivateTempDir`] (wiped on exit).
+    /// Made by [`super::cookies::write_ephemeral_netscape_cookies`]. Nothing sets this yet.
     pub cookies_file: Option<PathBuf>,
 }
 
-/// One consented browser cookie written to an ephemeral Netscape `cookies.txt` for `yt-dlp`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NetscapeCookie {
-    pub domain: String,
-    pub include_subdomains: bool,
-    pub path: String,
-    pub secure: bool,
-    pub expires: u64,
-    pub name: String,
-    pub value: String,
-}
-
-/// Writes consented cookies to an ephemeral `cookies.txt` inside `temp` (automatically deleted
-/// when `temp` is dropped at job exit).
-pub fn write_ephemeral_netscape_cookies(
-    temp: &PrivateTempDir,
-    cookies: &[NetscapeCookie],
-) -> Result<PathBuf, RunnerError> {
-    let mut out = String::from("# Netscape HTTP Cookie File\n");
-    for c in cookies {
-        if [c.domain.as_str(), c.path.as_str(), c.name.as_str(), c.value.as_str()]
-            .iter()
-            .any(|s| s.bytes().any(|b| b <= 0x1F || b == 0x7F))
-        {
-            return Err(RunnerError::InvalidOption(
-                "cookies",
-                "cookie fields must not contain control characters".to_owned(),
-            ));
-        }
-        let flag = if c.include_subdomains { "TRUE" } else { "FALSE" };
-        let sec = if c.secure { "TRUE" } else { "FALSE" };
-        out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-            c.domain, flag, c.path, sec, c.expires, c.name, c.value
-        ));
-    }
-    let path = temp.path().join("cookies.txt");
-    std::fs::write(&path, out)?;
-    Ok(path)
-}
-
 /// Options controlling locked `FFmpeg` remux & conversion recipes (`OD-4.1`, Phase 9 M9.5).
+/// Nothing calls the last three yet: `ExtractMp3`, `ConvertMp4H264` and `Trim`.
 #[derive(Debug, Clone)]
 pub enum FfmpegRecipe {
     /// Lossless stream copy to MP4 with web-friendly faststart moov atom.
@@ -163,7 +117,7 @@ pub enum FfmpegRecipe {
         dst: PathBuf,
         bitrate_kbps: u16,
     },
-    /// Transcode to broadly compatible H.264/AAC MP4 with `+faststart`.
+    /// Transcode to broadly compatible 8-bit H.264/AAC MP4 with `+faststart`.
     ConvertMp4H264 { src: PathBuf, dst: PathBuf },
     /// Lossless stream-copy trim from `start_secs` for `duration_secs`.
     Trim {
@@ -196,8 +150,17 @@ pub enum RunnerError {
          Streams that Downdeck saves by itself need no such program"
     )]
     NotExecutable(String),
+    /// `yt-dlp` ran and could not do it. The text is for the user.
+    #[error("{0}")]
+    YtDlp(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl RunnerError {
+    pub(super) fn other(error: impl std::fmt::Display) -> Self {
+        Self::Io(std::io::Error::other(error.to_string()))
+    }
 }
 
 fn validate_ytdlp_value_flag(name: &'static str, raw: &str) -> Result<(), RunnerError> {
@@ -222,7 +185,7 @@ fn validate_ytdlp_value_flag(name: &'static str, raw: &str) -> Result<(), Runner
     Ok(())
 }
 
-fn validate_http_url(raw: &str) -> Result<(), RunnerError> {
+pub(super) fn validate_http_url(raw: &str) -> Result<(), RunnerError> {
     if raw.is_empty() || raw.bytes().any(|b| b <= 0x1F || b == 0x7F) {
         return Err(RunnerError::InvalidUrl("empty or control char".to_owned()));
     }
@@ -236,6 +199,10 @@ fn validate_http_url(raw: &str) -> Result<(), RunnerError> {
     Ok(())
 }
 
+/// `--no-playlist` only decides what an address means that names a video and a playlist. The address
+/// of a channel or a playlist needs the second option, or all of it is loaded.
+pub(super) const ONE_VIDEO: [&str; 3] = ["--no-playlist", "--playlist-items", "1"];
+
 /// Builds discrete hardened `argv` elements for `yt-dlp`.
 pub fn build_ytdlp_args(opts: &YtDlpOptions) -> Result<Vec<OsString>, RunnerError> {
     validate_http_url(&opts.url)?;
@@ -244,6 +211,11 @@ pub fn build_ytdlp_args(opts: &YtDlpOptions) -> Result<Vec<OsString>, RunnerErro
         OsString::from("--no-exec"),
         OsString::from("--newline"),
         OsString::from("--progress"),
+        OsString::from("--progress-template"),
+        OsString::from(PROGRESS_TEMPLATE),
+        // Makes everything else quiet, except errors.
+        OsString::from("--print"),
+        OsString::from(SAVED_TEMPLATE),
         // Clears the runtimes `yt-dlp` would look for by name, so it must come before the one it
         // may use.
         OsString::from("--no-js-runtimes"),
@@ -256,7 +228,7 @@ pub fn build_ytdlp_args(opts: &YtDlpOptions) -> Result<Vec<OsString>, RunnerErro
     if opts.allow_playlist {
         args.push(OsString::from("--yes-playlist"));
     } else {
-        args.push(OsString::from("--no-playlist"));
+        args.extend(ONE_VIDEO.map(OsString::from));
     }
     if let Some(ref fmt) = opts.format_selector
         && !fmt.is_empty()
@@ -299,164 +271,126 @@ pub fn build_ytdlp_args(opts: &YtDlpOptions) -> Result<Vec<OsString>, RunnerErro
     Ok(args)
 }
 
-/// Builds discrete hardened `argv` elements for locked lossless `FFmpeg` recipes (`OD-4.1`).
+/// Builds discrete hardened `argv` elements for the locked `FFmpeg` recipes (`OD-4.1`).
 pub fn build_ffmpeg_remux_args(recipe: &FfmpegRecipe) -> Vec<OsString> {
+    const FASTSTART: [&str; 2] = ["-movflags", "+faststart"];
+    const COPY: [&str; 2] = ["-c", "copy"];
+    const BOTH_INPUTS: [&str; 4] = ["-map", "0", "-map", "1"];
     match recipe {
-        FfmpegRecipe::RemuxFaststart { src, dst } => vec![
-            OsString::from("-nostdin"),
-            OsString::from("-y"),
-            OsString::from("-progress"),
-            OsString::from("pipe:1"),
-            OsString::from("-i"),
-            src.as_os_str().to_os_string(),
-            OsString::from("-c"),
-            OsString::from("copy"),
-            OsString::from("-movflags"),
-            OsString::from("+faststart"),
-            OsString::from("--"),
-            dst.as_os_str().to_os_string(),
-        ],
+        FfmpegRecipe::RemuxFaststart { src, dst } => {
+            ffmpeg_args(&[], &[src], &[&COPY, &FASTSTART], dst)
+        }
         FfmpegRecipe::MuxSubtitles {
             video,
             subtitles,
             dst,
-        } => vec![
-            OsString::from("-nostdin"),
-            OsString::from("-y"),
-            OsString::from("-progress"),
-            OsString::from("pipe:1"),
-            OsString::from("-i"),
-            video.as_os_str().to_os_string(),
-            OsString::from("-i"),
-            subtitles.as_os_str().to_os_string(),
-            OsString::from("-map"),
-            OsString::from("0"),
-            OsString::from("-map"),
-            OsString::from("1"),
-            OsString::from("-c"),
-            OsString::from("copy"),
-            OsString::from("-c:s"),
-            OsString::from("mov_text"),
-            OsString::from("-movflags"),
-            OsString::from("+faststart"),
-            OsString::from("--"),
-            dst.as_os_str().to_os_string(),
-        ],
+        } => ffmpeg_args(
+            &[],
+            &[video, subtitles],
+            &[&BOTH_INPUTS, &COPY, &["-c:s", "mov_text"], &FASTSTART],
+            dst,
+        ),
         FfmpegRecipe::EmbedThumbnail {
             video,
             thumbnail,
             dst,
-        } => vec![
-            OsString::from("-nostdin"),
-            OsString::from("-y"),
-            OsString::from("-progress"),
-            OsString::from("pipe:1"),
-            OsString::from("-i"),
-            video.as_os_str().to_os_string(),
-            OsString::from("-i"),
-            thumbnail.as_os_str().to_os_string(),
-            OsString::from("-map"),
-            OsString::from("0"),
-            OsString::from("-map"),
-            OsString::from("1"),
-            OsString::from("-c"),
-            OsString::from("copy"),
-            OsString::from("-disposition:v:1"),
-            OsString::from("attached_pic"),
-            OsString::from("--"),
-            dst.as_os_str().to_os_string(),
-        ],
+        } => ffmpeg_args(
+            &[],
+            &[video, thumbnail],
+            &[&BOTH_INPUTS, &COPY, &["-disposition:v:1", "attached_pic"]],
+            dst,
+        ),
         FfmpegRecipe::ExtractMp3 {
             src,
             dst,
             bitrate_kbps,
         } => {
-            let kbps = (*bitrate_kbps).clamp(64, 320);
-            vec![
-                OsString::from("-nostdin"),
-                OsString::from("-y"),
-                OsString::from("-progress"),
-                OsString::from("pipe:1"),
-                OsString::from("-i"),
-                src.as_os_str().to_os_string(),
-                OsString::from("-vn"),
-                OsString::from("-c:a"),
-                OsString::from("libmp3lame"),
-                OsString::from("-b:a"),
-                OsString::from(format!("{kbps}k")),
-                OsString::from("--"),
-                dst.as_os_str().to_os_string(),
-            ]
+            let bitrate = format!("{}k", bitrate_kbps.clamp(&64, &320));
+            let audio = ["-vn", "-c:a", "libmp3lame", "-b:a", &bitrate];
+            ffmpeg_args(&[], &[src], &[&audio], dst)
         }
-        FfmpegRecipe::ConvertMp4H264 { src, dst } => vec![
-            OsString::from("-nostdin"),
-            OsString::from("-y"),
-            OsString::from("-progress"),
-            OsString::from("pipe:1"),
-            OsString::from("-i"),
-            src.as_os_str().to_os_string(),
-            OsString::from("-c:v"),
-            OsString::from("libx264"),
-            OsString::from("-preset"),
-            OsString::from("medium"),
-            OsString::from("-crf"),
-            OsString::from("20"),
-            OsString::from("-c:a"),
-            OsString::from("aac"),
-            OsString::from("-b:a"),
-            OsString::from("192k"),
-            OsString::from("-movflags"),
-            OsString::from("+faststart"),
-            OsString::from("--"),
-            dst.as_os_str().to_os_string(),
-        ],
+        FfmpegRecipe::ConvertMp4H264 { src, dst } => {
+            // Most players cannot show H.264 with 10 bits, which a 10-bit source would give.
+            let video = [
+                "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
+            ];
+            let audio = ["-c:a", "aac", "-b:a", "192k"];
+            ffmpeg_args(&[], &[src], &[&video, &audio, &FASTSTART], dst)
+        }
         FfmpegRecipe::Trim {
             src,
             dst,
             start_secs,
             duration_secs,
-        } => vec![
-            OsString::from("-nostdin"),
-            OsString::from("-y"),
-            OsString::from("-progress"),
-            OsString::from("pipe:1"),
-            OsString::from("-ss"),
-            OsString::from(start_secs.to_string()),
-            OsString::from("-i"),
-            src.as_os_str().to_os_string(),
-            OsString::from("-t"),
-            OsString::from((*duration_secs).max(1).to_string()),
-            OsString::from("-c"),
-            OsString::from("copy"),
-            OsString::from("-movflags"),
-            OsString::from("+faststart"),
-            OsString::from("--"),
-            dst.as_os_str().to_os_string(),
-        ],
+        } => {
+            let start = start_secs.to_string();
+            let duration = duration_secs.max(&1).to_string();
+            ffmpeg_args(
+                &["-ss", &start],
+                &[src],
+                &[&["-t", &duration], &COPY, &FASTSTART],
+                dst,
+            )
+        }
     }
 }
 
-/// Parses a single `yt-dlp` `--newline --progress` line into structured progress.
-pub fn parse_ytdlp_progress(line: &str) -> Option<MediaProgress> {
-    let rest = line.trim().strip_prefix("[download]")?.trim();
-    let pct_token = rest.split_whitespace().next()?;
-    let num = pct_token.strip_suffix('%')?;
-    let percent = num.parse::<f32>().ok()?;
-    if percent.is_finite() && (0.0..=100.0).contains(&percent) {
-        Some(MediaProgress::Percent {
-            percent,
-            raw_line: line.chars().take(256).collect(),
-        })
-    } else {
-        None
+/// `before` applies to the first input and `output` to the result. The `--` keeps a file name that
+/// starts with `-` from being an option.
+fn ffmpeg_args(
+    before: &[&str],
+    inputs: &[&PathBuf],
+    output: &[&[&str]],
+    dst: &Path,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["-nostdin", "-y", "-progress", "pipe:1"]
+        .iter()
+        .chain(before)
+        .map(OsString::from)
+        .collect();
+    for input in inputs {
+        args.push("-i".into());
+        args.push(input.as_os_str().to_owned());
     }
+    args.extend(output.iter().copied().flatten().map(OsString::from));
+    args.push("--".into());
+    args.push(dst.as_os_str().to_owned());
+    args
 }
 
-/// Parses a single `FFmpeg` `-progress pipe:1` line (`out_time_us=...`).
-pub fn parse_ffmpeg_progress(line: &str) -> Option<MediaProgress> {
-    let val = line.trim().strip_prefix("out_time_us=")?;
-    let microseconds = val.parse::<u64>().ok()?;
-    Some(MediaProgress::OutTimeUs { microseconds })
+/// What `yt-dlp` says while it works, in the form that [`build_ytdlp_args`] asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum YtDlpReport {
+    /// Bytes of the file it loads now. Picture and sound can be two files, one after the other.
+    Progress { done: u64, total: Option<u64> },
+    /// Where the finished file is.
+    Saved(PathBuf),
+}
+
+const PROGRESS_TEMPLATE: &str = "download:downdeck-progress:%(progress.downloaded_bytes)s/\
+     %(progress.total_bytes,progress.total_bytes_estimate)s";
+/// As JSON, which is ASCII: `yt-dlp` writes a path in the character set of the console otherwise.
+const SAVED_TEMPLATE: &str = "after_move:downdeck-saved:%(filepath)j";
+
+/// Reads one line of output. `None` for everything that is not a report.
+pub fn parse_ytdlp_report(line: &str) -> Option<YtDlpReport> {
+    let line = line.trim();
+    if let Some(path) = line.strip_prefix("downdeck-saved:") {
+        let path: PathBuf = serde_json::from_str(path).ok()?;
+        return path.is_absolute().then_some(YtDlpReport::Saved(path));
+    }
+    let (done, total) = line.strip_prefix("downdeck-progress:")?.split_once('/')?;
+    // An estimate has decimals. An unknown value is `NA`.
+    let bytes = |text: &str| text.split('.').next()?.parse::<u64>().ok();
+    Some(YtDlpReport::Progress {
+        done: bytes(done)?,
+        total: bytes(total).filter(|total| *total > 0),
+    })
+}
+
+/// The microseconds of the output that are done, from one line of `FFmpeg -progress pipe:1`.
+pub fn parse_ffmpeg_progress(line: &str) -> Option<u64> {
+    line.trim().strip_prefix("out_time_us=")?.parse().ok()
 }
 
 /// Reads lines from `reader`, capping each retained line at `max_bytes` bytes
@@ -539,107 +473,134 @@ pub(crate) fn prepare_command(
 
 /// Runs `cmd` as [`run_process_tree_with_cancel`] describes.
 pub(crate) async fn run_command(
-    mut cmd: Command,
+    cmd: Command,
     cancel: CancellationToken,
     on_line: mpsc::Sender<String>,
 ) -> Result<ExitStatus, RunnerError> {
+    let (status, _) = run_child(cmd, cancel, Leftovers::Keep, forward_lines(on_line)).await?;
+    Ok(status)
+}
+
+/// Passes the output on, line by line, until nobody listens any more.
+fn forward_lines(on_line: mpsc::Sender<String>) -> impl FnOnce(ChildStdout) + Send + 'static {
+    move |out| {
+        let mut reader = BufReader::new(out);
+        while let Ok(Some(line)) = read_bounded_line(&mut reader, MAX_PROGRESS_LINE_BYTES) {
+            if on_line.blocking_send(line).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// What happens to programs that the ended one had started and left behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leftovers {
+    /// They go on where the system allows it. A hook may start an app on purpose.
+    Keep,
+    /// They are ended, so that they cannot hold the output open.
+    End,
+}
+
+/// Runs `cmd` as a process tree of its own until it ends or `cancel` ends all of it. `read` gets the
+/// output on a thread of its own; its result is `None` when it is not done soon after the program.
+async fn run_child<T: Send + 'static>(
+    mut cmd: Command,
+    cancel: CancellationToken,
+    leftovers: Leftovers,
+    read: impl FnOnce(ChildStdout) -> T + Send + 'static,
+) -> Result<(ExitStatus, Option<T>), RunnerError> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     configure_command_process_group(&mut cmd);
-
-    let mut child = cmd.spawn().map_err(|error| {
-        if error.kind() == std::io::ErrorKind::PermissionDenied {
-            let name = Path::new(cmd.get_program()).file_name();
-            RunnerError::NotExecutable(name.unwrap_or_default().to_string_lossy().into_owned())
-        } else {
-            RunnerError::Io(error)
+    let mut child = cmd.spawn().map_err(|error| start_error(&cmd, error))?;
+    let guard = match ProcessTreeGuard::attach(&child) {
+        Ok(guard) => guard,
+        Err(error) => {
+            // Nothing could stop it later.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.into());
         }
-    })?;
-    let guard = ProcessTreeGuard::attach(&child)?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    let reader_task = stdout.map(|out| {
-        tokio::task::spawn_blocking(move || {
-            let mut br = BufReader::new(out);
-            while let Ok(Some(line)) = read_bounded_line(&mut br, MAX_PROGRESS_LINE_BYTES) {
-                if on_line.blocking_send(line).is_err() {
-                    break;
-                }
-            }
-        })
-    });
-
-    let stderr_task = stderr.map(|mut err| {
-        tokio::task::spawn_blocking(move || {
-            let mut tail = Vec::new();
-            let mut buf = [0u8; 1024];
-            while let Ok(n) = err.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                tail.extend_from_slice(&buf[..n]);
-                if tail.len() > MAX_STDERR_TAIL_BYTES {
-                    let drop = tail.len() - MAX_STDERR_TAIL_BYTES;
-                    tail.drain(..drop);
-                }
-            }
-            tail
-        })
-    });
-
-    let wait_task = tokio::task::spawn_blocking(move || {
-        // Keep guard alive alongside child handle via poll loop.
-        let _ = &guard;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return Ok((status, guard)),
-                Ok(None) => {
-                    if cancel.is_cancelled() {
-                        let _ = guard.terminate_tree();
-                        let _ = child.wait();
-                        return Err(RunnerError::Cancelled);
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                Err(e) => return Err(RunnerError::Io(e)),
-            }
-        }
-    });
-
-    let result = wait_task
-        .await
-        .map_err(|e| RunnerError::Io(std::io::Error::other(e.to_string())))?;
-
-    if let Some(rt) = reader_task {
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(250), rt).await;
-    }
-    let stderr_tail = if let Some(st) = stderr_task {
-        tokio::time::timeout(std::time::Duration::from_millis(250), st)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default()
-    } else {
-        Vec::new()
     };
+    let output = child
+        .stdout
+        .take()
+        .map(|out| tokio::task::spawn_blocking(move || read(out)));
+    let errors = child
+        .stderr
+        .take()
+        .map(|err| tokio::task::spawn_blocking(move || read_tail(err)));
 
-    match result {
-        Ok((status, _guard)) => {
-            if status.success() {
-                Ok(status)
-            } else {
-                let diag = String::from_utf8_lossy(&stderr_tail).trim().to_owned();
-                if diag.is_empty() {
-                    Err(RunnerError::NonZeroExit(status.to_string()))
-                } else {
-                    Err(RunnerError::NonZeroExit(format!("{status}: {diag}")))
-                }
-            }
+    let ended = tokio::task::spawn_blocking(move || {
+        let status = wait_or_cancel(&mut child, &guard, &cancel)?;
+        if leftovers == Leftovers::End {
+            let _ = guard.terminate_tree();
         }
-        Err(e) => Err(e),
+        Ok::<_, RunnerError>((status, guard))
+    })
+    .await
+    .map_err(RunnerError::other)?;
+
+    let grace = match leftovers {
+        Leftovers::Keep => Duration::from_millis(250),
+        Leftovers::End => Duration::from_secs(5),
+    };
+    let output = finished(output, grace).await;
+    let errors = finished(errors, grace).await.unwrap_or_default();
+    let (status, _guard) = ended?;
+    if status.success() {
+        return Ok((status, output));
     }
+    let errors = String::from_utf8_lossy(&errors);
+    Err(RunnerError::NonZeroExit(match errors.trim() {
+        "" => status.to_string(),
+        text => format!("{status}: {text}"),
+    }))
+}
+
+fn start_error(cmd: &Command, error: std::io::Error) -> RunnerError {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        let name = Path::new(cmd.get_program()).file_name();
+        RunnerError::NotExecutable(name.unwrap_or_default().to_string_lossy().into_owned())
+    } else {
+        RunnerError::Io(error)
+    }
+}
+
+fn wait_or_cancel(
+    child: &mut Child,
+    guard: &ProcessTreeGuard,
+    cancel: &CancellationToken,
+) -> Result<ExitStatus, RunnerError> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if cancel.is_cancelled() {
+            let _ = guard.terminate_tree();
+            let _ = child.wait();
+            return Err(RunnerError::Cancelled);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The last [`MAX_STDERR_TAIL_BYTES`] of `source`, read to its end.
+fn read_tail(mut source: impl Read) -> Vec<u8> {
+    let mut tail = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while let Ok(n @ 1..) = source.read(&mut chunk) {
+        tail.extend_from_slice(&chunk[..n]);
+        let excess = tail.len().saturating_sub(MAX_STDERR_TAIL_BYTES);
+        tail.drain(..excess);
+    }
+    tail
+}
+
+async fn finished<T>(task: Option<JoinHandle<T>>, grace: Duration) -> Option<T> {
+    tokio::time::timeout(grace, task?).await.ok()?.ok()
 }
 
 /// Verifies `yt-dlp`, the JavaScript runtime and `FFmpeg` as they are on disk now, and builds the
@@ -673,420 +634,95 @@ pub async fn run_ytdlp(
     opts: &YtDlpOptions,
     cancel: CancellationToken,
     on_line: mpsc::Sender<String>,
-) -> Result<ExitStatus, RunnerError> {
-    let (manager, options) = (sidecars.clone(), opts.clone());
+) -> Result<(), RunnerError> {
+    let opts = opts.clone();
+    let command = move |manager: &SidecarManager| prepare_ytdlp(manager, &opts);
+    run_in_private_folder(sidecars, &cancel, command, forward_lines(on_line)).await?;
+    Ok(())
+}
+
+/// Starts the `yt-dlp` command line that `prepare` returns after it has verified the programs, and
+/// returns what `read` makes of the output. Dropping the future stops the program too.
+pub(super) async fn run_in_private_folder<T: Send + 'static>(
+    sidecars: &SidecarManager,
+    cancel: &CancellationToken,
+    prepare: impl FnOnce(&SidecarManager) -> Result<(PathBuf, Vec<OsString>), RunnerError>
+    + Send
+    + 'static,
+    read: impl FnOnce(ChildStdout) -> T + Send + 'static,
+) -> Result<Option<T>, RunnerError> {
+    let manager = sidecars.clone();
     let stop = cancel.child_token();
-    // Dropping this future must stop the program too, before its folder is removed.
-    let stop_on_return = stop.clone().drop_guard();
-    let (exe, args, temp) = tokio::task::spawn_blocking(move || {
+    let (command, folder) = tokio::task::spawn_blocking(move || {
         let temp = PrivateTempDir::create(manager.data_dir())?;
-        let (exe, args) = prepare_ytdlp(&manager, &options)?;
-        Ok::<_, RunnerError>((exe, args, temp))
+        let (exe, args) = prepare(&manager)?;
+        let command = prepare_command(&exe, &args, &temp, false);
+        Ok::<_, RunnerError>((
+            command,
+            RunFolder {
+                temp: Some(temp),
+                stop,
+            },
+        ))
     })
     .await
-    .map_err(|e| RunnerError::Io(std::io::Error::other(e.to_string())))??;
-    let has_runtime = args.iter().any(|a| a == "--js-runtimes");
-    let command = prepare_command(&exe, &args, &temp, false);
-    let result = run_command(command, stop, on_line).await;
-    drop(stop_on_return);
-    let _ = tokio::task::spawn_blocking(move || drop(temp)).await;
-    match result {
-        Err(RunnerError::NonZeroExit(message))
-            if !has_runtime && message.contains("JavaScript runtime") =>
-        {
-            Err(RunnerError::NonZeroExit(format!(
-                "{NO_RUNTIME_HINT} ({message})"
-            )))
-        }
-        other => other,
+    .map_err(RunnerError::other)??;
+    let has_runtime = command.get_args().any(|a| a == "--js-runtimes");
+    let result = run_child(command, folder.stop.clone(), Leftovers::End, read).await;
+    folder.remove().await;
+    result
+        .map(|(_, output)| output)
+        .map_err(|error| explain(error, has_runtime))
+}
+
+/// The private folder of a running program. When the run is given up, the program is stopped first
+/// and the folder is removed after that.
+struct RunFolder {
+    temp: Option<PrivateTempDir>,
+    stop: CancellationToken,
+}
+
+impl RunFolder {
+    async fn remove(mut self) {
+        let temp = self.temp.take();
+        let _ = tokio::task::spawn_blocking(move || drop(temp)).await;
     }
+}
+
+impl Drop for RunFolder {
+    fn drop(&mut self) {
+        self.stop.cancel();
+        if let Some(temp) = self.temp.take() {
+            // This waits until the program has let go of its files, which must not block a task.
+            std::thread::spawn(move || drop(temp));
+        }
+    }
+}
+
+/// The reason that `yt-dlp` gave, without what only its developers need.
+fn explain(error: RunnerError, has_runtime: bool) -> RunnerError {
+    let RunnerError::NonZeroExit(text) = error else {
+        return error;
+    };
+    let reason = text
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("ERROR:"))
+        .unwrap_or(&text);
+    let reason = reason.split("; please report this issue").next();
+    let reason = reason.unwrap_or_default().trim();
+    RunnerError::YtDlp(if !has_runtime && text.contains("JavaScript runtime") {
+        format!("{NO_RUNTIME_HINT} ({reason})")
+    } else {
+        format!("yt-dlp could not load this: {reason}")
+    })
 }
 
 /// Name of a file that never exists.
 const NO_FFMPEG: &str = "no-approved-ffmpeg";
 
-const NO_RUNTIME_HINT: &str = "this site needs a JavaScript runtime: install Deno, or approve a \
+const NO_RUNTIME_HINT: &str = "This site needs a JavaScript runtime: install Deno, or approve a \
      local Deno or Node, in Settings under Media & Sidecars";
-
-/// Maximum JSON bytes read from `yt-dlp --dump-single-json` (`4 MiB`).
-pub const MAX_PROBE_JSON_BYTES: usize = 4 * 1024 * 1024;
-
-/// One human-friendly quality choice returned by [`probe_ytdlp_formats`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MediaProbeFormat {
-    pub label: String,
-    pub resolution: Option<String>,
-    pub ext: String,
-    pub format_selector: String,
-    pub estimated_bytes: Option<u64>,
-    pub bandwidth: Option<u64>,
-    pub audio_only: bool,
-}
-
-/// Structured result of probing a video page with `yt-dlp --dump-single-json`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MediaProbeResult {
-    pub title: Option<String>,
-    pub duration_ms: Option<u64>,
-    pub is_live: bool,
-    pub drm_protected: bool,
-    pub formats: Vec<MediaProbeFormat>,
-}
-
-/// Builds hardened `argv` for `yt-dlp --dump-single-json` (metadata only, no download).
-pub fn build_ytdlp_probe_args(
-    url: &str,
-    js_runtime: Option<&JsRuntime>,
-) -> Result<Vec<OsString>, RunnerError> {
-    validate_http_url(url)?;
-    let mut args = vec![
-        OsString::from("--no-config"),
-        OsString::from("--no-exec"),
-        OsString::from("--no-playlist"),
-        OsString::from("--skip-download"),
-        OsString::from("--dump-single-json"),
-        OsString::from("--no-warnings"),
-        OsString::from("--no-js-runtimes"),
-    ];
-    if let Some(runtime) = js_runtime {
-        args.push(OsString::from("--js-runtimes"));
-        args.push(runtime.argument());
-    }
-    args.push(OsString::from("--no-remote-components"));
-    args.push(OsString::from("--"));
-    args.push(OsString::from(url));
-    Ok(args)
-}
-
-fn format_bytes_estimate(fmt: &serde_json::Value, duration_secs: Option<f64>) -> Option<u64> {
-    if let Some(sz) = fmt
-        .get("filesize")
-        .and_then(serde_json::Value::as_u64)
-        .filter(|&v| v > 0)
-    {
-        return Some(sz);
-    }
-    if let Some(sz) = fmt
-        .get("filesize_approx")
-        .and_then(serde_json::Value::as_u64)
-        .filter(|&v| v > 0)
-    {
-        return Some(sz);
-    }
-    let tbr = fmt
-        .get("tbr")
-        .or_else(|| fmt.get("vbr"))
-        .or_else(|| fmt.get("abr"))
-        .and_then(serde_json::Value::as_f64)
-        .filter(|v| v.is_finite() && *v > 0.0)?;
-    let dur = duration_secs.filter(|d| d.is_finite() && *d > 0.0)?;
-    let est = (tbr * 1000.0 / 8.0) * dur;
-    if est.is_finite() && est > 0.0 && est < (u64::MAX as f64) {
-        Some(est as u64)
-    } else {
-        None
-    }
-}
-
-/// Parses `yt-dlp --dump-single-json` output into deduplicated, highest-first quality options.
-pub fn parse_ytdlp_probe_json(raw: &[u8]) -> Result<MediaProbeResult, RunnerError> {
-    let val: serde_json::Value = serde_json::from_slice(raw)
-        .map_err(|e| RunnerError::NonZeroExit(format!("invalid yt-dlp metadata JSON: {e}")))?;
-    let title = val
-        .get("title")
-        .and_then(serde_json::Value::as_str)
-        .map(|s| {
-            s.chars()
-                .filter(|c| !c.is_control())
-                .take(200)
-                .collect::<String>()
-                .trim()
-                .to_owned()
-        })
-        .filter(|s| !s.is_empty());
-    let duration_secs = val
-        .get("duration")
-        .and_then(serde_json::Value::as_f64)
-        .filter(|d| d.is_finite() && *d >= 0.0);
-    let duration_ms = duration_secs.map(|d| (d * 1000.0) as u64);
-    let is_live = val
-        .get("is_live")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-
-    let Some(formats_arr) = val.get("formats").and_then(serde_json::Value::as_array) else {
-        return Ok(MediaProbeResult {
-            title,
-            duration_ms,
-            is_live,
-            drm_protected: false,
-            formats: Vec::new(),
-        });
-    };
-
-    let mut saw_drm = false;
-    let mut best_audio_bytes: Option<u64> = None;
-    let mut best_audio_bw: Option<u64> = None;
-    let mut best_audio_ext = "M4A".to_owned();
-    let mut best_audio_score: u64 = 0;
-
-    // Height -> (score, has_audio, bytes, bandwidth, width)
-    let mut by_height: std::collections::BTreeMap<u32, (u64, bool, Option<u64>, Option<u64>, Option<u32>)> =
-        std::collections::BTreeMap::new();
-
-    for fmt in formats_arr {
-        if fmt
-            .get("has_drm")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-        {
-            saw_drm = true;
-            continue;
-        }
-        let vcodec = fmt
-            .get("vcodec")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("none");
-        let acodec = fmt
-            .get("acodec")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("none");
-        let ext = fmt
-            .get("ext")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let bytes = format_bytes_estimate(fmt, duration_secs);
-        let tbr_bps = fmt
-            .get("tbr")
-            .or_else(|| fmt.get("vbr"))
-            .or_else(|| fmt.get("abr"))
-            .and_then(serde_json::Value::as_f64)
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .map(|v| (v * 1000.0) as u64);
-
-        // Audio-only track
-        if vcodec == "none" && acodec != "none" {
-            let ext_bonus = if ext.eq_ignore_ascii_case("m4a") { 10_000_000 } else { 0 };
-            let score = ext_bonus + tbr_bps.unwrap_or(0);
-            if score >= best_audio_score {
-                best_audio_score = score;
-                best_audio_bytes = bytes;
-                best_audio_bw = tbr_bps;
-                if !ext.is_empty() && ext.len() <= 8 {
-                    best_audio_ext = ext.to_ascii_uppercase();
-                }
-            }
-            continue;
-        }
-
-        // Video track (either muxed or adaptive video-only)
-        let Some(height) = fmt
-            .get("height")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|h| u32::try_from(h).ok())
-            .filter(|&h| h >= 144 && h <= 8640)
-        else {
-            continue;
-        };
-        if vcodec == "none" {
-            continue;
-        }
-        let width = fmt
-            .get("width")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|w| u32::try_from(w).ok());
-        let has_audio = acodec != "none";
-        let mp4_bonus = if ext.eq_ignore_ascii_case("mp4") { 100_000_000 } else { 0 };
-        let score = mp4_bonus + tbr_bps.unwrap_or(0);
-        let replace = by_height
-            .get(&height)
-            .is_none_or(|prev| score > prev.0);
-        if replace {
-            by_height.insert(height, (score, has_audio, bytes, tbr_bps, width));
-        }
-    }
-
-    if by_height.is_empty() && best_audio_score == 0 && saw_drm {
-        return Ok(MediaProbeResult {
-            title,
-            duration_ms,
-            is_live,
-            drm_protected: true,
-            formats: Vec::new(),
-        });
-    }
-
-    let mut formats = Vec::new();
-    for (height, (_score, has_audio, bytes, bw, width)) in by_height.into_iter().rev().take(12) {
-        let total_bytes = match (bytes, has_audio, best_audio_bytes) {
-            (Some(v), false, Some(a)) => Some(v.saturating_add(a)),
-            (Some(v), _, _) => Some(v),
-            _ => None,
-        };
-        let label = if height >= 2160 {
-            format!("4K ({height}p)")
-        } else {
-            format!("{height}p")
-        };
-        let resolution = Some(match width {
-            Some(w) if w > 0 => format!("{w}x{height}"),
-            _ => format!("{height}p"),
-        });
-        formats.push(MediaProbeFormat {
-            label,
-            resolution,
-            ext: "MP4".to_owned(),
-            format_selector: format!(
-                "bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio/best[height<={height}]"
-            ),
-            estimated_bytes: total_bytes,
-            bandwidth: bw,
-            audio_only: false,
-        });
-    }
-
-    if best_audio_score > 0 || !formats.is_empty() {
-        formats.push(MediaProbeFormat {
-            label: "Audio only".to_owned(),
-            resolution: None,
-            ext: best_audio_ext,
-            format_selector: "bestaudio[ext=m4a]/bestaudio/best".to_owned(),
-            estimated_bytes: best_audio_bytes,
-            bandwidth: best_audio_bw,
-            audio_only: true,
-        });
-    }
-
-    Ok(MediaProbeResult {
-        title,
-        duration_ms,
-        is_live,
-        drm_protected: false,
-        formats,
-    })
-}
-
-/// Probes available video/audio qualities for a page URL using verified `yt-dlp --dump-single-json`.
-pub async fn probe_ytdlp_formats(
-    sidecars: &SidecarManager,
-    url: &str,
-    cancel: CancellationToken,
-) -> Result<MediaProbeResult, RunnerError> {
-    let manager = sidecars.clone();
-    let url_owned = url.to_owned();
-    let stop = cancel.child_token();
-    let stop_on_return = stop.clone().drop_guard();
-
-    let (exe, args, temp) = tokio::task::spawn_blocking(move || {
-        let ytdlp = manager.verify_before_exec(SidecarKind::YtDlp)?;
-        let js_runtime = manager
-            .verify_js_runtime()?
-            .map(|r| JsRuntime::from_verified(&r))
-            .transpose()?;
-        let args = build_ytdlp_probe_args(&url_owned, js_runtime.as_ref())?;
-        let temp = PrivateTempDir::create(manager.data_dir())?;
-        Ok::<_, RunnerError>((ytdlp.exe_path, args, temp))
-    })
-    .await
-    .map_err(|e| RunnerError::Io(std::io::Error::other(e.to_string())))??;
-
-    let mut cmd = prepare_command(&exe, &args, &temp, false);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_command_process_group(&mut cmd);
-
-    let mut child = cmd.spawn().map_err(|error| {
-        if error.kind() == std::io::ErrorKind::PermissionDenied {
-            let name = Path::new(cmd.get_program()).file_name();
-            RunnerError::NotExecutable(name.unwrap_or_default().to_string_lossy().into_owned())
-        } else {
-            RunnerError::Io(error)
-        }
-    })?;
-    let guard = ProcessTreeGuard::attach(&child)?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    let stdout_task = stdout.map(|mut out| {
-        tokio::task::spawn_blocking(move || {
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 8192];
-            while let Ok(n) = out.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                let space = MAX_PROBE_JSON_BYTES.saturating_sub(buf.len());
-                if space > 0 {
-                    buf.extend_from_slice(&chunk[..n.min(space)]);
-                }
-            }
-            buf
-        })
-    });
-    let stderr_task = stderr.map(|mut err| {
-        tokio::task::spawn_blocking(move || {
-            let mut tail = Vec::new();
-            let mut chunk = [0u8; 1024];
-            while let Ok(n) = err.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                tail.extend_from_slice(&chunk[..n]);
-                if tail.len() > MAX_STDERR_TAIL_BYTES {
-                    let excess = tail.len() - MAX_STDERR_TAIL_BYTES;
-                    tail.drain(..excess);
-                }
-            }
-            String::from_utf8_lossy(&tail).into_owned()
-        })
-    });
-
-    let stop_wait = stop.clone();
-    let wait_res = tokio::task::spawn_blocking(move || {
-        let _ = &guard;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return Ok((status, guard)),
-                Ok(None) => {
-                    if stop_wait.is_cancelled() {
-                        let _ = guard.terminate_tree();
-                        let _ = child.wait();
-                        return Err(RunnerError::Cancelled);
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                Err(e) => return Err(RunnerError::Io(e)),
-            }
-        }
-    })
-    .await
-    .map_err(|e| RunnerError::Io(std::io::Error::other(e.to_string())))?;
-
-    drop(stop_on_return);
-    let out_bytes = match stdout_task {
-        Some(t) => t.await.unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let err_tail = match stderr_task {
-        Some(t) => t.await.unwrap_or_default(),
-        None => String::new(),
-    };
-    let _ = tokio::task::spawn_blocking(move || drop(temp)).await;
-
-    let (status, _guard) = wait_res?;
-    if !status.success() {
-        let detail = err_tail.trim();
-        let msg = if detail.is_empty() {
-            format!("exit status {status}")
-        } else {
-            detail.to_owned()
-        };
-        return Err(RunnerError::NonZeroExit(msg));
-    }
-
-    parse_ytdlp_probe_json(&out_bytes)
-}
 
 /// Convenience helper invoking a verified `FFmpeg` sidecar with lossless recipes.
 pub async fn run_ffmpeg_remux(
@@ -1101,7 +737,3 @@ pub async fn run_ffmpeg_remux(
     let args = build_ffmpeg_remux_args(recipe);
     run_process_tree_with_cancel(&verified.exe_path, &args, cancel, on_line).await
 }
-
-// Keep Read imported strictly where needed.
-#[allow(dead_code)]
-fn _assert_read_trait<R: Read>() {}

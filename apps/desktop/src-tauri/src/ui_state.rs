@@ -107,66 +107,28 @@ impl Default for SortPref {
     }
 }
 
-/// Default visible/ordered columns matching `docs/design/MASTER.md` §5.2.
+/// The columns of a new installation, as `defaultColumns` in `src/lib/types.ts` has them.
 #[must_use]
 pub fn default_columns() -> Vec<ColumnPref> {
-    vec![
-        ColumnPref {
-            id: "select".into(),
-            width: 32.0,
-            visible: true,
-        },
-        ColumnPref {
-            id: "filename".into(),
-            width: 280.0,
-            visible: true,
-        },
-        ColumnPref {
-            id: "size".into(),
-            width: 92.0,
-            visible: true,
-        },
-        ColumnPref {
-            id: "progress".into(),
-            width: 136.0,
-            visible: true,
-        },
-        ColumnPref {
-            id: "speed".into(),
-            width: 96.0,
-            visible: true,
-        },
-        ColumnPref {
-            id: "eta".into(),
-            width: 72.0,
-            visible: true,
-        },
-        ColumnPref {
-            id: "protocol".into(),
-            width: 58.0,
-            visible: true,
-        },
-        ColumnPref {
-            id: "status".into(),
-            width: 112.0,
-            visible: true,
-        },
-        ColumnPref {
-            id: "added".into(),
-            width: 88.0,
-            visible: true,
-        },
-        ColumnPref {
-            id: "category".into(),
-            width: 96.0,
-            visible: false,
-        },
-        ColumnPref {
-            id: "destDir".into(),
-            width: 180.0,
-            visible: false,
-        },
+    [
+        ("select", 36.0, true),
+        ("filename", 280.0, true),
+        ("status", 184.0, true),
+        ("speed", 92.0, true),
+        ("eta", 88.0, true),
+        ("size", 92.0, true),
+        ("added", 104.0, true),
+        ("category", 104.0, false),
+        ("protocol", 76.0, false),
+        ("destDir", 200.0, false),
     ]
+    .into_iter()
+    .map(|(id, width, visible)| ColumnPref {
+        id: id.to_owned(),
+        width,
+        visible,
+    })
+    .collect()
 }
 
 /// UI preferences view returned to / updated by the WebView.
@@ -227,7 +189,7 @@ fn default_drawer_height() -> f64 {
 }
 
 fn default_drawer_dock() -> String {
-    "bottom".to_owned()
+    "right".to_owned()
 }
 
 /// Everything the desktop shell remembers between launches.

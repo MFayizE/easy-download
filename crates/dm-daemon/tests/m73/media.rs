@@ -1,24 +1,21 @@
 //! Part A of M7.3: cancelling a `yt-dlp` job ends the program and everything it started, and
-//! removes its private folder.
+//! removes its private folder. What `yt-dlp` says about a page and about its file reaches the user.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use dm_postproc::sidecars::{SidecarKind, SidecarManager, SidecarVariant};
-use dm_protocol::v1::{CancelRequest, DownloadState, MediaEnqueueRequest, ResumeRequest};
+use dm_protocol::v1::{
+    CancelRequest, DownloadState, MediaEnqueueRequest, MediaInspectRequest, ResumeRequest,
+};
 
-use crate::support::Bed;
+use crate::support::{Bed, Faults, Server};
 
 const SOON: Duration = Duration::from_secs(20);
 
 /// A stand-in for `yt-dlp` whose child process appends to `beat` about once a second, and which
 /// never ends by itself.
 fn approve_stand_in(bed: &Bed, beat: &Path) {
-    let program = bed.root.path().join(if cfg!(windows) {
-        "yt-dlp.cmd"
-    } else {
-        "yt-dlp"
-    });
     let script = if cfg!(windows) {
         format!(
             "@echo off\r\ncmd /d /c \"for /l %%i in (1,1,600) do (echo x>> \"{0}\" & ping -n 2 127.0.0.1 > nul)\"\r\n",
@@ -30,6 +27,15 @@ fn approve_stand_in(bed: &Bed, beat: &Path) {
             beat.display()
         )
     };
+    approve_script(bed, &script);
+}
+
+fn approve_script(bed: &Bed, script: &str) {
+    let program = bed.root.path().join(if cfg!(windows) {
+        "yt-dlp.cmd"
+    } else {
+        "yt-dlp"
+    });
     std::fs::write(&program, script).unwrap();
     #[cfg(unix)]
     {
@@ -44,6 +50,40 @@ fn approve_stand_in(bed: &Bed, beat: &Path) {
             Some("2026.12.12".to_owned()),
         )
         .expect("approve");
+}
+
+/// A stand-in that prints `page.json` when it is asked about a page, and otherwise saves
+/// `video.bin` as `saved` and prints `report.txt`.
+fn approve_working_stand_in(bed: &Bed, saved: &Path) {
+    let file = |name: &str| bed.root.path().join(name).display().to_string();
+    let (page, video, report) = (file("page.json"), file("video.bin"), file("report.txt"));
+    let saved = saved.display();
+    let script = if cfg!(windows) {
+        format!(
+            "@echo off\r\n\
+             :next\r\n\
+             if \"%~1\"==\"\" goto save\r\n\
+             if \"%~1\"==\"--dump-single-json\" goto describe\r\n\
+             shift\r\n\
+             goto next\r\n\
+             :describe\r\n\
+             type \"{page}\"\r\n\
+             exit /b 0\r\n\
+             :save\r\n\
+             copy /b /y \"{video}\" \"{saved}\" >nul\r\n\
+             type \"{report}\"\r\n"
+        )
+    } else {
+        format!(
+            "#!/bin/sh\n\
+             for arg in \"$@\"; do\n\
+               [ \"$arg\" = --dump-single-json ] && exec cat \"{page}\"\n\
+             done\n\
+             cp \"{video}\" \"{saved}\"\n\
+             cat \"{report}\"\n"
+        )
+    };
+    approve_script(bed, &script);
 }
 
 fn sidecars(bed: &Bed) -> PathBuf {
@@ -109,6 +149,7 @@ async fn cancelling_a_media_job_ends_its_processes_and_removes_its_folder() {
         embed_subtitles: false,
         embed_chapters: false,
         embed_thumbnail: false,
+        allow_private_network: true,
     };
     let id = bed.client.enqueue_media(&request).await.expect("media").id;
     started(&bed, &beat).await;
@@ -128,4 +169,71 @@ async fn cancelling_a_media_job_ends_its_processes_and_removes_its_folder() {
     assert_stopped(&bed, &beat).await;
     assert!(cancelled.elapsed() < Duration::from_secs(10));
     assert_eq!(bed.state(&id).await, DownloadState::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_video_page_is_described_and_its_file_gets_its_own_name() {
+    let bed = Bed::new().await;
+    // The page itself is larger than any manifest, like those of the large video sites.
+    let server = Server::start(3 << 20, Faults::default()).await;
+    let url = server.url("watch");
+    std::fs::create_dir_all(bed.files()).unwrap();
+    let saved = bed.files().join("A title.mp4");
+    approve_working_stand_in(&bed, &saved);
+    let write = |name: &str, text: &str| std::fs::write(bed.root.path().join(name), text).unwrap();
+    write(
+        "page.json",
+        r#"{"title": "A title", "duration": 9.5, "formats": [
+            {"ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "width": 640, "height": 360, "filesize": 5000},
+            {"ext": "mp4", "vcodec": "avc1", "acodec": "none", "width": 1920, "height": 1080}]}"#,
+    );
+    write("video.bin", "the video");
+    let path = serde_json::to_string(&saved).unwrap();
+    write(
+        "report.txt",
+        &format!("downdeck-progress:4/9\ndowndeck-saved:{path}\n"),
+    );
+
+    let inspect = MediaInspectRequest {
+        url: url.clone(),
+        referrer_url: None,
+        headers: std::collections::BTreeMap::new(),
+        allow_private_network: true,
+    };
+    let found = bed.client.inspect_media(&inspect).await.expect("inspect");
+    assert_eq!(found.kind, "media");
+    assert_eq!(found.title.as_deref(), Some("A title"));
+    assert_eq!(found.duration_ms, Some(9_500));
+    let labels: Vec<_> = found
+        .variants
+        .iter()
+        .filter_map(|v| v.label.as_deref())
+        .collect();
+    assert_eq!(labels, ["360p"], "without FFmpeg only a complete file");
+    assert!(found.needs_ffmpeg);
+
+    let mut request = MediaEnqueueRequest {
+        url,
+        dest_dir: Some(bed.files().to_string_lossy().into_owned()),
+        filename: None,
+        format_selector: found.variants[0].format_selector.clone(),
+        allow_playlist: false,
+        embed_subtitles: false,
+        embed_chapters: false,
+        embed_thumbnail: false,
+        allow_private_network: true,
+    };
+    let id = bed.client.enqueue_media(&request).await.expect("media").id;
+    bed.until(&id, DownloadState::Completed, SOON).await;
+    let done = bed.detail(&id).await.summary;
+    assert_eq!(done.filename, "A title.mp4");
+    assert_eq!(done.final_path.as_deref(), saved.to_str());
+    assert_eq!((done.total_bytes, done.downloaded_bytes), (Some(9), 9));
+    let digest = blake3::hash(b"the video").to_hex().to_string();
+    assert_eq!(done.computed_blake3, Some(digest));
+
+    request.allow_private_network = false;
+    let refused = bed.client.enqueue_media(&request).await;
+    let refused = refused.expect_err("a private address").to_string();
+    assert!(refused.contains("private network"), "{refused}");
 }

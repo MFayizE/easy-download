@@ -9,9 +9,13 @@ use dm_core::traits::{BoxFuture, MetadataStore, SegmentCheckpoint, VerifiedBlock
 use dm_protocol::ErrorCode;
 use dm_protocol::v1::{
     ChecksumAlgo, ChecksumSpec, DedupWarning, DownloadDetail, DownloadState, DownloadSummary,
-    FilePresence, PriorityMode, RoutingRuleSpec, SearchResponse, SegmentState, SegmentView,
+    FilePresence, ListFilter, PriorityMode, RoutingRuleSpec, SearchResponse, SegmentState,
+    SegmentView,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::types::Value;
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params, params_from_iter,
+};
 use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 use uuid::Uuid;
@@ -1413,26 +1417,19 @@ impl MetadataStore for SqliteStore {
 
     fn list_downloads<'a>(
         &'a self,
-        state: Option<DownloadState>,
-        category: Option<&'a str>,
+        filter: &'a ListFilter,
         limit: u32,
         cursor: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<DownloadSummary>, DbError>> {
         let reader = self.acquire_reader();
-        let cat_owned = category.map(ToOwned::to_owned);
-        let cursor_owned = cursor.map(ToOwned::to_owned);
+        let filter = filter.clone();
+        let cursor = cursor.map(ToOwned::to_owned);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let conn = reader
                     .lock()
                     .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
-                query_list_downloads(
-                    &conn,
-                    state,
-                    cat_owned.as_deref(),
-                    limit,
-                    cursor_owned.as_deref(),
-                )
+                query_list_downloads(&conn, &filter, limit, cursor.as_deref())
             })
             .await
             .map_err(|e| DbError::Backend(format!("list_downloads panicked: {e}")))?
@@ -2739,17 +2736,67 @@ fn query_download_detail(conn: &Connection, id: &str) -> Result<DownloadDetail, 
     })
 }
 
+/// The columns that [`map_download_summary`] reads, in its order.
+const SUMMARY_COLUMNS: &str =
+    "id, state, original_url, filename, dest_dir, final_path, total_bytes, downloaded_bytes,
+     category, priority_mode, file_presence, computed_blake3, error_code, created_at, updated_at,
+     completed_at, error_message";
+
+/// The conditions of a list query. Only `?` stands in the SQL text, never a value.
+#[derive(Default)]
+struct Conditions {
+    sql: Vec<String>,
+    values: Vec<Value>,
+}
+
+impl Conditions {
+    fn add(&mut self, sql: impl Into<String>, values: impl IntoIterator<Item = Value>) {
+        self.sql.push(sql.into());
+        self.values.extend(values);
+    }
+
+    fn of(filter: &ListFilter) -> Self {
+        let mut found = Self::default();
+        if !filter.states.is_empty() {
+            let places = vec!["?"; filter.states.len()].join(", ");
+            let names = filter.states.iter().map(|s| download_state_to_str(*s));
+            found.add(
+                format!("state IN ({places})"),
+                names.map(|name| Value::from(name.to_owned())),
+            );
+        }
+        if let Some(category) = &filter.category {
+            found.add("category = ?", [Value::from(category.clone())]);
+        }
+        if let Some(bytes) = filter.min_bytes {
+            // `NULL >= n` is not true, so an unknown size does not match.
+            let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+            found.add("total_bytes >= ?", [Value::from(bytes)]);
+        }
+        if let Some(since) = filter.created_after_ms {
+            found.add("created_at >= ?", [Value::from(since)]);
+        }
+        found
+    }
+
+    fn where_clause(&self) -> String {
+        if self.sql.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", self.sql.join(" AND "))
+        }
+    }
+}
+
 fn query_list_downloads(
     conn: &Connection,
-    state: Option<DownloadState>,
-    category: Option<&str>,
+    filter: &ListFilter,
     limit: u32,
     cursor: Option<&str>,
 ) -> Result<Vec<DownloadSummary>, DbError> {
-    let lim = i64::from(limit.clamp(1, 500));
-    let state_str = state.map(download_state_to_str);
-
-    let cursor_key: Option<(i64, i64)> = match cursor {
+    let backend = |e: rusqlite::Error| DbError::Backend(e.to_string());
+    let mut wanted = Conditions::of(filter);
+    let after: Option<(i64, i64)> = match cursor {
         Some(cursor_id) => conn
             .query_row(
                 "SELECT created_at, rowid_pk FROM downloads WHERE id = ?1",
@@ -2757,57 +2804,27 @@ fn query_list_downloads(
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
-            .map_err(|e| DbError::Backend(e.to_string()))?,
+            .map_err(backend)?,
         None => None,
     };
-
-    let mut out = Vec::new();
-    if let Some((cursor_created_at, cursor_rowid)) = cursor_key {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
-                        downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
-                        error_code, created_at, updated_at, completed_at, error_message
-                 FROM downloads
-                 WHERE (?1 IS NULL OR state = ?1)
-                   AND (?2 IS NULL OR category = ?2)
-                   AND (created_at < ?3 OR (created_at = ?3 AND rowid_pk < ?4))
-                 ORDER BY created_at DESC, rowid_pk DESC
-                 LIMIT ?5",
-            )
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-
-        let rows = stmt
-            .query_map(
-                params![state_str, category, cursor_created_at, cursor_rowid, lim],
-                map_download_summary,
-            )
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        for r in rows {
-            out.push(r.map_err(|e| DbError::Backend(e.to_string()))?);
-        }
-    } else {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, state, original_url, filename, dest_dir, final_path, total_bytes,
-                        downloaded_bytes, category, priority_mode, file_presence, computed_blake3,
-                        error_code, created_at, updated_at, completed_at, error_message
-                 FROM downloads
-                 WHERE (?1 IS NULL OR state = ?1)
-                   AND (?2 IS NULL OR category = ?2)
-                 ORDER BY created_at DESC, rowid_pk DESC
-                 LIMIT ?3",
-            )
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-
-        let rows = stmt
-            .query_map(params![state_str, category, lim], map_download_summary)
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        for r in rows {
-            out.push(r.map_err(|e| DbError::Backend(e.to_string()))?);
-        }
+    if let Some((created_at, rowid)) = after {
+        wanted.add(
+            "(created_at < ? OR (created_at = ? AND rowid_pk < ?))",
+            [created_at, created_at, rowid].map(Value::from),
+        );
     }
-    Ok(out)
+    let sql = format!(
+        "SELECT {SUMMARY_COLUMNS} FROM downloads {} ORDER BY created_at DESC, rowid_pk DESC LIMIT ?",
+        wanted.where_clause()
+    );
+    wanted
+        .values
+        .push(Value::from(i64::from(limit.clamp(1, 500))));
+    let mut stmt = conn.prepare(&sql).map_err(backend)?;
+    stmt.query_map(params_from_iter(wanted.values), map_download_summary)
+        .map_err(backend)?
+        .collect::<Result<_, _>>()
+        .map_err(backend)
 }
 
 fn query_search_history(

@@ -184,7 +184,8 @@ async fn cause_server_limit_per_connection() {
         .connection_bps
         .store(400_000, Ordering::SeqCst);
     // The speed at two and three connections is measured once, while the transfer starts. If this
-    // computer stalls then, the honest answer stays "unknown", and only a new transfer can tell.
+    // computer stalls then, the honest answer is "unknown" or its slow disk, and only a new
+    // transfer can tell.
     let mut attempt = 0;
     let found = loop {
         attempt += 1;
@@ -192,10 +193,10 @@ async fn cause_server_limit_per_connection() {
         let since = Instant::now();
         let found = bed
             .diagnosis(&id, LONG, |d| {
-                d.cause != SlowCause::Unknown || since.elapsed() > Duration::from_secs(20)
+                d.cause == SlowCause::ServerPerConnCap || since.elapsed() > Duration::from_secs(20)
             })
             .await;
-        if found.cause != SlowCause::Unknown || attempt == 3 {
+        if found.cause == SlowCause::ServerPerConnCap || attempt == 3 {
             break found;
         }
         bed.client.pause(&id).await.expect("pause");

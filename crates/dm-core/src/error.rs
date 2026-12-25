@@ -91,6 +91,9 @@ pub enum NetError {
     #[error("The answer of the server is not valid: its headers are too large")]
     HeadersTooLarge,
 
+    #[error("The answer of the server is larger than the allowed {max_bytes} bytes")]
+    BodyTooLarge { max_bytes: usize },
+
     #[error("The identity of the server could not be checked, so nothing was loaded. Details: {0}")]
     Tls(String),
 

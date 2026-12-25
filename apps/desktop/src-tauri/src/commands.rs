@@ -18,7 +18,7 @@ use dm_protocol::request_headers::{HeaderProblem, check_request_headers};
 use dm_protocol::v1::{
     AdaptiveThrottleConfig, CancelRequest, ChecksumAlgo, ChecksumSpec, DownloadDetail,
     DownloadState, DownloadStatsResponse, DownloadSummary, EnqueueRequest, FilePresence,
-    HealthResponse, Http3Mode, PriorityMode, RefreshRequest, RefreshVerificationMethod,
+    HealthResponse, Http3Mode, ListFilter, PriorityMode, RefreshRequest, RefreshVerificationMethod,
     RelinkRequest, ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse,
     ScheduleConfig, ScheduleSlot, SearchResponse, SegmentState, SettingsPatch, SettingsView,
     SignatureStatus, ThrottleReason, VerifyRequest,
@@ -723,8 +723,14 @@ pub struct DownloadListView {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ListDownloadsArgs {
-    pub state: Option<DownloadState>,
+    /// In one of these states; none means in any state.
+    #[serde(default)]
+    pub states: Vec<DownloadState>,
     pub category: Option<String>,
+    /// At least this large. A download of unknown size does not match.
+    pub min_bytes: Option<u64>,
+    /// Added at this time or later (Unix epoch milliseconds).
+    pub created_after_ms: Option<i64>,
     pub limit: Option<u32>,
     pub cursor: Option<String>,
 }
@@ -1173,10 +1179,14 @@ pub async fn list_downloads_impl(
         .map(|c| validate_small_string("cursor", c))
         .transpose()?;
     let limit = args.limit.map(validate_limit).transpose()?;
-    let state = args.state;
+    let filter = ListFilter {
+        states: args.states,
+        category,
+        min_bytes: args.min_bytes,
+        created_after_ms: args.created_after_ms,
+    };
     let page = with_client(sup, |c| async move {
-        c.list_downloads(state, category.as_deref(), limit, cursor.as_deref())
-            .await
+        c.list_downloads(&filter, limit, cursor.as_deref()).await
     })
     .await?;
     Ok(DownloadListView {
@@ -1856,7 +1866,7 @@ pub fn quit_and_stop_daemon<R: Runtime>(app: AppHandle<R>) {
     crate::lifecycle::quit(&app, true);
 }
 
-/// Free disk space snapshot for the active default download volume (Phase 10).
+/// Free disk space on the volume of the download folder (Phase 10).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskSpaceView {
@@ -1865,33 +1875,56 @@ pub struct DiskSpaceView {
     pub low_space: bool,
 }
 
-/// Probes free disk space on the daemon's configured download folder (falls back to OS Downloads).
-/// Takes no user-supplied path so the WebView cannot probe arbitrary filesystem locations.
+/// Below this the app warns that the disk is nearly full.
+const LOW_SPACE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
+/// Free disk space on the daemon's download folder, or on the one of the system while the daemon
+/// does not answer. Takes no path, so the WebView cannot look at other places.
 #[tauri::command]
 pub async fn get_disk_space(state: State<'_, AppState>) -> Result<DiskSpaceView, CommandError> {
-    const LOW_SPACE_THRESHOLD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
-    let dir = match with_client(&state.supervisor, |c| async move { c.get_settings().await }).await
-    {
-        Ok(s) if !s.default_dest_dir.trim().is_empty() => {
-            std::path::PathBuf::from(s.default_dest_dir)
-        }
-        _ => dm_platform::user_downloads_dir().unwrap_or_else(|| std::path::PathBuf::from(".")),
-    };
-    let probe_target = if dir.exists() {
-        dir
-    } else {
-        dir.parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-    };
-    let info = dm_platform::probe_volume(&probe_target).map_err(|_| CommandError::Internal {
-        message: "Could not read free disk space.".to_owned(),
-    })?;
-    Ok(DiskSpaceView {
-        available_bytes: info.available_bytes,
-        fs_kind: format!("{:?}", info.fs_kind),
-        low_space: info.available_bytes < LOW_SPACE_THRESHOLD_BYTES,
+    let settings = with_client(&state.supervisor, |c| async move { c.get_settings().await }).await;
+    let folder = settings
+        .ok()
+        .map(|s| std::path::PathBuf::from(s.default_dest_dir))
+        .filter(|folder| folder.is_absolute())
+        .or_else(dm_platform::user_downloads_dir);
+    // A sleeping or a network drive may take seconds to answer.
+    tauri::async_runtime::spawn_blocking(move || disk_space_of(&folder?))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| CommandError::Internal {
+            message: "Could not read free disk space.".to_owned(),
+        })
+}
+
+/// The folder may not exist yet: the engine makes it for the first download.
+fn disk_space_of(folder: &std::path::Path) -> Option<DiskSpaceView> {
+    let existing = folder.ancestors().find(|path| path.is_dir())?;
+    let volume = dm_platform::probe_volume(existing).ok()?;
+    Some(DiskSpaceView {
+        available_bytes: volume.available_bytes,
+        fs_kind: format!("{:?}", volume.fs_kind),
+        low_space: volume.available_bytes < LOW_SPACE_BYTES,
     })
+}
+
+#[cfg(test)]
+mod disk_space_tests {
+    use super::disk_space_of;
+
+    #[test]
+    fn a_folder_that_does_not_exist_yet_has_the_space_of_its_volume() {
+        let root = tempfile::tempdir().expect("folder");
+        let there = disk_space_of(root.path()).expect("space");
+        let later = disk_space_of(&root.path().join("new/one/more")).expect("space");
+        assert!(there.available_bytes > 0);
+        assert_eq!(there.fs_kind, later.fs_kind);
+        // A file is no folder to look at.
+        let file = root.path().join("file");
+        std::fs::write(&file, "x").expect("file");
+        assert!(disk_space_of(&file).is_some());
+    }
 }
 
 enum FetchUpdateError {

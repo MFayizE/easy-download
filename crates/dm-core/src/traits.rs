@@ -8,8 +8,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
-    ChecksumAlgo, DownloadDetail, DownloadEvent, DownloadState, DownloadSummary, FilePresence,
-    Http3Mode, PriorityMode, ProtocolKind, ProxySpec, RoutingRuleSpec, SearchResponse,
+    ChecksumAlgo, DownloadDetail, DownloadEvent, DownloadSummary, FilePresence, Http3Mode,
+    ListFilter, PriorityMode, ProtocolKind, ProxySpec, RoutingRuleSpec, SearchResponse,
 };
 
 use crate::error::{CoreError, DbError, NetError, StorageError};
@@ -232,8 +232,7 @@ pub trait MetadataStore: Send + Sync {
 
     fn list_downloads<'a>(
         &'a self,
-        state: Option<DownloadState>,
-        category: Option<&'a str>,
+        filter: &'a ListFilter,
         limit: u32,
         cursor: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<DownloadSummary>, DbError>>;

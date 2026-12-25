@@ -11,7 +11,7 @@ use dm_daemon::{DaemonConfig, DaemonRuntime};
 use dm_ipc::{IpcClient, IpcError};
 use dm_platform::resolve_app_dirs;
 use dm_protocol::ErrorCode;
-use dm_protocol::v1::{DownloadState, EnqueueRequest, RefreshRequest, ResumeRequest};
+use dm_protocol::v1::{DownloadState, EnqueueRequest, ListFilter, RefreshRequest, ResumeRequest};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -137,7 +137,10 @@ async fn a_download_never_leaves_its_allowed_hosts() {
             "{url} {hosts:?}"
         );
     }
-    let known = client.list_downloads(None, None, None, None).await.unwrap();
+    let known = client
+        .list_downloads(&ListFilter::default(), None, None)
+        .await
+        .unwrap();
     assert!(known.items.is_empty(), "a refused request left a job");
 
     let allowed = client

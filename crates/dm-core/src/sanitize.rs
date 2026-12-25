@@ -175,7 +175,13 @@ pub fn resolve_safe_template_with_category(
     let safe_name = sanitize_token(vars.name, "download");
     let safe_ext = sanitize_ext_token(vars.ext);
     let safe_category = sanitize_token(category, "General");
-    let (year, month, day) = split_iso_date(&safe_date);
+    let tokens = Tokens {
+        domain: &safe_domain,
+        date: &safe_date,
+        name: &safe_name,
+        ext: &safe_ext,
+        category: &safe_category,
+    };
 
     let normalized_template = template.replace('\\', "/");
     let mut raw_segments: Vec<&str> = normalized_template
@@ -191,34 +197,14 @@ pub fn resolve_safe_template_with_category(
     let mut rel = PathBuf::new();
 
     for dir_tpl in raw_segments {
-        let rendered = substitute_vars(
-            dir_tpl,
-            &safe_domain,
-            &safe_date,
-            year,
-            month,
-            day,
-            &safe_name,
-            &safe_ext,
-            &safe_category,
-        );
+        let rendered = tokens.render(dir_tpl);
         let dir_seg = sanitize_dir_segment(&rendered);
         if !dir_seg.is_empty() {
             rel.push(dir_seg);
         }
     }
 
-    let rendered_file = substitute_vars(
-        last_raw,
-        &safe_domain,
-        &safe_date,
-        year,
-        month,
-        day,
-        &safe_name,
-        &safe_ext,
-        &safe_category,
-    );
+    let rendered_file = tokens.render(last_raw);
     let filename = sanitize_filename(&rendered_file);
     rel.push(&filename);
     verify_relative_normal_only(&rel)?;
@@ -298,52 +284,63 @@ pub fn sanitize_filename(raw: &str) -> String {
     }
 }
 
-fn split_iso_date(date: &str) -> (&str, &str, &str) {
-    let mut parts = date.split('-');
-    let y = parts
-        .next()
-        .filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
-        .unwrap_or("0000");
-    let m = parts
-        .next()
-        .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()))
-        .unwrap_or("00");
-    let d = parts
-        .next()
-        .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()))
-        .unwrap_or("00");
-    (y, m, d)
+/// What the `{...}` of a template stand for. Every value is sanitized already.
+struct Tokens<'a> {
+    domain: &'a str,
+    date: &'a str,
+    name: &'a str,
+    /// Empty for a file without an extension.
+    ext: &'a str,
+    category: &'a str,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn substitute_vars(
-    tpl: &str,
-    domain: &str,
-    date: &str,
-    year: &str,
-    month: &str,
-    day: &str,
-    name: &str,
-    ext: &str,
-    category: &str,
-) -> String {
-    let mut out = tpl
-        .replace("{domain}", domain)
-        .replace("{host}", domain)
-        .replace("{date}", date)
-        .replace("{year}", year)
-        .replace("{month}", month)
-        .replace("{day}", day)
-        .replace("{name}", name)
-        .replace("{title}", name)
-        .replace("{category}", category);
-
-    if ext.is_empty() {
-        out = out.replace(".{ext}", "").replace("{ext}", "");
-    } else {
-        out = out.replace("{ext}", ext);
+impl Tokens<'_> {
+    fn value(&self, token: &str) -> Option<&str> {
+        Some(match token {
+            "domain" | "host" => self.domain,
+            "date" => self.date,
+            "year" => date_part(self.date, 0, "0000"),
+            "month" => date_part(self.date, 1, "00"),
+            "day" => date_part(self.date, 2, "00"),
+            "name" | "title" => self.name,
+            "ext" => self.ext,
+            "category" => self.category,
+            _ => return None,
+        })
     }
-    out
+
+    /// Goes through `template` once, so that a file that is called `{date}.zip` keeps its name.
+    /// Unknown tokens stay as they are.
+    fn render(&self, template: &str) -> String {
+        let mut out = String::with_capacity(template.len());
+        let mut rest = template;
+        while let Some(start) = rest.find('{') {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + 1..];
+            let token = after.split_once('}');
+            if let Some((value, tail)) = token.and_then(|(t, tail)| Some((self.value(t)?, tail))) {
+                // Without an extension the dot before it goes as well.
+                if value.is_empty() && out.ends_with('.') {
+                    out.pop();
+                }
+                out.push_str(value);
+                rest = tail;
+            } else {
+                out.push('{');
+                rest = after;
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+/// One part of `2026-12-25`, or `unknown` (which has the right length) when it is no such date.
+fn date_part<'a>(date: &'a str, index: usize, unknown: &'a str) -> &'a str {
+    date.split('-')
+        .nth(index)
+        .filter(|part| part.len() == unknown.len() && part.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or(unknown)
 }
 
 fn sanitize_token(raw: &str, fallback: &str) -> String {
@@ -558,6 +555,52 @@ mod tests {
         assert!(!rel_str.contains(".."));
         assert!(!rel_str.contains(':'));
         assert!(!rel_str.contains('\0'));
+    }
+
+    #[test]
+    fn a_template_knows_the_category_and_the_parts_of_the_date() {
+        let render = |template: &str, name: &str, ext: &str, category: &str| {
+            let vars = TemplateVars {
+                domain: "example.com",
+                date: "2026-12-25",
+                name,
+                ext,
+            };
+            let dest = Path::new("/downloads");
+            let safe = resolve_safe_template_with_category(dest, template, &vars, category)
+                .expect("template resolves");
+            safe.relative_path().to_string_lossy().replace('\\', "/")
+        };
+        assert_eq!(
+            render(
+                "{category}/{year}/{month}-{day}/{host} {title}.{ext}",
+                "a",
+                "zip",
+                "Video"
+            ),
+            "Video/2026/12-25/example.com a.zip"
+        );
+        // The name of a file is not a template.
+        assert_eq!(
+            render("{name}.{ext}", "{date} {category} {ext}", "zip", "Video"),
+            "{date} {category} {ext}.zip"
+        );
+        assert_eq!(render("{name}.{ext}", "README", "", "Video"), "README");
+        assert_eq!(render("{{name}} {x}.{ext}", "a", "zip", ""), "{a} {x}.zip");
+        // A category cannot lead out of the folder.
+        assert_eq!(
+            render("{category}/{name}.{ext}", "a", "zip", "../../etc"),
+            "__etc/a.zip"
+        );
+    }
+
+    #[test]
+    fn a_date_that_is_none_has_unknown_parts() {
+        assert_eq!(date_part("2026-12-25", 1, "00"), "12");
+        for date in ["undated", "", "2026", "2026-1-2"] {
+            assert_eq!(date_part(date, 1, "00"), "00", "{date}");
+        }
+        assert_eq!(date_part("undated", 0, "0000"), "0000");
     }
 
     proptest! {

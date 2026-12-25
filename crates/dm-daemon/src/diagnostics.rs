@@ -176,11 +176,20 @@ fn scores(seen: &Observation, now: Instant) -> Vec<(SlowCause, u8)> {
     if let Some(cause) = limited_by {
         scores.push((cause, shares.limit));
     }
-    scores.push((SlowCause::DiskBackpressure, shares.disk));
-    if capped_per_connection(reading) {
-        scores.push((SlowCause::ServerPerConnCap, shares.network));
+    let network = if capped_per_connection(reading) {
+        Some(SlowCause::ServerPerConnCap)
     } else if reading.speed_bps >= NOT_SLOW_BPS {
-        scores.push((SlowCause::NotSlow, shares.network));
+        Some(SlowCause::NotSlow)
+    } else {
+        None
+    };
+    if let Some(cause) = network {
+        scores.push((cause, shares.network));
+    }
+    // The network has a share even when its cause is not known yet. The disk is not to blame while
+    // both take about the same time.
+    if network.is_some() || shares.disk >= shares.network.saturating_add(MIN_LEAD) {
+        scores.push((SlowCause::DiskBackpressure, shares.disk));
     }
     scores
 }
@@ -403,6 +412,16 @@ mod tests {
         let now = Instant::now();
         assert_eq!(primary_cause(&swarm(1), now), SlowCause::LowPeerCount);
         assert_eq!(primary_cause(&swarm(20), now), SlowCause::Unknown);
+    }
+
+    #[test]
+    fn the_disk_is_blamed_only_when_it_takes_clearly_more_than_the_network() {
+        // Measured on a busy build server with a limited connection and three of four connections.
+        assert_eq!(cause(reading(work(44, 0, 55)), FREE), SlowCause::Unknown);
+        assert_eq!(
+            cause(reading(work(30, 0, 70)), FREE),
+            SlowCause::DiskBackpressure
+        );
     }
 
     #[test]

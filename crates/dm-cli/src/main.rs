@@ -24,7 +24,7 @@ use dm_platform::{AppDirs, AppMode, resolve_app_dirs};
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, ChecksumSpec, DnsModeDto, DownloadEvent, DownloadState,
-    EnqueueRequest, FilePresence, MetalinkEnqueueRequest, PluginInstallRequest,
+    EnqueueRequest, FilePresence, ListFilter, MetalinkEnqueueRequest, PluginInstallRequest,
     PluginInstallResponse, PriorityMode, ProxyScheme, ProxySpec, RefreshRequest, RelinkRequest,
     RemoteKeyCreateRequest, RemoteScope, ResumeRequest, SftpApproveHostKeyRequest, ShutdownRequest,
     SidecarInstallRequest, SidecarUpdateDto, SignatureStatus, StreamEnqueueRequest,
@@ -1492,9 +1492,14 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
             category,
             limit,
         } => {
-            let parsed_state = state.as_deref().map(parse_cli_state).transpose()?;
+            let state = state.as_deref().map(parse_cli_state).transpose()?;
+            let filter = ListFilter {
+                states: state.into_iter().collect(),
+                category,
+                ..ListFilter::default()
+            };
             let resp = client
-                .list_downloads(parsed_state, category.as_deref(), Some(limit), None)
+                .list_downloads(&filter, Some(limit), None)
                 .await
                 .map_err(|e| e.to_string())?;
             if cli.json {

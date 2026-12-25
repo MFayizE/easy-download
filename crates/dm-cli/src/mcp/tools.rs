@@ -6,7 +6,9 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use dm_ipc::{IpcClient, IpcError};
-use dm_protocol::v1::{DownloadState, EnqueueRequest, HealthResponse, PriorityMode, ResumeRequest};
+use dm_protocol::v1::{
+    DownloadState, EnqueueRequest, HealthResponse, ListFilter, PriorityMode, ResumeRequest,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -324,9 +326,12 @@ impl Tools {
                 let args: ListArgs = arguments(raw)?;
                 let limit = item_limit(args.limit)?;
                 let cursor = args.cursor.as_deref().map(check_id).transpose()?;
+                let filter = ListFilter {
+                    states: args.state.into_iter().collect(),
+                    ..ListFilter::default()
+                };
                 let client = daemon().await?;
-                let page =
-                    ask(client.list_downloads(args.state, None, Some(limit), cursor)).await?;
+                let page = ask(client.list_downloads(&filter, Some(limit), cursor)).await?;
                 Ok(json!({
                     "downloads": items(&page.items),
                     "next_cursor": page.next_cursor,

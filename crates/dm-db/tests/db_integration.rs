@@ -10,7 +10,7 @@ use dm_db::{
     SqliteStore, sqlite_version_number, sqlite_version_string,
 };
 use dm_platform::resolve_app_dirs;
-use dm_protocol::v1::{DownloadState, FilePresence, PriorityMode};
+use dm_protocol::v1::{DownloadState, FilePresence, ListFilter, PriorityMode};
 use proptest::prelude::*;
 use tempfile::TempDir;
 
@@ -695,12 +695,12 @@ async fn audit_fixes_multi_block_w3_surgical_w6_not_found_and_cursor_pagination(
             .expect("insert page row");
     }
     let page1 = store
-        .list_downloads(None, None, 2, None)
+        .list_downloads(&ListFilter::default(), 2, None)
         .await
         .expect("page1");
     assert_eq!(page1.len(), 2);
     let page2 = store
-        .list_downloads(None, None, 2, Some(&page1[1].id))
+        .list_downloads(&ListFilter::default(), 2, Some(&page1[1].id))
         .await
         .expect("page2");
     assert_eq!(page2.len(), 2);
@@ -736,6 +736,94 @@ proptest! {
             store.shutdown().await.expect("shutdown");
         });
     }
+}
+
+#[tokio::test]
+async fn a_list_filter_finds_what_lies_behind_any_number_of_other_rows() {
+    let dir = TempDir::new().expect("tempdir");
+    let (store, _) =
+        SqliteStore::open(DbConfig::new(dir.path().join("filter.db"))).expect("open db");
+    let add = async |id: &str, state: DownloadState, total_bytes: Option<u64>, category: &str| {
+        let mut row = sample_record(Some(id), &format!("https://e.test/{id}"), id, "/downloads");
+        row.state = state;
+        row.total_bytes = total_bytes;
+        row.category = category.to_owned();
+        store.insert_download(row).await.expect("insert");
+    };
+    let ids = async |filter: ListFilter, limit: u32, cursor: Option<&str>| -> Vec<String> {
+        let rows = store.list_downloads(&filter, limit, cursor).await;
+        rows.expect("list").into_iter().map(|d| d.id).collect()
+    };
+    add("old-running", DownloadState::Running, Some(10), "Video").await;
+    add("old-queued", DownloadState::Queued, None, "Video").await;
+    for n in 0..600 {
+        add(
+            &format!("done-{n}"),
+            DownloadState::Completed,
+            Some(n),
+            "General",
+        )
+        .await;
+    }
+    // The next rows have a later time than all others.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    add("new-paused", DownloadState::Paused, Some(5_000), "O'Neil").await;
+
+    let no_rows: [String; 0] = [];
+    let active = || ListFilter {
+        states: vec![
+            DownloadState::Running,
+            DownloadState::Queued,
+            DownloadState::Paused,
+        ],
+        ..ListFilter::default()
+    };
+    // Over the border of a page, in the order of the whole list.
+    assert_eq!(ids(active(), 2, None).await, ["new-paused", "old-queued"]);
+    assert_eq!(ids(active(), 2, Some("old-queued")).await, ["old-running"]);
+    let running = ListFilter {
+        states: vec![DownloadState::Running],
+        ..ListFilter::default()
+    };
+    assert_eq!(ids(running, 500, None).await, ["old-running"]);
+    assert_eq!(ids(ListFilter::default(), 500, None).await.len(), 500);
+
+    // `old-queued` has no known size.
+    let large = |bytes| ListFilter {
+        min_bytes: Some(bytes),
+        ..ListFilter::default()
+    };
+    assert_eq!(ids(large(599), 500, None).await, ["new-paused", "done-599"]);
+    assert_eq!(ids(large(u64::MAX), 500, None).await, no_rows);
+    let all_sizes = ListFilter {
+        states: vec![DownloadState::Queued],
+        ..large(0)
+    };
+    assert_eq!(ids(all_sizes, 500, None).await, no_rows);
+
+    let newest = store.get_download("new-paused").await.expect("newest");
+    let since = |ms| ListFilter {
+        created_after_ms: Some(ms),
+        ..ListFilter::default()
+    };
+    let at = newest.summary.created_at;
+    assert_eq!(ids(since(at), 500, None).await, ["new-paused"]);
+    assert_eq!(ids(since(at + 1), 500, None).await, no_rows);
+
+    // Values are bound, so a quote is an ordinary character.
+    let quoted = ListFilter {
+        category: Some("O'Neil".to_owned()),
+        states: vec![DownloadState::Paused],
+        min_bytes: Some(5_000),
+        created_after_ms: Some(0),
+    };
+    assert_eq!(ids(quoted, 500, None).await, ["new-paused"]);
+    let injected = ListFilter {
+        category: Some("x' OR '1'='1".to_owned()),
+        ..ListFilter::default()
+    };
+    assert_eq!(ids(injected, 500, None).await, no_rows);
+    store.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]

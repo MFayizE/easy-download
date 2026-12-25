@@ -14,7 +14,7 @@ use dm_platform::{AppDirs, resolve_app_dirs};
 use dm_protocol::ErrorCode;
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadState, DownloadSummary, EnqueueRequest, FilePresence,
-    PriorityMode, ResumeRequest, SettingsPatch, ShutdownRequest,
+    ListFilter, PriorityMode, ResumeRequest, SettingsPatch, ShutdownRequest,
 };
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -490,7 +490,7 @@ async fn a_web_page_is_not_saved_as_the_file() {
 
 async fn listed(client: &IpcClient, id: &str) -> DownloadSummary {
     let list = client
-        .list_downloads(None, None, Some(50), None)
+        .list_downloads(&ListFilter::default(), Some(50), None)
         .await
         .expect("list");
     let row = list.items.into_iter().find(|row| row.id == id);

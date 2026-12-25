@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use dm_ipc::{EventStream, IpcClient, IpcError};
 use dm_protocol::v1::{
-    DownloadEvent, DownloadProgressItem, DownloadState, DownloadStatsResponse, ProgressBatch,
-    SegmentProgress,
+    DownloadEvent, DownloadProgressItem, DownloadState, DownloadStatsResponse, ListFilter,
+    ProgressBatch, SegmentProgress,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -435,7 +435,7 @@ impl BridgeSource for IpcBridgeSource {
                 .client()
                 .ok_or_else(|| IpcError::DaemonUnavailable("daemon not connected".to_owned()))?;
             let page = client
-                .list_downloads(None, None, Some(RESYNC_PAGE_LIMIT), None)
+                .list_downloads(&ListFilter::default(), Some(RESYNC_PAGE_LIMIT), None)
                 .await?;
             let stats: DownloadStatsResponse = client.stats().await?;
             Ok(ResyncPayload {

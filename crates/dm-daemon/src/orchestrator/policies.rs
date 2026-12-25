@@ -2,27 +2,30 @@
 //! and the measurements behind "Why is this slow?". Also the runner of `yt-dlp` jobs.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use dm_core::traits::MetadataStore as _;
+use dm_core::traits::{IntegrityVerifier as _, MetadataStore as _};
 use dm_db::SqliteStore;
 use dm_ipc::ApiError;
 use dm_net::TransferMeter;
+use dm_postproc::media::runner::{YtDlpReport, parse_ytdlp_report, run_ytdlp};
 use dm_protocol::ErrorCode;
 use dm_protocol::v1::{
-    DownloadDiagnostics, DownloadEvent, DownloadState, DownloadSummary, MediaEnqueueRequest,
-    MeteredStatus, PauseReason, RecentFoldersResponse, ThrottleReason,
+    ChecksumAlgo, DownloadDiagnostics, DownloadEvent, DownloadState, DownloadSummary,
+    MediaEnqueueRequest, MeteredStatus, PauseReason, RecentFoldersResponse, ThrottleReason,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+use super::streams::Reporter;
 use super::{DownloadManager, RunningTaskEntry, db_to_api_error, now_epoch_ms};
 use crate::diagnostics::{self, Observation};
 use crate::governor::{ActiveRttSample, EffectiveLimit, SystemSlotClock};
 use crate::metered::MeteredPolicy;
+use crate::protocols_api::ProtocolSuccess;
 
 const METERED_DB_KEY: &str = "metered_paused_v1";
 /// The schedule is looked at once a second while something runs.
@@ -461,7 +464,7 @@ impl DownloadManager {
             }
             self.emit_state_change(id, previous, DownloadState::Running);
         }
-        let outcome = self.media_job(request, cancel).await;
+        let outcome = self.media_job(id, request, cancel).await;
         if cancel.is_cancelled() {
             // `pause_requested`: this task owns the `Paused` row; `cancel` and `delete` write
             // their own.
@@ -477,7 +480,15 @@ impl DownloadManager {
             return;
         }
         match outcome {
-            Ok(()) => {
+            Ok(Some(done)) => {
+                // The row had only a name of our own until now.
+                if let Err(error) = self.store.record_place(id, &done.final_path).await {
+                    warn!(download_id = %id, %error, "could not store the name of a video");
+                }
+                self.finish_protocol_job(id, Ok(done), cancel, pause_requested)
+                    .await;
+            }
+            Ok(None) => {
                 let _ = self
                     .store
                     .update_state(id, DownloadState::Completed, false, None, None)
@@ -502,7 +513,13 @@ impl DownloadManager {
         }
     }
 
-    async fn media_job(&self, request: &str, cancel: &CancellationToken) -> Result<(), String> {
+    /// Returns the file, unless `yt-dlp` did not say where it is.
+    async fn media_job(
+        &self,
+        id: &str,
+        request: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ProtocolSuccess>, String> {
         let request: MediaEnqueueRequest =
             serde_json::from_str(request).map_err(|e| e.to_string())?;
         let folder = self.current_settings().default_dest_dir;
@@ -510,14 +527,60 @@ impl DownloadManager {
             .postproc
             .validate_media_enqueue(&request, &folder)
             .map_err(|e| e.envelope.error.message)?;
-        let sidecars = self.postproc.processor.sidecars.clone();
-        let (lines, mut read) = tokio::sync::mpsc::channel::<String>(64);
-        let drain = tokio::spawn(async move { while read.recv().await.is_some() {} });
-        let outcome =
-            dm_postproc::media::runner::run_ytdlp(&sidecars, &options, cancel.clone(), lines).await;
-        let _ = drain.await;
-        outcome.map(|_| ()).map_err(|e| e.to_string())
+        let (lines, output) = tokio::sync::mpsc::channel::<String>(64);
+        let follow = tokio::spawn(follow_ytdlp(output, self.reporter(id, 0)));
+        run_ytdlp(
+            &self.postproc.processor.sidecars,
+            &options,
+            cancel.clone(),
+            lines,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let Some(path) = follow.await.ok().flatten() else {
+            return Ok(None);
+        };
+        let digest = self.verifier.compute_digest(&path, ChecksumAlgo::Blake3);
+        let Ok(hash_hex) = digest.await else {
+            return Ok(None);
+        };
+        let final_path = path.to_string_lossy().into_owned();
+        let size = tokio::task::spawn_blocking(move || path.metadata().map(|file| file.len()));
+        let Ok(Ok(total_bytes)) = size.await else {
+            return Ok(None);
+        };
+        Ok(Some(ProtocolSuccess {
+            final_path,
+            total_bytes,
+            hash_hex,
+        }))
     }
+}
+
+/// Reports the progress and returns the path of the last file that was saved.
+async fn follow_ytdlp(
+    mut output: tokio::sync::mpsc::Receiver<String>,
+    report: Reporter,
+) -> Option<PathBuf> {
+    let mut saved = None;
+    // What the files before the current one had.
+    let mut before = 0_u64;
+    let mut current = 0_u64;
+    while let Some(line) = output.recv().await {
+        match parse_ytdlp_report(&line) {
+            Some(YtDlpReport::Progress { done, total }) => {
+                if done < current {
+                    before = before.saturating_add(current);
+                }
+                current = done;
+                let total = total.map(|total| before.saturating_add(total.max(done)));
+                report.send(before.saturating_add(done), total, 1, false);
+            }
+            Some(YtDlpReport::Saved(path)) => saved = Some(path),
+            None => {}
+        }
+    }
+    saved
 }
 
 /// Whether two spellings name one folder.

@@ -16,7 +16,7 @@ use dm_ipc::{IpcClient, IpcError, LeafPin};
 use dm_platform::resolve_app_dirs;
 use dm_protocol::ErrorCode;
 use dm_protocol::v1::{
-    CancelRequest, DownloadState, EnqueueRequest, HandoffRequest, ResumeRequest,
+    CancelRequest, DownloadState, EnqueueRequest, HandoffRequest, ListFilter, ResumeRequest,
     SavedRemoteCreateRequest, SavedRemoteView,
 };
 use http::Method;
@@ -73,7 +73,10 @@ impl Daemon {
     }
 
     async fn jobs(&self) -> usize {
-        let list = self.client.list_downloads(None, None, None, None).await;
+        let list = self
+            .client
+            .list_downloads(&ListFilter::default(), None, None)
+            .await;
         list.unwrap().items.len()
     }
 

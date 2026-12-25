@@ -162,6 +162,7 @@ async fn save_video(client: &IpcClient, url: &str, name: &str, folder: &Path) ->
             embed_subtitles: false,
             embed_chapters: false,
             embed_thumbnail: false,
+            allow_private_network: true,
         })
         .await
         .expect("enqueue");

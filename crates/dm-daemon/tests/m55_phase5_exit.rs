@@ -32,7 +32,7 @@ use bytes::Bytes;
 use dm_ipc::{IpcClient, IpcError};
 use dm_platform::resolve_app_dirs;
 use dm_protocol::v1::{
-    CancelRequest, DnsModeDto, DownloadState, EnqueueRequest, MetalinkEnqueueRequest,
+    CancelRequest, DnsModeDto, DownloadState, EnqueueRequest, ListFilter, MetalinkEnqueueRequest,
     NetworkSettingsDto, PriorityMode, SftpApproveHostKeyRequest, ShutdownRequest,
     TorrentEnqueueRequest, VaultWriteRequest,
 };
@@ -701,7 +701,7 @@ async fn m55_direct_transfer_urls_are_validated_before_sqlite_insert() {
         }
     }
     assert!(
-        c.list_downloads(None, None, Some(50), None)
+        c.list_downloads(&ListFilter::default(), Some(50), None)
             .await
             .expect("list")
             .items

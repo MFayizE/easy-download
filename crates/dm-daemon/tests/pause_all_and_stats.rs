@@ -9,7 +9,8 @@ use dm_daemon::{DaemonConfig, DaemonRuntime};
 use dm_ipc::IpcClient;
 use dm_platform::resolve_app_dirs;
 use dm_protocol::v1::{
-    DownloadEvent, DownloadState, EnqueueRequest, PriorityMode, SettingsPatch, ShutdownRequest,
+    DownloadEvent, DownloadState, EnqueueRequest, ListFilter, PriorityMode, SettingsPatch,
+    ShutdownRequest,
 };
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::Full;
@@ -188,7 +189,7 @@ async fn pause_all_persists_queued_and_running_and_resume_all_preserves_order() 
 
     // Every item must be Paused via GET /v1/downloads and GET /v1/stats.
     let list = client
-        .list_downloads(None, None, Some(50), None)
+        .list_downloads(&ListFilter::default(), Some(50), None)
         .await
         .expect("list");
     assert_eq!(list.items.len(), 12);
@@ -200,6 +201,28 @@ async fn pause_all_persists_queued_and_running_and_resume_all_preserves_order() 
             item.id
         );
     }
+    // The filter arrives through the route, and a page goes on under the same filter.
+    let mut filter = ListFilter {
+        states: vec![DownloadState::Running, DownloadState::Paused],
+        category: Some("General".to_owned()),
+        created_after_ms: list.items.last().map(|oldest| oldest.created_at),
+        min_bytes: None,
+    };
+    let first = client.list_downloads(&filter, Some(7), None).await;
+    let first = first.expect("first page");
+    let next = first.next_cursor.as_deref();
+    let rest = client.list_downloads(&filter, Some(7), next).await;
+    let mut pages = first.items.clone();
+    pages.extend(rest.expect("second page").items);
+    assert_eq!(pages, list.items);
+    filter.states = vec![DownloadState::Running];
+    let running = client.list_downloads(&filter, None, None).await;
+    assert_eq!(running.expect("running").items, []);
+    filter.states.clear();
+    filter.min_bytes = Some(u64::from(u32::MAX));
+    let large = client.list_downloads(&filter, None, None).await;
+    assert_eq!(large.expect("large").items, []);
+
     let paused_stats = client.stats().await.expect("paused stats");
     assert_eq!(
         paused_stats.counts_by_state.get("Paused").copied(),

@@ -402,11 +402,15 @@ fn unknown_fields_are_rejected_by_every_argument_struct() {
     );
     assert!(serde_json::from_value::<ResumeArgs>(json!({"id":SAMPLE_ID,"restart":true})).is_err());
     assert!(
-        serde_json::from_value::<ListDownloadsArgs>(json!({"limit":10,"state":"Running"})).is_ok()
+        serde_json::from_value::<ListDownloadsArgs>(
+            json!({"limit":10,"states":["Running","Queued"],"minBytes":1,"createdAfterMs":2})
+        )
+        .is_ok()
     );
+    assert!(serde_json::from_value::<ListDownloadsArgs>(json!({})).is_ok());
     assert!(serde_json::from_value::<ListDownloadsArgs>(json!({"limit":10,"sql":"x"})).is_err());
     // Wrong enum value / type confusion.
-    assert!(serde_json::from_value::<ListDownloadsArgs>(json!({"state":"Bogus"})).is_err());
+    assert!(serde_json::from_value::<ListDownloadsArgs>(json!({"states":["Bogus"]})).is_err());
     assert!(serde_json::from_value::<AddUrlArgs>(json!({"url":123})).is_err());
     assert!(
         serde_json::from_value::<DeleteArgs>(json!({"id":SAMPLE_ID,"deleteFile":true})).is_ok()

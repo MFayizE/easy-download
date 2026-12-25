@@ -23,7 +23,7 @@ use dm_ipc::remote::{RemoteListener, RemoteState, load_server_config, serve_remo
 use dm_ipc::remote_tls::{LeafPin, PinnedLeafCertVerifier, TlsPolicy, parse_validity};
 use dm_ipc::{DaemonService, IpcClient, IpcError, RemoteKeyRecord};
 use dm_protocol::Redacted;
-use dm_protocol::v1::{DownloadEvent, DownloadState, EnqueueRequest, RemoteScope};
+use dm_protocol::v1::{DownloadEvent, DownloadState, EnqueueRequest, ListFilter, RemoteScope};
 use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
@@ -232,7 +232,11 @@ async fn check_https_and_wss(pki: &Pki, server: Server) {
 
     let health = c.health().await.expect("health over HTTPS");
     assert_eq!(health.daemon_version, "0.1.0-test");
-    assert!(c.list_downloads(None, None, None, None).await.is_ok());
+    assert!(
+        c.list_downloads(&ListFilter::default(), None, None)
+            .await
+            .is_ok()
+    );
     let queued = c
         .enqueue(&EnqueueRequest {
             url: "https://example.com/a.bin".to_owned(),

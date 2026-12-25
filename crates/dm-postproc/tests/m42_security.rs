@@ -13,8 +13,8 @@ use dm_postproc::media::manifest::{
     DrmVerdict, MAX_MANIFEST_BYTES, ManifestError, ManifestKind, inspect_manifest,
 };
 use dm_postproc::media::runner::{
-    FfmpegRecipe, MAX_PROGRESS_LINE_BYTES, MediaProgress, RunnerError, YtDlpOptions,
-    build_ffmpeg_remux_args, build_ytdlp_args, parse_ffmpeg_progress, parse_ytdlp_progress,
+    FfmpegRecipe, MAX_PROGRESS_LINE_BYTES, RunnerError, YtDlpOptions, YtDlpReport,
+    build_ffmpeg_remux_args, build_ytdlp_args, parse_ffmpeg_progress, parse_ytdlp_report,
     read_bounded_line, run_process_tree_with_cancel,
 };
 use dm_postproc::sidecars::{
@@ -405,17 +405,36 @@ fn ytdlp_ffmpeg_builders_progress_parsers_and_bounded_line_reader() {
     assert!(ff.iter().any(|a| a == "--"));
 
     assert_eq!(
-        parse_ytdlp_progress("[download]  42.5% of 10.00MiB at 2.00MiB/s"),
-        Some(MediaProgress::Percent {
-            percent: 42.5,
-            raw_line: "[download]  42.5% of 10.00MiB at 2.00MiB/s".to_owned(),
+        parse_ytdlp_report("downdeck-progress:1024/4096.7"),
+        Some(YtDlpReport::Progress {
+            done: 1024,
+            total: Some(4096),
         })
     );
     assert_eq!(
-        parse_ffmpeg_progress("out_time_us=1234567"),
-        Some(MediaProgress::OutTimeUs {
-            microseconds: 1_234_567
+        parse_ytdlp_report("downdeck-progress:1024/NA\r"),
+        Some(YtDlpReport::Progress {
+            done: 1024,
+            total: None,
         })
+    );
+    let saved = std::env::temp_dir().join("a b \u{e4}.mp4");
+    let line = format!(
+        "downdeck-saved:{}",
+        serde_json::to_string(&saved).expect("json")
+    );
+    assert_eq!(parse_ytdlp_report(&line), Some(YtDlpReport::Saved(saved)));
+    for other in [
+        "[download]  42.5% of 10.00MiB at 2.00MiB/s",
+        "downdeck-progress:NA/NA",
+        "downdeck-saved:NA",
+        "downdeck-saved:\"relative.mp4\"",
+    ] {
+        assert_eq!(parse_ytdlp_report(other), None, "{other}");
+    }
+    assert_eq!(
+        parse_ffmpeg_progress("out_time_us=1234567"),
+        Some(1_234_567)
     );
 
     // Bounded line reader truncates oversized 40 KiB line to MAX_PROGRESS_LINE_BYTES (16 KiB).

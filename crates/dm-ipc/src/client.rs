@@ -6,8 +6,8 @@ use bytes::Bytes;
 use dm_platform::AppDirs;
 use dm_protocol::ErrorEnvelope;
 use dm_protocol::v1::{
-    CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
-    EnqueueRequest, EnqueueResponse, FilePresence, HealthResponse, ListDownloadsResponse,
+    CancelRequest, DownloadDetail, DownloadEvent, DownloadStatsResponse, EnqueueRequest,
+    EnqueueResponse, FilePresence, HealthResponse, ListDownloadsResponse, ListFilter,
     RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
     SearchResponse, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
 };
@@ -423,8 +423,7 @@ impl IpcClient {
 
     pub async fn list_downloads(
         &self,
-        state: Option<DownloadState>,
-        category: Option<&str>,
+        filter: &ListFilter,
         limit: Option<u32>,
         cursor: Option<&str>,
     ) -> Result<ListDownloadsResponse, IpcError> {
@@ -432,11 +431,18 @@ impl IpcClient {
             .map_err(|e| IpcError::Protocol(e.to_string()))?;
         {
             let mut pairs = url.query_pairs_mut();
-            if let Some(st) = state {
-                pairs.append_pair("state", &format!("{st:?}"));
+            if !filter.states.is_empty() {
+                let names: Vec<String> = filter.states.iter().map(|s| format!("{s:?}")).collect();
+                pairs.append_pair("state", &names.join(","));
             }
-            if let Some(cat) = category {
+            if let Some(cat) = &filter.category {
                 pairs.append_pair("category", cat);
+            }
+            if let Some(bytes) = filter.min_bytes {
+                pairs.append_pair("min_bytes", &bytes.to_string());
+            }
+            if let Some(since) = filter.created_after_ms {
+                pairs.append_pair("created_after_ms", &since.to_string());
             }
             if let Some(lim) = limit {
                 pairs.append_pair("limit", &lim.to_string());

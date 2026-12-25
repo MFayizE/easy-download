@@ -10,8 +10,9 @@ use dm_ipc::{ApiError, BoxFuture, DaemonService, RemoteKeyRecord};
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
     EnqueueRequest, EnqueueResponse, FilePresence, HealthResponse, ListDownloadsResponse,
-    RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec,
-    SearchResponse, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest, VerifyResponse,
+    ListFilter, RefreshRequest, RefreshResponse, RelinkRequest, RelinkResponse, ResumeRequest,
+    RoutingRuleSpec, SearchResponse, SettingsPatch, SettingsView, ShutdownRequest, VerifyRequest,
+    VerifyResponse,
 };
 use tokio::sync::broadcast;
 
@@ -70,8 +71,7 @@ impl DaemonService for MockDaemon {
     }
     fn list_downloads(
         &self,
-        _state: Option<DownloadState>,
-        _category: Option<String>,
+        _filter: ListFilter,
         _limit: u32,
         _cursor: Option<String>,
     ) -> BoxFuture<'_, Result<ListDownloadsResponse, ApiError>> {
