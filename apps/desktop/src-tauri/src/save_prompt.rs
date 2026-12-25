@@ -175,6 +175,8 @@ async fn offer<R: Runtime>(app: &AppHandle<R>, id: &str) {
         archive = is_archive(&download.summary.filename);
         match download.summary.state {
             DownloadState::Completed => break,
+            // The browser cannot take a video back, and yt-dlp needs a while to read the page.
+            DownloadState::Running if is_video(&download) => break,
             DownloadState::Running if download.summary.downloaded_bytes > 0 => break,
             DownloadState::Running if look == LAST_LOOK => break,
             DownloadState::Running | DownloadState::Finalizing => {}
@@ -186,6 +188,11 @@ async fn offer<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if crate::window::create_save_window(app, archive).is_err() {
         state.save_prompt.clear();
     }
+}
+
+/// A stream, or the video of a page. Someone chose it from a list.
+fn is_video(download: &DownloadDetail) -> bool {
+    download.tags.iter().any(|t| t == "media" || t == "stream")
 }
 
 /// Whether the window offers to extract this file (`isArchive` in the web part).

@@ -26,7 +26,7 @@ use dm_protocol::v1::{
 use dm_protocol::v1::{DownloadDiagnostics, DownloadQueueSpec, MeteredStatus, PauseReason};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::daemon::{ConnectionState, Supervisor, public_reason};
@@ -1643,7 +1643,10 @@ pub async fn open_file<R: Runtime>(
 
 /// Opens the native file picker **from Rust** (for Relink) and returns a display path string only.
 #[tauri::command]
-pub async fn pick_file<R: Runtime>(app: AppHandle<R>) -> Result<PickDirectoryResult, CommandError> {
+pub async fn pick_file<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<PickDirectoryResult, CommandError> {
     let picked =
         tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_file())
             .await
@@ -1653,6 +1656,9 @@ pub async fn pick_file<R: Runtime>(app: AppHandle<R>) -> Result<PickDirectoryRes
     let path = picked
         .and_then(|p| p.into_path().ok())
         .map(|p| p.to_string_lossy().into_owned());
+    if let Some(file) = &path {
+        state.offer_picked_file(file);
+    }
     Ok(PickDirectoryResult { path })
 }
 
@@ -2810,9 +2816,6 @@ pub struct InstallSidecarArgs {
     pub name: String,
     pub variant: String,
     pub license_accepted: bool,
-    pub binary_url: Option<String>,
-    pub checksums_url: Option<String>,
-    pub asset_name: Option<String>,
     pub version: Option<String>,
 }
 
@@ -2959,9 +2962,10 @@ pub async fn install_sidecar(
     let req = dm_protocol::v1::SidecarInstallRequest {
         variant: args.variant,
         license_accepted: args.license_accepted,
-        binary_url: args.binary_url,
-        checksums_url: args.checksums_url,
-        asset_name: args.asset_name,
+        // Only the sources that the daemon knows. The web view must not name another one.
+        binary_url: None,
+        checksums_url: None,
+        asset_name: None,
         version: args.version,
     };
     with_client(&state.supervisor, move |c| async move {
@@ -2976,6 +2980,11 @@ pub async fn approve_sidecar_path(
     args: ApproveSidecarPathArgs,
 ) -> Result<dm_protocol::v1::SidecarStatusDto, CommandError> {
     let name = validate_sidecar_name(&args.name)?;
+    if !state.is_picked_file(&args.path) {
+        return Err(CommandError::Validation {
+            message: "Choose the program in the file window first.".to_owned(),
+        });
+    }
     let candidate = std::path::PathBuf::from(&args.path);
     let meta = std::fs::symlink_metadata(&candidate).map_err(|_| CommandError::Validation {
         message: "Selected sidecar path does not exist or is unreadable.".to_owned(),
@@ -3047,11 +3056,63 @@ pub async fn get_postproc_settings(
     .await
 }
 
+/// What to ask before `wanted` makes the daemon start a program that `now` does not start. The web
+/// view shows content from the internet, so its word alone is not enough.
+fn question_for_program(
+    now: &dm_protocol::v1::PostProcSettingsDto,
+    wanted: &dm_protocol::v1::PostProcSettingsDto,
+) -> Option<String> {
+    let mut programs = Vec::new();
+    let hook = &wanted.hook;
+    let same_hook = now.hook.enabled
+        && now.hook.executable == hook.executable
+        && now.hook.args_template == hook.args_template;
+    if hook.enabled && !same_hook {
+        programs.push(hook.executable.clone());
+        programs.extend(hook.args_template.iter().map(|arg| format!("    {arg}")));
+    }
+    if let Some(scanner) = &wanted.av.executable
+        && wanted.av.enabled
+        && !(now.av.enabled && now.av.executable.as_ref() == Some(scanner))
+    {
+        programs.push(scanner.clone());
+    }
+    (!programs.is_empty()).then(|| {
+        format!(
+            "Let Downdeck run this program after each download?\n\n{}",
+            programs.join("\n")
+        )
+    })
+}
+
 #[tauri::command]
-pub async fn update_postproc_settings(
+pub async fn update_postproc_settings<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
     state: State<'_, AppState>,
     settings: dm_protocol::v1::PostProcSettingsDto,
 ) -> Result<dm_protocol::v1::PostProcSettingsView, CommandError> {
+    let now = with_client(&state.supervisor, |c| async move {
+        c.get_postproc_settings().await
+    })
+    .await?
+    .settings;
+    if let Some(question) = question_for_program(&now, &settings) {
+        let dialog = window
+            .dialog()
+            .message(question)
+            .title("Downdeck")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Allow".to_owned(),
+                "Cancel".to_owned(),
+            ))
+            .parent(&window);
+        if !blocking(move || Ok(dialog.blocking_show())).await? {
+            return Err(CommandError::Validation {
+                message: "Nothing was changed, because the program was not allowed.".to_owned(),
+            });
+        }
+    }
     with_client(&state.supervisor, move |c| async move {
         c.update_postproc_settings(&settings).await
     })
@@ -4685,5 +4746,35 @@ mod phase8_receipt_and_file_tests {
             hex: "g".repeat(32),
         };
         assert!(checksum_spec(odd).is_err());
+    }
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::question_for_program;
+    use dm_protocol::v1::PostProcSettingsDto;
+
+    #[test]
+    fn only_a_program_that_did_not_run_before_is_asked_about() {
+        let now = PostProcSettingsDto::default();
+        let mut hook = now.clone();
+        hook.hook.executable = "C:/tools/sort.exe".to_owned();
+        hook.hook.args_template = vec!["{file}".to_owned()];
+        assert_eq!(question_for_program(&now, &hook), None, "it is off");
+        hook.hook.enabled = true;
+        let question = question_for_program(&now, &hook).expect("a new program");
+        assert!(question.contains("C:/tools/sort.exe\n    {file}"));
+        assert_eq!(question_for_program(&hook, &hook), None);
+        assert_eq!(question_for_program(&hook, &now), None, "switched off");
+        let mut other = hook.clone();
+        other.hook.args_template.push("--delete".to_owned());
+        assert!(question_for_program(&hook, &other).is_some());
+
+        let mut scanner = now.clone();
+        scanner.av.enabled = true;
+        assert_eq!(question_for_program(&now, &scanner), None, "the usual one");
+        scanner.av.executable = Some("C:/tools/scan.exe".to_owned());
+        assert!(question_for_program(&now, &scanner).is_some());
+        assert_eq!(question_for_program(&scanner, &scanner), None);
     }
 }

@@ -175,6 +175,14 @@ describe("Smart add dialog (M8.2)", () => {
     expect(sent("add_url")).toEqual([]);
   });
 
+  it("shows what can be set before there is a link", async () => {
+    openDialog();
+    await fireEvent.click(screen.getByText("Advanced"));
+    expect(screen.getByLabelText(/Expected checksum/)).toBeTruthy();
+    expect(screen.getByLabelText(/Allowed hosts/)).toBeTruthy();
+    expect(button("Add header")).toBeTruthy();
+  });
+
   it("adds a magnet link and hides what it has no use for", async () => {
     const { props } = openDialog("magnet:?xt=urn:btih:0123");
     expect(screen.getByText("Magnet link")).toBeTruthy();
@@ -183,6 +191,7 @@ describe("Smart add dialog (M8.2)", () => {
       expect(screen.queryByLabelText(name)).toBeNull();
     }
     expect(screen.queryByRole("button", { name: "Add header" })).toBeNull();
+    expect(screen.getByText("There is nothing to set for a magnet link.")).toBeTruthy();
     await add();
     expect(sent("enqueue_torrent")).toEqual([{ magnetOrTorrentB64: "magnet:?xt=urn:btih:0123" }]);
     await waitFor(() => expect(props.onClose).toHaveBeenCalled());

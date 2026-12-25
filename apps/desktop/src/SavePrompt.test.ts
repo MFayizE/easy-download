@@ -137,6 +137,21 @@ describe("the window that asks where to save", () => {
     expect(screen.getByText("Each file in its own folder")).toBeTruthy();
   });
 
+  it("asks about a video before anything of it is there", async () => {
+    answers.get_save_prompt = {
+      items: [{ ...film, filename: "The film", downloadedBytes: 0, totalBytes: null }],
+      recentFolders: [],
+      theme: "dark",
+    };
+    render(SavePrompt);
+    expect(await screen.findByDisplayValue("The film")).toBeTruthy();
+    expect(screen.getByText("Starting…")).toBeTruthy();
+    await waitFor(() => expect(listeners.has("progress")).toBe(true));
+    const now = { id: "a", downloadedBytes: 1_048_576, totalBytes: 4_194_304 };
+    listeners.get("progress")?.({ payload: { items: [now] } });
+    expect(await screen.findByText("4.0 MiB, 25% loaded")).toBeTruthy();
+  });
+
   it("changes nothing on Escape, and shows why a file was not saved", async () => {
     render(SavePrompt);
     const name = await screen.findByRole("textbox", { name: "File name" });

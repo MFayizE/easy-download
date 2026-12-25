@@ -176,9 +176,6 @@ export const api = {
     name: string;
     variant: string;
     licenseAccepted: boolean;
-    binaryUrl?: string;
-    checksumsUrl?: string;
-    assetName?: string;
     version?: string;
   }) => invoke<SidecarStatusDto>("install_sidecar", { args }),
   approveSidecarPath: (args: { name: string; path: string; variant?: string }) =>

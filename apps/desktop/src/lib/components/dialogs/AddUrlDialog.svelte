@@ -96,8 +96,9 @@
   const single = $derived(lines.length === 1 ? lines[0] : undefined);
   const stream = $derived(single?.kind === "stream" ? single : undefined);
   const good = $derived(lines.filter((l) => !l.problem));
-  // These belong to web links only: a torrent and a stream check their own parts.
-  const oneSite = $derived(isOneSite(lines));
+  // These belong to web links only: a torrent and a stream check their own parts. Without a link yet,
+  // everything is there to fill in.
+  const oneSite = $derived(lines.length === 0 || isOneSite(lines));
   const plainLinks = $derived(oneSite && lines.every((l) => l.kind === "link"));
   const canPause = $derived(lines.length === 0 || lines.some((l) => l.kind !== "magnet"));
   const hasFilename = $derived(!!single && !single.problem && single.kind !== "magnet");
@@ -502,7 +503,7 @@
       {/if}
     </summary>
     <div class="stack">
-      {#if plainLinks && single}
+      {#if plainLinks && lines.length < 2}
         <div class="field">
           <label for="add-checksum">Expected checksum <span class="optional">(optional)</span></label>
           <div class="inline">
@@ -535,7 +536,9 @@
       {/if}
       {#if oneSite}
         <HeaderEditor bind:headers />
-      {:else if lines.length > 0}
+      {:else if lines.every((l) => l.kind === "magnet")}
+        <p class="hint">There is nothing to set for a magnet link.</p>
+      {:else}
         <p class="hint">Headers can be sent when all links go to one website.</p>
       {/if}
     </div>

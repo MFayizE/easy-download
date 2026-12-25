@@ -88,6 +88,8 @@ pub struct AppState {
     pub armed_power_countdown: Mutex<Option<dm_protocol::v1::SessionPowerActionDto>>,
     /// Folders that were shown to the web view: the last one picked, and the recent ones.
     offered_folders: Mutex<(Option<String>, Vec<String>)>,
+    /// The last file that the user chose in the file window.
+    picked_file: Mutex<Option<String>>,
     pub save_prompt: SavePrompt,
 }
 
@@ -120,8 +122,23 @@ impl AppState {
             clipboard: ClipboardMonitor::new(initial_clipboard),
             armed_power_countdown: Mutex::new(None),
             offered_folders: Mutex::default(),
+            picked_file: Mutex::default(),
             save_prompt: SavePrompt::default(),
         }
+    }
+
+    pub fn offer_picked_file(&self, file: &str) {
+        if let Ok(mut picked) = self.picked_file.lock() {
+            *picked = Some(file.to_owned());
+        }
+    }
+
+    /// The web view can send any path, but the user has to have chosen it.
+    #[must_use]
+    pub fn is_picked_file(&self, file: &str) -> bool {
+        self.picked_file
+            .lock()
+            .is_ok_and(|picked| picked.as_deref() == Some(file))
     }
 
     pub fn offer_picked_folder(&self, folder: &str) {

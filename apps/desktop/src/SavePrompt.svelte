@@ -59,6 +59,7 @@
   function progress(item: SaveItemView): string {
     if (item.state === "Completed") return `${formatBytes(item.totalBytes)}, already here`;
     if (item.state === "Failed") return "The download failed";
+    if (!item.downloadedBytes) return "Starting…";
     if (!item.totalBytes) return `${formatBytes(item.downloadedBytes)} loaded, size not known`;
     const percent = Math.floor(formatPercent(item.downloadedBytes, item.totalBytes));
     return `${formatBytes(item.totalBytes)}, ${percent}% loaded`;
@@ -124,7 +125,10 @@
       api.onProgress((p) => {
         for (const now of p.items) {
           const item = items.find((i) => i.id === now.id);
-          if (item) Object.assign(item, { downloadedBytes: now.downloadedBytes });
+          if (!item) continue;
+          item.downloadedBytes = now.downloadedBytes;
+          // The size of a video is known only later.
+          item.totalBytes = now.totalBytes ?? item.totalBytes;
         }
       }),
     ]).catch(() => [] as (() => void)[]);
