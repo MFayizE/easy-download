@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use dm_protocol::v1::{
-    AdaptiveThrottleConfig, DownloadState, ScheduleConfig, ScheduleSlot, SlowAction, SlowCause,
-    TorrentEnqueueRequest,
+    AdaptiveThrottleConfig, DownloadDiagnostics, DownloadState, ScheduleConfig, ScheduleSlot,
+    SlowAction, SlowCause, TorrentEnqueueRequest,
 };
 use dm_storage::CoalescedPositionedStorage;
 use dm_storage::finalize::OsFinalizeHooks;
@@ -185,7 +185,13 @@ async fn cause_server_limit_per_connection() {
         .store(400_000, Ordering::SeqCst);
     // The speed at two and three connections is measured once, while the transfer starts. If this
     // computer stalls then, the honest answer is "unknown" or its slow disk, and only a new
-    // transfer can tell.
+    // transfer can tell. A stall also makes one sample of the speed too low or, right after it, too
+    // high.
+    let expected = 250_000..=450_000;
+    let is_found = |d: &DownloadDiagnostics| {
+        let each = d.evidence.bps_per_connection;
+        d.cause == SlowCause::ServerPerConnCap && each.is_some_and(|bps| expected.contains(&bps))
+    };
     let mut attempt = 0;
     let found = loop {
         attempt += 1;
@@ -193,10 +199,10 @@ async fn cause_server_limit_per_connection() {
         let since = Instant::now();
         let found = bed
             .diagnosis(&id, LONG, |d| {
-                d.cause == SlowCause::ServerPerConnCap || since.elapsed() > Duration::from_secs(20)
+                is_found(d) || since.elapsed() > Duration::from_secs(20)
             })
             .await;
-        if found.cause == SlowCause::ServerPerConnCap || attempt == 3 {
+        if is_found(&found) || attempt == 3 {
             break found;
         }
         bed.client.pause(&id).await.expect("pause");
@@ -205,7 +211,7 @@ async fn cause_server_limit_per_connection() {
     assert_eq!(found.action, None);
     assert_eq!(found.evidence.connections, Some(4));
     let each = found.evidence.bps_per_connection.unwrap();
-    assert!((250_000..=450_000).contains(&each), "{each}");
+    assert!(expected.contains(&each), "{each}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
