@@ -6,7 +6,7 @@
 //! target and recorded in SQLite once durable. The assembled file gets the OS download mark and
 //! is renamed into place without overwriting. Keys, cookies and headers are never written.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
+use super::speeds::Speeds;
 use super::{
     DownloadManager, EphemeralJobConfig, db_to_api_error, net_to_api_error, now_epoch_ms,
     now_epoch_secs, storage_to_api_error,
@@ -338,15 +339,15 @@ impl Write for HashingFile {
     }
 }
 
-/// Sends progress of one stream job at most every [`PROGRESS_INTERVAL`].
+/// Sends progress of one job without segments at most every [`PROGRESS_INTERVAL`].
 #[derive(Clone)]
 pub(super) struct Reporter {
     id: String,
     events: tokio::sync::broadcast::Sender<DownloadEvent>,
     seq: Arc<std::sync::atomic::AtomicU64>,
     state: Arc<Mutex<(Instant, u64)>>,
-    /// Speeds of all downloads, for `GET /v1/stats`.
-    speeds: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
+    speeds: Speeds,
+    protocol: ProtocolKind,
 }
 
 impl DownloadManager {
@@ -357,12 +358,17 @@ impl DownloadManager {
             events: self.events_tx.clone(),
             seq: Arc::clone(&self.progress_seq),
             state: Arc::new(Mutex::new((Instant::now(), held))),
-            speeds: Arc::clone(&self.active_bps),
+            speeds: self.speeds.clone(),
+            protocol: ProtocolKind::Unknown,
         }
     }
 }
 
 impl Reporter {
+    pub(super) fn over(self, protocol: ProtocolKind) -> Self {
+        Self { protocol, ..self }
+    }
+
     pub(super) fn send(&self, done: u64, total: Option<u64>, workers: u8, last: bool) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -375,15 +381,13 @@ impl Reporter {
         let speed = u64::try_from(speed).unwrap_or(u64::MAX);
         *state = (Instant::now(), done);
         drop(state);
-        if let Ok(mut speeds) = self.speeds.lock() {
-            speeds.insert(self.id.clone(), (speed, Instant::now()));
-        }
+        let global_bps = self.speeds.report(&self.id, speed);
         let _ = self
             .events
             .send(DownloadEvent::ProgressBatch(ProgressBatch {
                 seq: self.seq.fetch_add(1, Ordering::Relaxed),
                 ts_ms: now_epoch_ms(),
-                global_bps: speed,
+                global_bps,
                 items: vec![DownloadProgressItem {
                     id: self.id.clone(),
                     downloaded_bytes: done,
@@ -391,7 +395,7 @@ impl Reporter {
                     speed_bps: speed,
                     eta_secs: total.and_then(|t| t.saturating_sub(done).checked_div(speed)),
                     active_workers: workers,
-                    protocol: ProtocolKind::Unknown,
+                    protocol: self.protocol,
                     segments: Vec::new(),
                 }],
             }));

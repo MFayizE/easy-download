@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dm_core::error::{CoreError, DbError, NetError, StorageError};
@@ -56,8 +56,10 @@ mod place;
 mod policies;
 pub use policies::spawn_speed_governor;
 mod queue;
+mod speeds;
 mod streams;
 mod target;
+use speeds::Speeds;
 
 const SETTINGS_DB_KEY: &str = "global_settings_v1";
 const SCHEDULE_DB_KEY: &str = "schedule_config_v1";
@@ -183,7 +185,7 @@ pub struct DownloadManager {
     started_at: Instant,
     portable: bool,
     progress_seq: Arc<AtomicU64>,
-    active_bps: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
+    speeds: Speeds,
     active_protocols: Arc<Mutex<HashMap<String, ProtocolKind>>>,
     pub postproc: Arc<DaemonPostProc>,
     pub protocols: Arc<DaemonProtocols>,
@@ -298,7 +300,7 @@ impl DownloadManager {
             started_at: Instant::now(),
             portable,
             progress_seq: Arc::new(AtomicU64::new(1)),
-            active_bps: Arc::new(Mutex::new(HashMap::new())),
+            speeds: Speeds::default(),
             active_protocols: Arc::new(Mutex::new(HashMap::new())),
             postproc,
             protocols,
@@ -722,9 +724,7 @@ impl DownloadManager {
     }
 
     fn scrub_ephemeral(&self, id: &str) {
-        if let Ok(mut bps) = self.active_bps.lock() {
-            bps.remove(id);
-        }
+        self.speeds.forget(id);
         if let Ok(mut guard) = self.ephemeral.lock() {
             guard.remove(id);
         }
@@ -1888,7 +1888,7 @@ impl DownloadManager {
                             if_range: probe.etag.clone().or_else(|| probe.last_modified.clone()),
                             total_bytes,
                             progress_seq: Arc::clone(&self.progress_seq),
-                            active_bps: Arc::clone(&self.active_bps),
+                            speeds: self.speeds.clone(),
                             active_protocols: Arc::clone(&self.active_protocols),
                             seg_id: seg.id,
                             seg_start: seg.start,
@@ -2411,6 +2411,11 @@ impl DownloadManager {
             cap: 1,
             cap_learned: false,
         });
+        let protocol = stream.negotiated_protocol();
+        if let Ok(mut protocols) = self.active_protocols.lock() {
+            protocols.insert(id.to_owned(), protocol);
+        }
+        let report = self.reporter(id, 0).over(protocol);
         let mut offset: u64 = 0;
         loop {
             let asked = Instant::now();
@@ -2452,6 +2457,7 @@ impl DownloadManager {
                         };
                     }
                     offset = offset.saturating_add(len);
+                    report.send(offset, probe.total_bytes, 1, false);
                 }
                 Err(NetError::Cancelled) => {
                     return TransferOutcome::Paused {
@@ -2660,11 +2666,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .pending_queue
                 .lock()
                 .map_or(0, |q| u64::try_from(q.len()).unwrap_or(0));
-            let global_bps = mgr.active_bps.lock().map_or(0, |mut map| {
-                map.retain(|_, (_, ts)| ts.elapsed() <= Duration::from_secs(5));
-                map.values()
-                    .fold(0u64, |acc, (bps, _)| acc.saturating_add(*bps))
-            });
+            let global_bps = mgr.speeds.total();
             let eff = mgr.effective_limit();
             Ok(DownloadStatsResponse {
                 counts_by_state,
@@ -3000,6 +3002,9 @@ impl DaemonService for DaemonServiceAdapter {
                 .await
                 .map_err(db_to_api_error)?;
             mgr.add_pause_reasons(&mut items);
+            for item in &mut items {
+                mgr.add_live_bytes(item);
+            }
             target::look_for_files(&mut items).await;
             let next_cursor = if items.len() == usize::try_from(limit).unwrap_or(0) {
                 items.last().map(|d| d.id.clone())
@@ -3075,9 +3080,7 @@ impl DaemonService for DaemonServiceAdapter {
         Box::pin(async move {
             let mut detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
             mgr.add_pause_reasons(std::slice::from_mut(&mut detail.summary));
-            if detail.summary.state == DownloadState::Running {
-                mgr.add_live_bytes(&mut detail.summary);
-            }
+            mgr.add_live_bytes(&mut detail.summary);
             if detail.summary.state == DownloadState::Completed {
                 let presence = mgr
                     .store
@@ -3196,9 +3199,7 @@ impl DaemonService for DaemonServiceAdapter {
                         mgr.emit_state_change(&id, prev, DownloadState::Paused);
                     }
                 }
-                if let Ok(mut bps) = mgr.active_bps.lock() {
-                    bps.remove(&id);
-                }
+                mgr.speeds.forget(&id);
             }
 
             // "Pause all" also turns every automatic pause into the user's.
@@ -4627,6 +4628,31 @@ fn core_to_api_error(err: CoreError) -> ApiError {
 type LiveProgressMap = Arc<Mutex<HashMap<u32, (u64, Instant, f64, Option<Instant>)>>>;
 type SegBoundsMap = Arc<Mutex<HashMap<u32, Arc<Mutex<(u64, u64)>>>>>;
 
+/// The segments as they are now, for the eye. A stored cursor stops at the last whole block of
+/// 1 MiB, so slow connections would show `0` for up to a minute.
+fn live_segments(stored: &[SegmentCheckpoint], live: &LiveProgressMap) -> Vec<SegmentProgress> {
+    let live = live.lock().unwrap_or_else(PoisonError::into_inner);
+    stored
+        .iter()
+        .map(|s| {
+            let (cursor, bps) = live
+                .get(&s.segment_id)
+                .map_or((0, 0.0), |&(cursor, _, bps, _)| (cursor, bps));
+            // The end moves when the segment is split.
+            let cursor = cursor.min(s.end_offset).max(s.verified_cursor);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let bps = if cursor < s.end_offset { bps as u64 } else { 0 };
+            SegmentProgress {
+                id: s.segment_id,
+                start: s.start_offset,
+                end: s.end_offset,
+                cursor,
+                bps,
+            }
+        })
+        .collect()
+}
+
 struct SegmentWorkerCtx {
     transport: Arc<SecureHttpTransport>,
     meter: Arc<TransferMeter>,
@@ -4654,7 +4680,7 @@ struct SegmentWorkerCtx {
     if_range: Option<String>,
     total_bytes: u64,
     progress_seq: Arc<AtomicU64>,
-    active_bps: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
+    speeds: Speeds,
     active_protocols: Arc<Mutex<HashMap<String, ProtocolKind>>>,
     seg_id: u32,
     seg_start: u64,
@@ -4663,6 +4689,16 @@ struct SegmentWorkerCtx {
     is_hedge: bool,
     worker_cancel: CancellationToken,
     seg_cancel: CancellationToken,
+}
+
+/// The speed of the last seconds, over all connections. The first second has only an average.
+fn speed_now(meter: &TransferMeter, streamed: u64, since: Instant) -> u64 {
+    let measured = meter.read().speed_bps;
+    if measured > 0 {
+        return measured;
+    }
+    let ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
+    streamed.saturating_mul(1000) / ms.max(1)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -4859,30 +4895,23 @@ fn spawn_segment_worker(
                     *t = Instant::now();
                 }
                 if let Ok(cvs) = ctx.storage.flush_and_sync(&ctx.handle).await {
-                    let dl_bytes: u64 = snapshot
+                    let stored_bytes: u64 = snapshot
                         .iter()
                         .map(|s| s.verified_cursor.saturating_sub(s.start_offset))
                         .sum();
                     let _ = ctx
                         .store
-                        .commit_checkpoint(&ctx.dl_id, dl_bytes, &snapshot, &cvs)
+                        .commit_checkpoint(&ctx.dl_id, stored_bytes, &snapshot, &cvs)
                         .await;
-                    let agg_elapsed_ms = u64::try_from(ctx.epoch_origin.elapsed().as_millis())
-                        .unwrap_or(1)
-                        .max(1);
-                    let aggregate_bps = ctx
-                        .streamed_total
-                        .load(Ordering::Relaxed)
-                        .saturating_mul(1000)
-                        / agg_elapsed_ms;
-                    if let Ok(mut bps_map) = ctx.active_bps.lock() {
-                        bps_map.insert(ctx.dl_id.clone(), (aggregate_bps, Instant::now()));
-                    }
-                    let global_bps = ctx.active_bps.lock().map_or(aggregate_bps, |mut map| {
-                        map.retain(|_, (_, ts)| ts.elapsed() <= Duration::from_secs(5));
-                        map.values()
-                            .fold(0u64, |acc, (b, _)| acc.saturating_add(*b))
-                    });
+                    let segments = live_segments(&snapshot, &ctx.live_progress);
+                    let here: u64 = segments
+                        .iter()
+                        .map(|s| s.cursor.saturating_sub(s.start))
+                        .sum();
+                    ctx.meter.set_position(here);
+                    let streamed = ctx.streamed_total.load(Ordering::Relaxed);
+                    let speed_bps = speed_now(&ctx.meter, streamed, ctx.epoch_origin);
+                    let global_bps = ctx.speeds.report(&ctx.dl_id, speed_bps);
                     let seq = ctx.progress_seq.fetch_add(1, Ordering::Relaxed);
                     let _ = ctx.events_tx.send(DownloadEvent::ProgressBatch(
                         dm_protocol::v1::ProgressBatch {
@@ -4891,25 +4920,16 @@ fn spawn_segment_worker(
                             global_bps,
                             items: vec![DownloadProgressItem {
                                 id: ctx.dl_id.clone(),
-                                downloaded_bytes: dl_bytes,
+                                downloaded_bytes: here,
                                 total_bytes: Some(ctx.total_bytes),
-                                speed_bps: aggregate_bps,
+                                speed_bps,
                                 eta_secs: ctx
                                     .total_bytes
-                                    .saturating_sub(dl_bytes)
-                                    .checked_div(aggregate_bps),
+                                    .saturating_sub(here)
+                                    .checked_div(speed_bps),
                                 active_workers: u8::try_from(snapshot.len()).unwrap_or(1),
                                 protocol,
-                                segments: snapshot
-                                    .iter()
-                                    .map(|s| SegmentProgress {
-                                        id: s.segment_id,
-                                        start: s.start_offset,
-                                        end: s.end_offset,
-                                        cursor: s.verified_cursor,
-                                        bps,
-                                    })
-                                    .collect(),
+                                segments,
                             }],
                         },
                     ));

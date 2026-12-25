@@ -20,8 +20,8 @@ use dm_ipc::{IpcClient, IpcError};
 use dm_platform::resolve_app_dirs;
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
-    CancelRequest, DownloadState, EnqueueRequest, PriorityMode, RefreshRequest,
-    RefreshVerificationMethod, RelinkRequest, ShutdownRequest,
+    CancelRequest, DownloadEvent, DownloadState, EnqueueRequest, ListFilter, PriorityMode,
+    RefreshRequest, RefreshVerificationMethod, RelinkRequest, ShutdownRequest,
 };
 use http::{HeaderMap, Method, Request, Response, StatusCode};
 use http_body_util::Full;
@@ -509,8 +509,10 @@ async fn slow_file(listener: TcpListener, ranges: bool, total: usize) {
                 ),
                 None => ("200 OK".to_owned(), total),
             };
-            let reply =
-                format!("HTTP/1.1 {status}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n");
+            let accepts = if ranges { "bytes" } else { "none" };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\naccept-ranges: {accepts}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n"
+            );
             if tcp.write_all(reply.as_bytes()).await.is_err() || head.starts_with("head") {
                 return;
             }
@@ -562,6 +564,73 @@ async fn received_bytes_are_reported_before_the_first_block_is_stored() {
         }
         assert!(received > 0, "ranges={ranges}: no bytes after 1.5 s");
         assert!(received < BLOCK_SIZE, "ranges={ranges}: {received}");
+        let request = CancelRequest {
+            delete_partial: true,
+        };
+        client.cancel(&id, request).await.expect("cancel");
+    }
+}
+
+/// At 300 KB/s for each connection, the first block is whole after 3.5 s. Events come before.
+#[tokio::test]
+async fn events_the_list_and_the_details_report_the_same_live_count() {
+    let tmp = TempDir::new().expect("tempdir");
+    let dirs = resolve_app_dirs(Some(tmp.path()), None).expect("dirs");
+    let _runtime = DaemonRuntime::start(DaemonConfig::from_app_dirs(dirs.clone()))
+        .await
+        .expect("start daemon");
+    let client = IpcClient::from_app_dirs(&dirs).expect("client");
+    wait_for_health(&client).await;
+
+    for ranges in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(slow_file(listener, ranges, 20_000_000));
+        let mut events = client.subscribe_events(Some(50)).await.expect("events");
+        let request = serde_json::json!({
+            "url": format!("http://{addr}/live-{ranges}.bin"),
+            "allow_private_network": true,
+        });
+        let request: EnqueueRequest = serde_json::from_value(request).expect("request");
+        let id = client.enqueue(&request).await.expect("enqueue").id;
+
+        let first = async {
+            loop {
+                if let Some(DownloadEvent::ProgressBatch(batch)) =
+                    events.next_event().await.expect("event")
+                    && let Some(item) = batch.items.into_iter().find(|item| item.id == id)
+                {
+                    return item;
+                }
+            }
+        };
+        let item = tokio::time::timeout(Duration::from_secs(10), first)
+            .await
+            .expect("no progress");
+        assert!(item.downloaded_bytes > 0, "ranges={ranges}");
+        assert!(item.speed_bps > 0, "ranges={ranges}");
+        assert_eq!(item.segments.is_empty(), !ranges);
+        if ranges {
+            let of_segments: u64 = item.segments.iter().map(|s| s.cursor - s.start).sum();
+            assert_eq!(item.downloaded_bytes, of_segments);
+        }
+
+        let detail = client.get_download(&id).await.expect("detail").summary;
+        let list = client
+            .list_downloads(&ListFilter::default(), None, None)
+            .await
+            .expect("list");
+        let row = list.items.iter().find(|row| row.id == id).expect("row");
+        for (place, bytes) in [
+            ("details", detail.downloaded_bytes),
+            ("list", row.downloaded_bytes),
+        ] {
+            assert!(
+                bytes >= item.downloaded_bytes,
+                "ranges={ranges}: {place} went back from {} to {bytes}",
+                item.downloaded_bytes
+            );
+        }
         let request = CancelRequest {
             delete_partial: true,
         };

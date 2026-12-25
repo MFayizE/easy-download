@@ -150,9 +150,7 @@ impl DownloadManager {
         if let Ok(mut meters) = self.meters.lock() {
             meters.remove(id);
         }
-        if let Ok(mut speeds) = self.active_bps.lock() {
-            speeds.remove(id);
-        }
+        self.speeds.forget(id);
     }
 
     /// The meter of a running transfer.
@@ -166,10 +164,13 @@ impl DownloadManager {
 
     /// The stored count has only whole blocks and is seconds old; without ranges it stays `0` to
     /// the end. A browser hands its download over once this one has received bytes, so it needs
-    /// the count of now.
+    /// the count of now. Every answer has the same count as the events, or a bar would go back.
     pub(super) fn add_live_bytes(&self, summary: &mut DownloadSummary) {
-        let received = self.meter(&summary.id).received();
-        let live = summary.total_bytes.map_or(received, |t| received.min(t));
+        if summary.state != DownloadState::Running {
+            return;
+        }
+        let here = self.meter(&summary.id).position();
+        let live = summary.total_bytes.map_or(here, |t| here.min(t));
         summary.downloaded_bytes = summary.downloaded_bytes.max(live);
     }
 

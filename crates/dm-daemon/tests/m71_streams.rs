@@ -262,6 +262,23 @@ struct Bed {
 }
 
 impl Bed {
+    /// The bytes of the segments that the database calls complete.
+    fn stored_bytes(&self, id: &str) -> i64 {
+        let dirs = resolve_app_dirs(Some(&self.portable), None).expect("dirs");
+        let db = rusqlite::Connection::open_with_flags(
+            dirs.db_path(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open the database");
+        db.busy_timeout(Duration::from_secs(5)).expect("busy");
+        db.query_row(
+            "SELECT COALESCE(SUM(bytes), 0) FROM stream_segments WHERE download_id = ?1",
+            [id],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("sum")
+    }
+
     async fn new() -> Self {
         let dir = TempDir::new().expect("tempdir");
         let portable = dir.path().join("portable");
@@ -394,6 +411,11 @@ async fn an_encrypted_stream_is_saved_and_leaves_no_key_behind() {
     })
     .await;
     client.pause(&id).await.expect("pause");
+    // The answer comes after 3 s at the latest. A slow disk may still be busy then.
+    wait_for(&client, &id, "the pause", |d| {
+        d.summary.state == DownloadState::Paused
+    })
+    .await;
     bed.site.stall.store(false, Ordering::SeqCst);
     client
         .resume(&id, ResumeRequest::default())
@@ -453,14 +475,10 @@ async fn a_daemon_killed_while_downloading_fetches_only_the_missing_segments() {
         d.summary.downloaded_bytes == half
     })
     .await;
-    // Bytes count as soon as they arrive. The list shows only what is safe on the disk.
-    for _ in 0..200 {
-        let list = client
-            .list_downloads(&ListFilter::default(), Some(10), None)
-            .await;
-        if list.expect("list").items[0].downloaded_bytes == half {
-            break;
-        }
+    // Bytes count as soon as they arrive. The database has only what is safe on the disk.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while bed.stored_bytes(&id).cast_unsigned() < half {
+        assert!(Instant::now() < deadline, "the first half was not stored");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     drop(daemon);

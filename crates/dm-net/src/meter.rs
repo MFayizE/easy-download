@@ -91,6 +91,8 @@ struct State {
     connections: Connections,
     /// Bytes of the whole transfer.
     received: u64,
+    /// See [`TransferMeter::position`].
+    position: Option<u64>,
     /// Since when `connections.active` has not changed.
     steady_since: Option<Instant>,
     /// Start of the measurement for this number of connections, and `received` at that time.
@@ -153,10 +155,17 @@ impl TransferMeter {
         state.received += work.bytes;
     }
 
-    /// Bytes received since this run of the transfer started, stored safely or not.
+    /// Tells how much of the file is here, with what earlier runs left.
+    pub fn set_position(&self, bytes: u64) {
+        self.lock().position = Some(bytes);
+    }
+
+    /// How much of the file is here, stored safely or not. Until the first
+    /// [`set_position`](Self::set_position), what this run received.
     #[must_use]
-    pub fn received(&self) -> u64 {
-        self.lock().received
+    pub fn position(&self) -> u64 {
+        let state = self.lock();
+        state.position.unwrap_or(state.received)
     }
 
     /// Reports the number of connections; call it about twice a second.
@@ -295,6 +304,16 @@ mod tests {
             network: Duration::from_millis(1),
             ..Work::default()
         }
+    }
+
+    #[test]
+    fn the_position_replaces_the_count_of_this_run() {
+        let meter = TransferMeter::default();
+        meter.record(bytes(10));
+        assert_eq!(meter.position(), 10);
+        meter.set_position(500);
+        meter.record(bytes(10));
+        assert_eq!(meter.position(), 500);
     }
 
     #[test]

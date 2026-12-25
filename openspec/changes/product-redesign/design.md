@@ -24,6 +24,10 @@ Every screen of the three packages was looked at in both themes and in several w
 | The free space was read before the daemon answered | For a moment, the number of another drive | It is read when the connection is there, and never guessed |
 | A filter or a search hid the list while details were open | The list had no height | Open details keep their place, and close when their download is removed |
 | The extension saved its list of videos after each new address, also without a video | A newer list could be overwritten | It saves only a change |
+| A download from a server without ranges sent no progress at all | 0 B and no speed until the end | It reports its progress every 500 ms |
+| The events counted whole blocks of 1 MiB for each connection only | 0 % for up to a minute on a slow line, and a bar that went back | Events, list and details have the same live count. What is safe on the disk is still stored by whole blocks |
+| A video sent its own speed as the total, and other downloads sent the average since their start | Two speeds for one download on one screen, and a total that jumped | One table of speeds, measured over the last 5 s |
+| "Remove" in the web page moved when the state changed | A click could miss it | It has a fixed place |
 
 ## 2. Decisions
 
