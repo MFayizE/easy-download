@@ -1,4 +1,4 @@
-/* Downdeck Semantic Design Tokens (docs/design/MASTER.md §2–4, §6–7)
+/* Downdeck Semantic Design Tokens (Brand Kit v1.0.0 — Single Source of Truth)
  * Zero backdrop-filter, blur, gradients, glows, or remote fonts/CDNs: the only font is bundled.
  * Light defaults + dark emitted twice (`[data-theme="dark"]` and `prefers-color-scheme: dark`).
  */
@@ -15,32 +15,39 @@
 :root {
   color-scheme: light dark;
 
-  /* Surfaces */
+  /* Surfaces (Brand Kit: Surface Alt #F5F8FF, Pure White #FFFFFF, Pale Blue #E6F0FF) */
   --bg-app: #f5f8ff;
   --bg-surface: #ffffff;
-  --bg-subtle: #edf2fc;
+  --bg-subtle: #eef3fc;
   --bg-hover: #e6f0ff;
-  --bg-selected: #d8e7ff;
-  --bg-overlay: rgba(11, 18, 32, 0.45);
+  --bg-selected: #dbe8ff;
+  --bg-overlay: rgba(11, 18, 32, 0.48);
 
   /* Lines */
-  --line-hairline: #d6e2f5;
+  --line-hairline: #dde6f5;
+  --line-control: #c5d4ec;
   --line-strong: #73839e;
 
-  /* Text */
+  /* Text (Brand Kit: Ink Slate #0B1220, Slate Secondary #33415C, Slate Muted #52607A) */
   --text-primary: #0b1220;
   --text-secondary: #33415c;
   --text-muted: #52607a;
 
-  /* Accent & Status */
+  /* Accent & Status (Brand Kit: Cobalt #1F5FD1, Hover #184DB0, Success #12805C, Warning #B86E00, Error #C9372C) */
   --accent: #1f5fd1;
   --accent-hover: #184db0;
+  --accent-subtle: #e6f0ff;
+  --accent-ring: rgba(31, 95, 209, 0.22);
   --on-accent: #ffffff;
   --status-success: #0f7050;
+  --status-success-bg: #e7f6f0;
   --status-warning: #945700;
+  --status-warning-bg: #fdf3e1;
   --status-danger: #bd2f25;
+  --status-danger-bg: #fdeceb;
   --on-danger: #ffffff;
   --status-info: #184db0;
+  --status-info-bg: #e6f0ff;
   --focus-ring: #1f5fd1;
 
   /* Typography */
@@ -51,13 +58,14 @@
     "Liberation Mono", monospace;
 
   --fs-xs: 11px;
-  --fs-sm: 12px;
-  --fs-md: 13px;
+  --fs-sm: 12.5px;
+  --fs-md: 13.5px;
   --fs-lg: 15px;
-  --fs-xl: 18px;
+  --fs-xl: 20px;
   --fw-regular: 400;
   --fw-medium: 500;
   --fw-semibold: 600;
+  --fw-bold: 700;
 
   /* Spacing & sizing */
   --sp-1: 4px;
@@ -65,25 +73,29 @@
   --sp-3: 12px;
   --sp-4: 16px;
   --sp-5: 24px;
-  --row-h: 36px;
-  --header-h: 32px;
-  --toolbar-h: 40px;
-  --status-h: 24px;
-  --sidebar-w: 224px;
-  --sidebar-rail-w: 48px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
+  --row-h: 42px;
+  --header-h: 34px;
+  --toolbar-h: 48px;
+  --status-h: 28px;
+  --sidebar-w: 232px;
+  --sidebar-rail-w: 56px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
   --hairline: 1px;
-  --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.18);
+  --shadow-sm: 0 1px 2px rgba(11, 18, 32, 0.06);
+  --shadow-popover: 0 8px 24px rgba(11, 18, 32, 0.14), 0 2px 6px rgba(11, 18, 32, 0.06);
+  --shadow-dialog: 0 18px 48px rgba(11, 18, 32, 0.22), 0 4px 12px rgba(11, 18, 32, 0.08);
 
   /* Motion */
-  --t-fast: 100ms;
-  --t-ui: 120ms;
+  --t-fast: 110ms;
+  --t-ui: 150ms;
 }
 
 :root[data-density="compact"] {
-  --row-h: 34px;
-  --fs-md: 12px;
+  --row-h: 36px;
+  --fs-md: 12.5px;
 }
 
 :root[data-theme="light"] {
@@ -94,27 +106,38 @@
   color-scheme: dark;
   --bg-app: #0b1220;
   --bg-surface: #111b2e;
-  --bg-subtle: #18243b;
+  --bg-subtle: #162238;
   --bg-hover: #1e2c45;
   --bg-selected: #19325c;
-  --bg-overlay: rgba(0, 0, 0, 0.6);
+  --bg-overlay: rgba(4, 8, 16, 0.68);
 
-  --line-hairline: #243554;
+  --line-hairline: #1f2f4d;
+  --line-control: #2d4268;
   --line-strong: #6c80a1;
 
   --text-primary: #f1f5fd;
   --text-secondary: #c3d2ec;
-  --text-muted: #9aaec9;
+  --text-muted: #8ea4c4;
 
   --accent: #6ea4ff;
   --accent-hover: #8ab6ff;
+  --accent-subtle: #162b4d;
+  --accent-ring: rgba(110, 164, 255, 0.28);
   --on-accent: #0b1220;
   --status-success: #3dd69f;
+  --status-success-bg: #10322b;
   --status-warning: #f0b43a;
+  --status-warning-bg: #362811;
   --status-danger: #ff7b72;
+  --status-danger-bg: #3a1920;
   --on-danger: #0b1220;
   --status-info: #6cc0ff;
+  --status-info-bg: #142c4c;
   --focus-ring: #6ea4ff;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.24);
+  --shadow-dialog: 0 22px 56px rgba(0, 0, 0, 0.56), 0 4px 14px rgba(0, 0, 0, 0.3);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -122,33 +145,45 @@
     color-scheme: dark;
     --bg-app: #0b1220;
     --bg-surface: #111b2e;
-    --bg-subtle: #18243b;
+    --bg-subtle: #162238;
     --bg-hover: #1e2c45;
     --bg-selected: #19325c;
-    --bg-overlay: rgba(0, 0, 0, 0.6);
+    --bg-overlay: rgba(4, 8, 16, 0.68);
 
-    --line-hairline: #243554;
+    --line-hairline: #1f2f4d;
+    --line-control: #2d4268;
     --line-strong: #6c80a1;
 
     --text-primary: #f1f5fd;
     --text-secondary: #c3d2ec;
-    --text-muted: #9aaec9;
+    --text-muted: #8ea4c4;
 
     --accent: #6ea4ff;
     --accent-hover: #8ab6ff;
+    --accent-subtle: #162b4d;
+    --accent-ring: rgba(110, 164, 255, 0.28);
     --on-accent: #0b1220;
     --status-success: #3dd69f;
+    --status-success-bg: #10322b;
     --status-warning: #f0b43a;
+    --status-warning-bg: #362811;
     --status-danger: #ff7b72;
+    --status-danger-bg: #3a1920;
     --on-danger: #0b1220;
     --status-info: #6cc0ff;
+    --status-info-bg: #142c4c;
     --focus-ring: #6ea4ff;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.24);
+    --shadow-dialog: 0 22px 56px rgba(0, 0, 0, 0.56), 0 4px 14px rgba(0, 0, 0, 0.3);
   }
 }
 
 @media (prefers-contrast: more) {
   :root {
     --line-hairline: var(--line-strong);
+    --line-control: var(--line-strong);
   }
 }
 
@@ -173,6 +208,7 @@
     --bg-hover: Highlight;
     --bg-selected: Highlight;
     --line-hairline: CanvasText;
+    --line-control: CanvasText;
     --line-strong: CanvasText;
     --text-primary: CanvasText;
     --text-secondary: CanvasText;

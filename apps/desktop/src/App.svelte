@@ -386,7 +386,7 @@
           rowOrder={deck.rowOrder}
           rowMap={deck.rowMap}
           totalCount={deck.total}
-          rowHeight={prefs.density === "compact" ? 34 : 36}
+          rowHeight={prefs.density === "compact" ? 36 : 42}
           bottomPaddingPx={coveredPx}
           columns={prefs.columns}
           sort={prefs.sort}

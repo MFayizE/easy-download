@@ -108,7 +108,7 @@
     align-items: center;
     gap: var(--sp-3);
     height: var(--toolbar-h);
-    padding: 0 var(--sp-3);
+    padding: 0 var(--sp-4);
     border-bottom: var(--hairline) solid var(--line-hairline);
     background: var(--bg-surface);
     position: relative;
@@ -117,7 +117,7 @@
   .part {
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
+    gap: 6px;
   }
   .right {
     flex: 1;
@@ -125,27 +125,39 @@
     min-width: 0;
   }
   .count {
-    padding-right: var(--sp-1);
-    color: var(--text-secondary);
-    font-size: var(--fs-sm);
+    padding: 3px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--accent-subtle);
+    color: var(--accent);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
     white-space: nowrap;
   }
   .search {
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
-    flex: 0 1 240px;
-    min-width: 64px;
-    height: 28px;
-    padding: 0 var(--sp-2);
-    border: var(--hairline) solid var(--line-strong);
+    gap: var(--sp-2);
+    flex: 0 1 264px;
+    min-width: 80px;
+    height: 32px;
+    padding: 0 10px;
+    border: var(--hairline) solid var(--line-control);
     border-radius: var(--radius-sm);
-    background: var(--bg-app);
-    color: var(--text-secondary);
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    transition:
+      background-color var(--t-fast) ease,
+      border-color var(--t-fast) ease,
+      box-shadow var(--t-fast) ease;
+  }
+  .search:hover {
+    border-color: var(--line-strong);
   }
   .search:focus-within {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 1px;
+    background: var(--bg-surface);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-ring);
+    color: var(--accent);
   }
   .search input {
     flex: 1;
@@ -163,13 +175,14 @@
   .palette {
     display: flex;
     align-items: center;
-    height: 28px;
-    padding: 0 var(--sp-1);
-    border: 0;
+    height: 32px;
+    padding: 0 6px;
+    border: var(--hairline) solid transparent;
     border-radius: var(--radius-sm);
     background: transparent;
     white-space: nowrap;
     cursor: pointer;
+    transition: background-color var(--t-fast) ease;
   }
   .palette:hover {
     background: var(--bg-hover);

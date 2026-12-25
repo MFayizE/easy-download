@@ -184,14 +184,14 @@
 <style>
   .layout {
     display: grid;
-    grid-template-columns: 216px minmax(0, 1fr);
-    height: min(620px, 78vh);
+    grid-template-columns: 228px minmax(0, 1fr);
+    height: min(640px, 80vh);
   }
   nav {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: var(--sp-3) var(--sp-2);
+    gap: 3px;
+    padding: var(--sp-3);
     border-right: var(--hairline) solid var(--line-hairline);
     background: var(--bg-app);
     overflow-y: auto;
@@ -202,14 +202,14 @@
   }
   .search > :global(svg) {
     position: absolute;
-    top: 6px;
-    left: var(--sp-2);
-    color: var(--text-secondary);
+    top: 9px;
+    left: 10px;
+    color: var(--text-muted);
     pointer-events: none;
   }
   .search .input {
     width: 100%;
-    padding-left: 28px;
+    padding-left: 32px;
   }
   nav .hint {
     padding: 0 var(--sp-2) var(--sp-1);
@@ -217,32 +217,42 @@
   .entry {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    min-height: 32px;
-    padding: var(--sp-1) var(--sp-2);
+    gap: 10px;
+    min-height: 34px;
+    padding: 0 10px;
     border: 0;
     border-radius: var(--radius-sm);
     background: transparent;
     color: var(--text-secondary);
     font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
     text-align: left;
     cursor: pointer;
+    transition:
+      background-color var(--t-fast) ease,
+      color var(--t-fast) ease;
   }
   .entry:hover {
     background: var(--bg-hover);
+    color: var(--text-primary);
   }
   .entry[aria-current] {
     background: var(--bg-selected);
     color: var(--text-primary);
     font-weight: var(--fw-semibold);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .entry[aria-current] > :global(.icon) {
+    color: var(--accent);
   }
   small {
     display: block;
-    color: var(--text-secondary);
+    color: var(--text-muted);
     font-size: var(--fs-xs);
   }
   .body {
-    padding: var(--sp-4);
+    padding: 20px;
+    background: var(--bg-app);
     overflow-y: auto;
   }
   .body > section[hidden] {
@@ -255,7 +265,7 @@
   }
   @media (max-width: 800px) {
     .layout {
-      grid-template-columns: 176px minmax(0, 1fr);
+      grid-template-columns: 184px minmax(0, 1fr);
     }
   }
 </style>

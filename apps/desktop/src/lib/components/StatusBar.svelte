@@ -51,31 +51,41 @@
     align-items: center;
     gap: var(--sp-3);
     height: var(--status-h);
-    padding: 0 var(--sp-3);
+    padding: 0 var(--sp-4);
     border-top: var(--hairline) solid var(--line-hairline);
-    background: var(--bg-surface);
-    color: var(--text-secondary);
+    background: var(--bg-app);
+    color: var(--text-muted);
     font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
     white-space: nowrap;
     overflow: hidden;
   }
+  .status-bar > .num {
+    color: var(--text-primary);
+    font-weight: var(--fw-semibold);
+  }
   .badge {
-    padding: 0 6px;
+    padding: 1px 7px;
   }
   .after {
     display: inline-flex;
     align-items: center;
-    gap: var(--sp-1);
+    gap: 6px;
     margin-left: auto;
   }
   .after :global(select) {
     height: 22px;
-    border: 0;
+    padding: 0 6px;
+    border: var(--hairline) solid transparent;
     border-radius: var(--radius-sm);
-    background: var(--bg-surface);
+    background: transparent;
     color: var(--text-primary);
     font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
     cursor: pointer;
+  }
+  .after :global(select:hover) {
+    background: var(--bg-hover);
   }
   .after :global(select:focus-visible) {
     outline-offset: -2px;

@@ -203,9 +203,10 @@
   form {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-3);
+    gap: var(--sp-4);
     height: 100%;
-    padding: var(--sp-4);
+    padding: 20px;
+    background: var(--bg-surface);
   }
   .files {
     display: flex;
@@ -216,32 +217,43 @@
   }
   .actions {
     margin-top: auto;
+    padding-top: var(--sp-2);
+    border-top: var(--hairline) solid var(--line-hairline);
   }
   .about {
     display: flex;
     gap: var(--sp-2);
     justify-content: space-between;
     min-width: 0;
+    font-size: var(--fs-xs);
+    color: var(--text-muted);
   }
   .size {
     flex: none;
+    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
   }
   .path {
     flex: 1;
     align-self: center;
     min-width: 0;
+    padding: 7px 10px;
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-sm);
+    background: var(--bg-app);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-size: var(--fs-sm);
     color: var(--text-primary);
   }
   .recent {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--sp-1);
+    gap: 6px;
   }
   .recent .btn {
-    max-width: 100px;
+    max-width: 120px;
   }
 </style>

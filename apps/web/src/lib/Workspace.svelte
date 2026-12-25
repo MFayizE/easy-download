@@ -170,13 +170,13 @@
     min-width: 0;
   }
   .toolbar {
-    min-height: 48px;
+    min-height: var(--toolbar-h);
     flex-shrink: 0;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-2) var(--sp-3);
-    padding: var(--sp-2) var(--sp-3);
+    padding: var(--sp-2) var(--sp-4);
     background: var(--bg-surface);
     border-bottom: var(--hairline) solid var(--line-hairline);
   }
@@ -186,23 +186,23 @@
   .group {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: 6px;
   }
   .search {
     position: relative;
-    flex: 1 1 120px;
+    flex: 1 1 140px;
     max-width: 280px;
   }
   .search > :global(.icon) {
     position: absolute;
-    left: var(--sp-2);
+    left: 10px;
     top: calc(50% - 8px);
     color: var(--text-muted);
     pointer-events: none;
   }
   .search input {
     width: 100%;
-    padding-left: 30px;
+    padding-left: 32px;
   }
   .status {
     margin-left: auto;
@@ -210,6 +210,7 @@
   }
   .status .num {
     min-width: 72px;
+    font-weight: var(--fw-semibold);
   }
   .badge {
     text-transform: capitalize;
@@ -217,17 +218,24 @@
   .link {
     display: inline-flex;
     align-items: center;
-    gap: var(--sp-1);
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
     text-transform: capitalize;
   }
   .link.live {
+    background: var(--status-success-bg);
     color: var(--status-success);
   }
   .link.reconnecting,
   .link.connecting {
+    background: var(--status-warning-bg);
     color: var(--status-warning);
   }
   .link.closed {
+    background: var(--status-danger-bg);
     color: var(--status-danger);
   }
   .main {

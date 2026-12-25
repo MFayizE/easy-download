@@ -7,7 +7,7 @@ Specify the Svelte 5 + Vite + TypeScript WebView UI (design system: `docs/design
 ## Requirements
 
 ### Requirement: Virtualized 50,000-Row Queue and History Table
-The queue and history views SHALL render through `@tanstack/svelte-virtual` with fixed `34–36 px` rows, a sticky sortable header, multi-select, keyboard navigation (arrows, `Space`, `Enter`, `Delete`), and a context menu. Scrolling a 50,000-row dataset MUST sustain `60 fps` with at most 40 live row elements and a windowed data cache.
+The queue and history views SHALL render through `@tanstack/svelte-virtual` with fixed `36–42 px` rows (`36 px` compact, `42 px` standard), a sticky sortable header, multi-select, keyboard navigation (arrows, `Space`, `Enter`, `Delete`), and a context menu. Scrolling a 50,000-row dataset MUST sustain `60 fps` with at most 40 live row elements and a windowed data cache.
 
 #### Scenario: Scroll performance at 50,000 rows
 - **WHEN** a scripted scroll runs over 50,000 seeded rows in the packaged app on each Tier-1 OS

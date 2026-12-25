@@ -68,18 +68,18 @@ const CSS = `
   height: 32px;
   padding: 0 12px;
   margin: 0;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 8px;
-  background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  background: #1f5fd1;
   color: #ffffff;
   font: 600 12.5px/1 system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, sans-serif;
   letter-spacing: -0.01em;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28), 0 1px 2px rgba(0, 0, 0, 0.16);
-  transition: background 120ms ease, transform 100ms ease;
+  box-shadow: 0 4px 14px rgba(11, 18, 32, 0.28), 0 1px 2px rgba(11, 18, 32, 0.16);
+  transition: background-color 110ms ease, transform 100ms ease;
 }
-.pill:hover { background: linear-gradient(180deg, #3b82f6 0%, #1d4ed8 100%); }
+.pill:hover { background: #184db0; }
 .pill:active { transform: translateY(0.5px); }
 .pill[aria-disabled="true"] { opacity: 0.72; cursor: default; }
 .pill:focus-visible, .opt:focus-visible, .close:focus-visible, .fallback:focus-visible {
@@ -257,45 +257,45 @@ const CSS = `
 
 @media (prefers-color-scheme: dark) {
   .pill {
-    border-color: rgba(148, 163, 184, 0.25);
-    background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+    border-color: rgba(110, 164, 255, 0.3);
+    background: #1f5fd1;
     color: #ffffff;
   }
-  .pill:hover { background: linear-gradient(180deg, #60a5fa 0%, #2563eb 100%); }
+  .pill:hover { background: #3b7be8; }
   .toast {
-    border-color: rgba(148, 163, 184, 0.22);
-    background: #0f172a;
-    color: #f1f5f9;
+    border-color: #2d4268;
+    background: #111b2e;
+    color: #f1f5fd;
   }
-  .toast[data-tone="ok"] { border-color: rgba(34, 197, 94, 0.4); color: #4ade80; }
-  .toast[data-tone="err"] { border-color: rgba(248, 113, 113, 0.4); color: #f87171; }
+  .toast[data-tone="ok"] { border-color: #3dd69f; color: #3dd69f; }
+  .toast[data-tone="err"] { border-color: #ff7b72; color: #ff7b72; }
   .panel {
-    border-color: rgba(148, 163, 184, 0.22);
-    background: #0f172a;
-    color: #f1f5f9;
+    border-color: #2d4268;
+    background: #111b2e;
+    color: #f1f5fd;
   }
-  .head { border-bottom-color: rgba(148, 163, 184, 0.14); }
-  .title { color: #f8fafc; }
-  .sub { color: #94a3b8; }
-  .close { color: #94a3b8; }
-  .close:hover { background: rgba(148, 163, 184, 0.14); color: #f8fafc; }
-  .loading { color: #cbd5e1; }
-  .spin { border-color: rgba(96, 165, 250, 0.24); border-top-color: #60a5fa; }
-  .divider { background: rgba(148, 163, 184, 0.14); }
-  .opt { color: #f1f5f9; }
-  .opt:hover:not(:disabled) { background: rgba(96, 165, 250, 0.16); }
-  .badge { background: rgba(96, 165, 250, 0.2); color: #93c5fd; }
-  .badge[data-kind="4k"] { background: rgba(192, 132, 252, 0.22); color: #d8b4fe; }
-  .badge[data-kind="audio"] { background: rgba(52, 211, 153, 0.2); color: #6ee7b7; }
-  .opt-right { color: #94a3b8; }
-  .fmt { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
-  .msg { color: #fca5a5; }
+  .head { border-bottom-color: #1f2f4d; }
+  .title { color: #f1f5fd; }
+  .sub { color: #8ea4c4; }
+  .close { color: #8ea4c4; }
+  .close:hover { background: #1e2c45; color: #f1f5fd; }
+  .loading { color: #c3d2ec; }
+  .spin { border-color: rgba(110, 164, 255, 0.24); border-top-color: #6ea4ff; }
+  .divider { background: #1f2f4d; }
+  .opt { color: #f1f5fd; }
+  .opt:hover:not(:disabled) { background: #19325c; }
+  .badge { background: #162b4d; color: #6ea4ff; }
+  .badge[data-kind="4k"] { background: #19325c; color: #8ab6ff; }
+  .badge[data-kind="audio"] { background: #10322b; color: #3dd69f; }
+  .opt-right { color: #8ea4c4; }
+  .fmt { background: #162238; color: #c3d2ec; }
+  .msg { color: #ff7b72; }
   .fallback {
-    border-color: rgba(96, 165, 250, 0.35);
-    background: rgba(96, 165, 250, 0.14);
-    color: #93c5fd;
+    border-color: #2d4268;
+    background: #162b4d;
+    color: #6ea4ff;
   }
-  .fallback:hover { background: rgba(96, 165, 250, 0.22); }
+  .fallback:hover { background: #19325c; }
 }
 `;
 

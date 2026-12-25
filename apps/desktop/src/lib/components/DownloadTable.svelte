@@ -40,7 +40,7 @@
     rowOrder,
     rowMap,
     totalCount,
-    rowHeight = 36,
+    rowHeight = 42,
     bottomPaddingPx = 0,
     columns,
     sort,
@@ -523,7 +523,7 @@
                   <div class="td progress-cell" role="gridcell">
                     <div class="bar-track" aria-hidden="true">
                       <div
-                        class="bar-fill"
+                        class={`bar-fill tone-${tone}`}
                         style={`transform:scaleX(${pct / 100});`}
                       ></div>
                     </div>
@@ -536,12 +536,14 @@
                 {:else if col.id === "protocol"}
                   <div class="td mono-center" role="gridcell">{formatProtocol(row.protocol)}</div>
                 {:else if col.id === "status"}
-                  <div class={`td status-cell tone-${tone}`} role="gridcell">
-                    <Icon name={missing ? "alert" : stateIcon(row.state)} size={16} />
-                    <span class="ellipsis">
-                      {missing
-                        ? "File missing"
-                        : formatStateLabel(row.state, row.pauseReason, row.errorCode)}
+                  <div class="td status-cell" role="gridcell">
+                    <span class={`status-pill tone-${tone}`}>
+                      <Icon name={missing ? "alert" : stateIcon(row.state)} size={14} />
+                      <span class="ellipsis">
+                        {missing
+                          ? "File missing"
+                          : formatStateLabel(row.state, row.pauseReason, row.errorCode)}
+                      </span>
                     </span>
                   </div>
                 {:else if col.id === "added"}
@@ -631,16 +633,18 @@
     height: var(--header-h);
     display: grid;
     align-items: center;
-    background: var(--bg-subtle);
+    background: var(--bg-app);
     border-bottom: var(--hairline) solid var(--line-hairline);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-semibold);
-    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: var(--fw-bold);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
     user-select: none;
   }
   .th {
     height: 100%;
-    padding: 0 var(--sp-2);
+    padding: 0 10px;
     display: flex;
     align-items: center;
     position: relative;
@@ -657,11 +661,16 @@
     padding: 0;
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: 4px;
     cursor: pointer;
     color: inherit;
     font: inherit;
-    min-height: 24px;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    min-height: 26px;
+  }
+  .sort-btn:hover {
+    color: var(--text-primary);
   }
   .resize-handle {
     position: absolute;
@@ -687,6 +696,7 @@
     font-size: var(--fs-sm);
     contain: layout style;
     cursor: default;
+    transition: background-color var(--t-fast) ease;
   }
   .row:hover {
     background: var(--bg-hover);
@@ -696,10 +706,10 @@
     background: var(--bg-selected);
   }
   .row.focused {
-    box-shadow: inset 2px 0 0 var(--accent);
+    box-shadow: inset 3px 0 0 var(--accent);
   }
   .td {
-    padding: 0 var(--sp-2);
+    padding: 0 10px;
     overflow: hidden;
     white-space: nowrap;
     display: flex;
@@ -716,29 +726,28 @@
   .name-cell {
     font-weight: var(--fw-medium);
     color: var(--text-primary);
-  }
-  .name-cell {
-    gap: var(--sp-2);
+    gap: 10px;
   }
   .name-cell > :global(.icon) {
-    color: var(--text-secondary);
+    color: var(--text-muted);
+    flex-shrink: 0;
   }
   .name {
     display: flex;
     flex: 1;
     flex-direction: column;
     min-width: 0;
-    line-height: 16px;
+    line-height: 17px;
   }
   .reason {
-    color: var(--text-secondary);
+    color: var(--text-muted);
     font-size: var(--fs-xs);
     font-weight: var(--fw-regular);
     line-height: 14px;
   }
   .quick {
     display: none;
-    gap: var(--sp-1);
+    gap: 4px;
   }
   .row:hover .quick {
     display: flex;
@@ -747,7 +756,7 @@
     font-family: var(--font-mono);
     font-size: var(--fs-xs);
     justify-content: center;
-    color: var(--text-secondary);
+    color: var(--text-muted);
   }
   .progress-cell {
     gap: var(--sp-2);
@@ -756,40 +765,63 @@
     flex: 1;
     height: 6px;
     background: var(--bg-subtle);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: 2px;
+    border-radius: var(--radius-pill);
     overflow: hidden;
   }
   .bar-fill {
     height: 100%;
     width: 100%;
     transform-origin: left center;
+    border-radius: var(--radius-pill);
     background: var(--accent);
+  }
+  .bar-fill.tone-success {
+    background: var(--status-success);
+  }
+  .bar-fill.tone-warning {
+    background: var(--status-warning);
+  }
+  .bar-fill.tone-danger {
+    background: var(--status-danger);
   }
   .pct {
     width: 34px;
     font-size: var(--fs-xs);
-    color: var(--text-secondary);
+    color: var(--text-muted);
   }
   .status-cell {
-    gap: var(--sp-1);
     font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
+    font-weight: var(--fw-semibold);
   }
-  .tone-success {
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+  }
+  .status-pill.tone-success {
+    background: var(--status-success-bg);
     color: var(--status-success);
   }
-  .tone-warning {
+  .status-pill.tone-warning {
+    background: var(--status-warning-bg);
     color: var(--status-warning);
   }
-  .tone-danger {
+  .status-pill.tone-danger {
+    background: var(--status-danger-bg);
     color: var(--status-danger);
   }
-  .tone-info {
+  .status-pill.tone-info {
+    background: var(--status-info-bg);
     color: var(--status-info);
   }
-  .tone-muted {
-    color: var(--text-secondary);
+  .status-pill.tone-muted {
+    background: var(--bg-subtle);
+    color: var(--text-muted);
   }
   .empty-state {
     padding: var(--sp-5) var(--sp-4);
@@ -800,14 +832,15 @@
   .menu {
     position: fixed;
     z-index: 50;
-    min-width: 180px;
-    padding: var(--sp-1);
+    min-width: 200px;
+    padding: 6px;
     background: var(--bg-surface);
-    border: var(--hairline) solid var(--line-strong);
+    border: var(--hairline) solid var(--line-hairline);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-popover);
     display: flex;
     flex-direction: column;
+    gap: 2px;
   }
   .menu-title {
     padding: var(--sp-1) var(--sp-2);

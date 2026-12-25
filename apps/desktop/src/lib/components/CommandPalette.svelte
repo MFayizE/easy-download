@@ -253,11 +253,11 @@
     padding-top: 12vh;
   }
   .palette {
-    width: min(640px, 90vw);
+    width: min(620px, 92vw);
     background: var(--bg-surface);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-popover);
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-dialog);
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -265,8 +265,9 @@
   .input-row {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
+    gap: 10px;
+    min-height: 48px;
+    padding: 0 var(--sp-4);
     border-bottom: var(--hairline) solid var(--line-hairline);
   }
   .input-row input {
@@ -277,14 +278,14 @@
     font-size: var(--fs-md);
     outline: none;
   }
-  .input-row:focus-within {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: -2px;
+  .input-row input::placeholder {
+    color: var(--text-muted);
+    opacity: 1;
   }
   .results {
-    max-height: 360px;
+    max-height: 380px;
     overflow: auto;
-    padding: var(--sp-1);
+    padding: 6px;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -293,8 +294,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--sp-2);
-    padding: 7px var(--sp-2);
+    gap: var(--sp-3);
+    min-height: 36px;
+    padding: 0 10px;
     border: 0;
     border-radius: var(--radius-sm);
     background: transparent;
@@ -302,6 +304,7 @@
     font-size: var(--fs-sm);
     text-align: left;
     cursor: pointer;
+    transition: background-color var(--t-fast) ease;
   }
   .item:hover,
   .item.active {
@@ -309,12 +312,14 @@
   }
   .group {
     color: var(--text-muted);
-    margin-right: 4px;
+    margin-right: 6px;
     font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
   }
   .empty {
-    padding: var(--sp-3);
-    font-size: var(--fs-xs);
+    padding: var(--sp-4);
+    text-align: center;
+    font-size: var(--fs-sm);
     color: var(--text-muted);
   }
 </style>

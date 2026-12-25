@@ -156,7 +156,7 @@
     display: flex;
     align-items: center;
     height: var(--toolbar-h);
-    padding: 0 var(--sp-3);
+    padding: 0 var(--sp-4);
     border-bottom: var(--hairline) solid var(--line-hairline);
   }
   .collapsed .top {
@@ -167,35 +167,46 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    padding: var(--sp-2) 0;
   }
   .foot {
     border-top: var(--hairline) solid var(--line-hairline);
+    padding-top: var(--sp-2);
   }
   .group {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+  }
+  .group + .group {
+    margin-top: var(--sp-2);
   }
   .label {
-    padding: var(--sp-1) var(--sp-2);
+    padding: 6px 10px 4px;
     color: var(--text-muted);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-semibold);
+    font-size: 10.5px;
+    font-weight: var(--fw-bold);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
   .item {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    min-height: 28px;
-    padding: 0 var(--sp-2);
+    gap: 10px;
+    min-height: 32px;
+    padding: 0 10px;
     border: 0;
     border-radius: var(--radius-sm);
     background: transparent;
     color: var(--text-secondary);
     font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
     text-align: left;
     cursor: pointer;
+    transition:
+      background-color var(--t-fast) ease,
+      color var(--t-fast) ease;
   }
   .collapsed .item {
     justify-content: center;
@@ -203,11 +214,16 @@
   }
   .item:hover {
     background: var(--bg-hover);
+    color: var(--text-primary);
   }
   .item.active {
     background: var(--bg-selected);
     color: var(--text-primary);
     font-weight: var(--fw-semibold);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .item.active > :global(.icon) {
+    color: var(--accent);
   }
   .item.warn {
     color: var(--status-warning);
@@ -216,62 +232,91 @@
     flex: 1;
   }
   .count {
-    color: var(--text-secondary);
+    padding: 1px 6px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-subtle);
+    color: var(--text-muted);
     font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+  }
+  .item.active .count {
+    background: var(--bg-surface);
+    color: var(--accent);
+    font-weight: var(--fw-semibold);
   }
   .chips {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--sp-1);
-    padding: 0 var(--sp-2);
+    gap: 6px;
+    padding: 2px var(--sp-2);
   }
   .chip {
     display: inline-flex;
     align-items: center;
-    gap: var(--sp-1);
+    gap: 6px;
     max-width: 100%;
-    min-height: 24px;
-    padding: 0 var(--sp-2);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: 12px;
+    min-height: 26px;
+    padding: 0 10px;
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-pill);
     background: var(--bg-surface);
+    color: var(--text-secondary);
     font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
     cursor: pointer;
+    transition:
+      background-color var(--t-fast) ease,
+      border-color var(--t-fast) ease,
+      color var(--t-fast) ease;
   }
   .chip:hover {
     background: var(--bg-hover);
+    border-color: var(--line-control);
+    color: var(--text-primary);
   }
   .chip[aria-pressed="true"] {
     border-color: var(--accent);
     background: var(--bg-selected);
+    color: var(--text-primary);
+    font-weight: var(--fw-semibold);
+  }
+  .chip .count {
+    padding: 0;
+    background: transparent;
   }
   .footer {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-2);
-    padding: 0 var(--sp-2) var(--sp-2);
+    padding: var(--sp-1) var(--sp-3) var(--sp-3);
+  }
+  .collapsed .footer {
+    justify-content: center;
+    padding: var(--sp-1) var(--sp-2) var(--sp-3);
   }
   .pill {
     display: inline-flex;
     align-items: center;
-    gap: var(--sp-1);
-    min-height: 24px;
-    padding: 0 var(--sp-2);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: 12px;
-    background: var(--bg-surface);
+    gap: 6px;
+    min-height: 26px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--status-info-bg);
     color: var(--status-info);
     font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
+    font-weight: var(--fw-semibold);
   }
   .collapsed .pill {
-    padding: 0 3px;
+    padding: 0 5px;
   }
   .pill.ok {
+    background: var(--status-success-bg);
     color: var(--status-success);
   }
   .pill.err {
+    background: var(--status-danger-bg);
     color: var(--status-danger);
     cursor: pointer;
   }

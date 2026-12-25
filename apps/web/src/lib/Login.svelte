@@ -72,17 +72,19 @@
     align-items: safe center;
     justify-items: center;
     padding: var(--sp-4);
+    background: var(--bg-app);
     overflow-y: auto;
   }
   .card {
-    width: min(380px, 100%);
+    width: min(400px, 100%);
     display: flex;
     flex-direction: column;
     gap: var(--sp-4);
-    padding: var(--sp-5);
+    padding: 28px;
     background: var(--bg-surface);
     border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-dialog);
   }
   .lockup {
     display: flex;
@@ -94,22 +96,24 @@
     margin: var(--sp-3) 0 var(--sp-1);
     font-size: 24px;
     font-weight: 800;
-    line-height: 32px;
+    letter-spacing: -0.035em;
+    line-height: 30px;
   }
   p {
     margin: 0;
   }
   .subtitle {
-    color: var(--text-secondary);
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
   }
   .field input,
   .btn {
-    height: 40px;
+    height: 38px;
   }
   .note {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: var(--sp-1);
+    gap: 6px;
   }
 </style>

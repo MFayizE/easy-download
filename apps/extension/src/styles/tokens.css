@@ -1,4 +1,4 @@
-/* Downdeck Semantic Design Tokens - extension subset (docs/design/MASTER.md §2–4, §6–7).
+/* Downdeck Semantic Design Tokens - extension subset (Brand Kit v1.0.0).
  * Every declaration here MUST match apps/desktop/src/styles/tokens.css verbatim (npm run tokens:parity).
  * Zero backdrop-filter, blur, gradients, glows, or remote fonts/CDNs.
  * Light defaults + dark emitted twice (`[data-theme="dark"]` and `prefers-color-scheme: dark`).
@@ -10,12 +10,13 @@
   /* Surfaces */
   --bg-app: #f5f8ff;
   --bg-surface: #ffffff;
-  --bg-subtle: #edf2fc;
+  --bg-subtle: #eef3fc;
   --bg-hover: #e6f0ff;
-  --bg-selected: #d8e7ff;
+  --bg-selected: #dbe8ff;
 
   /* Lines */
-  --line-hairline: #d6e2f5;
+  --line-hairline: #dde6f5;
+  --line-control: #c5d4ec;
   --line-strong: #73839e;
 
   /* Text */
@@ -26,12 +27,18 @@
   /* Accent & Status */
   --accent: #1f5fd1;
   --accent-hover: #184db0;
+  --accent-subtle: #e6f0ff;
+  --accent-ring: rgba(31, 95, 209, 0.22);
   --on-accent: #ffffff;
   --status-success: #0f7050;
+  --status-success-bg: #e7f6f0;
   --status-warning: #945700;
+  --status-warning-bg: #fdf3e1;
   --status-danger: #bd2f25;
+  --status-danger-bg: #fdeceb;
   --on-danger: #ffffff;
   --status-info: #184db0;
+  --status-info-bg: #e6f0ff;
   --focus-ring: #1f5fd1;
 
   /* Typography */
@@ -41,13 +48,14 @@
     "Liberation Mono", monospace;
 
   --fs-xs: 11px;
-  --fs-sm: 12px;
-  --fs-md: 13px;
+  --fs-sm: 12.5px;
+  --fs-md: 13.5px;
   --fs-lg: 15px;
-  --fs-xl: 18px;
+  --fs-xl: 20px;
   --fw-regular: 400;
   --fw-medium: 500;
   --fw-semibold: 600;
+  --fw-bold: 700;
 
   /* Spacing */
   --sp-1: 4px;
@@ -55,13 +63,16 @@
   --sp-3: 12px;
   --sp-4: 16px;
   --sp-5: 24px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
   --hairline: 1px;
+  --shadow-sm: 0 1px 2px rgba(11, 18, 32, 0.06);
 
   /* Motion */
-  --t-fast: 100ms;
-  --t-ui: 120ms;
+  --t-fast: 110ms;
+  --t-ui: 150ms;
 }
 
 :root[data-theme="light"] {
@@ -72,26 +83,35 @@
   color-scheme: dark;
   --bg-app: #0b1220;
   --bg-surface: #111b2e;
-  --bg-subtle: #18243b;
+  --bg-subtle: #162238;
   --bg-hover: #1e2c45;
   --bg-selected: #19325c;
 
-  --line-hairline: #243554;
+  --line-hairline: #1f2f4d;
+  --line-control: #2d4268;
   --line-strong: #6c80a1;
 
   --text-primary: #f1f5fd;
   --text-secondary: #c3d2ec;
-  --text-muted: #9aaec9;
+  --text-muted: #8ea4c4;
 
   --accent: #6ea4ff;
   --accent-hover: #8ab6ff;
+  --accent-subtle: #162b4d;
+  --accent-ring: rgba(110, 164, 255, 0.28);
   --on-accent: #0b1220;
   --status-success: #3dd69f;
+  --status-success-bg: #10322b;
   --status-warning: #f0b43a;
+  --status-warning-bg: #362811;
   --status-danger: #ff7b72;
+  --status-danger-bg: #3a1920;
   --on-danger: #0b1220;
   --status-info: #6cc0ff;
+  --status-info-bg: #142c4c;
   --focus-ring: #6ea4ff;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -99,32 +119,42 @@
     color-scheme: dark;
     --bg-app: #0b1220;
     --bg-surface: #111b2e;
-    --bg-subtle: #18243b;
+    --bg-subtle: #162238;
     --bg-hover: #1e2c45;
     --bg-selected: #19325c;
 
-    --line-hairline: #243554;
+    --line-hairline: #1f2f4d;
+    --line-control: #2d4268;
     --line-strong: #6c80a1;
 
     --text-primary: #f1f5fd;
     --text-secondary: #c3d2ec;
-    --text-muted: #9aaec9;
+    --text-muted: #8ea4c4;
 
     --accent: #6ea4ff;
     --accent-hover: #8ab6ff;
+    --accent-subtle: #162b4d;
+    --accent-ring: rgba(110, 164, 255, 0.28);
     --on-accent: #0b1220;
     --status-success: #3dd69f;
+    --status-success-bg: #10322b;
     --status-warning: #f0b43a;
+    --status-warning-bg: #362811;
     --status-danger: #ff7b72;
+    --status-danger-bg: #3a1920;
     --on-danger: #0b1220;
     --status-info: #6cc0ff;
+    --status-info-bg: #142c4c;
     --focus-ring: #6ea4ff;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
   }
 }
 
 @media (prefers-contrast: more) {
   :root {
     --line-hairline: var(--line-strong);
+    --line-control: var(--line-strong);
   }
 }
 
@@ -149,6 +179,7 @@
     --bg-hover: Highlight;
     --bg-selected: Highlight;
     --line-hairline: CanvasText;
+    --line-control: CanvasText;
     --line-strong: CanvasText;
     --text-primary: CanvasText;
     --text-secondary: CanvasText;

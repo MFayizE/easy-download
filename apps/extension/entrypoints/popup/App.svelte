@@ -660,9 +660,9 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    width: 340px;
-    max-height: 560px;
-    padding: var(--sp-3);
+    width: 348px;
+    max-height: 580px;
+    padding: 14px;
     overflow: hidden auto;
     background: var(--bg-surface);
   }
@@ -679,28 +679,32 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: var(--sp-1);
-    padding: var(--sp-2);
-    border: var(--hairline) solid var(--line-strong);
+    gap: 6px;
+    padding: 10px 12px;
+    border: var(--hairline) solid transparent;
+    border-left: 3px solid var(--status-info);
     border-radius: var(--radius-sm);
-    background: var(--bg-subtle);
+    background: var(--status-info-bg);
     font-size: var(--fs-sm);
     overflow-wrap: anywhere;
   }
   .notice.warn {
-    border-color: var(--status-warning);
+    border-left-color: var(--status-warning);
+    background: var(--status-warning-bg);
   }
   .notice.err {
-    border-color: var(--status-danger);
+    border-left-color: var(--status-danger);
+    background: var(--status-danger-bg);
   }
   .notice.info {
-    border-color: var(--status-info);
+    border-left-color: var(--status-info);
+    background: var(--status-info-bg);
   }
   .controls,
   .summary {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-1);
+    gap: 6px;
   }
   .controls .btn {
     margin-top: var(--sp-1);
@@ -715,12 +719,15 @@
     gap: var(--sp-3);
     font-size: var(--fs-sm);
     font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
   }
   .speed {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
     margin-right: auto;
+    color: var(--text-primary);
+    font-weight: var(--fw-semibold);
   }
   .buttons {
     display: flex;
@@ -739,9 +746,9 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    padding: var(--sp-2);
+    padding: 10px 12px;
     border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-md);
     background: var(--bg-app);
   }
   .card-toggle {

@@ -1,5 +1,6 @@
-/* Shared controls of the desktop and the Web interface (the same file in both).
- * A component adds only what is special about it.
+/* Shared controls of Desktop, Web, and Extension (byte-for-byte identical across all three).
+ * Built on the Downdeck Brand Kit tokens: crisp surfaces, soft borders, tonal status pills,
+ * responsive inputs with focus rings, and zero gradients or blur.
  */
 
 .btn {
@@ -7,83 +8,131 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  gap: var(--sp-1);
-  min-width: 28px;
-  height: 28px;
-  padding: 0 10px;
-  border: var(--hairline) solid var(--line-strong);
+  gap: 6px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 12px;
+  border: var(--hairline) solid var(--line-control);
   border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
+  background: var(--bg-surface);
   color: var(--text-primary);
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
+  letter-spacing: -0.005em;
   white-space: nowrap;
   cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition:
+    background-color var(--t-fast) ease,
+    border-color var(--t-fast) ease,
+    color var(--t-fast) ease,
+    transform var(--t-fast) ease;
 }
 .btn:hover:not(:disabled) {
   background: var(--bg-hover);
+  border-color: var(--line-strong);
+}
+.btn:active:not(:disabled) {
+  transform: translateY(0.5px);
 }
 .btn.primary {
   border-color: transparent;
   background: var(--accent);
   color: var(--on-accent);
+  font-weight: var(--fw-semibold);
 }
 .btn.primary:hover:not(:disabled) {
   background: var(--accent-hover);
+  border-color: transparent;
 }
 .btn.danger {
   border-color: transparent;
   background: var(--status-danger);
   color: var(--on-danger);
+  font-weight: var(--fw-semibold);
 }
 .btn.ghost {
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
+  color: var(--text-secondary);
 }
 .btn.ghost:hover:not(:disabled) {
   background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--text-primary);
 }
 .btn.ghost.danger {
   color: var(--status-danger);
 }
+.btn.ghost.danger:hover:not(:disabled) {
+  background: var(--status-danger-bg);
+}
 .btn[aria-pressed="true"] {
   border-color: var(--accent);
   background: var(--bg-selected);
+  color: var(--text-primary);
 }
 .btn.small {
-  min-width: 24px;
-  height: 24px;
-  padding: 0 var(--sp-2);
+  min-width: 26px;
+  height: 26px;
+  padding: 0 9px;
   font-size: var(--fs-xs);
 }
 .btn.icon-only {
-  width: 28px;
+  width: 32px;
   padding: 0;
 }
 .btn.icon-only.small {
-  width: 24px;
+  width: 26px;
 }
 .btn:disabled {
-  opacity: 0.55;
+  opacity: 0.48;
   cursor: default;
+  box-shadow: none;
 }
 
+/* Inputs, selects, and textareas */
 .input,
-.field :is(input:not([type="checkbox"]), select, textarea),
-.inline > :is(input:not([type="checkbox"]), select) {
+.field :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
+.inline > :is(input:not([type="checkbox"]):not([type="radio"]), select) {
   min-width: 0;
-  height: 28px;
-  padding: 0 var(--sp-2);
-  border: var(--hairline) solid var(--line-strong);
+  height: 34px;
+  padding: 0 10px;
+  border: var(--hairline) solid var(--line-control);
   border-radius: var(--radius-sm);
-  background: var(--bg-app);
+  background: var(--bg-surface);
   color: var(--text-primary);
   font-size: var(--fs-sm);
+  transition:
+    border-color var(--t-fast) ease,
+    box-shadow var(--t-fast) ease,
+    background-color var(--t-fast) ease;
+}
+.input:hover:not(:disabled),
+.field :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):hover:not(:disabled),
+.inline > :is(input:not([type="checkbox"]):not([type="radio"]), select):hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+.input:focus,
+.field :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus,
+.inline > :is(input:not([type="checkbox"]):not([type="radio"]), select):focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+.input:disabled,
+.field :is(input, select, textarea):disabled {
+  opacity: 0.55;
+  background: var(--bg-subtle);
+  cursor: default;
 }
 textarea.input,
 .field.field textarea {
   height: auto;
-  padding: var(--sp-1) var(--sp-2);
+  min-height: 68px;
+  padding: 8px 10px;
+  line-height: 1.45;
   resize: vertical;
 }
 .input::placeholder,
@@ -92,34 +141,45 @@ textarea.input,
   opacity: 1;
 }
 
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+}
+
 .field {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-1);
+  gap: 5px;
   min-width: 0;
   font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
   color: var(--text-secondary);
 }
 .check {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  min-height: 24px;
+  min-height: 26px;
   font-size: var(--fs-sm);
   color: var(--text-primary);
+  cursor: pointer;
 }
 .inline {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
 }
-.inline > :is(input:not([type="checkbox"]), select) {
+.inline > :is(input:not([type="checkbox"]):not([type="radio"]), select) {
   flex: 1;
 }
 .grid2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: var(--sp-2);
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--sp-3);
   align-items: end;
 }
 .stack {
@@ -128,17 +188,25 @@ textarea.input,
   gap: var(--sp-3);
 }
 details.advanced {
-  padding-top: var(--sp-2);
+  padding-top: var(--sp-3);
   border-top: var(--hairline) solid var(--line-hairline);
 }
 details.advanced > :not(summary) {
   margin-top: var(--sp-3);
 }
 details.advanced > summary {
-  min-height: 24px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 26px;
   color: var(--text-secondary);
-  font-weight: var(--fw-medium);
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-sm);
   cursor: pointer;
+  user-select: none;
+}
+details.advanced > summary:hover {
+  color: var(--text-primary);
 }
 .actions {
   display: flex;
@@ -148,92 +216,115 @@ details.advanced > summary {
   gap: var(--sp-2);
 }
 
+/* Tonal status badges */
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 1px 6px;
-  border: var(--hairline) solid var(--line-strong);
-  border-radius: var(--radius-sm);
+  gap: 4px;
+  padding: 2px 8px;
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-pill);
   background: var(--bg-subtle);
   color: var(--text-secondary);
   font-size: var(--fs-xs);
-  font-weight: var(--fw-medium);
+  font-weight: var(--fw-semibold);
   white-space: nowrap;
 }
 .badge.ok {
-  border-color: var(--status-success);
+  background: var(--status-success-bg);
   color: var(--status-success);
 }
 .badge.warn {
-  border-color: var(--status-warning);
+  background: var(--status-warning-bg);
   color: var(--status-warning);
 }
 .badge.err {
-  border-color: var(--status-danger);
+  background: var(--status-danger-bg);
   color: var(--status-danger);
 }
 .badge.info {
-  border-color: var(--status-info);
+  background: var(--status-info-bg);
   color: var(--status-info);
 }
 
+/* Section panels */
 .panel {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-3);
+  gap: var(--sp-3);
+  padding: var(--sp-4);
   border: var(--hairline) solid var(--line-hairline);
   border-radius: var(--radius-md);
-  background: var(--bg-app);
+  background: var(--bg-surface);
 }
 .panel > .btn.primary {
   align-self: flex-end;
 }
-/* A form in a panel gets a line above it, not a frame in the frame. */
+/* A form in a panel gets a hairline above it, not a box in a box. */
 .panel .panel {
   padding: var(--sp-3) 0 0;
   border-width: var(--hairline) 0 0;
   border-radius: 0;
+  background: transparent;
 }
 .panel > h3 {
   margin: 0;
   font-size: var(--fs-md);
   font-weight: var(--fw-semibold);
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
 }
 
 .hint {
   margin: 0;
   font-size: var(--fs-xs);
-  color: var(--text-secondary);
+  font-weight: var(--fw-regular);
+  line-height: 1.45;
+  color: var(--text-muted);
 }
 .message {
   margin: 0;
-  padding: var(--sp-2);
-  border: var(--hairline) solid currentColor;
+  padding: 9px 12px;
+  border: var(--hairline) solid var(--line-hairline);
+  border-left: 3px solid var(--status-info);
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
+  color: var(--text-primary);
   font-size: var(--fs-sm);
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 .message.ok {
+  border-color: transparent;
+  border-left-color: var(--status-success);
+  background: var(--status-success-bg);
   color: var(--status-success);
 }
 .message.err {
+  border-color: transparent;
+  border-left-color: var(--status-danger);
+  background: var(--status-danger-bg);
   color: var(--status-danger);
 }
 .message.warn {
+  border-color: transparent;
+  border-left-color: var(--status-warning);
+  background: var(--status-warning-bg);
   color: var(--status-warning);
 }
 
 kbd {
-  padding: 1px 5px;
-  border: var(--hairline) solid var(--line-hairline);
-  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border: var(--hairline) solid var(--line-control);
+  border-radius: 5px;
   background: var(--bg-subtle);
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: 10.5px;
+  font-weight: var(--fw-medium);
+  line-height: 1.2;
 }
 
 .ellipsis {
