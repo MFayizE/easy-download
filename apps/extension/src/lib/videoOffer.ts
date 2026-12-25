@@ -19,7 +19,7 @@ export interface VideoSaveChoice {
 }
 
 export interface VideoMessage {
-  type: "video_offer" | "video_qualities" | "video_save";
+  type: "video_offer" | "video_qualities" | "video_save" | "video_mute_host";
   /** The address of the video. `null`: the page feeds the video itself, as it does for a stream. */
   src: URL | null;
   choice?: VideoSaveChoice;
@@ -76,7 +76,14 @@ function readChoice(raw: unknown): VideoSaveChoice | undefined | null {
 export function readVideoMessage(raw: unknown): VideoMessage | null {
   if (!raw || typeof raw !== "object") return null;
   const { type, src, choice } = raw as Record<string, unknown>;
-  if (type !== "video_offer" && type !== "video_qualities" && type !== "video_save") return null;
+  if (
+    type !== "video_offer" &&
+    type !== "video_qualities" &&
+    type !== "video_save" &&
+    type !== "video_mute_host"
+  ) {
+    return null;
+  }
   let parsedSrc: URL | null = null;
   if (src !== undefined) {
     const url = typeof src === "string" ? parseHttpUrl(src) : null;

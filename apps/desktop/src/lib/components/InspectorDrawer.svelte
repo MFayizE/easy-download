@@ -21,6 +21,7 @@
     VerifyView,
   } from "../types";
   import { isTorrent } from "../fileKind";
+  import { describeRecovery } from "../errorRecovery";
   import {
     canCancel,
     canHandOff,
@@ -558,6 +559,29 @@
       {/if}
 
       {#if shownTab === "overview"}
+        {@const recovery = describeRecovery(effectiveRow)}
+        {#if recovery}
+          <div class="recovery-card" role="status">
+            <div class="recovery-copy">
+              <strong>{recovery.title}</strong>
+              <p class="hint">{recovery.explanation}</p>
+            </div>
+            {#if recovery.actionLabel && recovery.actionKind}
+              <button
+                type="button"
+                class="btn small"
+                onclick={() => {
+                  if (recovery.actionKind === "refresh") onOpenRefresh(effectiveRow);
+                  else if (recovery.actionKind === "relink") onOpenRelink(effectiveRow);
+                  else if (recovery.actionKind === "resume") onResume(effectiveRow);
+                  else if (recovery.actionKind === "settings") onOpenSettings?.("general");
+                }}
+              >
+                {recovery.actionLabel}
+              </button>
+            {/if}
+          </div>
+        {/if}
         {#if explainsSpeed && loadDiagnostics}
           <WhySlow id={effectiveRow.id} load={loadDiagnostics} onAction={handleSlowAction} />
         {/if}
@@ -927,6 +951,27 @@
     gap: var(--sp-3);
     flex-wrap: wrap;
     text-align: left;
+  }
+  .recovery-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: 10px 12px;
+    margin-bottom: var(--sp-3);
+    border-left: 3px solid var(--status-warning);
+    border-radius: var(--radius-sm);
+    background: var(--status-warning-bg);
+  }
+  .recovery-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .recovery-copy strong {
+    font-size: var(--fs-sm);
+    color: var(--status-warning);
   }
   .copyable {
     display: flex;

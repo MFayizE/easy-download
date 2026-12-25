@@ -982,9 +982,19 @@ async function answerVideo(
     hasOptionalPermissions(),
     loadStreamStore(),
   ]);
+  const pageHost = pageUrl ? parseHttpUrl(pageUrl)?.hostname.toLowerCase() : undefined;
+  if (type === "video_mute_host") {
+    if (!pageHost) return { ok: false };
+    const prev = settings.videoButtonMutedHosts ?? [];
+    if (!prev.includes(pageHost)) {
+      await saveSettings({ ...settings, videoButtonMutedHosts: [...prev, pageHost] });
+    }
+    return { ok: true };
+  }
+  const muted = Boolean(pageHost && (settings.videoButtonMutedHosts ?? []).includes(pageHost));
   const tabStreams = getTabStreams(store, tab.id);
   const offer =
-    settings.videoButton && allUrls ? offerVideo(src, tabStreams, pageUrl) : null;
+    settings.videoButton && allUrls && !muted ? offerVideo(src, tabStreams, pageUrl) : null;
   if (type === "video_offer") return { offer: offer?.kind ?? null };
   if (type === "video_qualities") {
     if (!offer) return { error: STREAM_FAILURE_TEXT.refused, choices: [] };
@@ -1524,6 +1534,13 @@ export default defineBackground(() => {
           const next = await saveSettings({ ...s, videoButton: Boolean(req.enabled) });
           await syncVideoButton();
           return next;
+        }
+        case "unmute_video_host": {
+          const host = typeof req.host === "string" ? normalizeHost(req.host) : null;
+          if (!host) return await loadSettings();
+          const s = await loadSettings();
+          const videoButtonMutedHosts = (s.videoButtonMutedHosts ?? []).filter((h) => h !== host);
+          return await saveSettings({ ...s, videoButtonMutedHosts });
         }
         case "toggle_site_bypass": {
           const host = typeof req.host === "string" ? normalizeHost(req.host) : null;

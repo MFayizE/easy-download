@@ -10,11 +10,13 @@
     portable,
     powerAction,
     onPowerAction,
+    onSetSpeedLimit,
   }: {
     stats: StatsView;
     portable: boolean;
     powerAction: SessionPowerAction;
     onPowerAction: (action: SessionPowerAction) => void;
+    onSetSpeedLimit?: (maxBps: number | null) => void;
   } = $props();
 
   const LIMIT_REASONS: Partial<Record<string, string>> = {
@@ -23,8 +25,18 @@
     rtt_bufferbloat: "busy connection",
   };
 
+  const SPEED_PRESETS: readonly { label: string; bps: number | null }[] = [
+    { label: "Unlimited", bps: null },
+    { label: "Turtle / Gaming (512 KB/s)", bps: 512_000 },
+    { label: "1 MB/s", bps: 1_000_000 },
+    { label: "5 MB/s", bps: 5_000_000 },
+    { label: "10 MB/s", bps: 10_000_000 },
+    { label: "25 MB/s", bps: 25_000_000 },
+  ];
+
   const limitReason = $derived(LIMIT_REASONS[stats.throttleReason ?? ""]);
   let speedHistory = $state<number[]>([]);
+  let limitMenuOpen = $state(false);
 
   $effect(() => {
     const bps = stats.globalBps;
@@ -32,13 +44,55 @@
       speedHistory = [...speedHistory.slice(-29), bps];
     });
   });
+
+  function pickLimit(bps: number | null) {
+    limitMenuOpen = false;
+    onSetSpeedLimit?.(bps);
+  }
 </script>
 
+<svelte:window
+  onclick={() => (limitMenuOpen = false)}
+  onkeydown={(e) => {
+    if (e.key === "Escape") limitMenuOpen = false;
+  }}
+/>
+
 <footer class="status-bar">
-  <span class="speed-group" title="Total speed">
-    <SpeedSparkline samples={speedHistory} width={72} height={16} />
-    <span class="num">↓ {formatSpeed(stats.globalBps)}</span>
-  </span>
+  <div class="speed-wrap">
+    <button
+      type="button"
+      class="speed-group"
+      aria-haspopup="menu"
+      aria-expanded={limitMenuOpen}
+      title="Total speed — click to set quick speed limit"
+      onclick={(e) => {
+        e.stopPropagation();
+        if (onSetSpeedLimit) limitMenuOpen = !limitMenuOpen;
+      }}
+    >
+      <SpeedSparkline samples={speedHistory} width={72} height={16} />
+      <span class="num">↓ {formatSpeed(stats.globalBps)}</span>
+    </button>
+    {#if limitMenuOpen}
+      <div class="speed-menu" role="menu" aria-label="Quick speed limit" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
+        <div class="menu-head">Speed limit</div>
+        {#each SPEED_PRESETS as p (p.label)}
+          {@const active = (p.bps === null && stats.effectiveMaxBps == null) || stats.effectiveMaxBps === p.bps}
+          <button
+            type="button"
+            class="menu-opt"
+            class:active
+            role="menuitemradio"
+            aria-checked={active}
+            onclick={() => pickLimit(p.bps)}
+          >
+            <span>{p.label}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+  </div>
   {#if limitReason && stats.effectiveMaxBps != null}
     <span class="badge warn" title="Active speed limit">
       Limit {formatSpeed(stats.effectiveMaxBps)} ({limitReason})
@@ -60,6 +114,7 @@
 
 <style>
   .status-bar {
+    position: relative;
     display: flex;
     align-items: center;
     gap: var(--sp-3);
@@ -71,15 +126,75 @@
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     white-space: nowrap;
-    overflow: hidden;
+  }
+  .speed-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
   }
   .speed-group {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
+    height: 22px;
+    padding: 0 6px;
+    margin-left: -6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  .speed-group:hover {
+    background: var(--bg-hover);
   }
   .speed-group > .num {
     color: var(--text-primary);
+    font-weight: var(--fw-semibold);
+  }
+  .speed-menu {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 6px);
+    z-index: 40;
+    min-width: 204px;
+    padding: 6px;
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-popover);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .menu-head {
+    padding: 4px 8px;
+    font-size: 10.5px;
+    font-weight: var(--fw-bold);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+  .menu-opt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    text-align: left;
+    cursor: pointer;
+  }
+  .menu-opt:hover {
+    background: var(--bg-hover);
+  }
+  .menu-opt.active {
+    background: var(--bg-selected);
+    color: var(--accent);
     font-weight: var(--fw-semibold);
   }
   .badge {

@@ -49,6 +49,9 @@
   const siteBypassed = $derived(
     Boolean(snap && activeHost && snap.settings.bypassHosts.some((r) => r.host === activeHost)),
   );
+  const videoMutedHere = $derived(
+    Boolean(snap && activeHost && (snap.settings.videoButtonMutedHosts ?? []).includes(activeHost)),
+  );
   /** Without the app, or with one that does not fit, nothing is captured, whatever the setting says. */
   const usable = $derived(
     Boolean(snap && !["host_missing", "update_required"].includes(snap.connection)),
@@ -108,6 +111,20 @@
         announce("Without the access to the sites, videos get no button.");
       }
       await refreshSnapshot();
+    } catch {
+      announce(NOT_DONE);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function onUnmuteVideoHost(): Promise<void> {
+    if (!activeHost || busy) return;
+    busy = true;
+    try {
+      await ask({ type: "unmute_video_host", host: activeHost });
+      await refreshSnapshot();
+      announce(`Video button restored on ${activeHost}.`);
     } catch {
       announce(NOT_DONE);
     } finally {
@@ -466,6 +483,11 @@
         disabled={busy || !usable}
         onToggle={() => void onToggleSiteBypass()}
       />
+      {#if videoMutedHere}
+        <button type="button" class="btn small" disabled={busy} onclick={() => void onUnmuteVideoHost()}>
+          Show video button on {activeHost}
+        </button>
+      {/if}
     {/if}
     <button type="button" class="btn" aria-pressed={bypassActive} disabled={busy || !usable} onclick={onBypassNext}>
       <Icon name="clock" size={16} />

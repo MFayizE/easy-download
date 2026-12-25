@@ -9,6 +9,7 @@
     onAdd,
     onConnectBrowser,
     onChooseFolder,
+    onSetupMedia,
     onDismiss,
   }: {
     /** Shows the card with the first steps. */
@@ -18,6 +19,7 @@
     onAdd: () => void;
     onConnectBrowser: () => void;
     onChooseFolder: () => void;
+    onSetupMedia?: () => void;
     onDismiss: () => void;
   } = $props();
 </script>
@@ -71,6 +73,18 @@
           </span>
           <Icon name="chevron-right" size={16} />
         </button>
+        {#if onSetupMedia}
+          <button type="button" class="step" onclick={onSetupMedia}>
+            <span class="step-icon">
+              <Icon name="video" size={16} />
+            </span>
+            <span class="step-copy">
+              <strong>Enable YouTube & video downloads</strong>
+              <span class="hint">Install verified yt-dlp & FFmpeg tools in one click for 4K/HD quality selection.</span>
+            </span>
+            <Icon name="chevron-right" size={16} />
+          </button>
+        {/if}
       </div>
     </section>
   {/if}

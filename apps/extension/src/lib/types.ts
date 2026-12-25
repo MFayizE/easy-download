@@ -26,6 +26,8 @@ export interface ExtensionSettings {
   alarmPeriodSecs: number;
   /** A download button on videos. It needs the access to all sites as well. */
   videoButton: boolean;
+  /** Hostnames where the user hid the floating video button. */
+  videoButtonMutedHosts?: string[];
 }
 
 export interface MethodCacheEntry {

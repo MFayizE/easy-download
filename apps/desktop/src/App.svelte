@@ -54,6 +54,8 @@
   let powerAction = $state<SessionPowerAction>("none");
   let powerCountdown = $state<PowerCountdownPayload | null>(null);
   let clipboardUrl = $state<string | null>(null);
+  let clipboardHistory = $state<string[]>([]);
+  let clipMenuOpen = $state(false);
   let searchInput = $state<HTMLInputElement | null>(null);
   let viewportWidth = $state(window.innerWidth);
   let setup = $state.raw<SetupHint | null>(null);
@@ -147,6 +149,20 @@
   function setPowerAction(action: SessionPowerAction) {
     powerAction = action;
     void notices.attempt(api.setPowerAction(action), "The action could not be set.");
+  }
+
+  async function setSpeedLimit(maxBps: number | null) {
+    const saved = await notices.attempt(
+      api.updateSettings({ globalMaxBps: maxBps }),
+      "Could not update the speed limit.",
+    );
+    if (saved) {
+      void deck.loadStats();
+      notices.show(
+        maxBps === null ? "Speed limit removed." : `Speed limit set to ${Math.round(maxBps / 1000)} KB/s.`,
+        "ok",
+      );
+    }
   }
 
   function handedOff(results: HandoffResult[]) {
@@ -295,7 +311,10 @@
         powerCountdown = payload;
         powerAction = "none";
       }),
-      api.onClipboardUrl(({ url }) => (clipboardUrl = url)),
+      api.onClipboardUrl(({ url }) => {
+        clipboardUrl = url;
+        clipboardHistory = [url, ...clipboardHistory.filter((u) => u !== url)].slice(0, 5);
+      }),
       api.onProgress((payload) => deck.progress(payload)),
       api.onSegments((payload) => inspector.receiveSegments(payload)),
       api.onDownloadEvent((event) => deck.event(event)),
@@ -371,6 +390,51 @@
       </section>
     {/if}
 
+    {#if !deck.isEmpty}
+      <div class="quick-bar" role="toolbar" aria-label="Quick filters">
+        {#each ["Video", "Archives", "Software", "Documents", "Audio"] as cat (cat)}
+          <button
+            type="button"
+            class="q-chip"
+            aria-pressed={deck.categories.has(cat)}
+            onclick={(e) => deck.toggleCategory(cat, e.ctrlKey || e.metaKey)}
+          >
+            {cat}
+          </button>
+        {/each}
+        {#if clipboardHistory.length > 0}
+          <div class="clip-tray">
+            <button
+              type="button"
+              class="q-chip"
+              aria-expanded={clipMenuOpen}
+              onclick={() => (clipMenuOpen = !clipMenuOpen)}
+            >
+              <Icon name="link" size={12} />
+              <span>Copied ({clipboardHistory.length})</span>
+            </button>
+            {#if clipMenuOpen}
+              <div class="clip-menu" role="menu" aria-label="Recently copied links">
+                {#each clipboardHistory as url (url)}
+                  <button
+                    type="button"
+                    class="clip-opt ellipsis"
+                    title={url}
+                    onclick={() => {
+                      clipMenuOpen = false;
+                      openAdd(url);
+                    }}
+                  >
+                    {url}
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    {/if}
+
     <main class:dock-right={drawerShown && dock === "right"}>
       {#if deck.isEmpty}
         <EmptyDeck
@@ -379,6 +443,7 @@
           onAdd={() => openAdd()}
           onConnectBrowser={() => (settingsAt = "extension")}
           onChooseFolder={() => void chooseDefaultFolder()}
+          onSetupMedia={() => (settingsAt = "security")}
           onDismiss={() => prefs.update({ firstRunDismissed: true })}
         />
       {:else}
@@ -432,6 +497,7 @@
       portable={isPortable}
       {powerAction}
       onPowerAction={setPowerAction}
+      onSetSpeedLimit={(bps) => void setSpeedLimit(bps)}
     />
   </div>
 </div>
@@ -576,5 +642,76 @@
   }
   .setup span {
     flex: 1;
+  }
+  .quick-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px var(--sp-4);
+    border-bottom: var(--hairline) solid var(--line-hairline);
+    background: var(--bg-app);
+    flex-wrap: wrap;
+  }
+  .q-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 10px;
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-pill);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+    transition:
+      background-color var(--t-fast) ease,
+      border-color var(--t-fast) ease,
+      color var(--t-fast) ease;
+  }
+  .q-chip:hover {
+    background: var(--bg-hover);
+    border-color: var(--line-control);
+    color: var(--text-primary);
+  }
+  .q-chip[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--bg-selected);
+    color: var(--accent);
+    font-weight: var(--fw-semibold);
+  }
+  .clip-tray {
+    position: relative;
+    margin-left: auto;
+  }
+  .clip-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 30;
+    width: 300px;
+    padding: 6px;
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-popover);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .clip-opt {
+    padding: 6px 8px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    text-align: left;
+    cursor: pointer;
+  }
+  .clip-opt:hover {
+    background: var(--bg-hover);
   }
 </style>

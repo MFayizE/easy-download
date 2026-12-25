@@ -44,6 +44,7 @@ export function defaultSettings(): ExtensionSettings {
     trustedHosts: [],
     alarmPeriodSecs: DEFAULT_ALARM_SECS,
     videoButton: true,
+    videoButtonMutedHosts: [],
   };
 }
 
@@ -108,6 +109,9 @@ export function sanitizeSettings(raw: unknown): ExtensionSettings {
     trustedHosts: normalizeHostRules(r.trustedHosts),
     alarmPeriodSecs: alarm,
     videoButton: typeof r.videoButton === "boolean" ? r.videoButton : d.videoButton,
+    videoButtonMutedHosts: Array.isArray(r.videoButtonMutedHosts)
+      ? [...new Set(r.videoButtonMutedHosts.map((h) => (typeof h === "string" ? normalizeHost(h) : null)).filter((h): h is string => Boolean(h)))].slice(0, 200)
+      : [],
   };
 }
 

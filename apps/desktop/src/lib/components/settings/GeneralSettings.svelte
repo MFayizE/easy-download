@@ -3,6 +3,12 @@
   import { api } from "../../ipc";
   import type { Preferences } from "../../preferences.svelte";
   import { anchor } from "../../settingsIndex";
+  import {
+    buildSettingsBackupJson,
+    importSettingsBackupJson,
+    loadUxPrefs,
+    saveUxPrefs,
+  } from "../../settingsBackup";
   import { Task } from "../../task.svelte";
   import type { DensityPref, SettingsViewDto, ThemePref } from "../../types";
   import DaemonForm, { type SaveSettings } from "./DaemonForm.svelte";
@@ -20,6 +26,36 @@
   let overflowDir = $state(saved.overflowDir ?? "");
   let overwriteExisting = $state(saved.overwriteExisting);
   const clipboard = new Task();
+  let uxPrefs = $state(loadUxPrefs());
+  let backupStatus = $state<{ text: string; tone: "ok" | "err" } | null>(null);
+  let backupInput = $state<HTMLInputElement | null>(null);
+
+  function updateUx(patch: Partial<typeof uxPrefs>) {
+    uxPrefs = { ...uxPrefs, ...patch };
+    saveUxPrefs(uxPrefs);
+  }
+
+  function exportBackup() {
+    const json = buildSettingsBackupJson();
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `downdeck-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    backupStatus = { text: "Exported settings and named queues (no secrets included).", tone: "ok" };
+  }
+
+  async function onImportFile(e: Event) {
+    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    if (!file) return;
+    const res = importSettingsBackupJson(await file.text());
+    backupStatus = res.ok
+      ? { text: `Imported ${res.queueCount} queue(s) and preferences.`, tone: "ok" }
+      : { text: res.error, tone: "err" };
+    (e.currentTarget as HTMLInputElement).value = "";
+  }
 </script>
 
 <section class="panel">
@@ -118,4 +154,55 @@
     />
     <span>Silent mode: show system notifications only and never open a window. The tray menu has the same switch.</span>
   </label>
+  <label class="check">
+    <input
+      type="checkbox"
+      checked={uxPrefs.autoSortByCategory}
+      onchange={(e) => updateUx({ autoSortByCategory: e.currentTarget.checked })}
+    />
+    <span>Organize downloads automatically into category subfolders (Videos, Archives, Software, Documents)</span>
+  </label>
+  <label class="check">
+    <input
+      type="checkbox"
+      checked={uxPrefs.completionSound}
+      onchange={(e) => updateUx({ completionSound: e.currentTarget.checked })}
+    />
+    <span>Play a subtle chime when downloads finish</span>
+  </label>
+  <label class="check">
+    <input
+      type="checkbox"
+      checked={uxPrefs.quietHours}
+      onchange={(e) => updateUx({ quietHours: e.currentTarget.checked })}
+    />
+    <span>Quiet hours: mute completion chimes overnight (22:00–08:00)</span>
+  </label>
+</section>
+
+<section class="panel" id="mobile-companion">
+  <h3>Mobile companion (PWA Share Sheet)</h3>
+  <p class="hint">
+    When your remote daemon is enabled, open its HTTPS URL on Android or iOS and choose “Add to Home Screen”.
+    You can then share any YouTube link or file directly to Downdeck from your phone's Share sheet.
+  </p>
+</section>
+
+<section class="panel" id="settings-backup">
+  <h3>Backup & portability</h3>
+  <p class="hint">Export or restore your named queues and UI preferences as JSON. Vault passwords and API keys are never exported.</p>
+  <div class="inline">
+    <button type="button" class="btn small" onclick={exportBackup}>Export backup (.json)</button>
+    <button type="button" class="btn small" onclick={() => backupInput?.click()}>Import backup…</button>
+    <input
+      bind:this={backupInput}
+      type="file"
+      accept="application/json,.json"
+      hidden
+      onchange={(e) => void onImportFile(e)}
+    />
+  </div>
+  {#if backupStatus}
+    <p class={`message ${backupStatus.tone}`} role="status">{backupStatus.text}</p>
+  {/if}
 </section>

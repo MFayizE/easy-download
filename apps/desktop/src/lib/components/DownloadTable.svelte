@@ -512,6 +512,7 @@
                       {#if canOpen(row)}
                         {@render quick("Open", "external", () => actions.open(row.id))}
                         {@render quick("Show in folder", "folder", () => actions.reveal(row.id))}
+                        {@render quick("Copy link", "copy", () => actions.copyUrls([row]))}
                       {/if}
                     </span>
                   </div>

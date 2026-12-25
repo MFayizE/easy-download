@@ -26,7 +26,7 @@ export interface VideoQualitiesReply {
 }
 
 export type AskBackground = (message: {
-  type: "video_offer" | "video_qualities" | "video_save";
+  type: "video_offer" | "video_qualities" | "video_save" | "video_mute_host";
   src?: string;
   choice?: {
     kind: "file" | "stream" | "media";
@@ -283,6 +283,20 @@ const CSS = `
   margin: 0;
   cursor: pointer;
 }
+.mute-site {
+  margin-left: auto;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #52607a;
+  font: 500 10.5px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+.mute-site:hover {
+  background: rgba(11, 18, 32, 0.08);
+  color: #0b1220;
+}
 
 @media (prefers-color-scheme: dark) {
   .pill {
@@ -331,6 +345,8 @@ const CSS = `
     color: #c3d2ec;
   }
   .opt-check input { accent-color: #6ea4ff; }
+  .mute-site { color: #8ea4c4; }
+  .mute-site:hover { background: #1e2c45; color: #f1f5fd; }
 }
 `;
 
@@ -435,7 +451,18 @@ export function startVideoButton(ask: AskBackground): () => void {
   const subOpt = makeCheck("Subtitles");
   const thumbOpt = makeCheck("Thumbnail");
   const playlistOpt = makeCheck("Full playlist");
-  optsBar.append(subOpt.lbl, thumbOpt.lbl, playlistOpt.lbl);
+  const muteBtn = document.createElement("button");
+  muteBtn.type = "button";
+  muteBtn.className = "mute-site";
+  muteBtn.textContent = "Hide on this site";
+  muteBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!e.isTrusted) return;
+    void ask({ type: "video_mute_host" }).catch(() => undefined);
+    asked = null;
+    hide();
+  });
+  optsBar.append(subOpt.lbl, thumbOpt.lbl, playlistOpt.lbl, muteBtn);
 
   panel.append(head, body, optsBar);
 
