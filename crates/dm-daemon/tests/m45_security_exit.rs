@@ -603,6 +603,7 @@ fn m45_3_shell_metacharacter_filename_stays_discrete_argv() {
         verified_ffmpeg: None,
         js_runtime: None,
         cookies_file: None,
+        proxy: None,
     })
     .unwrap();
     assert!(ytdlp_args.iter().any(|a| a == "--"));

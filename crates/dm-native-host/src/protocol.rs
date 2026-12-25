@@ -87,6 +87,7 @@ pub struct Item {
 pub struct MediaItem {
     pub url: String,
     pub filename: Option<String>,
+    pub source_title: Option<String>,
     pub dest_dir: Option<String>,
     pub format_selector: Option<String>,
     pub allow_playlist: bool,
@@ -212,6 +213,7 @@ pub enum Request {
         rid: u32,
         url: String,
         filename: Option<String>,
+        source_title: Option<String>,
         dest_dir: Option<String>,
         format_selector: Option<String>,
         #[serde(default)]
@@ -459,10 +461,20 @@ pub fn validate_inspect_stream(
 pub struct ValidatedMedia {
     pub url: String,
     pub filename: Option<String>,
+    pub source_title: Option<String>,
     pub dest_dir: Option<PathBuf>,
     pub format_selector: Option<String>,
     pub allow_playlist: bool,
     pub embed: Embed,
+}
+
+fn check_title(title: Option<&str>) -> Result<(), ErrorCode> {
+    match title {
+        Some(t) if t.len() > MAX_TITLE_BYTES || t.chars().any(char::is_control) => {
+            Err(ErrorCode::InvalidRequest)
+        }
+        _ => Ok(()),
+    }
 }
 
 impl MediaItem {
@@ -477,6 +489,7 @@ impl MediaItem {
             .map_err(ErrorCode::from_sanitize)?
             // `yt-dlp` would read these as a template and as a variable.
             .map(|name| name.replace(['%', '$'], "_"));
+        check_title(self.source_title.as_deref())?;
         let dest_dir = self
             .dest_dir
             .as_deref()
@@ -498,6 +511,7 @@ impl MediaItem {
         Ok(ValidatedMedia {
             url,
             filename,
+            source_title: self.source_title.clone(),
             dest_dir,
             format_selector,
             allow_playlist: self.allow_playlist,
@@ -533,13 +547,7 @@ impl StreamItem {
             .map(sanitize::sanitize_filename_hint)
             .transpose()
             .map_err(ErrorCode::from_sanitize)?;
-        if self
-            .source_title
-            .as_ref()
-            .is_some_and(|t| t.len() > MAX_TITLE_BYTES || t.chars().any(char::is_control))
-        {
-            return Err(ErrorCode::InvalidRequest);
-        }
+        check_title(self.source_title.as_deref())?;
         let dest_dir = self
             .dest_dir
             .as_deref()

@@ -15,12 +15,12 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1,
-    SE_FILE_OBJECT,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    DACL_SECURITY_INFORMATION, GetTokenInformation, OWNER_SECURITY_INFORMATION,
+    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, GetDiskFreeSpaceExW,
@@ -404,8 +404,17 @@ pub fn current_user_sid_string() -> Result<String, PlatformError> {
         });
     }
 
+    // SAFETY: `sid_ptr` points to a valid SID inside live `aligned_buf`.
+    unsafe { sid_text(sid_ptr) }
+}
+
+/// The text form of a SID, e.g. `S-1-5-21-...`.
+///
+/// # Safety
+/// `sid_ptr` must point to a valid SID that lives during the call.
+unsafe fn sid_text(sid_ptr: *mut c_void) -> Result<String, PlatformError> {
     let mut sid_wstr: *mut u16 = ptr::null_mut();
-    // SAFETY: `sid_ptr` points to a valid SID inside live `aligned_buf`;
+    // SAFETY: `sid_ptr` points to a valid SID, as the caller promises;
     // on success `sid_wstr` is allocated via `LocalAlloc` and immediately
     // wrapped in `LocalAllocGuard`.
     let conv_ok = unsafe { ConvertSidToStringSidW(sid_ptr, &raw mut sid_wstr) };
@@ -435,6 +444,41 @@ pub fn current_user_sid_string() -> Result<String, PlatformError> {
     sid_os
         .into_string()
         .map_err(|_| PlatformError::InvalidInput("Windows SID contained invalid UTF-16".to_owned()))
+}
+
+/// `true` if the current user or the administrators of this computer own the open object, such as
+/// the pipe behind a client. Any program of any user can create a pipe with a free name.
+pub fn is_owned_by_current_user(
+    object: &impl std::os::windows::io::AsHandle,
+) -> Result<bool, PlatformError> {
+    const ADMINISTRATORS: &str = "S-1-5-32-544";
+    let mut owner: *mut c_void = ptr::null_mut();
+    let mut descriptor: *mut c_void = ptr::null_mut();
+    // SAFETY: the handle is open while `object` is borrowed, and the two out-pointers are valid.
+    // The parts that are not asked for may be null.
+    let code = unsafe {
+        GetSecurityInfo(
+            object.as_handle().as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &raw mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut descriptor,
+        )
+    };
+    if code != 0 || owner.is_null() || descriptor.is_null() {
+        return Err(PlatformError::Win32 {
+            code,
+            context: "GetSecurityInfo(owner)",
+        });
+    }
+    // SAFETY: the call above allocated `descriptor` with `LocalAlloc`. `owner` points into it.
+    let _guard = unsafe { LocalAllocGuard::from_raw(descriptor) };
+    // SAFETY: `owner` is a valid SID while `_guard` lives.
+    let owner = unsafe { sid_text(owner) }?;
+    Ok(owner == ADMINISTRATORS || owner == current_user_sid_string()?)
 }
 
 /// Builds the strict protected current-user SDDL string `D:P(A;;GA;;;<USER_SID>)`.
@@ -1156,6 +1200,16 @@ mod tests {
         assert!(content.contains("HostUrl=https://cdn.example.com/installer.exe\r\n"));
         assert!(!content.contains("secret"));
         assert!(!content.contains("pass"));
+    }
+
+    #[test]
+    fn a_file_of_the_system_is_not_owned_by_the_user() {
+        let own = tempfile::tempfile().expect("own file");
+        assert!(is_owned_by_current_user(&own).expect("owner"));
+        // `TrustedInstaller` owns it.
+        let root = std::env::var_os("SystemRoot").expect("SystemRoot");
+        let system = File::open(Path::new(&root).join("System32").join("ntdll.dll"));
+        assert!(!is_owned_by_current_user(&system.expect("system file")).expect("owner"));
     }
 
     #[test]

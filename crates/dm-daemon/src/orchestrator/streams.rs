@@ -578,6 +578,7 @@ impl DownloadManager {
             || PathBuf::from(&self.current_settings().default_dest_dir),
             PathBuf::from,
         );
+        self.refuse_watched(req.dest_dir.as_deref())?;
         let name = file_name(req.filename.as_deref(), req.source_title.as_deref(), &url);
         let (target, overflow) = self.stream_target(&dest_dir, &name, estimate)?;
         let dedup_warning = self

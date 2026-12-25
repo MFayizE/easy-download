@@ -3,7 +3,10 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use dm_protocol::v1::{DownloadState, ListFilter, MetalinkEnqueueRequest, SettingsPatch};
+use dm_protocol::v1::{
+    DownloadState, ExtractDownloadRequest, ListFilter, MetalinkEnqueueRequest, RelinkRequest,
+    SettingsPatch, TorrentEnqueueRequest,
+};
 
 use crate::support::{Bed, Faults, MIB, Server};
 
@@ -92,4 +95,79 @@ async fn mirrors_of_one_file_replace_each_other() {
         .unwrap()
         .len();
     assert_eq!(size, MIB);
+}
+
+/// What a website sends must not start more downloads by landing in the watch folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_downloaded_into_the_watch_folder() {
+    let bed = Bed::new().await;
+    let server = Server::start(MIB, Faults::default()).await;
+    let folder = bed.files().join("watch");
+    std::fs::create_dir(&folder).unwrap();
+    bed.set(watch(Some(&folder))).await;
+    let watched = Some(folder.to_string_lossy().into_owned());
+
+    let mut file = bed.request(&server, "links.txt", 1);
+    file.dest_dir.clone_from(&watched);
+    assert!(bed.client.enqueue(&file).await.is_err());
+    let metalink = MetalinkEnqueueRequest {
+        xml_or_url: format!("{}\n{}\n", server.url("a.txt"), server.url("a.txt?b")),
+        dest_dir: watched,
+        allow_private_network: true,
+    };
+    assert!(bed.client.enqueue_metalink(&metalink).await.is_err());
+
+    // A torrent leads there with a folder of its own.
+    let torrent = |inner: &str| TorrentEnqueueRequest {
+        magnet_or_torrent_b64: dm_net::proxy::encode_base64(
+            format!(
+                "d8:announce28:http://127.0.0.1:9/announce/4:infod5:filesld6:lengthi9e4:pathl\
+                 5:a.txteee4:name5:{inner}12:piece lengthi16384e6:pieces20:01234567890123456789ee"
+            )
+            .as_bytes(),
+        ),
+        dest_dir: Some(bed.files().to_string_lossy().into_owned()),
+        selected_files: None,
+        seed_ratio: 0.0,
+        allow_lan_peers: false,
+        allow_private_network: true,
+    };
+    let refused = bed.client.enqueue_torrent(&torrent("watch")).await;
+    assert!(refused.unwrap_err().to_string().contains("watch folder"));
+    bed.client.enqueue_torrent(&torrent("other")).await.unwrap();
+
+    // Neither does a complete file move there.
+    let id = bed.add(&server, "b.txt", 1).await;
+    bed.until(&id, DownloadState::Completed, LONG).await;
+    let place = folder.join("b.txt").to_string_lossy().into_owned();
+    let request = RelinkRequest {
+        new_path: place,
+        verify_blake3: false,
+        move_file: true,
+    };
+    assert!(bed.client.relink(&id, &request).await.is_err());
+    assert!(bed.files().join("b.txt").exists());
+}
+
+/// The answer that comes at once must not be a way around a virus scanner or a wrong signature.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocked_file_is_not_extracted() {
+    let bed = Bed::new().await;
+    let server = Server::start(MIB, Faults::default()).await;
+    let id = bed.add(&server, "a.zip", 1).await;
+    bed.until(&id, DownloadState::Completed, LONG).await;
+    let store = bed.runtime.as_ref().unwrap().manager.store();
+    let blocked = store.update_postproc_result(&id, Some("blocked".into()), None, None, None);
+    blocked.await.unwrap();
+    for background in [false, true] {
+        let request = ExtractDownloadRequest {
+            password: None,
+            delete_archive: false,
+            media: None,
+            background,
+        };
+        let refused = bed.client.extract_download(&id, &request).await;
+        let text = refused.unwrap_err().to_string();
+        assert!(text.contains("a check failed"), "{text}");
+    }
 }

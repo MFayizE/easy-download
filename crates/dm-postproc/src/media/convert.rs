@@ -7,7 +7,9 @@ use std::path::Path;
 
 use tokio_util::sync::CancellationToken;
 
-use super::runner::{FfmpegRecipe, H264, Leftovers, RunnerError, prepare_plain, run_child};
+use super::runner::{
+    FfmpegRecipe, H264, Leftovers, ONLY_THIS_FILE, RunnerError, prepare_plain, run_child,
+};
 use crate::sidecars::VerifiedSidecar;
 
 /// The best one first. The last one is a part of Windows.
@@ -97,9 +99,11 @@ pub async fn inspect_media(
     file: &Path,
     cancel: CancellationToken,
 ) -> Result<MediaInfo, RunnerError> {
-    let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-protocol_whitelist", "file"]
+    let mut args: Vec<OsString> = ["-nostdin", "-hide_banner"]
+        .iter()
+        .chain(&ONLY_THIS_FILE)
         .map(OsString::from)
-        .to_vec();
+        .collect();
     args.extend(["-i".into(), file.as_os_str().to_owned()]);
     let command = prepare_plain(&ffmpeg.exe_path, &args);
     // It always ends with an error, because it gets no file to write.

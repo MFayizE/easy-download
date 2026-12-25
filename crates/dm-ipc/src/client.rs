@@ -272,7 +272,20 @@ impl IpcClient {
                 let mut delay_ms: u64 = 5;
                 loop {
                     match ClientOptions::new().open(pipe_name) {
-                        Ok(client) => return Ok(client),
+                        // Before the token is sent: the name may belong to another user.
+                        Ok(client) => match dm_platform::is_owned_by_current_user(&client) {
+                            Ok(true) => return Ok(client),
+                            Ok(false) => {
+                                return Err(IpcError::DaemonUnavailable(format!(
+                                    "named pipe `{pipe_name}` belongs to another user"
+                                )));
+                            }
+                            Err(err) => {
+                                return Err(IpcError::DaemonUnavailable(format!(
+                                    "cannot tell who owns named pipe `{pipe_name}`: {err}"
+                                )));
+                            }
+                        },
                         Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                             if Instant::now() >= deadline {
                                 return Err(IpcError::DaemonUnavailable(format!(

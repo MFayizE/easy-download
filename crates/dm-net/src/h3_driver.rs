@@ -22,6 +22,7 @@ use crate::connector::{TlsRootPolicy, build_rustls_client_config};
 use crate::dns::resolve_and_validate;
 use crate::h1_h2::{NetworkTimeouts, RawHttpResponse};
 use crate::headers::{AltSvcH3, enforce_response_header_bounds};
+use crate::redirect::referrer_for;
 
 /// Per-`(host, port)` HTTP/3 circuit-breaker duration (`30 minutes`).
 pub const H3_CIRCUIT_BREAKER_TTL: Duration = Duration::from_mins(30);
@@ -385,8 +386,8 @@ fn build_h3_request(
         builder = builder.header(header_name, header_val);
     }
 
-    if let Some(ref_url) = referrer_url
-        && let Ok(val) = HeaderValue::from_str(ref_url)
+    if let Some(page) = referrer_url.and_then(|page| referrer_for(url, page))
+        && let Ok(val) = HeaderValue::from_str(&page)
     {
         builder = builder.header(http::header::REFERER, val);
     }

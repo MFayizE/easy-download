@@ -1,9 +1,10 @@
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read as _, Write};
 use std::path::{Component, Path};
 use std::time::Instant;
 
 use dm_platform::{OriginMetadata, apply_motw, read_origin_or_raw_motw};
+use dm_postproc::archive::rar::extract_rar_with_sidecar;
 use dm_postproc::archive::sanitize::{
     MemberPathError, SeenPaths, sanitize_member_path, sanitize_unix_file_mode,
 };
@@ -746,4 +747,163 @@ fn any_part_stands_for_the_whole_set() {
         b"in two parts"
     );
     assert!(parts.iter().all(|part| !part.exists()), "a part is left");
+}
+
+/// A `tar.gz` that starts with a header of the kind `kind`, whose content are `size` zeros.
+fn tar_with_header(path: &Path, kind: u8, size: u64) {
+    let file = File::create(path).expect("create");
+    let mut out = flate2::write::GzEncoder::new(file, flate2::Compression::best());
+    let mut header = tar::Header::new_gnu();
+    header.set_path("././@LongLink").expect("name");
+    header.set_size(size);
+    header.set_entry_type(tar::EntryType::new(kind));
+    header.set_cksum();
+    out.write_all(header.as_bytes()).expect("header");
+    std::io::copy(&mut std::io::repeat(0).take(size), &mut out).expect("content");
+    out.finish().expect("finish");
+}
+
+/// The `tar` crate reads such a header into memory, before any file is counted.
+#[test]
+fn a_name_without_end_does_not_fill_the_memory() {
+    let tmp = TempDir::new().expect("tempdir");
+    for kind in *b"LKxg" {
+        let bomb = tmp.path().join(format!("{kind}.tar.gz"));
+        tar_with_header(&bomb, kind, 8 * 1024 * 1024);
+        let out = tmp.path().join("out");
+        let error = extract_archive(&ExtractRequest::new(&bomb, &out)).expect_err("a bomb");
+        assert!(error.to_string().contains("too long"), "{kind}: {error}");
+        assert!(!has_leftover_staging(&out));
+    }
+}
+
+/// `git archive` and the source archives of GitHub start with a remark about the whole archive, and
+/// a real long name is no bomb.
+#[test]
+fn remarks_and_long_names_in_a_tar_are_fine() {
+    let tmp = TempDir::new().expect("tempdir");
+    let path = tmp.path().join("source.tar");
+    let mut out = tar::Builder::new(File::create(&path).expect("create"));
+    let remark = b"52 comment=0123456789012345678901234567890123456789\n";
+    let mut header = tar::Header::new_ustar();
+    header.set_size(remark.len() as u64);
+    header.set_entry_type(tar::EntryType::XGlobalHeader);
+    out.append_data(&mut header, "pax_global_header", &remark[..])
+        .expect("remark");
+    let long = format!("source/{}/{}.txt", "a".repeat(50), "b".repeat(50));
+    let big = vec![7u8; 3 * 1024 * 1024];
+    for (name, data) in [(long.as_str(), &big[..]), ("source/c.txt", b"c")] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        out.append_data(&mut header, name, data).expect("file");
+    }
+    out.finish().expect("finish");
+    drop(out);
+    let dest = tmp.path().join("out");
+    let report = extract_archive(&ExtractRequest::new(&path, &dest)).expect("extract");
+    assert_eq!(report.files_extracted, 2);
+    assert_eq!(fs::read(dest.join("c.txt")).expect("read"), b"c");
+}
+
+/// A stand-in for `UnRAR`. It writes its arguments and its input into the folder for the files. For
+/// an archive with `bomb` in its name it makes a file of 200 MB instead and does not end.
+fn stand_in_unrar(dir: &Path) -> dm_postproc::sidecars::VerifiedSidecar {
+    let exe_path = dir.join(if cfg!(windows) { "unrar.cmd" } else { "unrar" });
+    let script = if cfg!(windows) {
+        "@echo off\r\n\
+         set ARGS=%*\r\n\
+         :next\r\n\
+         set FROM=%TO%\r\n\
+         set TO=%~1\r\n\
+         shift\r\n\
+         if not \"%~1\"==\"\" goto next\r\n\
+         echo %FROM% | findstr bomb >nul && goto bomb\r\n\
+         set /p PASSWORD=\r\n\
+         echo %ARGS%> \"%TO%args.txt\"\r\n\
+         echo %PASSWORD%> \"%TO%input.txt\"\r\n\
+         exit /b 0\r\n\
+         :bomb\r\n\
+         fsutil file createnew \"%TO%big.bin\" 200000000 >nul\r\n\
+         ping -n 30 127.0.0.1 >nul\r\n"
+    } else {
+        "#!/bin/sh\n\
+         args=\"$*\"\n\
+         for arg; do from=$to; to=$arg; done\n\
+         case $from in *bomb*)\n\
+           dd if=/dev/zero of=\"${to}big.bin\" bs=1 count=1 seek=200000000 2>/dev/null\n\
+           exec sleep 30;;\n\
+         esac\n\
+         read -r password\n\
+         echo \"$args\" > \"${to}args.txt\"\n\
+         echo \"$password\" > \"${to}input.txt\"\n"
+    };
+    fs::write(&exe_path, script).expect("script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&exe_path, fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    dm_postproc::sidecars::VerifiedSidecar {
+        kind: dm_postproc::sidecars::SidecarKind::Unrar,
+        exe_path,
+        sha256_hex: String::new(),
+        variant: dm_postproc::sidecars::SidecarVariant::Upstream,
+        origin: dm_postproc::sidecars::SidecarOrigin::UserApprovedPath,
+    }
+}
+
+#[test]
+fn a_rar_program_gets_the_password_unseen_and_is_stopped_when_it_writes_too_much() {
+    let tmp = TempDir::new().expect("tempdir");
+    let program = stand_in_unrar(tmp.path());
+    let archive = tmp.path().join("photos.rar");
+    fs::write(&archive, b"Rar!").expect("write");
+    let dest = tmp.path().join("photos");
+    let mut request = ExtractRequest::new(&archive, &dest);
+    request.password = Some("open sesame".to_owned());
+    extract_rar_with_sidecar(&program, &request).expect("extract");
+    let read = |name: &str| fs::read_to_string(dest.join(name)).expect("read");
+    assert_eq!(read("input.txt").trim(), "open sesame");
+    assert!(!read("args.txt").contains("sesame"));
+
+    request.password = Some("two\nlines".to_owned());
+    let refused = extract_rar_with_sidecar(&program, &request);
+    assert!(matches!(refused, Err(ArchiveError::InvalidPassword)));
+
+    let bomb = tmp.path().join("bomb.rar");
+    fs::write(&bomb, b"Rar!").expect("write");
+    let out = tmp.path().join("bomb");
+    let started = Instant::now();
+    let refused = extract_rar_with_sidecar(&program, &ExtractRequest::new(&bomb, &out));
+    assert!(
+        matches!(refused, Err(ArchiveError::BombLimit(_))),
+        "{refused:?}"
+    );
+    assert!(started.elapsed().as_secs() < 15);
+    assert!(!has_leftover_staging(&out));
+}
+
+#[test]
+fn an_xz_file_that_wants_all_memory_is_refused() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut xz = decode_b64(TAR_XZ_FIXTURE_B64);
+    // The header of the first block starts after 12 bytes: its size, flags, the filter LZMA2 with
+    // one byte for the dictionary, padding, and a checksum of all that.
+    let length = (usize::from(xz[12]) + 1) * 4;
+    let at = 12
+        + xz[12..12 + length]
+            .windows(2)
+            .position(|pair| pair == [0x21, 1])
+            .expect("filter");
+    // Almost 4 GiB.
+    xz[at + 2] = 40;
+    let mut sum = flate2::Crc::new();
+    sum.update(&xz[12..12 + length - 4]);
+    xz[12 + length - 4..12 + length].copy_from_slice(&sum.sum().to_le_bytes());
+    let path = tmp.path().join("a.tar.xz");
+    fs::write(&path, xz).expect("write");
+    let refused = extract_archive(&ExtractRequest::new(&path, tmp.path().join("out")));
+    let text = refused.expect_err("too much memory").to_string();
+    assert!(text.contains("memory"), "{text}");
 }

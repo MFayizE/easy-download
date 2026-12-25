@@ -91,6 +91,8 @@ pub struct YtDlpOptions {
     pub js_runtime: Option<JsRuntime>,
     /// Made by [`super::cookies::write_ephemeral_netscape_cookies`]. Nothing sets this yet.
     pub cookies_file: Option<PathBuf>,
+    /// The only way to the network, see [`dm_net::GuardProxy`]. `None` leaves it to `yt-dlp`.
+    pub proxy: Option<String>,
 }
 
 /// Options controlling locked `FFmpeg` remux & conversion recipes (`OD-4.1`, Phase 9 M9.5).
@@ -245,6 +247,9 @@ pub fn build_ytdlp_args(opts: &YtDlpOptions) -> Result<Vec<OsString>, RunnerErro
         args.push(runtime.argument());
     }
     args.push(OsString::from("--no-remote-components"));
+    if let Some(ref proxy) = opts.proxy {
+        args.extend(["--proxy", proxy].map(OsString::from));
+    }
     if opts.allow_playlist {
         args.push(OsString::from("--yes-playlist"));
     } else {
@@ -291,25 +296,33 @@ pub fn build_ytdlp_args(opts: &YtDlpOptions) -> Result<Vec<OsString>, RunnerErro
     Ok(args)
 }
 
+/// Options before a downloaded file. In truth it can be a playlist, which names other files and
+/// addresses. FFmpeg would open them, and on Windows also a network share, which gets the login of
+/// the user. So only kinds of files are read that hold the picture and the sound themselves.
+pub(super) const ONLY_THIS_FILE: [&str; 4] = [
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,matroska,avi,flv,mpegts,mpeg,mpegvideo,mp3,aac,flac,ogg,wav,w64,asf",
+];
+
 /// Builds discrete hardened `argv` elements for the locked `FFmpeg` recipes (`OD-4.1`).
 pub fn build_ffmpeg_remux_args(recipe: &FfmpegRecipe) -> Vec<OsString> {
     const FASTSTART: [&str; 2] = ["-movflags", "+faststart"];
     const COPY: [&str; 2] = ["-c", "copy"];
     const BOTH_INPUTS: [&str; 4] = ["-map", "0", "-map", "1"];
-    // A downloaded file may be a playlist in truth, which must not make FFmpeg open addresses.
-    const ONLY_FILES: [&str; 2] = ["-protocol_whitelist", "file"];
     // The picture of an H.264 video has even sides.
     const EVEN_SIDES: [&str; 2] = ["-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2"];
     match recipe {
         FfmpegRecipe::RemuxFaststart { src, dst } => {
-            ffmpeg_args(&[], &[src], &[&COPY, &FASTSTART], dst)
+            ffmpeg_args(&ONLY_THIS_FILE, &[src], &[&COPY, &FASTSTART], dst)
         }
         FfmpegRecipe::MuxSubtitles {
             video,
             subtitles,
             dst,
         } => ffmpeg_args(
-            &[],
+            &ONLY_THIS_FILE,
             &[video, subtitles],
             &[&BOTH_INPUTS, &COPY, &["-c:s", "mov_text"], &FASTSTART],
             dst,
@@ -319,7 +332,7 @@ pub fn build_ffmpeg_remux_args(recipe: &FfmpegRecipe) -> Vec<OsString> {
             thumbnail,
             dst,
         } => ffmpeg_args(
-            &[],
+            &ONLY_THIS_FILE,
             &[video, thumbnail],
             &[&BOTH_INPUTS, &COPY, &["-disposition:v:1", "attached_pic"]],
             dst,
@@ -331,7 +344,7 @@ pub fn build_ffmpeg_remux_args(recipe: &FfmpegRecipe) -> Vec<OsString> {
         } => {
             let bitrate = format!("{}k", bitrate_kbps.clamp(&64, &320));
             let audio = ["-vn", "-c:a", "libmp3lame", "-b:a", &bitrate];
-            ffmpeg_args(&ONLY_FILES, &[src], &[&audio], dst)
+            ffmpeg_args(&ONLY_THIS_FILE, &[src], &[&audio], dst)
         }
         FfmpegRecipe::ConvertMp4H264 {
             src,
@@ -364,7 +377,7 @@ pub fn build_ffmpeg_remux_args(recipe: &FfmpegRecipe) -> Vec<OsString> {
                 &["-c:a", "aac", "-b:a", "192k"]
             };
             let output = [&video, encoded[0], encoded[1], audio, &FASTSTART];
-            ffmpeg_args(&ONLY_FILES, &[src], &output, dst)
+            ffmpeg_args(&ONLY_THIS_FILE, &[src], &output, dst)
         }
         FfmpegRecipe::Trim {
             src,
@@ -374,7 +387,7 @@ pub fn build_ffmpeg_remux_args(recipe: &FfmpegRecipe) -> Vec<OsString> {
         } => {
             let start = start_secs.to_string();
             let duration = duration_secs.max(&1).to_string();
-            let before = [ONLY_FILES[0], ONLY_FILES[1], "-ss", &start];
+            let before = [&ONLY_THIS_FILE[..], &["-ss", &start]].concat();
             // FFmpeg refuses this option for other kinds of files.
             let mp4 = dst.extension().is_some_and(|ext| {
                 ["mp4", "m4v", "m4a", "mov"]
@@ -716,7 +729,11 @@ pub(super) async fn run_in_private_folder<T: Send + 'static>(
     let (command, folder) = tokio::task::spawn_blocking(move || {
         let temp = PrivateTempDir::create(manager.data_dir())?;
         let (exe, args) = prepare(&manager)?;
-        let command = prepare_command(&exe, &args, &temp, false);
+        let mut command = prepare_command(&exe, &args, &temp, false);
+        if args.iter().any(|arg| arg == "--proxy") {
+            // These name hosts that `yt-dlp` and its FFmpeg would reach without the proxy.
+            command.env_remove("NO_PROXY").env_remove("no_proxy");
+        }
         Ok::<_, RunnerError>((
             command,
             RunFolder {

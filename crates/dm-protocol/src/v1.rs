@@ -1132,6 +1132,11 @@ pub struct MediaEnqueueRequest {
     /// `false` refuses an address in a private network. A remote caller never gets there.
     #[serde(default = "default_true")]
     pub allow_private_network: bool,
+    /// The title of the video or its page. Shown until `yt-dlp` has given the file its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// `POST /v1/streams/inspect`: what a stream offers to the native engine.

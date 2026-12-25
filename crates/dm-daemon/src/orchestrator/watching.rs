@@ -14,8 +14,10 @@ use dm_protocol::v1::{
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::{DaemonServiceAdapter, DownloadManager};
+use super::{DaemonServiceAdapter, DownloadManager, same_folder};
 use crate::watch_folder::{WatchItem, archive_processed_file, note_failure, scan_watch_dir};
+
+pub(super) const WATCHED: &str = "the watch folder must not be a folder for downloads";
 
 /// How often the folder is looked at.
 const EVERY: Duration = Duration::from_secs(5);
@@ -55,12 +57,34 @@ pub(super) fn refuse_download_folder(settings: &SettingsView) -> Result<(), ApiE
         .flatten()
         .any(|dir| place(dir) == watched)
     {
-        return Err(ApiError::bad_request(
-            ErrorCode::Conflict,
-            "the watch folder must not be a folder for downloads",
-        ));
+        return Err(ApiError::bad_request(ErrorCode::Conflict, WATCHED));
     }
     Ok(())
+}
+
+/// The settings as the caller may see them. Other computers do not learn the watch folder.
+pub(super) fn shown(mut settings: SettingsView) -> SettingsView {
+    if dm_ipc::caller::is_remote() {
+        settings.watch_dir = None;
+    }
+    settings
+}
+
+impl DownloadManager {
+    /// Files that land directly in `folder` would be loaded as if the user had put them there.
+    pub(super) fn is_watched(&self, folder: &Path) -> bool {
+        self.current_settings()
+            .watch_dir
+            .is_some_and(|watched| same_folder(folder, Path::new(&watched)))
+    }
+
+    /// For the folder that a request names.
+    pub(super) fn refuse_watched(&self, folder: Option<&str>) -> Result<(), ApiError> {
+        if folder.is_some_and(|folder| self.is_watched(Path::new(folder))) {
+            return Err(ApiError::bad_request(ErrorCode::Conflict, WATCHED));
+        }
+        Ok(())
+    }
 }
 
 /// Looks into the watch folder while there is one.

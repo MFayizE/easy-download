@@ -120,6 +120,7 @@ fn part_a_ytdlp_rejects_bad_optional_flags() {
         verified_ffmpeg: None,
         js_runtime: None,
         cookies_file: None,
+        proxy: None,
     };
     for bad in [
         "--exec=calc",

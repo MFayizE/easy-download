@@ -620,6 +620,7 @@ impl SessionState {
                 rid,
                 url,
                 filename,
+                source_title,
                 dest_dir,
                 format_selector,
                 allow_playlist,
@@ -631,6 +632,7 @@ impl SessionState {
                 let item = MediaItem {
                     url,
                     filename,
+                    source_title,
                     dest_dir,
                     format_selector,
                     allow_playlist,
@@ -1179,6 +1181,14 @@ impl SessionState {
             embed_chapters: valid.embed.chapters,
             embed_thumbnail: valid.embed.thumbnail,
             allow_private_network: false,
+            source_title: valid.source_title,
+            // The app asks where to save what has this tag. The many files of a playlist have no
+            // single name and place to ask for.
+            tags: if valid.allow_playlist {
+                Vec::new()
+            } else {
+                vec![self.client_tag().to_owned()]
+            },
         };
         match self.api.enqueue_media(&req).await {
             Ok(resp) => {
@@ -2207,14 +2217,21 @@ mod tests {
     #[tokio::test]
     async fn enqueue_media_forwards_valid_urls_and_rejects_bad_schemes() {
         let api = Arc::new(MockDaemon::new());
-        let good = r#"{"v":1,"rid":1,"op":"enqueue_media","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","filename":"$HOME 100%(title)s.mp4"}"#;
+        let good = r#"{"v":1,"rid":1,"op":"enqueue_media","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","filename":"$HOME 100%(title)s.mp4","source_title":"A title"}"#;
         let bad = r#"{"v":1,"rid":2,"op":"enqueue_media","url":"file:///etc/passwd"}"#;
-        let (_, out) = run_frames(Arc::clone(&api), &[good, bad]).await;
+        let title = r#"{"v":1,"rid":3,"op":"enqueue_media","url":"https://example.com/","source_title":"a\nb"}"#;
+        let list = r#"{"v":1,"rid":4,"op":"enqueue_media","url":"https://example.com/","allow_playlist":true}"#;
+        let (_, out) = run_frames(Arc::clone(&api), &[good, bad, title, list]).await;
         assert_eq!(out[0]["ok"], true, "{}", out[0]);
         assert_eq!(out[0]["state"], "Running");
         assert_eq!(out[1]["ok"], false, "{}", out[1]);
+        assert_eq!(out[2]["ok"], false, "{}", out[2]);
         let sent = api.media.lock().unwrap().clone();
-        assert_eq!(sent.len(), 1);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].source_title.as_deref(), Some("A title"));
+        // The app asks where to save one video, but not for each of a playlist.
+        assert_eq!(sent[0].tags, ["browser:chrome"]);
+        assert!(sent[1].allow_playlist && sent[1].tags.is_empty());
         assert_eq!(sent[0].url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
         assert!(!sent[0].allow_playlist);
         // Neither a private address nor a name that is a template.

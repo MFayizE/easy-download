@@ -51,6 +51,7 @@ pub struct MediaProbeResult {
 pub async fn probe_ytdlp_formats(
     sidecars: &SidecarManager,
     url: &str,
+    proxy: Option<String>,
     cancel: CancellationToken,
 ) -> Result<MediaProbeResult, RunnerError> {
     let url = url.to_owned();
@@ -60,7 +61,7 @@ pub async fn probe_ytdlp_formats(
             .verify_js_runtime()?
             .map(|runtime| JsRuntime::from_verified(&runtime))
             .transpose()?;
-        let args = build_ytdlp_probe_args(&url, runtime.as_ref())?;
+        let args = build_ytdlp_probe_args(&url, runtime.as_ref(), proxy.as_deref())?;
         Ok((ytdlp.exe_path, args))
     };
     let json = run_in_private_folder(sidecars, &cancel, command, read_description)
@@ -96,6 +97,7 @@ fn unreadable(why: impl std::fmt::Display) -> RunnerError {
 pub fn build_ytdlp_probe_args(
     url: &str,
     js_runtime: Option<&JsRuntime>,
+    proxy: Option<&str>,
 ) -> Result<Vec<OsString>, RunnerError> {
     validate_http_url(url)?;
     let mut args: Vec<OsString> = ["--no-config", "--no-exec"]
@@ -109,7 +111,11 @@ pub fn build_ytdlp_probe_args(
         args.push("--js-runtimes".into());
         args.push(runtime.argument());
     }
-    args.extend(["--no-remote-components", "--", url].map(OsString::from));
+    args.push("--no-remote-components".into());
+    if let Some(proxy) = proxy {
+        args.extend(["--proxy", proxy].map(OsString::from));
+    }
+    args.extend(["--", url].map(OsString::from));
     Ok(args)
 }
 
@@ -608,11 +614,12 @@ mod tests {
 
     #[test]
     fn the_address_can_not_become_an_option() {
-        let args = build_ytdlp_probe_args("https://e.test/-x?a=--exec", None).expect("arguments");
+        let args =
+            build_ytdlp_probe_args("https://e.test/-x?a=--exec", None, None).expect("arguments");
         assert_eq!(args[args.len() - 2..], ["--", "https://e.test/-x?a=--exec"]);
         assert!(args.windows(2).any(|w| w == ["--playlist-items", "1"]));
         for bad in ["--exec=x", "file:///etc/passwd", "", "https://e.test/\n"] {
-            assert!(build_ytdlp_probe_args(bad, None).is_err(), "{bad:?}");
+            assert!(build_ytdlp_probe_args(bad, None, None).is_err(), "{bad:?}");
         }
     }
 }

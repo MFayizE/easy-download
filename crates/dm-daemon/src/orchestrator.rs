@@ -1289,6 +1289,13 @@ impl DownloadManager {
                 }
             }
         }
+        // A rule can name it too.
+        if self.is_watched(safe_dest.dest_dir()) {
+            let (code, why) = (ErrorCode::Conflict, watching::WATCHED.to_owned());
+            self.fail_download(id, DownloadState::Probing, code, why, false)
+                .await;
+            return;
+        }
         let choosing = self.target_lock.lock().await;
         if !preserve_existing_dest {
             safe_dest = match self.free_target(id, safe_dest).await {
@@ -2653,6 +2660,15 @@ fn plugins_ready(
     service.ok_or_else(|| ApiError::internal("plugin support is unavailable"))
 }
 
+/// A title as the name of a file that has no ending yet. Without one, a title such as "Dr. No and the
+/// others" would lose its end.
+fn title_as_name(title: &str) -> String {
+    let name = format!("{}.mp4", title.replace(['/', '\\'], "_"));
+    let mut name = dm_core::sanitize::sanitize_filename(&name);
+    name.truncate(name.len().saturating_sub(".mp4".len()));
+    name
+}
+
 /// RF-2: a remote caller reaches no private network, chooses no proxy, and keeps the output and
 /// its staging folder (which sits beside it) inside the root.
 fn confine_remote_stream(
@@ -2752,6 +2768,7 @@ impl DaemonService for DaemonServiceAdapter {
                     ));
                 }
             }
+            mgr.refuse_watched(req.dest_dir.as_deref())?;
             let trimmed_url = req.url.trim().to_owned();
             let allowed_hosts = job_host_list(&trimmed_url, req.allowed_hosts.as_deref())?;
             if let Some(key) = req.idempotency_key.as_deref() {
@@ -3730,7 +3747,7 @@ impl DaemonService for DaemonServiceAdapter {
 
     fn get_settings(&self) -> BoxFuture<'_, Result<SettingsView, ApiError>> {
         let view = self.0.current_settings();
-        Box::pin(async move { Ok(view) })
+        Box::pin(async move { Ok(watching::shown(view)) })
     }
 
     fn update_settings(
@@ -3812,7 +3829,7 @@ impl DaemonService for DaemonServiceAdapter {
             mgr.watch_wake.notify_one();
             mgr.drain_queue();
             debug!("updated daemon global settings");
-            Ok(updated)
+            Ok(watching::shown(updated))
         })
     }
 
@@ -4080,10 +4097,11 @@ impl DaemonService for DaemonServiceAdapter {
                 return Err(dm_ipc::caller::outside_root_error());
             }
             req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+            mgr.refuse_watched(req.dest_dir.as_deref())?;
             dm_ipc::caller::check_remote_file_name(req.filename.as_deref())?;
             if dm_ipc::caller::is_remote() || !req.allow_private_network {
-                // `yt-dlp` does its own networking, so this checks the address it is given (not
-                // later redirects, which is why the route also needs the `admin` scope).
+                // Refused now and not only when it runs: `GuardProxy` checks this address again,
+                // and every other one that `yt-dlp` asks for.
                 let url = validate_request_url(&req.url, false).map_err(net_to_api_error)?;
                 let host = url.host_str().unwrap_or_default();
                 let port = url.port_or_known_default().unwrap_or(443);
@@ -4103,7 +4121,10 @@ impl DaemonService for DaemonServiceAdapter {
                 .to_owned();
             let parsed = url::Url::parse(&req.url).ok();
             // `yt-dlp` chooses the name. This one is shown until it has.
-            let filename = req.filename.clone().unwrap_or_else(|| {
+            let title = req.source_title.as_deref().map(str::trim);
+            // A title such as "???" has nothing that a file name may hold.
+            let name = title.map(title_as_name).filter(|name| !name.is_empty());
+            let filename = req.filename.clone().or(name).unwrap_or_else(|| {
                 let host = parsed.as_ref().and_then(url::Url::host_str);
                 format!("Video from {}", host.unwrap_or("a page"))
             });
@@ -4127,7 +4148,7 @@ impl DaemonService for DaemonServiceAdapter {
                     scheme,
                     original_url: req.url.clone(),
                     referrer_url: None,
-                    source_title: None,
+                    source_title: req.source_title.clone(),
                     filename,
                     dest_dir,
                     final_path: None,
@@ -4136,7 +4157,9 @@ impl DaemonService for DaemonServiceAdapter {
                     priority_mode: dm_protocol::v1::PriorityMode::Sequential,
                     expected_checksum: None,
                     category: "Video".to_owned(),
-                    tags: vec!["media".to_owned()],
+                    tags: std::iter::once("media".to_owned())
+                        .chain(req.tags.iter().cloned())
+                        .collect(),
                     notes: String::new(),
                 })
                 .await
@@ -4144,6 +4167,8 @@ impl DaemonService for DaemonServiceAdapter {
             // Registered like every other download, so that pause, cancel, delete and shutdown stop
             // the program and remove its private folder.
             mgr.start_runner_now(id.clone(), false);
+            // The row starts as running, so nothing else would tell the windows about it.
+            mgr.emit_state_change(&id, DownloadState::Queued, DownloadState::Running);
             Ok(EnqueueResponse {
                 id,
                 state: DownloadState::Running,
@@ -4310,6 +4335,7 @@ impl DaemonService for DaemonServiceAdapter {
                 req.allow_private_network = false;
             }
             req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+            mgr.refuse_watched(req.dest_dir.as_deref())?;
             let (resp, job) = mgr
                 .protocols
                 .enqueue_metalink(&mgr.store, req, mgr.shutdown_token.child_token())
@@ -4331,7 +4357,10 @@ impl DaemonService for DaemonServiceAdapter {
                 req.allow_lan_peers = false;
             }
             req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
-            let (resp, job) = mgr.protocols.enqueue_torrent(&mgr.store, req).await?;
+            let (resp, job) = mgr
+                .protocols
+                .enqueue_torrent(&mgr.store, req, |folder| mgr.is_watched(folder))
+                .await?;
             mgr.start_protocol_job(job);
             Ok(resp)
         })
@@ -5015,7 +5044,7 @@ fn spawn_segment_worker(
 }
 
 /// Compares two folders by location; a spelling difference alone is not a move.
-fn same_folder(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
     a == b
         || match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
             (Ok(a), Ok(b)) => a == b,

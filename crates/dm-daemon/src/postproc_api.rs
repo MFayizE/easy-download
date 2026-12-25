@@ -74,6 +74,8 @@ pub struct DaemonPostProc {
     settings: RwLock<PostProcSettingsDto>,
     vault_labels: Mutex<VaultLabelIndex>,
     probes: tokio::sync::Semaphore,
+    /// `yt-dlp` runs that load something, for which the queue of downloads does not count.
+    pub(crate) media_turns: tokio::sync::Semaphore,
     /// Lets webhooks reach a private address. Only tests set it.
     pub webhooks_reach_private_for_test: AtomicBool,
 }
@@ -168,6 +170,7 @@ impl DaemonPostProc {
             settings: RwLock::new(loaded_settings),
             vault_labels: Mutex::new(labels),
             probes: tokio::sync::Semaphore::new(media::PARALLEL_PROBES),
+            media_turns: tokio::sync::Semaphore::new(media::PARALLEL_JOBS),
             webhooks_reach_private_for_test: AtomicBool::new(false),
         }
     }
@@ -423,6 +426,7 @@ impl DaemonPostProc {
             verified_ffmpeg: None,
             js_runtime: None,
             cookies_file: None,
+            proxy: None,
         };
         // Reports a missing, changed or outdated tool now. The job verifies again when it starts.
         prepare_ytdlp(&self.processor.sidecars, &opts).map_err(|e| match e {
@@ -433,7 +437,7 @@ impl DaemonPostProc {
     }
 
     pub async fn extract_download(
-        &self,
+        self: &Arc<Self>,
         store: &SqliteStore,
         hash_verifier: Option<&dm_storage::LocalIntegrityVerifier>,
         id: &str,
@@ -443,20 +447,7 @@ impl DaemonPostProc {
             .get_download(id)
             .await
             .map_err(|e| ApiError::not_found(e.to_string()))?;
-        if detail.summary.state != DownloadState::Completed {
-            return Err(ApiError::conflict(
-                ErrorCode::Conflict,
-                "cannot extract a download that has not completed",
-            ));
-        }
-        let archive_path = detail
-            .summary
-            .final_path
-            .as_deref()
-            .map(PathBuf::from)
-            .ok_or_else(|| ApiError::conflict(ErrorCode::Conflict, "missing final_path"))?;
-        // Extraction writes beside the archive and may delete it.
-        dm_ipc::caller::jail_stored_path(&archive_path)?;
+        let archive_path = crate::orchestrator::DownloadManager::complete_file(&detail)?;
         if ArchiveFormat::detect(&archive_path).is_none() {
             return Err(ApiError::bad_request(
                 ErrorCode::Conflict,
@@ -469,9 +460,14 @@ impl DaemonPostProc {
         ereq.require_checksum_verified = detail.expected_checksum.is_some();
         ereq.checksum_verified =
             req.delete_archive && matches_checksum(&detail, &archive_path, hash_verifier).await;
-        let (folder, report) = extract_beside(&self.processor.sidecars, ereq, || {
-            self.saved_archive_passwords()
+        let service = Arc::clone(self);
+        let (folder, report) = tokio::task::spawn_blocking(move || {
+            extract_beside(&service.processor.sidecars, ereq, || {
+                service.saved_archive_passwords()
+            })
         })
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(|e| ApiError::bad_request(ErrorCode::Conflict, e.to_string()))?;
 
         let _ = store

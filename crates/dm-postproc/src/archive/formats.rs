@@ -5,9 +5,11 @@
 //! canonical staging containment, `copy_budgeted`, safe Unix mode masking, and
 //! unconditional OS MOTW propagation before leaving staging.
 
+use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use dm_platform::{RawMotw, apply_raw_motw};
 use tar::EntryType;
@@ -207,6 +209,9 @@ pub(crate) fn extract_zip(
     Ok(stats)
 }
 
+/// An archive names the memory that it wants. 7-Zip takes 256 MiB at its highest level.
+const MAX_DICTIONARY_KB: u32 = 1024 * 1024;
+
 pub(crate) fn extract_sevenz(
     archive_path: &Path,
     staging_root: &Path,
@@ -220,7 +225,12 @@ pub(crate) fn extract_sevenz(
         Some(p) => sevenz_rust2::Password::from(p),
         None => sevenz_rust2::Password::empty(),
     };
-    let reader = sevenz_rust2::ArchiveReader::open(archive_path, pw).map_err(|e| {
+    let reader = sevenz_rust2::ArchiveReader::new_with_memory_limit(
+        File::open(archive_path)?,
+        pw,
+        MAX_DICTIONARY_KB as usize,
+    )
+    .map_err(|e| {
         let msg = e.to_string();
         if msg.to_ascii_lowercase().contains("password") {
             ArchiveError::InvalidPassword
@@ -244,14 +254,16 @@ pub(crate) fn extract_sevenz_reader<R: Read + io::Seek>(
         Some(p) => sevenz_rust2::Password::from(p),
         None => sevenz_rust2::Password::empty(),
     };
-    let reader = sevenz_rust2::ArchiveReader::new(source, pw).map_err(|e| {
-        let msg = e.to_string();
-        if msg.to_ascii_lowercase().contains("password") {
-            ArchiveError::InvalidPassword
-        } else {
-            ArchiveError::Corrupt(format!("invalid multi-volume 7z archive: {msg}"))
-        }
-    })?;
+    let reader =
+        sevenz_rust2::ArchiveReader::new_with_memory_limit(source, pw, MAX_DICTIONARY_KB as usize)
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.to_ascii_lowercase().contains("password") {
+                    ArchiveError::InvalidPassword
+                } else {
+                    ArchiveError::Corrupt(format!("invalid multi-volume 7z archive: {msg}"))
+                }
+            })?;
     drive_sevenz_reader(reader, staging_root, canonical_staging, budget, seen, motw)
 }
 
@@ -365,7 +377,11 @@ pub(crate) fn extract_tar_family(
                 .map_err(|e| ArchiveError::Corrupt(format!("invalid zstd stream: {e}")))?;
             Box::new(dec)
         }
-        ArchiveFormat::TarXz => Box::new(lzma_rust2::XzReader::new(file, true)),
+        ArchiveFormat::TarXz => Box::new(lzma_rust2::XzReader::new_mem_limit(
+            file,
+            true,
+            MAX_DICTIONARY_KB,
+        )),
         ArchiveFormat::Zip | ArchiveFormat::SevenZ | ArchiveFormat::Rar => {
             return Err(ArchiveError::UnsupportedFormat(format!(
                 "internal dispatch mismatch for {format:?}"
@@ -373,7 +389,11 @@ pub(crate) fn extract_tar_family(
         }
     };
 
-    let mut archive = tar::Archive::new(decoder);
+    let between_files = Rc::new(Cell::new(MAX_TAR_HEADER_BYTES));
+    let mut archive = tar::Archive::new(HeaderLimit {
+        inner: decoder,
+        left: Rc::clone(&between_files),
+    });
     let mut stats = FormatStats::default();
     let entries = archive
         .entries()
@@ -385,6 +405,11 @@ pub(crate) fn extract_tar_family(
         budget.record_entry()?;
 
         let entry_type = entry.header().entry_type();
+        // Remarks about the whole archive, which `git archive` and GitHub write.
+        if entry_type == EntryType::XGlobalHeader {
+            between_files.set(MAX_TAR_HEADER_BYTES);
+            continue;
+        }
         let raw_name = entry
             .path()
             .map_err(|e| ArchiveError::Corrupt(format!("invalid tar path: {e}")))?
@@ -429,8 +454,31 @@ pub(crate) fn extract_tar_family(
                 motw,
                 stats: &mut stats,
             };
+            // The budget counts these bytes.
+            between_files.set(u64::MAX);
             extract_regular_file(&mut target, &rel, &mut entry, raw_mode)?;
         }
+        between_files.set(MAX_TAR_HEADER_BYTES);
     }
     Ok(stats)
+}
+
+/// The most that a tar archive may hold between the contents of two files. Long names are there, and
+/// the `tar` crate reads them into memory as a whole, however long they claim to be.
+const MAX_TAR_HEADER_BYTES: u64 = 1024 * 1024;
+
+/// Ends an archive when more than `left` bytes are read before `left` is set again.
+struct HeaderLimit<R> {
+    inner: R,
+    left: Rc<Cell<u64>>,
+}
+
+impl<R: Read> Read for HeaderLimit<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        let left = self.left.get().checked_sub(read as u64);
+        self.left
+            .set(left.ok_or_else(|| io::Error::other("the names in it are too long"))?);
+        Ok(read)
+    }
 }

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use dm_core::error::NetError;
 use dm_ipc::ApiError;
+use dm_net::GuardProxy;
 use dm_postproc::media::manifest::{
     DrmVerdict, MAX_MANIFEST_BYTES, ManifestInspection, ManifestKind, inspect_manifest,
 };
@@ -17,6 +18,8 @@ use super::DaemonPostProc;
 
 /// `yt-dlp` runs that only look at a page. Each one can take 100 MB of memory.
 pub(super) const PARALLEL_PROBES: usize = 2;
+/// Those that load a video. The others wait.
+pub(super) const PARALLEL_JOBS: usize = 4;
 /// The browser extension gives up after 30 s.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(28);
 
@@ -29,11 +32,13 @@ impl DaemonPostProc {
     ) -> Result<MediaInspectResponse, ApiError> {
         let work = async {
             let url = req.url.clone();
+            let guard = self.guard(req.allow_private_network).await?;
             if let Some(manifest) = self.fetch_manifest(req, cancel.clone()).await? {
                 return Ok(manifest_reply(manifest));
             }
             let _turn = self.probes.acquire().await;
-            probe_ytdlp_formats(&self.processor.sidecars, &url, cancel)
+            let proxy = guard.as_ref().map(GuardProxy::url);
+            probe_ytdlp_formats(&self.processor.sidecars, &url, proxy, cancel)
                 .await
                 .map(page_reply)
                 .map_err(|error| probe_error(&error))
@@ -46,6 +51,21 @@ impl DaemonPostProc {
                     "The site took too long to answer. Try again",
                 ))
             })
+    }
+
+    /// Keeps `yt-dlp` away from private addresses while it lives, unless they are allowed. A page
+    /// decides where `yt-dlp` goes.
+    pub(crate) async fn guard(
+        &self,
+        allow_private_network: bool,
+    ) -> Result<Option<GuardProxy>, ApiError> {
+        if allow_private_network {
+            return Ok(None);
+        }
+        GuardProxy::start(self.processor.transport.clone())
+            .await
+            .map(Some)
+            .map_err(|e| ApiError::internal(e.to_string()))
     }
 
     /// `None` for everything but a manifest. The answer of a page does not matter then: a site may

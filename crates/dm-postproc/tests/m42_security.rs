@@ -124,8 +124,21 @@ fn rar_args_are_shell_free_and_audit_staging_tree_defeats_ads_links_and_bombs() 
 
     let args_unrar = build_rar_args(SidecarKind::Unrar, &hostile_name, &staging, Some("pw"))
         .expect("unrar args");
-    assert!(args_unrar.iter().any(|a| a == "-ppw"));
+    // Other users can see the arguments of a program, and without `-p` it reads stdin.
+    let shown = |args: &[std::ffi::OsString]| {
+        let mut args = args.iter().map(|a| a.to_string_lossy());
+        args.any(|a| a.starts_with("-p"))
+    };
+    assert!(!shown(&args_unrar), "{args_unrar:?}");
     assert!(args_unrar.iter().any(|a| a == "--"));
+    let args_7z = build_rar_args(
+        SidecarKind::SevenZip,
+        &hostile_name,
+        &staging,
+        Some("gehäim"),
+    )
+    .expect("7z args");
+    assert!(!shown(&args_7z), "{args_7z:?}");
 
     // Populate clean staged file + verify MOTW propagation.
     let archive_src = tmp.path().join("src.rar");
@@ -384,7 +397,11 @@ fn ffmpeg_builder() {
         })
     };
     let copied = to_mp4(H264::Copy, true);
-    assert!(copied.contains("-protocol_whitelist file -i in.webm -c:v copy -c:a copy -movflags"));
+    assert!(copied.contains("-protocol_whitelist file -format_whitelist mov,"));
+    assert!(copied.contains(",asf -i in.webm -c:v copy -c:a copy -movflags"));
+    for list in ["dash", "hls", "concat"] {
+        assert!(!copied.contains(list), "{list}");
+    }
     let software = H264::Encoder {
         name: "libopenh264",
         bits_per_second: 800_000,
@@ -418,6 +435,7 @@ fn ytdlp_builder_and_progress_parsers() {
         verified_ffmpeg: Some(PathBuf::from("/opt/ffmpeg")),
         js_runtime: None,
         cookies_file: None,
+        proxy: None,
     };
     let args = build_ytdlp_args(&opts).expect("ytdlp args");
     assert!(args.iter().any(|a| a == "--no-config"));

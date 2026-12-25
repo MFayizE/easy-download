@@ -78,6 +78,7 @@ fn options(url: &str, folder: &Path) -> YtDlpOptions {
         verified_ffmpeg: None,
         js_runtime: None,
         cookies_file: None,
+        proxy: None,
     }
 }
 
@@ -291,6 +292,15 @@ async fn ytdlp_gets_only_the_verified_runtime_and_a_private_folder() {
     let at = args.iter().position(|a| a == "--ffmpeg-location");
     let given = Path::new(&args[at.expect("a location") + 1]);
     assert_eq!(given.file_name(), ffmpeg.file_name());
+    // The guard stands before the address, after which nothing is an option.
+    let guarded = YtDlpOptions {
+        proxy: Some("http://127.0.0.1:9".to_owned()),
+        ..url.clone()
+    };
+    let (_, args) = prepare_ytdlp(&manager, &guarded).expect("approved");
+    let at = |arg: &str| args.iter().position(|a| a == arg).expect("an argument");
+    assert_eq!(args[at("--proxy") + 1], "http://127.0.0.1:9");
+    assert!(at("--proxy") < at("--"));
     std::fs::write(&ffmpeg, "something else").expect("replace");
     let (result, seen) = run(&manager, &url, CancellationToken::new()).await;
     assert!(

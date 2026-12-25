@@ -280,6 +280,8 @@ pub struct UpdateCheck {
 const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Folder under `<sidecars_dir>` with one subfolder per installed version.
 const VERSIONS_DIR: &str = "versions";
+/// More than this lie in a folder that does not belong to one program.
+const MAX_LIBRARIES: usize = 64;
 
 /// Manages optional external sidecars under a dedicated directory.
 #[derive(Debug, Clone)]
@@ -474,6 +476,7 @@ impl SidecarManager {
         version: Option<String>,
     ) -> Result<VerifiedSidecar, SidecarError> {
         let canonical = regular_file(kind, candidate_path)?;
+        let companions = libraries_beside(kind, &canonical)?;
         let record = SidecarRecord {
             kind,
             sha256_hex: compute_file_sha256(&canonical)?,
@@ -482,7 +485,7 @@ impl SidecarManager {
             origin: SidecarOrigin::UserApprovedPath,
             version,
             approved_at_ms: now_ms(),
-            companions: BTreeMap::new(),
+            companions,
         };
         self.make_current(&record)
     }
@@ -509,13 +512,17 @@ impl SidecarManager {
         {
             return Err(SidecarError::NotTheProgram(kind, "not an .exe file".into()));
         }
-        let before = compute_file_sha256(&canonical)?;
+        let pins = || {
+            let libraries = libraries_beside(kind, &canonical)?;
+            Ok::<_, SidecarError>((compute_file_sha256(&canonical)?, libraries))
+        };
+        let before = pins()?;
         let version = self
             .ask_version(kind, &canonical, cancel)
             .await?
             .to_string();
         check_minimum(kind, Some(&version))?;
-        if compute_file_sha256(&canonical)? != before {
+        if pins()? != before {
             return Err(SidecarError::TamperedBinary(
                 kind,
                 "the file changed while it was checked".to_owned(),
@@ -949,7 +956,8 @@ fn verify_files(record: &SidecarRecord) -> Result<(), SidecarError> {
         verify_binary_integrity(record.kind, path, sha256, record.origin)
     };
     check(&record.path, &record.sha256_hex)?;
-    if record.companions.is_empty() {
+    let approved = record.origin == SidecarOrigin::UserApprovedPath;
+    if record.companions.is_empty() && !(approved && cfg!(windows)) {
         return Ok(());
     }
     for (name, sha256) in &record.companions {
@@ -961,7 +969,8 @@ fn verify_files(record: &SidecarRecord) -> Result<(), SidecarError> {
             || name
                 .to_str()
                 .is_some_and(|n| record.companions.contains_key(n));
-        if !listed {
+        // Beside a program of the user lie files that it does not load by itself.
+        if !listed && (!approved || is_library(&name)) {
             return Err(SidecarError::TamperedBinary(
                 record.kind,
                 format!("`{}` does not belong to it", name.to_string_lossy()),
@@ -969,6 +978,41 @@ fn verify_files(record: &SidecarRecord) -> Result<(), SidecarError> {
         }
     }
     Ok(())
+}
+
+/// Windows takes the libraries of a program from its own folder first.
+fn is_library(name: &std::ffi::OsStr) -> bool {
+    cfg!(windows)
+        && Path::new(name)
+            .extension()
+            .is_some_and(|ending| ending.eq_ignore_ascii_case("dll"))
+}
+
+/// The libraries that lie beside `exe`, with their SHA-256. Always empty outside Windows.
+fn libraries_beside(
+    kind: SidecarKind,
+    exe: &Path,
+) -> Result<BTreeMap<String, String>, SidecarError> {
+    let mut found = BTreeMap::new();
+    if !cfg!(windows) {
+        return Ok(found);
+    }
+    for entry in fs::read_dir(exe.parent().unwrap_or(exe))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !is_library(&name) {
+            continue;
+        }
+        let Some(name) = name.to_str().filter(|_| found.len() < MAX_LIBRARIES) else {
+            return Err(SidecarError::NotTheProgram(
+                kind,
+                "too many other libraries lie in its folder; put it into a folder of its own"
+                    .to_owned(),
+            ));
+        };
+        found.insert(name.to_owned(), compute_file_sha256(&entry.path())?);
+    }
+    Ok(found)
 }
 
 /// Writes one file of a program, for the current user only, and returns its SHA-256.

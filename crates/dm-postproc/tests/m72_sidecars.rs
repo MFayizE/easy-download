@@ -625,3 +625,41 @@ fn deno_is_preferred_and_a_changed_runtime_is_an_error() {
         .expect("approve again");
     assert!(manager.verify_js_runtime().expect("runtime").is_some());
 }
+
+/// Windows loads the libraries of a program from its own folder first.
+#[cfg(windows)]
+#[test]
+fn a_library_beside_an_approved_program_is_pinned_with_it() {
+    let data = tempfile::tempdir().expect("data");
+    let folder = tempfile::tempdir().expect("program folder");
+    let file = |name: &str| folder.path().join(name);
+    std::fs::write(file("node.exe"), b"program").expect("program");
+    std::fs::write(file("own.dll"), b"library").expect("library");
+    std::fs::write(file("readme.txt"), b"text").expect("text");
+    let manager = SidecarManager::new(data.path().join("sidecars"));
+    let approve = || {
+        let version = Some("22.1.0".to_owned());
+        manager.approve_system_path(
+            SidecarKind::Node,
+            &file("node.exe"),
+            SidecarVariant::Upstream,
+            version,
+        )
+    };
+    let runs = || manager.verify_before_exec(SidecarKind::Node).is_ok();
+    approve().expect("approve");
+    assert!(runs());
+
+    std::fs::write(file("readme.txt"), b"other text").expect("text");
+    assert!(runs(), "a text is no part of the program");
+    std::fs::write(file("version.DLL"), b"planted").expect("plant");
+    assert!(!runs(), "a new library");
+    std::fs::remove_file(file("version.DLL")).expect("remove");
+    assert!(runs());
+    std::fs::write(file("own.dll"), b"changed").expect("change");
+    assert!(!runs(), "a changed library");
+    approve().expect("approve again");
+    assert!(runs());
+    std::fs::remove_file(file("own.dll")).expect("remove");
+    assert!(!runs(), "a missing library");
+}

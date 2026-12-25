@@ -14,9 +14,10 @@ use dm_protocol::v1::{DownloadState, FilePresence, RelinkResponse};
 use tokio::sync::{Mutex, MutexGuard};
 use tracing::warn;
 
-use super::{DownloadManager, db_to_api_error};
+use super::{DownloadManager, MEDIA_DB_KEY, db_to_api_error, watching};
 
-/// Settings key prefix of the path that a running download gets when it is complete.
+/// Settings key prefix of the path that a running download gets when it is complete. With a
+/// separator at its end it is only a folder, and the file keeps its name.
 pub(super) const PLACE_KEY: &str = "dl_place";
 
 /// The choice of the user and the end of the transfer must not miss each other.
@@ -40,10 +41,19 @@ impl DownloadManager {
             return Err(refused("only this computer can move a file"));
         }
         let wanted = safe_target(new_path)?;
+        if self.is_watched(wanted.dest_dir()) {
+            return Err(refused(watching::WATCHED));
+        }
         let _lock = self.place_locks.lock(id).await;
         let detail = self.store.get_download(id).await.map_err(db_to_api_error)?;
+        let is_media = self.has_mark(MEDIA_DB_KEY, id).await?;
         let final_path = match (detail.summary.state, detail.summary.final_path) {
             (DownloadState::Completed, Some(current)) => {
+                let wanted = if is_media {
+                    safe_target(&like_video(new_path, &current))?
+                } else {
+                    wanted
+                };
                 let busy = self
                     .actions
                     .lock()
@@ -70,12 +80,22 @@ impl DownloadManager {
                 ));
             }
             _ => {
-                let path = wanted.final_path().to_string_lossy().into_owned();
+                let shown = std::ffi::OsStr::new(&detail.summary.filename);
+                let place = if !is_media {
+                    wanted.final_path().to_string_lossy().into_owned()
+                } else if Path::new(new_path).file_name() == Some(shown) {
+                    // `yt-dlp` has not said the real name yet.
+                    let folder = wanted.dest_dir().to_string_lossy();
+                    format!("{folder}{}", std::path::MAIN_SEPARATOR)
+                } else {
+                    let wanted = safe_target(&with_ending(new_path, "mp4"))?;
+                    wanted.final_path().to_string_lossy().into_owned()
+                };
                 self.store
-                    .set_setting(&format!("{PLACE_KEY}:{id}"), path.clone())
+                    .set_setting(&format!("{PLACE_KEY}:{id}"), place)
                     .await
                     .map_err(db_to_api_error)?;
-                path
+                wanted.final_path().to_string_lossy().into_owned()
             }
         };
         Ok(RelinkResponse {
@@ -93,7 +113,16 @@ impl DownloadManager {
             return current;
         };
         let _ = self.store.delete_setting(&key).await;
-        let Ok(wanted) = safe_target(&wanted) else {
+        let is_media = self.has_mark(MEDIA_DB_KEY, id).await.unwrap_or(false);
+        let wanted = if wanted.ends_with(std::path::MAIN_SEPARATOR) {
+            let name = Path::new(&current).file_name().unwrap_or_default();
+            safe_target(&format!("{wanted}{}", name.to_string_lossy()))
+        } else if is_media {
+            safe_target(&like_video(&wanted, &current))
+        } else {
+            safe_target(&wanted)
+        };
+        let Ok(wanted) = wanted else {
             return current;
         };
         match self.move_placed(id, PathBuf::from(&current), wanted).await {
@@ -111,6 +140,9 @@ impl DownloadManager {
         from: PathBuf,
         to: SafeDestPath,
     ) -> Result<String, String> {
+        if self.is_watched(to.dest_dir()) {
+            return Err(watching::WATCHED.to_owned());
+        }
         let staged = to.dest_dir().join(format!(".{id}.ddpart"));
         let placed = tokio::task::spawn_blocking(move || move_file(&from, &to, &staged))
             .await
@@ -138,6 +170,34 @@ fn safe_target(path: &str) -> Result<SafeDestPath, ApiError> {
     }
     resolve_safe_dest(dir, &name.to_string_lossy())
         .map_err(|e| ApiError::bad_request(e.to_error_code(), e.to_string()))
+}
+
+/// The type of a video is known only when it is there. The name that the user gave it can lack the
+/// ending, or have the wrong one. This works on the plain text: a title with a dot in it would lose
+/// its end if it were made safe without an ending.
+fn with_ending(path: &str, ending: &str) -> String {
+    const VIDEO_OR_SOUND: [&str; 10] = [
+        "mp4", "mkv", "webm", "mov", "m4v", "flv", "mp3", "m4a", "opus", "ogg",
+    ];
+    let stem = match path.rsplit_once('.') {
+        Some((stem, given))
+            if VIDEO_OR_SOUND
+                .iter()
+                .any(|known| given.eq_ignore_ascii_case(known)) =>
+        {
+            stem
+        }
+        _ => path,
+    };
+    format!("{stem}.{ending}")
+}
+
+/// `path` with the ending of the video at `current`.
+fn like_video(path: &str, current: &str) -> String {
+    match Path::new(current).extension() {
+        Some(ending) => with_ending(path, &ending.to_string_lossy()),
+        None => path.to_owned(),
+    }
 }
 
 /// Never overwrites. Another volume needs a copy, which `staged` holds until it is whole.
@@ -202,6 +262,19 @@ mod tests {
 
     fn target(dir: &Path, name: &str) -> SafeDestPath {
         safe_target(&dir.join(name).to_string_lossy()).unwrap()
+    }
+
+    #[test]
+    fn the_name_of_a_video_gets_the_ending_of_its_file() {
+        for (given, name) in [
+            ("My film", "My film.webm"),
+            ("My film.mp4", "My film.webm"),
+            ("My film.WEBM", "My film.webm"),
+            ("Dr. No and the others", "Dr. No and the others.webm"),
+        ] {
+            assert_eq!(like_video(given, "/videos/a.webm"), name);
+        }
+        assert_eq!(like_video("My film.mp4", "/videos/a"), "My film.mp4");
     }
 
     #[test]

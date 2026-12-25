@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use dm_postproc::sidecars::{SidecarKind, SidecarManager, SidecarVariant};
 use dm_protocol::v1::{
-    CancelRequest, DownloadState, MediaEnqueueRequest, MediaInspectRequest, ResumeRequest,
+    CancelRequest, DownloadState, MediaEnqueueRequest, MediaInspectRequest, RelinkRequest,
+    ResumeRequest,
 };
 
 use crate::support::{Bed, Faults, Server};
@@ -53,10 +54,11 @@ fn approve_script(bed: &Bed, script: &str) {
 }
 
 /// A stand-in that prints `page.json` when it is asked about a page, and otherwise saves
-/// `video.bin` as `saved` and prints `report.txt`.
+/// `video.bin` as `saved` and prints `report.txt`. It waits while there is a file `hold`.
 fn approve_working_stand_in(bed: &Bed, saved: &Path) {
     let file = |name: &str| bed.root.path().join(name).display().to_string();
     let (page, video, report) = (file("page.json"), file("video.bin"), file("report.txt"));
+    let hold = file("hold");
     let saved = saved.display();
     let script = if cfg!(windows) {
         format!(
@@ -70,6 +72,10 @@ fn approve_working_stand_in(bed: &Bed, saved: &Path) {
              type \"{page}\"\r\n\
              exit /b 0\r\n\
              :save\r\n\
+             if not exist \"{hold}\" goto write\r\n\
+             ping -n 2 127.0.0.1 >nul\r\n\
+             goto save\r\n\
+             :write\r\n\
              copy /b /y \"{video}\" \"{saved}\" >nul\r\n\
              type \"{report}\"\r\n"
         )
@@ -79,6 +85,7 @@ fn approve_working_stand_in(bed: &Bed, saved: &Path) {
              for arg in \"$@\"; do\n\
                [ \"$arg\" = --dump-single-json ] && exec cat \"{page}\"\n\
              done\n\
+             while [ -e \"{hold}\" ]; do sleep 0.1; done\n\
              cp \"{video}\" \"{saved}\"\n\
              cat \"{report}\"\n"
         )
@@ -150,6 +157,8 @@ async fn cancelling_a_media_job_ends_its_processes_and_removes_its_folder() {
         embed_chapters: false,
         embed_thumbnail: false,
         allow_private_network: true,
+        source_title: None,
+        tags: Vec::new(),
     };
     let id = bed.client.enqueue_media(&request).await.expect("media").id;
     started(&bed, &beat).await;
@@ -222,6 +231,8 @@ async fn a_video_page_is_described_and_its_file_gets_its_own_name() {
         embed_chapters: false,
         embed_thumbnail: false,
         allow_private_network: true,
+        source_title: None,
+        tags: Vec::new(),
     };
     let id = bed.client.enqueue_media(&request).await.expect("media").id;
     bed.until(&id, DownloadState::Completed, SOON).await;
@@ -236,4 +247,83 @@ async fn a_video_page_is_described_and_its_file_gets_its_own_name() {
     let refused = bed.client.enqueue_media(&request).await;
     let refused = refused.expect_err("a private address").to_string();
     assert!(refused.contains("private network"), "{refused}");
+}
+
+/// The user chooses the folder and the name while the video loads, when its type is not known yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_video_goes_where_the_user_says_while_it_loads() {
+    let bed = Bed::new().await;
+    let server = Server::start(64, Faults::default()).await;
+    std::fs::create_dir_all(bed.files()).unwrap();
+    let saved = bed.files().join("Mr. Real title - 1.webm");
+    approve_working_stand_in(&bed, &saved);
+    let write = |name: &str, text: &str| std::fs::write(bed.root.path().join(name), text).unwrap();
+    write("video.bin", "the video");
+    let path = serde_json::to_string(&saved).unwrap();
+    write("report.txt", &format!("downdeck-saved:{path}\n"));
+    let chosen = bed.root.path().join("chosen");
+
+    // The name as it is shown: only the folder changes. Another one gets the ending of the file.
+    for (name, expected) in [
+        ("Mr. Real title_ 1", "Mr. Real title - 1.webm"),
+        ("Dr. No and the others", "Dr. No and the others.webm"),
+        ("Other.mp4", "Other.webm"),
+    ] {
+        write("hold", "");
+        let request = MediaEnqueueRequest {
+            url: server.url("watch"),
+            dest_dir: Some(bed.files().to_string_lossy().into_owned()),
+            filename: None,
+            format_selector: None,
+            allow_playlist: false,
+            embed_subtitles: false,
+            embed_chapters: false,
+            embed_thumbnail: false,
+            allow_private_network: true,
+            source_title: Some("Mr. Real title/ 1".to_owned()),
+            tags: vec!["browser:chrome".to_owned()],
+        };
+        let id = bed.client.enqueue_media(&request).await.expect("media").id;
+        let shown = bed.detail(&id).await;
+        assert_eq!(shown.summary.filename, "Mr. Real title_ 1");
+        assert_eq!(shown.tags, ["media", "browser:chrome"]);
+        let place = RelinkRequest {
+            new_path: chosen.join(name).to_string_lossy().into_owned(),
+            verify_blake3: false,
+            move_file: true,
+        };
+        bed.client.relink(&id, &place).await.expect("place");
+        std::fs::remove_file(bed.root.path().join("hold")).unwrap();
+        bed.until(&id, DownloadState::Completed, SOON).await;
+        // The row is complete just before the file moves; the app hears of it only afterwards.
+        let deadline = Instant::now() + SOON;
+        let target = chosen.join(expected);
+        while bed.detail(&id).await.summary.final_path.as_deref() != target.to_str() {
+            assert!(Instant::now() < deadline, "the file was not moved");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(bed.detail(&id).await.summary.filename, expected);
+        assert!(chosen.join(expected).is_file());
+        assert!(!saved.exists());
+
+        // The answer can also come when the file is there already.
+        let place = RelinkRequest {
+            new_path: chosen.join("Late").to_string_lossy().into_owned(),
+            ..place
+        };
+        let late = bed.client.relink(&id, &place).await.expect("move");
+        let late = Path::new(&late.final_path);
+        assert_eq!(late.extension().and_then(|e| e.to_str()), Some("webm"));
+        assert!(late.is_file());
+
+        // Nothing of this title may be in a file name.
+        let nameless = MediaEnqueueRequest {
+            source_title: Some("???".to_owned()),
+            ..request
+        };
+        let id = bed.client.enqueue_media(&nameless).await.expect("media").id;
+        let shown = bed.detail(&id).await.summary.filename;
+        assert!(shown.starts_with("Video from "), "{shown}");
+        bed.until(&id, DownloadState::Completed, SOON).await;
+    }
 }

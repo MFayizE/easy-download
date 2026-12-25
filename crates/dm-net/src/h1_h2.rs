@@ -25,6 +25,7 @@ use crate::connector::{
 };
 use crate::headers::enforce_response_header_bounds;
 use crate::proxy::proxy_basic_auth_header;
+use crate::redirect::referrer_for;
 
 /// Default time-to-first-byte (response header) timeout (`20 s`).
 pub const DEFAULT_TTFB_TIMEOUT: Duration = Duration::from_secs(20);
@@ -379,8 +380,8 @@ pub(crate) fn build_http_request(
         builder = builder.header(header_name, header_val);
     }
 
-    if let Some(ref_url) = referrer_url
-        && let Ok(val) = HeaderValue::from_str(ref_url)
+    if let Some(page) = referrer_url.and_then(|page| referrer_for(url, page))
+        && let Ok(val) = HeaderValue::from_str(&page)
     {
         builder = builder.header(http::header::REFERER, val);
     }

@@ -528,10 +528,19 @@ impl DownloadManager {
         let request: MediaEnqueueRequest =
             serde_json::from_str(request).map_err(|e| e.to_string())?;
         let folder = self.current_settings().default_dest_dir;
-        let options = self
+        let Some(Ok(_turn)) = cancel
+            .run_until_cancelled(self.postproc.media_turns.acquire())
+            .await
+        else {
+            return Ok(None);
+        };
+        let mut options = self
             .postproc
             .validate_media_enqueue(&request, &folder)
             .map_err(|e| e.envelope.error.message)?;
+        let guard = self.postproc.guard(request.allow_private_network).await;
+        let guard = guard.map_err(|e| e.envelope.error.message)?;
+        options.proxy = guard.as_ref().map(dm_net::GuardProxy::url);
         let (lines, output) = tokio::sync::mpsc::channel::<String>(64);
         let follow = tokio::spawn(follow_ytdlp(output, self.reporter(id, 0)));
         run_ytdlp(

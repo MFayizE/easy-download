@@ -143,7 +143,7 @@ pub(super) fn outcome(result: &Result<(PathBuf, u64), ArchiveError>) -> (&'stati
 
 impl DownloadManager {
     /// The complete file of a download, for work that the user asks for.
-    pub(super) fn complete_file(detail: &DownloadDetail) -> Result<PathBuf, ApiError> {
+    pub(crate) fn complete_file(detail: &DownloadDetail) -> Result<PathBuf, ApiError> {
         let refused = |why: &str| ApiError::conflict(ErrorCode::Conflict, why);
         if detail.summary.state != DownloadState::Completed {
             return Err(refused("the download is not complete yet"));

@@ -162,6 +162,20 @@ pub fn origin_only_referrer(raw: &str) -> Option<String> {
     Some(format!("{}/", origin.ascii_serialization()))
 }
 
+/// What a request to `target` may say about the page it comes from, as in a browser: the address for
+/// the same site, and only the site for another one. The address of a page can hold a secret.
+#[must_use]
+pub fn referrer_for(target: &Url, referrer: &str) -> Option<String> {
+    let mut page = Url::parse(referrer).ok()?;
+    if !matches!(page.scheme(), "http" | "https") || page.origin() != target.origin() {
+        return origin_only_referrer(referrer);
+    }
+    page.set_fragment(None);
+    page.set_username("").ok()?;
+    page.set_password(None).ok()?;
+    Some(page.into())
+}
+
 /// Sanitizes caller-supplied `referrer_url` and `headers` when opening subsequent
 /// range/stream requests directly against a probe's resolved `final_url`.
 ///
@@ -408,6 +422,26 @@ mod tests {
             hop_st.advance(302, "https://a.example/overflow"),
             Err(NetError::TooManyRedirects(MAX_REDIRECT_HOPS))
         );
+    }
+
+    #[test]
+    fn another_site_learns_only_which_site_a_page_is_on() {
+        let target = Url::parse("https://a.example/file.zip").expect("target");
+        for (page, sent) in [
+            (
+                "https://u:p@a.example/doc?t=1#part",
+                Some("https://a.example/doc?t=1"),
+            ),
+            (
+                "https://b.example/doc?token=1#part",
+                Some("https://b.example/"),
+            ),
+            ("http://a.example/doc?token=1", Some("http://a.example/")),
+            ("file:///C:/doc.html", None),
+            ("not a url", None),
+        ] {
+            assert_eq!(referrer_for(&target, page).as_deref(), sent, "{page}");
+        }
     }
 
     #[test]

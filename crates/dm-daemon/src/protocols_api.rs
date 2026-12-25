@@ -2,7 +2,7 @@
 //! `DoH`, `NIC binding`, fail-closed `VPN kill-switch`, and `SecretVault`-backed
 //! unified scheme dispatch for `sftp://`, `ftps://`, `ftp://`, `s3://`, `hf://`, `gh://`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -518,6 +518,7 @@ impl DaemonProtocols {
         &self,
         store: &Arc<SqliteStore>,
         req: TorrentEnqueueRequest,
+        is_watched: impl Fn(&Path) -> bool + Send,
     ) -> Result<(EnqueueResponse, ProtocolJob), ApiError> {
         if !req.seed_ratio.is_finite() || req.seed_ratio < 0.0 {
             return Err(ApiError::bad_request(
@@ -559,6 +560,21 @@ impl DaemonProtocols {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .map_or_else(|| self.default_dest_dir.clone(), PathBuf::from);
+        // The torrent names folders of its own, which can lead into the watch folder.
+        let folders: BTreeSet<&[String]> = meta
+            .files
+            .iter()
+            .filter_map(|file| file.segments.split_last().map(|(_, folders)| folders))
+            .collect();
+        if folders
+            .iter()
+            .any(|inner| is_watched(&dest_dir.join(inner.iter().collect::<PathBuf>())))
+        {
+            return Err(ApiError::bad_request(
+                ErrorCode::Conflict,
+                "the watch folder must not be a folder for downloads",
+            ));
+        }
         let id = Uuid::now_v7().to_string();
         let display_name = meta.name.clone();
         let mut desc = ResumeDescriptor::new(ResumeKind::Torrent, &dest_dir);

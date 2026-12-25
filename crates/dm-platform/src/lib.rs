@@ -83,6 +83,7 @@ pub use unix_common::current_euid;
 #[cfg(windows)]
 pub use windows::{
     hkcu_delete_subkey, hkcu_get_default_string, hkcu_set_default_string, is_foreground_window,
+    is_owned_by_current_user,
 };
 
 /// Detected filesystem family for allocation and limit decisions.
