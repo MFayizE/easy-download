@@ -17,6 +17,7 @@
 - [x] 3.1 Capture without a permission, hold, compare, take back. Verify: `npm test` in `apps/extension`.
 - [x] 3.2 Button on videos and welcome page. Verify: `npm test`, `node e2e/welcome.mjs`.
 - [x] 3.3 Rule R-2. Verify: `npm run security`.
+- [x] 3.4 The button ignores events of the page, and a click while the page hides it. Verify: `npx vitest run src/lib/videoButton.test.ts` in `apps/extension`.
 
 ## 4. Together
 

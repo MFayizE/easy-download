@@ -7,6 +7,11 @@ The desktop application SHALL ask in a window of its own (`save`) where to save 
 - **WHEN** a download with a `browser:*` tag receives data and the user confirms another name and folder
 - **THEN** the transfer continues without a new request, and the complete file is found only under the chosen name in the chosen folder
 
+#### Scenario: Video from the button on videos
+- **WHEN** the user chooses a quality of a page video, which `yt-dlp` loads
+- **THEN** the window opens at once with the title of the video as the name, and the complete file has the chosen name and folder, with the ending of its real type
+- **AND** no window opens for a whole playlist, whose files have no single name
+
 #### Scenario: Window is closed without an answer
 - **WHEN** the user closes the window or presses Escape
 - **THEN** the download continues and keeps the name and folder it already had

@@ -37,7 +37,7 @@ Audience: the owner of the store account. The rules were read on 2026-12-24. Reg
 > Downdeck takes over the downloads of your browser. Click a link as usual: a small window asks where to save the file, and Downdeck loads it fast, can pause it, and goes on after a lost connection.
 >
 > - Works right after installation. Switch it off with one click.
-> - Download button on videos, only if you allow it.
+> - Download button on videos, on any site. Switch it off with one click.
 > - LinkGrabber: collect all links of a page and choose the ones you want.
 > - Expired link? Click the download again on the page, and Downdeck goes on where it stopped.
 > - If Downdeck does not run or cannot load a file, the browser loads it itself.

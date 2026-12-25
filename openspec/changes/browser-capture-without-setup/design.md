@@ -17,14 +17,14 @@ Capture was built around a permission that the user had to find and grant. Witho
 
 | ID | Decision | Rejected |
 | :--- | :--- | :--- |
-| `D-1` | Capture needs no question. `webRequest` becomes a required permission; it shows no install warning, and without access to sites it sees nothing. | `<all_urls>` as a required host permission: the browser would warn at installation, and capture does not need it. |
+| `D-1` | Capture needs no question. `webRequest` becomes a required permission; it shows no install warning of its own. | A question at the first download. |
 | `D-2` | Without knowledge of the request, the file decides: the connector compares size and type, and only `matches: "yes"` is committed. A `POST` export differs from what `GET` returns, so it stays with the browser. | Taking every download over; asking the user each time. |
 | `D-3` | In Chromium the extension holds the download in `downloads.onDeterminingFilename` and pauses it. Taken downloads never appear in the browser. Chromium waits at most `15 s`; the longest hand-off is `3 s + 5 s + 3 s` plus polling and ends before that, or the browser goes on by itself. | `downloads.onCreated`, which shows the browser's own download first. |
 | `D-4` | A late or lost answer is resolved by `abort_handoff`: `not_abortable` proves the commit. | Guessing, which is how a second copy could still appear on a busy computer. |
 | `D-5` | The save window opens after the transfer has begun. The answer moves the file; it never holds the transfer up. | A question before the transfer, as other download managers do: one-time links expire, and time is lost. |
 | `D-6` | `relink` gets `move_file` instead of a new route, so `POLICY_ROWS` stays at 72. Remote callers are refused. | A new route. |
 | `D-7` | The connector starts the application at the first download of a browser session, in the tray. | Starting it with Windows; starting it at every download, which would bring it back after the user quits it. |
-| `D-8` | The button on videos is a script registered at run time after a grant. The manifest still has no `content_scripts`. | A declared content script, which needs access to all sites at installation. |
+| `D-8` | The button on videos is on from the start. `<all_urls>` is a required host permission (decision of the owner, 2026-12-25), and the browser warns about it at installation. The script is registered at run time, so that the switch can take it out. The manifest still has no `content_scripts`. | An optional grant, as first built: the button stayed off until the user found the switch. A declared content script, which cannot be switched off. |
 | `D-9` | The button runs site-agnostically (including YouTube and Vimeo) as an IDM-style thin bridge: the extension renders an in-page quality dropdown and delegates MSE/page-fed videos without HLS/DASH manifests to the local daemon's verified `yt-dlp` sidecar via `inspect_media` / `enqueue_media`. | Sniffing `googlevideo.com` / `vimeocdn.com` adaptive byte-range chunks in the extension, which breaks on SABR and produces muted track-split fragments. |
 | `D-10` | At its start the application refreshes the connector copy of its own installation. | Asking the user to connect the browsers again after each update; nobody would know why capture got worse. |
 

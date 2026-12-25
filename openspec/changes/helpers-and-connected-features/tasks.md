@@ -25,6 +25,7 @@
 - [x] 4.4 Further pages in the link page. Verify: `npx vitest run src/lib/morePages.test.ts` in `apps/extension`.
 
 - [x] 4.5 All of this in the real window with a real daemon, FFmpeg included: extraction with and without a password, extraction planned during a download, a queue, the watch folder, cutting a video, a second address after a failing first one. MP3 and MP4 need the FFmpeg build of 1.4.
+- [x] 4.6 Findings of the security check of 2026-12-25, listed in the threat model: `yt-dlp` behind `GuardProxy`, limits for archives, watch folder, libraries beside programs, owner of the pipe, native question before a program runs. Verify: `cargo test --workspace`, `cargo test` in `apps/desktop/src-tauri`.
 
 ## 5. Release checks
 

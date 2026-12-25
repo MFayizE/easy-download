@@ -6,10 +6,10 @@
 ## MODIFIED Requirements
 
 ### Requirement: Network-Free Browser Stream Sniffer
-The browser extension stream sniffer MUST use only `webRequest` and the optional `<all_urls>` grant (`onHeadersReceived` + `onBeforeRequest`), MUST preserve `connect-src 'none'` (`R-6`), and MUST NEVER invoke `fetch()` or `XMLHttpRequest` to download or inspect manifest bodies.
+The browser extension stream sniffer MUST use only `webRequest` and the `<all_urls>` host permission (`onHeadersReceived` + `onBeforeRequest`), MUST preserve `connect-src 'none'` (`R-6`), and MUST NEVER invoke `fetch()` or `XMLHttpRequest` to download or inspect manifest bodies.
 
 #### Scenario: Stream metadata is captured into a bounded per-tab LRU
-- **WHEN** access to sites is granted and a tab receives an HLS (`.m3u8`), DASH (`.mpd`), or standalone progressive `video/*`/`audio/*` response meeting the minimum size threshold (excluding adaptive byte-range chunks such as `?range=`, `vod-adaptive`, and `googlevideo.com/videoplayback`)
+- **WHEN** the user has not taken the access to sites away and a tab receives an HLS (`.m3u8`), DASH (`.mpd`), or standalone progressive `video/*`/`audio/*` response meeting the minimum size threshold (excluding adaptive byte-range chunks such as `?range=`, `vod-adaptive`, and `googlevideo.com/videoplayback`)
 - **THEN** the extension records only URL, MIME, `Content-Length`, `tabId`, page title, and `referrer` into `storage.session` capped at `<= 20` streams per tab and `<= 100` global (deduplicating repeated progressive URLs by path), clearing entries on tab close or navigation.
 
 #### Scenario: Manifest fetching and DRM refusal execute exclusively in the daemon
@@ -19,7 +19,7 @@ The browser extension stream sniffer MUST use only `webRequest` and the optional
 ## ADDED Requirements
 
 ### Requirement: Download Button on Videos
-While the user allows access to sites and has the button switched on, the extension SHALL register its script at run time and show a "Download" button on a video without DRM, of at least `200 x 112` pixels, that is under the pointer or has the focus. The script MUST change nothing in the page except for its own popover with a closed shadow root. It MUST only ask the background page, which decides.
+The button on videos SHALL be on after installation, without a question. While it is on and the user has not taken the access to sites away, the extension SHALL register its script at run time and show a "Download" button on a video without DRM, of at least `200 x 112` pixels, that is under the pointer or has the focus. The script MUST change nothing in the page except for its own popover with a closed shadow root. It MUST only ask the background page, which decides.
 
 #### Scenario: What the menu shows
 - **WHEN** a video needs a choice, because it is an HLS or DASH stream or the page feeds it

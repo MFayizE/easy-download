@@ -33,7 +33,7 @@ None.
 ### Modified Capabilities
 
 - `extension-download-capture`: capture is on after installation; pause, comparison and commit.
-- `linkgrabber-and-smart-refresh`: the video button is the one script that runs without a click, and only after a grant.
+- `linkgrabber-and-smart-refresh`: the video button is the one script that runs without a click. It can be switched off.
 - `stream-sniffer-and-linkgrabber-v2`: what the sniffer needs, and the welcome page.
 - `extension-release-and-security-gates`: rule R-2.
 - `high-density-download-ui`: Silent Mode covers the save window, and a switch for it.
@@ -45,7 +45,7 @@ None.
 
 - **ADRs amended by this change, which the Architect has to accept:**
   - ADR-013 (safe interception): capture no longer depends on an opt-in permission.
-  - ADR-015 (zero persistent injection): one script, the video button, may run without a click, and only after a grant.
+  - ADR-015 (zero persistent injection): one script, the video button, may run without a click. Since 2026-12-25 the access to all sites that it needs is part of the installation (decision of the owner).
   - ADR-010 (native host): the extension may ask for `start_daemon` without a click when capture is on, and the host starts the desktop application.
 - **ADRs affected but unchanged:** ADR-004 (IPC), ADR-005 (desktop shell), ADR-012 (registration), ADR-014 (credentials).
 - **SLOs** (`docs/architecture/01_PRODUCT_SCOPE_AND_SLOS.md`): tray-idle memory `< 40 MB` stays, because the save window is destroyed after use. The interactive answer time of the save window is not part of the transfer: no byte waits for it.

@@ -32,7 +32,7 @@ A non-blocking `webRequest.onBeforeRequest` listener (it receives requests only 
 ## ADDED Requirements
 
 ### Requirement: MV3 Manifest and Permissions
-The extension SHALL ship Manifest V3 for Chromium (`background.service_worker`) and Firefox (`background.scripts`). Required permissions MUST be limited to `downloads`, `nativeMessaging`, `storage`, `contextMenus`, `activeTab`, `scripting`, `alarms`, and `webRequest`; `cookies` and `<all_urls>` host access MUST be optional only. `webRequest` alone shows no install warning and sees no request until the user allows access to sites. It MUST declare `incognito: "not_allowed"` and no content scripts.
+The extension SHALL ship Manifest V3 for Chromium (`background.service_worker`) and Firefox (`background.scripts`). Required permissions MUST be limited to `downloads`, `nativeMessaging`, `storage`, `contextMenus`, `activeTab`, `scripting`, `alarms`, and `webRequest`; `cookies` MUST be optional only. `<all_urls>` MUST be the only host permission, and MUST be required, so that the button on videos works from the start. It MUST declare `incognito: "not_allowed"` and no content scripts.
 
 #### Scenario: Capture works directly after installation
 - **WHEN** the extension is freshly installed, no optional permission is granted, and a file of known size is downloaded
@@ -44,7 +44,7 @@ The extension SHALL ship Manifest V3 for Chromium (`background.service_worker`) 
 
 #### Scenario: Both builds are MV3
 - **WHEN** the Firefox build is produced with the project scripts
-- **THEN** its manifest MUST have `manifest_version: 3` and MUST retain `optional_host_permissions` (WXT defaults Firefox to MV2 and drops it)
+- **THEN** its manifest MUST have `manifest_version: 3` and MUST retain `host_permissions` (WXT defaults Firefox to MV2 and drops it)
 
 #### Scenario: Browser-specific keys are not leaked
 - **WHEN** the Firefox manifest is generated
@@ -52,7 +52,7 @@ The extension SHALL ship Manifest V3 for Chromium (`background.service_worker`) 
 
 #### Scenario: Forbidden manifest keys are absent
 - **WHEN** either manifest is generated
-- **THEN** it MUST NOT contain `content_scripts`, `externally_connectable`, `web_accessible_resources`, or required `host_permissions`
+- **THEN** it MUST NOT contain `content_scripts`, `externally_connectable`, `web_accessible_resources`, or `optional_host_permissions`
 
 ### Requirement: Pure Classification With Request Evidence
 The extension SHALL intercept a download only when a pure classifier approves it: item still `in_progress`, not incognito, not started by an extension, `http`/`https` scheme, size/type gate met, host and extension not excluded, switches and bypass clear, fewer than `4` hand-offs in flight, and no hop that is known to be anything but `GET`. The effective URL SHALL be `(item.finalUrl && item.finalUrl.length > 0) ? item.finalUrl : item.url`.

@@ -38,11 +38,11 @@
 | `storage` | Required | Store user preferences (`storage.local`) and ephemeral session state (`storage.session`: method cache, armed refresh, one-time LinkGrabber capture key). Zero cookies/tokens/secrets are persisted. |
 | `contextMenus` | Required | Provide right-click actions (*Download*, *Download with cookies*, *Capture page links*, *Capture selected links*, *Refresh expired download*). |
 | `activeTab` | Required | One-shot access to the active tab *only* when the user clicks Capture or invokes the context menu. |
-| `scripting` | Required | Inject a bundled, static, read-only collector function in the isolated world under `activeTab`, and register the download button on videos after the user has allowed access to sites. The manifest declares no `content_scripts`. |
+| `scripting` | Required | Inject a bundled, static, read-only collector function in the isolated world under `activeTab`, and register the download button on videos which the user can switch off. The manifest declares no `content_scripts`. |
 | `alarms` | Required | Periodic lightweight health probe (`>= 60 s`) that disconnects immediately when idle. |
-| `webRequest` | Required | Observe request HTTP methods (`GET` vs `POST` / redirect taint) so form exports and non-idempotent requests are never intercepted, and find videos. It sees only sites the user has allowed. |
+| `webRequest` | Required | Observe request HTTP methods (`GET` vs `POST` / redirect taint) so form exports and non-idempotent requests are never intercepted, and find videos. |
 | `cookies` | Optional | Read cookies strictly at send time for user-trusted hosts or explicit per-action consent. Never persisted or logged. |
-| `<all_urls>` | Optional host | Shows the download button on videos and lets `webRequest` and optional `cookies` work, only after explicit user grant. |
+| `<all_urls>` | Required host | Shows the download button on videos on any site, and lets `webRequest` find videos. The browser warns about it at installation. The user can switch the button off or take the access away. |
 
 ---
 

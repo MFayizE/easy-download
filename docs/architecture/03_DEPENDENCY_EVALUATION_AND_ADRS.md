@@ -284,7 +284,7 @@
 ### ADR-013: Safe Interception — Positive-GET Evidence, Commit-After-Confirm, Fail-Open
 - **Status:** `ACCEPTED`
 - **Decision:** `DownloadItem` has no HTTP method; auto-capture therefore requires opt-in `webRequest` + host access to keep a `120 s`/`256`-entry method cache with redirect-chain taint, and **no cache entry means no interception**. Effective URL is `(finalUrl && finalUrl.length > 0) ? finalUrl : url`. The browser copy is cancelled only after `confirm{commit:true}`; every failure after `enqueue` sends `abort_handoff` first; saturated queues fail open at once (`queue_full`). The service worker is stateless (`storage.local`/`session`), the native port is on-demand with a `20 s` idle close and a `60 s` alarm, never always-open.
-- **Amendment proposed (`browser-capture-without-setup`, not yet accepted):** capture needs no opt-in. `webRequest` is a required permission that sees requests only after access to sites is granted. Without knowledge of the request, the daemon must receive the file the browser reported (`matches: "yes"`); no such proof still means no interception.
+- **Amendment proposed (`browser-capture-without-setup`, not yet accepted):** capture needs no opt-in. `webRequest` is a required permission, like the access to all sites (decision of the owner, 2026-12-25, for the button on videos). Without knowledge of the request, the daemon must receive the file the browser reported (`matches: "yes"`); no such proof still means no interception.
 - **Verification:** spikes S3–S6; Playwright corpus (POST/PRG/one-time URL, daemon killed mid-handoff, queue full); fail-open table tests.
 
 ### ADR-014: Default-Deny Credential Handoff, Host-Side Sanitization, No Private Windows
@@ -295,7 +295,7 @@
 ### ADR-015: Zero-Persistent-Injection LinkGrabber v1 and 1-Click Smart Refresh
 - **Status:** `ACCEPTED`
 - **Decision:** no content scripts; `scripting.executeScript` of a bundled static collector only on a user gesture under `activeTab` (context-menu clicks grant it on both browsers); `linkgrabber.html` extension page with presets, time-sliced regex, dedup, bounded sequence generator, chunked batch send; Smart Refresh arms a 5-minute state, validates `referrer` as `http(s)` before `tabs.create`, and relies on the daemon's identity verification (`409 RefreshIdentityMismatch` ⇒ fail open). Phase 4 keeps nested packages/clipboard/gallery.
-- **Amendment proposed (`browser-capture-without-setup`, not yet accepted):** one script may run without a gesture, the button on videos. It is registered at run time and only after the user allows access to sites. The manifest still declares no `content_scripts`.
+- **Amendment proposed (`browser-capture-without-setup`, not yet accepted):** one script may run without a gesture, the button on videos. It is registered at run time and can be switched off. `<all_urls>` is a required host permission (decision of the owner, 2026-12-25), so the button is there from the start. The manifest still declares no `content_scripts`.
 - **Verification:** LinkGrabber stress/limit tests; Refresh E2E incl. wrong-file `409`.
 
 ### ADR-016: Phase 3 Threat Model, Test Matrix, CI/Release Gates

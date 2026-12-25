@@ -10,7 +10,7 @@ The Downdeck extension sends downloads from Microsoft Edge, or another browser, 
 | --- | --- | --- |
 | Address, name, size and type of a download, and the page it came from | Downdeck needs them to load the file | When a download starts, or when you send a link |
 | Links of a page | To offer them in LinkGrabber | Only when you ask for it |
-| Addresses of videos and streams on a page | For the download button on videos | Only after you have allowed access to sites |
+| Addresses of videos and streams on a page | For the download button on videos | On every page you open, while the button on videos is on. It is on after installation |
 | Login cookies of a site | Some files need your login | Only for sites that you have added yourself, or when you choose "with cookies" |
 
 ## Where the data goes
@@ -27,7 +27,7 @@ The Downdeck extension sends downloads from Microsoft Edge, or another browser, 
 
 ## Your choices
 
-You can switch capture off in the popup, take back the access to sites and cookies in the settings of the browser, and remove the extension at any time. Private windows are never used.
+You can switch capture and the button on videos off in the popup, take back the access to sites and cookies in the settings of the browser, and remove the extension at any time. Private windows are never used.
 
 ## Questions
 
