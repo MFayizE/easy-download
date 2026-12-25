@@ -270,7 +270,7 @@
   <section>
     <div class="about">
       <h2>Videos</h2>
-      <p class="hint">The button needs access to all sites. The browser asks you for it.</p>
+      <p class="hint">The button needs access to all sites. If you took it away, the browser asks you again.</p>
     </div>
     <div class="stack">
       <Switch id="videos" label="Button on videos" checked={onVideos} onToggle={() => void toggleVideos()} />

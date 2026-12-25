@@ -1,7 +1,7 @@
 import { parseHttpUrl } from "./classify";
 import type { NativeReply } from "./nativePort";
 import { isVideoButtonMuted } from "./settings";
-import { STREAM_FAILURE_TEXT, streamFailure, type StreamFailure } from "./streamPicker";
+import { cleanTitle, STREAM_FAILURE_TEXT, streamFailure, type StreamFailure } from "./streamPicker";
 import {
   canSendStream,
   classifyStreamResponse,
@@ -105,10 +105,18 @@ function answer(sent: SendResult): { ok: boolean; text: string } {
   return { ok: sent.ok, text: sent.ok ? "Sent to Downdeck" : STREAM_FAILURE_TEXT[sent.error] };
 }
 
+/** What yt-dlp has called the videos of the last pages. The title of a tab can hold more than that. */
+const titles = new Map<string, string>();
+const MAX_TITLES = 20;
+
 /** The formats that yt-dlp finds in the page. */
 async function listMedia(page: URL, deps: VideoDeps): Promise<VideoRows> {
   try {
-    return mediaRows(await deps.request("inspect_media", { url: page.href }));
+    const list = mediaRows(await deps.request("inspect_media", { url: page.href }));
+    titles.delete(page.href);
+    if (list.title) titles.set(page.href, list.title);
+    if (titles.size > MAX_TITLES) titles.delete([...titles.keys()][0] ?? "");
+    return list;
   } catch (err) {
     const why = streamFailure(err);
     return { ...noRows(why), best: why === "failed" || why === "no_answer" };
@@ -180,15 +188,17 @@ async function findMaster(
 /** Sends the address of a page to yt-dlp in the daemon. */
 async function sendMedia(page: URL, tabId: number, pick: VideoPick & VideoExtras, deps: VideoDeps): Promise<SendResult> {
   try {
+    const title = cleanTitle(titles.get(page.href) ?? (await deps.tabTitle(tabId)));
     const { id } = await deps.request("enqueue_media", {
       url: page.href,
+      ...(title ? { source_title: title } : {}),
       ...(pick.formatSelector ? { format_selector: pick.formatSelector } : {}),
       ...(pick.embedSubtitles ? { embed_subtitles: true } : {}),
       ...(pick.embedThumbnail ? { embed_thumbnail: true } : {}),
       ...(pick.allowPlaylist ? { allow_playlist: true } : {}),
     });
     if (typeof id === "string") {
-      await deps.report({ id, filename: (await deps.tabTitle(tabId)) ?? page.hostname });
+      await deps.report({ id, filename: title ?? page.hostname });
       return { ok: true, id };
     }
     await deps.report(null);

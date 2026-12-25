@@ -69,8 +69,19 @@ describe("the page of a video", () => {
     await list({ page });
     expect(deps.request).toHaveBeenLastCalledWith("inspect_media", { url: page });
     await ask({ type: "video_save", page, choice: { kind: "media", formatSelector: "best", embedSubtitles: true } });
-    expect(deps.request).toHaveBeenLastCalledWith("enqueue_media", { url: page, format_selector: "best", embed_subtitles: true });
+    expect(deps.request).toHaveBeenLastCalledWith("enqueue_media", {
+      url: page,
+      source_title: "A page",
+      format_selector: "best",
+      embed_subtitles: true,
+    });
     expect(deps.report).toHaveBeenLastCalledWith({ id: "m1", filename: "A page" });
+    // yt-dlp knows the title of the video better than the tab does.
+    deps.request.mockResolvedValueOnce({ v: 1, ok: true, title: "The film", options: [{ label: "1080p", format_selector: "best" }] });
+    await list({ page });
+    await ask({ type: "video_save", page, choice: { kind: "media" } });
+    expect(deps.request).toHaveBeenLastCalledWith("enqueue_media", { url: page, source_title: "The film" });
+    expect(deps.report).toHaveBeenLastCalledWith({ id: "m1", filename: "The film" });
     // A page can say whatever it likes about its own site only.
     await list({ page: "https://bank.example/" });
     expect(deps.request).toHaveBeenLastCalledWith("inspect_media", { url: asker.url });

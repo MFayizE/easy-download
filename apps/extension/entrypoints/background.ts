@@ -1075,6 +1075,9 @@ function isTrustedSender(sender: { id?: string; url?: string }): boolean {
 
 export default defineBackground(() => {
   void reloadIfOutdated().catch(() => {});
+  // The script on pages needs no settings, and a page that breaks out of its sandbox must not change
+  // which sites get their login cookies sent. Not every browser can do it.
+  void browser.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })?.catch(() => {});
   streamStoreReady = loadStreamStore();
   methodCacheReady = loadMethodCache();
   resumeLeftBehind();

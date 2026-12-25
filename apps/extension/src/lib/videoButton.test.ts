@@ -213,7 +213,7 @@ describe("the button in a page", () => {
       if (type === "click") clicksByButton.set(this, listener as (event: Event) => void);
       add.call(this, type, listener);
     });
-    stop = startVideoButton(ask);
+    stop = startVideoButton(ask, () => true);
   });
   afterEach(() => {
     stop();
@@ -297,6 +297,31 @@ describe("the button in a page", () => {
     expect(message()).toBe("Sent to Downdeck");
     vi.advanceTimersByTime(4_100);
     expect(host().isConnected).toBe(false);
+  });
+
+  it("does not come for events that the page has made", async () => {
+    stop();
+    stop = startVideoButton(ask);
+    const video = addVideo(FILE);
+    await move(300, 200);
+    video.tabIndex = 0;
+    video.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ask).not.toHaveBeenCalled();
+    expect(host().isConnected).toBe(false);
+  });
+
+  it("does nothing on a click while the page has hidden it, and puts its look back", async () => {
+    addVideo(FILE);
+    await move(300, 200);
+    host().style.setProperty("opacity", "0", "important");
+    await realClick();
+    expect(asked("video_save")).toHaveLength(0);
+
+    vi.advanceTimersByTime(600);
+    expect(host().style.opacity).toBe("");
+    await realClick();
+    expect(asked("video_save")).toHaveLength(1);
   });
 
   it("sends a file once, however often the person clicks, also after the button was away", async () => {

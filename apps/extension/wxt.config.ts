@@ -40,7 +40,8 @@ export default defineConfig({
     action: { default_icon: ICONS },
     permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms", "webRequest"],
     optional_permissions: ["cookies"],
-    optional_host_permissions: ["<all_urls>"],
+    // Asked for at installation, so that the button on videos is there from the start.
+    host_permissions: ["<all_urls>"],
     commands: {
       "toggle-capture": {
         description: "Toggle automatic download capture",

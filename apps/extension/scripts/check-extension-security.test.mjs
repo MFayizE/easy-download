@@ -26,7 +26,7 @@ const common = () => ({
   action: { default_icon: { ...ICONS } },
   permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "activeTab", "scripting", "alarms", "webRequest"],
   optional_permissions: ["cookies"],
-  optional_host_permissions: ["<all_urls>"],
+  host_permissions: ["<all_urls>"],
   incognito: "not_allowed",
   content_security_policy: { extension_pages: EXPECTED_CSP },
 });
@@ -107,8 +107,8 @@ describe("extension icons", () => {
 
 describe("R-2 permission allow-list", () => {
   it("rejects an extra permission", () => failsWith((i) => chrome(i).permissions.push("tabs"), "R-2:"));
-  it("rejects <all_urls> as a required permission", () => failsWith((i) => firefox(i).permissions.push("<all_urls>"), "R-2:"));
-  it("rejects a host pattern as a required permission", () =>
+  it("rejects <all_urls> among the API permissions", () => failsWith((i) => firefox(i).permissions.push("<all_urls>"), "R-2:"));
+  it("rejects a host pattern among the API permissions", () =>
     failsWith((i) => chrome(i).permissions.push("https://example.com/*"), "R-2:"));
   it("rejects a missing required permission", () => failsWith((i) => chrome(i).permissions.pop(), "R-2:"));
   it("rejects the cookies or the blocking requests as fixed permissions", () => {
@@ -116,17 +116,19 @@ describe("R-2 permission allow-list", () => {
     failsWith((i) => firefox(i).permissions.push("webRequestBlocking"), "R-2:");
   });
   it("rejects widened optional permissions", () => failsWith((i) => chrome(i).optional_permissions.push("history"), "R-2:"));
-  it("rejects changed optional host permissions", () =>
-    failsWith((i) => (chrome(i).optional_host_permissions = ["https://*/*"]), "R-2:"));
+  it("rejects changed, missing or optional host permissions", () => {
+    failsWith((i) => (chrome(i).host_permissions = ["https://*/*"]), "R-2:");
+    failsWith((i) => delete firefox(i).host_permissions, "R-2:");
+    failsWith((i) => (chrome(i).optional_host_permissions = ["<all_urls>"]), "R-2:");
+  });
 });
 
-describe("R-3 no content scripts / external messaging / web-accessible / required hosts", () => {
+describe("R-3 no content scripts / external messaging / web-accessible", () => {
   it("rejects content_scripts", () => failsWith((i) => (chrome(i).content_scripts = [{ matches: ["<all_urls>"], js: ["x.js"] }]), "R-3:"));
   it("rejects externally_connectable", () =>
     failsWith((i) => (chrome(i).externally_connectable = { matches: ["https://*/*"] }), "R-3:"));
   it("rejects web_accessible_resources", () =>
     failsWith((i) => (firefox(i).web_accessible_resources = [{ resources: ["a.png"], matches: ["<all_urls>"] }]), "R-3:"));
-  it("rejects required host_permissions", () => failsWith((i) => (chrome(i).host_permissions = ["https://*/*"]), "R-3:"));
 });
 
 describe("R-4 CSP exactly the §4.4 string", () => {

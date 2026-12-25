@@ -39,8 +39,11 @@ const isOffer = (v: unknown): v is Offer => v === "file" || v === "choose" || v 
 /** The same video element can show another video later, on another address of the same page. */
 const keyOf = (source: { src?: string } | null): string => `${location.href}\n${source?.src ?? ""}`;
 
-/** Runs the button on the videos of this page, and returns what ends it. */
-export function startVideoButton(ask: AskBackground): () => void {
+/**
+ * Runs the button on the videos of this page, and returns what ends it. The page can make events of its
+ * own, with which it could bring the button to where the person clicks next: `isReal` tells them apart.
+ */
+export function startVideoButton(ask: AskBackground, isReal = (event: Event): boolean => event.isTrusted): () => void {
   const view = createView({
     main: () => void onMain(),
     more: () => onOpener(),
@@ -289,13 +292,13 @@ export function startVideoButton(ask: AskBackground): () => void {
   const isOwn = (event: Event): boolean => event.composedPath().includes(host);
 
   const onMove = (event: PointerEvent): void => {
-    if (event.timeStamp - lookedAt < LOOK_EVERY_MS) return;
+    if (!isReal(event) || event.timeStamp - lookedAt < LOOK_EVERY_MS) return;
     lookedAt = event.timeStamp;
     if (!menu && !isOwn(event)) look(event);
   };
 
   const onPointerDown = (event: PointerEvent): void => {
-    if (isOwn(event)) return;
+    if (!isReal(event) || isOwn(event)) return;
     if (menu) {
       closeMenu();
       hideIn(LEAVE_MS);
@@ -306,7 +309,7 @@ export function startVideoButton(ask: AskBackground): () => void {
   };
 
   const onFocus = (event: FocusEvent): void => {
-    if (isOwn(event) || givingBack) return;
+    if (!isReal(event) || isOwn(event) || givingBack) return;
     const focused = event.composedPath()[0];
     // After a click on the player, the button must not stay on the picture.
     if (!(focused instanceof HTMLElement) || !focused.matches(":focus-visible")) return;

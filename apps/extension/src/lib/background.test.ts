@@ -28,6 +28,7 @@ const fake = vi.hoisted(() => {
   const make = () => {
     const state = {
       allUrls: false,
+      access: [] as object[],
       calls: [] as string[],
       downloads: [] as Array<Record<string, unknown>>,
       scripts: [] as Array<Record<string, unknown>>,
@@ -58,7 +59,10 @@ const fake = vi.hoisted(() => {
           };
         },
       },
-      storage: { local: area(), session: area() },
+      storage: {
+        local: { ...area(), setAccessLevel: async (level: object) => void state.access.push(level) },
+        session: area(),
+      },
       permissions: {
         onAdded: event(),
         onRemoved: event(),
@@ -451,6 +455,13 @@ describe("the start of Downdeck", () => {
     const items = [{ url: FILE, host: "cdn.example.com", text: "", filename: "" }];
     expect(await send({ type: "linkgrabber_send", items }, OWN)).toMatchObject({ accepted: 1 });
     expect(state.calls).toEqual(["enqueue", "start_daemon", "enqueue"]);
+  });
+});
+
+describe("the settings", () => {
+  it("are out of reach for the script on pages", async () => {
+    const { state } = await start();
+    expect(state.access).toEqual([{ accessLevel: "TRUSTED_CONTEXTS" }]);
   });
 });
 

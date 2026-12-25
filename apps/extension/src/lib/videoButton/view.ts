@@ -44,15 +44,6 @@ function icon(viewBox: string, size: number, paths: string[], attributes: Record
 const chevron = () =>
   icon("0 0 24 24", 14, ["M6 9l6 6 6-6"], { fill: "none", stroke: "currentColor", "stroke-width": "2.5", "stroke-linecap": "round", "stroke-linejoin": "round" });
 
-function button(className: string, text: string, action: () => void): HTMLButtonElement {
-  const made = el("button", className, text);
-  made.type = "button";
-  made.addEventListener("click", (event) => {
-    if (event.isTrusted) action();
-  });
-  return made;
-}
-
 export function formatDuration(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
   const two = (n: number) => String(n).padStart(2, "0");
@@ -69,6 +60,22 @@ export function createView(actions: ViewActions) {
   // Rules of the page for every `div` must not reach it.
   inner.style.cssText = "all: initial !important; display: block !important;";
   host.append(inner);
+  let hostStyle: string | null = null;
+  const innerStyle = inner.getAttribute("style");
+  /** The page can reach these two elements. One that hides them wants a click on something unseen. */
+  const isUnchanged = (): boolean =>
+    host.getAttribute("style") === hostStyle && inner.getAttribute("style") === innerStyle && inner.parentNode === host;
+  const isSeen = (): boolean =>
+    isUnchanged() && inner.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) !== false;
+
+  const button = (className: string, text: string, action: () => void): HTMLButtonElement => {
+    const made = el("button", className, text);
+    made.type = "button";
+    made.addEventListener("click", (event) => {
+      if (event.isTrusted && isSeen()) action();
+    });
+    return made;
+  };
   const root = inner.attachShadow({ mode: "closed" });
 
   const main = button("main", "", actions.main);
@@ -160,7 +167,10 @@ export function createView(actions: ViewActions) {
       const edge = spot.panelUp ? "bottom" : "top";
       const css = `all: initial !important; position: fixed !important; ${edge}: ${spot.offset}px !important; ${side}: ${spot.inset}px !important;`;
       // Many pages listen to changes of their elements.
-      if (css !== placed) host.style.cssText = placed = css;
+      if (css !== placed || !isUnchanged()) {
+        host.style.cssText = placed = css;
+        hostStyle = host.getAttribute("style");
+      }
       box.classList.toggle("left", side === "left");
       box.classList.toggle("up", spot.panelUp);
       panel.style.cssText = `width: ${spot.panelWidth}px; max-height: ${spot.panelHeight}px; margin-${side}: ${-spot.panelShift}px;`;

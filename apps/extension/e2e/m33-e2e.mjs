@@ -177,12 +177,12 @@ try {
   });
   await page.waitForTimeout(150);
 
-  // Confirm that the access to sites and the cookies are NOT pre-granted.
+  // The access to sites comes with the installation, the cookies do not.
   const perms = await sw.evaluate(async () => ({
     sites: await globalThis.chrome.permissions.contains({ origins: ["<all_urls>"] }),
     ck: await globalThis.chrome.permissions.contains({ permissions: ["cookies"] }),
   }));
-  assert.equal(perms.sites, false, "the access to sites must start ungranted (Q3 opt-in)");
+  assert.equal(perms.sites, true, "the button on videos needs the access to sites from the start");
   assert.equal(perms.ck, false, "cookies must start ungranted (Q3 opt-in)");
 
   console.log(

@@ -82,8 +82,8 @@
   <section class="stack">
     <h2>Videos</h2>
     <p>
-      Downdeck can show a download button when you point at a video. For that, the browser asks if Downdeck may read data
-      on all sites. The extension only looks for videos, and sends nothing to the internet.
+      Downdeck shows a download button when you point at a video. For that, it has access to all sites. The extension only
+      looks for videos, and sends nothing to the internet. You can switch the button off in the toolbar menu.
     </p>
     {#if videoReady}
       <p class="message ok"><Icon name="check-circle" size={16} /> The button on videos is on.</p>
@@ -98,7 +98,7 @@
         Show a download button on videos
       </button>
     {/if}
-    <p class="hint">Copy-protected videos and YouTube do not get the button.</p>
+    <p class="hint">Copy-protected videos cannot be downloaded.</p>
   </section>
 
   <p class="toast" role="status" aria-live="polite">{message}</p>

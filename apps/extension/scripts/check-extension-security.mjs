@@ -25,11 +25,11 @@ export const REQUIRED_PERMISSIONS = [
   "nativeMessaging",
   "scripting",
   "storage",
-  // It has no install warning, and sees no request until the person allows the access to sites.
   "webRequest",
 ];
 export const OPTIONAL_PERMISSIONS = ["cookies"];
-export const OPTIONAL_HOST_PERMISSIONS = ["<all_urls>"];
+/** The button on videos works from the start (owner's decision of 2026-12-25). */
+export const HOST_PERMISSIONS = ["<all_urls>"];
 export const GECKO_ID = "downdeck@mfayize.github.io";
 
 export const ZIP_BUDGET_BYTES = 250 * 1024;
@@ -142,15 +142,15 @@ function checkManifestCommon(label, m, errors) {
     errors.push(`R-2: ${label}: permissions must be exactly [${sorted(REQUIRED_PERMISSIONS)}] (got [${sorted(perms)}])`);
   if (!same(m.optional_permissions ?? [], OPTIONAL_PERMISSIONS))
     errors.push(`R-2: ${label}: optional_permissions must be exactly [${OPTIONAL_PERMISSIONS}]`);
-  if (!same(m.optional_host_permissions ?? [], OPTIONAL_HOST_PERMISSIONS))
-    errors.push(`R-2: ${label}: optional_host_permissions must be exactly [${OPTIONAL_HOST_PERMISSIONS}]`);
+  if (!same(m.host_permissions ?? [], HOST_PERMISSIONS))
+    errors.push(`R-2: ${label}: host_permissions must be exactly [${HOST_PERMISSIONS}]`);
+  if ("optional_host_permissions" in m) errors.push(`R-2: ${label}: "optional_host_permissions" is forbidden`);
   if ((m.permissions ?? []).some((p) => p === "<all_urls>" || /^(\*|https?|ftp|file):\/\//.test(p)))
-    errors.push(`R-2: ${label}: host patterns / <all_urls> are only allowed under optional_host_permissions`);
+    errors.push(`R-2: ${label}: host patterns / <all_urls> are only allowed under host_permissions`);
   // R-3
   for (const k of ["content_scripts", "externally_connectable", "web_accessible_resources"]) {
     if (k in m) errors.push(`R-3: ${label}: "${k}" is forbidden`);
   }
-  if ((m.host_permissions ?? []).length > 0) errors.push(`R-3: ${label}: required host_permissions are forbidden`);
   // R-4
   const csp = m.content_security_policy?.extension_pages;
   if (csp !== EXPECTED_CSP) errors.push(`R-4: ${label}: extension_pages CSP must equal the §4.4 string exactly (got ${JSON.stringify(csp)})`);
