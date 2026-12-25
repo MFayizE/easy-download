@@ -27,6 +27,6 @@
 
 ## 6. Release checks
 
-- [ ] 6.1 All jobs of the CI.
+- [x] 6.1 All jobs of the CI.
 - [ ] 6.2 Memory and scrolling of the packaged application on all systems (needs the machines of the owner).
 - [ ] 6.3 Review by the Architect.
