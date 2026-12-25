@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeVideo, type DetectedStream } from "./streamSniffer";
 import { startVideoButton, VIDEO_BUTTON_LABEL, type AskBackground } from "./videoButton";
-import { isYouTube, offerVideo, readVideoMessage } from "./videoOffer";
+import { offerVideo, readVideoMessage } from "./videoOffer";
 
 const FILE = "https://cdn.example.com/clip.mp4";
 const stream = (url: string, over: Partial<DetectedStream> = {}): DetectedStream => ({
@@ -12,11 +12,22 @@ const stream = (url: string, over: Partial<DetectedStream> = {}): DetectedStream
 const hls = stream("https://cdn.example.com/a/master.m3u8", { kind: "hls" });
 
 describe("messages of the button", () => {
-  it("lets only two requests through, each with an http(s) address or none", () => {
+  it("lets only three requests through, each with an http(s) address or none", () => {
     expect(readVideoMessage({ type: "video_offer" })).toEqual({ type: "video_offer", src: null });
+    expect(readVideoMessage({ type: "video_qualities" })).toEqual({ type: "video_qualities", src: null });
     expect(readVideoMessage({ type: "video_save", src: FILE, tabId: 9 })).toEqual({
       type: "video_save",
       src: new URL(FILE),
+    });
+    expect(
+      readVideoMessage({
+        type: "video_save",
+        choice: { kind: "media", formatSelector: "bestvideo[height<=1080]+bestaudio", label: "1080p" },
+      }),
+    ).toEqual({
+      type: "video_save",
+      src: null,
+      choice: { kind: "media", formatSelector: "bestvideo[height<=1080]+bestaudio", label: "1080p" },
     });
     for (const bad of [
       null,
@@ -28,6 +39,7 @@ describe("messages of the button", () => {
       { type: "video_save", src: "blob:https://example.com/1" },
       { type: "video_save", src: `${FILE}\n` },
       { type: "video_save", src: null },
+      { type: "video_save", choice: { kind: "media", formatSelector: "--exec=calc" } },
     ]) {
       expect(readVideoMessage(bad), JSON.stringify(bad)).toBeNull();
     }
@@ -44,23 +56,23 @@ describe("what Downdeck offers for a video", () => {
     expect(offerVideo(new URL("https://cdn.example.com/live"), [stream("https://cdn.example.com/live", { kind: "dash" })])).toEqual({ kind: "choose" });
   });
 
-  it("uses the streams of the tab for a video that the page feeds itself", () => {
+  it("uses the streams of the tab, or falls back to page media for MSE videos like YouTube", () => {
     expect(offerVideo(null, [])).toBeNull();
     expect(offerVideo(null, [stream(FILE, { kind: "audio" })])).toBeNull();
     // It can be the file of another video, so the person sees its name first.
     expect(offerVideo(null, [stream(FILE)])).toEqual({ kind: "choose" });
     expect(offerVideo(null, [hls])).toEqual({ kind: "choose" });
+    const yt = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    expect(offerVideo(null, [], yt)).toEqual({ kind: "media", url: new URL(yt) });
+    // Even if only audio was sniffed, a YouTube MSE video still delegates the page URL.
+    expect(offerVideo(null, [stream(FILE, { kind: "audio" })], yt)).toEqual({ kind: "media", url: new URL(yt) });
   });
 
-  it("offers nothing that is copy-protected or comes from YouTube", () => {
+  it("offers nothing that is copy-protected", () => {
     const drm = { ...hls, inspection: refused };
     expect(offerVideo(null, [drm])).toBeNull();
+    expect(offerVideo(null, [drm], "https://www.youtube.com/watch?v=dQw4w9WgXcQ")).toBeNull();
     expect(offerVideo(new URL(hls.url), [drm])).toBeNull();
-    const youtube = "https://rr1.googlevideo.com/videoplayback";
-    expect(offerVideo(null, [stream(youtube)])).toBeNull();
-    expect(offerVideo(new URL(youtube), [])).toBeNull();
-    expect(["youtube.com", "m.youtube.com", "www.youtube-nocookie.com", "youtu.be"].every(isYouTube)).toBe(true);
-    expect(["notyoutube.com", "youtube.com.example", "example.com"].some(isYouTube)).toBe(false);
   });
 });
 
@@ -88,20 +100,35 @@ describe("the button in a page", () => {
   };
   const root = () => roots.at(-1)!;
   const host = () => root().host.parentElement!;
-  const button = () => root().querySelector("button")!;
+  const button = () => root().querySelector<HTMLButtonElement>("button.pill")!;
   /** A click of the page is not trusted. This stands for a real one. */
-  const realClick = () => {
-    clicks.at(-1)!({ isTrusted: true, stopPropagation: () => {} } as unknown as Event);
+  const realClick = (target?: HTMLButtonElement) => {
+    const fn = target ? clicksByButton.get(target) : clicksByButton.get(button());
+    fn!({ isTrusted: true, stopPropagation: () => {} } as unknown as Event);
     return vi.advanceTimersByTimeAsync(0);
   };
-  let clicks: Array<(event: Event) => void>;
+  let clicksByButton: Map<HTMLButtonElement, (event: Event) => void>;
 
   beforeEach(() => {
     vi.useFakeTimers();
     roots = [];
-    clicks = [];
+    clicksByButton = new Map();
     offer = "file";
-    ask = vi.fn<AskBackground>(async ({ type }) => (type === "video_offer" ? { offer } : { text: "Sent to Downdeck" }));
+    ask = vi.fn<AskBackground>(async ({ type }) => {
+      if (type === "video_offer") return { offer };
+      if (type === "video_qualities") {
+        return {
+          title: "Sample Video",
+          durationMs: 252_000,
+          choices: [
+            { id: "m:0", label: "1080p", badge: "HD", format: "MP4", sizeText: "~48 MB", kind: "media", formatSelector: "bestvideo[height<=1080]+bestaudio" },
+            { id: "m:1", label: "720p", badge: "HD", format: "MP4", sizeText: "~22 MB", kind: "media", formatSelector: "bestvideo[height<=720]+bestaudio" },
+            { id: "m:2", label: "Audio only", badge: "AUDIO", format: "M4A", sizeText: "~3 MB", audioOnly: true, kind: "media", formatSelector: "bestaudio/best" },
+          ],
+        };
+      }
+      return { ok: true, text: "Sent to Downdeck" };
+    });
     showPopover.mockClear();
     HTMLElement.prototype.showPopover = showPopover;
     vi.stubGlobal("DOMRect", class {
@@ -125,7 +152,7 @@ describe("the button in a page", () => {
       type: string,
       listener: EventListenerOrEventListenerObject,
     ) {
-      if (type === "click") clicks.push(listener as (event: Event) => void);
+      if (type === "click") clicksByButton.set(this, listener as (event: Event) => void);
       add.call(this, type, listener);
     });
     stop = startVideoButton(ask);
@@ -247,6 +274,50 @@ describe("the button in a page", () => {
     await realClick();
     expect(root().querySelector("img")).toBeNull();
     expect(root().textContent).toContain("<img src=x>");
+  });
+
+  it("appears for page-media videos (e.g. YouTube MSE) and re-checks after SPA navigation", async () => {
+    offer = "media";
+    addVideo("blob:https://www.youtube.com/1");
+    await move(300, 200);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(host().isConnected).toBe(true);
+
+    history.pushState({}, "", "/watch?v=next");
+    await move(310, 200);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(host().isConnected).toBe(true);
+    history.replaceState({}, "", "/");
+  });
+
+  it("opens an in-page quality dropdown for YouTube/MSE videos and downloads the selected quality", async () => {
+    offer = "media";
+    addVideo("blob:https://www.youtube.com/1");
+    await move(300, 200);
+    expect(host().isConnected).toBe(true);
+
+    await realClick();
+    expect(ask).toHaveBeenCalledWith({ type: "video_qualities" });
+    const opts = [...root().querySelectorAll<HTMLButtonElement>("button.opt")];
+    expect(opts).toHaveLength(3);
+    expect(opts[0]!.textContent).toContain("1080p");
+    expect(opts[0]!.textContent).toContain("~48 MB");
+    expect(opts[2]!.textContent).toContain("Audio only");
+
+    // Stays open even while timers advance until user picks or closes.
+    vi.advanceTimersByTime(10_000);
+    expect(root().querySelector<HTMLElement>(".panel")!.hidden).toBe(false);
+
+    await realClick(opts[0]);
+    expect(ask).toHaveBeenLastCalledWith({
+      type: "video_save",
+      choice: {
+        kind: "media",
+        formatSelector: "bestvideo[height<=1080]+bestaudio",
+        label: "1080p",
+      },
+    });
+    expect(root().querySelector<HTMLElement>(".panel")!.hidden).toBe(true);
   });
 
   it("leaves nothing in the page after its end", async () => {

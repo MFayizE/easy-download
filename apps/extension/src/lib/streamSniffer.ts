@@ -108,8 +108,21 @@ export function classifyStreamResponse(details: {
   }
   const parsed = parseHttpUrl(details.url);
   if (!parsed) return null;
-  const mime = stripMimeParams(getHeader(details.responseHeaders, "content-type"));
+  const hostLower = parsed.hostname.toLowerCase();
   const pathLower = parsed.pathname.toLowerCase();
+  // Adaptive DASH/MSE chunk requests (YouTube `googlevideo.com/videoplayback`, Vimeo
+  // `vod-adaptive-*.vimeocdn.com`, or byte-range chunk URLs with `?range=`) are track-split
+  // fragments rather than standalone files; the in-page picker handles them cleanly via the
+  // page URL or manifest instead.
+  if (
+    ((hostLower === "googlevideo.com" || hostLower.endsWith(".googlevideo.com")) &&
+      pathLower.startsWith("/videoplayback")) ||
+    hostLower.includes("vod-adaptive") ||
+    parsed.searchParams.has("range")
+  ) {
+    return null;
+  }
+  const mime = stripMimeParams(getHeader(details.responseHeaders, "content-type"));
   const lenRaw = getHeader(details.responseHeaders, "content-length").trim();
   const contentLength = /^\d+$/.test(lenRaw) ? Number.parseInt(lenRaw, 10) : undefined;
 
@@ -175,16 +188,28 @@ function hashShort(input: string): string {
   return (h >>> 0).toString(16);
 }
 
+/** Canonical deduplication key: collapses repeated progressive media requests that only differ by query params. */
+function streamDedupKey(entry: Pick<DetectedStream, "url" | "kind">): string {
+  if (entry.kind === "hls" || entry.kind === "dash") return entry.url;
+  try {
+    const u = new URL(entry.url);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return entry.url;
+  }
+}
+
 /** Inserts/refreshes a stream entry enforcing `<= 20` per tab and `<= 100` global LRU bounds. */
 export function recordStreamEntry(
   state: StreamStoreState,
   entry: DetectedStream,
 ): StreamStoreState {
+  const key = streamDedupKey(entry);
   const withoutDup = state.entries.filter(
-    (e) => !(e.tabId === entry.tabId && e.url === entry.url),
+    (e) => !(e.tabId === entry.tabId && streamDedupKey(e) === key),
   );
   const existing = state.entries.find(
-    (e) => e.tabId === entry.tabId && e.url === entry.url,
+    (e) => e.tabId === entry.tabId && streamDedupKey(e) === key,
   );
   const merged: DetectedStream = existing?.inspection
     ? { ...entry, inspection: existing.inspection }

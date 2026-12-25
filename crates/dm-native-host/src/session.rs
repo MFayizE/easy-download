@@ -16,9 +16,10 @@ use dm_platform::AppDirs;
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
     CancelRequest, DownloadDetail, DownloadEvent, DownloadState, DownloadStatsResponse,
-    EnqueueRequest, EnqueueResponse, HealthResponse, ListDownloadsResponse, RefreshRequest,
-    RefreshResponse, RefreshVerificationMethod, SettingsView, StreamEnqueueRequest,
-    StreamInspectRequest, StreamInspectResponse, StreamKind,
+    EnqueueRequest, EnqueueResponse, HealthResponse, ListDownloadsResponse, MediaEnqueueRequest,
+    MediaInspectRequest, MediaInspectResponse, RefreshRequest, RefreshResponse,
+    RefreshVerificationMethod, SettingsView, StreamEnqueueRequest, StreamInspectRequest,
+    StreamInspectResponse, StreamKind,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -29,11 +30,12 @@ use url::Url;
 use crate::frame::{self, FrameError, MAX_IN, MAX_OUT};
 use crate::protocol::{
     AbortOk, Accepted, AffectedOk, AttentionEvent, AttentionItem, ClientKind, ConfirmOk,
-    DaemonInfo, DaemonState, DaemonStateEvent, DedupInfo, DrmStatus, EmptyOk, EnqueueOk,
-    EnqueueStreamOk, ErrorCode, ErrorFrame, ExpectedFile, HelloOk, InspectStreamOk,
-    ListAttentionOk, Match, NATIVE_PROTOCOL_VERSION, RefreshOk, Rejected, Request, Source,
-    StartDaemonOk, StatusOk, StreamAudioOut, StreamItem, StreamVariantOut, SummaryEvent,
-    VerifiedBy, parse_request, to_frame_bytes, validate_inspect_stream, validate_refresh,
+    DaemonInfo, DaemonState, DaemonStateEvent, DedupInfo, DrmStatus, EmptyOk, EnqueueMediaOk,
+    EnqueueOk, EnqueueStreamOk, ErrorCode, ErrorFrame, ExpectedFile, HelloOk, InspectMediaOk,
+    InspectMediaOptionOut, InspectStreamOk, ListAttentionOk, Match, MediaItem,
+    NATIVE_PROTOCOL_VERSION, RefreshOk, Rejected, Request, Source, StartDaemonOk, StatusOk,
+    StreamAudioOut, StreamItem, StreamVariantOut, SummaryEvent, VerifiedBy, parse_request,
+    to_frame_bytes, validate_inspect_stream, validate_refresh,
 };
 use crate::sanitize;
 
@@ -119,6 +121,14 @@ pub trait DaemonApi: Send + Sync {
         &self,
         req: &StreamEnqueueRequest,
     ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>>;
+    fn enqueue_media(
+        &self,
+        req: &MediaEnqueueRequest,
+    ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>>;
+    fn inspect_media(
+        &self,
+        req: &MediaInspectRequest,
+    ) -> BoxFut<'_, Result<MediaInspectResponse, IpcError>>;
     fn pause_all(&self) -> BoxFut<'_, Result<u32, IpcError>>;
     fn resume_all(&self, restart_from_zero: bool) -> BoxFut<'_, Result<u32, IpcError>>;
     fn subscribe_events(
@@ -347,6 +357,22 @@ impl DaemonApi for LocalDaemonApi {
     ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>> {
         let req = req.clone();
         Box::pin(self.call(move |c| async move { c.enqueue_stream(&req).await }))
+    }
+
+    fn enqueue_media(
+        &self,
+        req: &MediaEnqueueRequest,
+    ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>> {
+        let req = req.clone();
+        Box::pin(self.call(move |c| async move { c.enqueue_media(&req).await }))
+    }
+
+    fn inspect_media(
+        &self,
+        req: &MediaInspectRequest,
+    ) -> BoxFut<'_, Result<MediaInspectResponse, IpcError>> {
+        let req = req.clone();
+        Box::pin(self.call(move |c| async move { c.inspect_media(&req).await }))
     }
 
     fn pause_all(&self) -> BoxFut<'_, Result<u32, IpcError>> {
@@ -579,6 +605,23 @@ impl SessionState {
                     source_title,
                 };
                 self.handle_enqueue_stream(rid, &item).await
+            }
+            Request::InspectMedia { rid, url, .. } => self.handle_inspect_media(rid, &url).await,
+            Request::EnqueueMedia {
+                rid,
+                url,
+                filename,
+                dest_dir,
+                format_selector,
+                ..
+            } => {
+                let item = MediaItem {
+                    url,
+                    filename,
+                    dest_dir,
+                    format_selector,
+                };
+                self.handle_enqueue_media(rid, &item).await
             }
             Request::InspectStream {
                 rid,
@@ -1053,6 +1096,118 @@ impl SessionState {
                         kind: d.match_kind,
                     }),
                     dropped_headers: valid.source.dropped_headers,
+                })
+                .await
+            }
+            Err(err) => self.send_daemon_err(rid, &err).await,
+        }
+    }
+
+    async fn handle_inspect_media(&self, rid: u32, raw_url: &str) -> Result<(), FrameError> {
+        let url = match sanitize::validate_url(raw_url).map_err(ErrorCode::from_sanitize) {
+            Ok(u) => u,
+            Err(code) => return self.send_err(Some(rid), code).await,
+        };
+        let req = MediaInspectRequest {
+            url,
+            referrer_url: None,
+            headers: BTreeMap::new(),
+            allow_private_network: false,
+        };
+        match self.api.inspect_media(&req).await {
+            Ok(resp) => {
+                let drm = resp.drm_status == "drm_unsupported";
+                let options = resp
+                    .variants
+                    .into_iter()
+                    .take(MAX_STREAM_CHOICES)
+                    .filter_map(|v| {
+                        let format_selector = v.format_selector?;
+                        let label = v
+                            .label
+                            .or(v.resolution)
+                            .unwrap_or_else(|| "Best quality".to_owned())
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(64)
+                            .collect();
+                        let ext = v
+                            .ext
+                            .unwrap_or_else(|| "MP4".to_owned())
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(16)
+                            .collect();
+                        Some(InspectMediaOptionOut {
+                            label,
+                            ext,
+                            format_selector,
+                            estimated_bytes: v.estimated_bytes,
+                            audio_only: v.audio_only,
+                        })
+                    })
+                    .collect();
+                let title = resp.title.map(|t| {
+                    t.chars()
+                        .filter(|c| !c.is_control())
+                        .take(MAX_STREAM_TEXT_CHARS)
+                        .collect()
+                });
+                self.send_json(&InspectMediaOk {
+                    v: NATIVE_PROTOCOL_VERSION,
+                    rid,
+                    ok: true,
+                    title,
+                    duration_ms: resp.duration_ms,
+                    drm,
+                    is_live: resp.is_live,
+                    options,
+                })
+                .await
+            }
+            Err(err) => self.send_daemon_err(rid, &err).await,
+        }
+    }
+
+    async fn handle_enqueue_media(&self, rid: u32, item: &MediaItem) -> Result<(), FrameError> {
+        let allowed = self.enqueue_limiter.lock().is_ok_and(|mut b| b.try_take());
+        if !allowed {
+            return self.send_err(Some(rid), ErrorCode::RateLimited).await;
+        }
+        let mut valid = match item.validate() {
+            Ok(v) => v,
+            Err(code) => return self.send_err(Some(rid), code).await,
+        };
+        if let Some(folder) = &valid.dest_dir {
+            let settings = match self.api.get_settings().await {
+                Ok(s) => s,
+                Err(err) => return self.send_daemon_err(rid, &err).await,
+            };
+            let root = Path::new(&settings.default_dest_dir);
+            match sanitize::resolve_inside_folder(folder, root) {
+                Ok(resolved) => valid.dest_dir = Some(resolved),
+                Err(_) => return self.send_err(Some(rid), ErrorCode::InvalidRequest).await,
+            }
+        }
+        let req = MediaEnqueueRequest {
+            url: valid.url,
+            dest_dir: valid.dest_dir.map(|d| d.to_string_lossy().into_owned()),
+            filename: valid.filename,
+            format_selector: valid.format_selector,
+            allow_playlist: false,
+            embed_subtitles: false,
+            embed_chapters: false,
+            embed_thumbnail: false,
+        };
+        match self.api.enqueue_media(&req).await {
+            Ok(resp) => {
+                self.open_app_once();
+                self.send_json(&EnqueueMediaOk {
+                    v: NATIVE_PROTOCOL_VERSION,
+                    rid,
+                    ok: true,
+                    id: resp.id,
+                    state: format!("{:?}", resp.state),
                 })
                 .await
             }
@@ -1600,6 +1755,7 @@ mod tests {
         inspected: Mutex<Vec<StreamInspectRequest>>,
         inspection: Mutex<StreamInspectResponse>,
         streams: Mutex<Vec<StreamEnqueueRequest>>,
+        media: Mutex<Vec<MediaEnqueueRequest>>,
         /// The user's download folder; it exists, as confinement requires.
         root: tempfile::TempDir,
     }
@@ -1626,6 +1782,7 @@ mod tests {
                 inspected: Mutex::new(Vec::new()),
                 inspection: Mutex::new(StreamInspectResponse::default()),
                 streams: Mutex::new(Vec::new()),
+                media: Mutex::new(Vec::new()),
                 root: tempfile::TempDir::new().unwrap(),
             }
         }
@@ -1874,6 +2031,28 @@ mod tests {
             })
         }
 
+        fn enqueue_media(
+            &self,
+            req: &MediaEnqueueRequest,
+        ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>> {
+            self.media.lock().unwrap().push(req.clone());
+            let id = self.make_id();
+            Box::pin(async move {
+                Ok(EnqueueResponse {
+                    id,
+                    state: DownloadState::Running,
+                    dedup_warning: None,
+                })
+            })
+        }
+
+        fn inspect_media(
+            &self,
+            _req: &MediaInspectRequest,
+        ) -> BoxFut<'_, Result<MediaInspectResponse, IpcError>> {
+            Box::pin(async move { Ok(MediaInspectResponse::default()) })
+        }
+
         fn pause_all(&self) -> BoxFut<'_, Result<u32, IpcError>> {
             Box::pin(async { Ok(2) })
         }
@@ -2002,6 +2181,21 @@ mod tests {
         let (_, out) = run_frames(Arc::clone(&api), &[frame]).await;
         assert_eq!(out[0]["supported"], false);
         assert_eq!(out[0]["drm_status"], "drm_unsupported");
+    }
+
+    #[tokio::test]
+    async fn enqueue_media_forwards_valid_urls_and_rejects_bad_schemes() {
+        let api = Arc::new(MockDaemon::new());
+        let good = r#"{"v":1,"rid":1,"op":"enqueue_media","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}"#;
+        let bad = r#"{"v":1,"rid":2,"op":"enqueue_media","url":"file:///etc/passwd"}"#;
+        let (_, out) = run_frames(Arc::clone(&api), &[good, bad]).await;
+        assert_eq!(out[0]["ok"], true, "{}", out[0]);
+        assert_eq!(out[0]["state"], "Running");
+        assert_eq!(out[1]["ok"], false, "{}", out[1]);
+        let sent = api.media.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert!(!sent[0].allow_playlist);
     }
 
     #[tokio::test]
@@ -2480,6 +2674,18 @@ mod tests {
                 req: &StreamEnqueueRequest,
             ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>> {
                 self.inner.enqueue_stream(req)
+            }
+            fn enqueue_media(
+                &self,
+                req: &MediaEnqueueRequest,
+            ) -> BoxFut<'_, Result<EnqueueResponse, IpcError>> {
+                self.inner.enqueue_media(req)
+            }
+            fn inspect_media(
+                &self,
+                req: &MediaInspectRequest,
+            ) -> BoxFut<'_, Result<MediaInspectResponse, IpcError>> {
+                self.inner.inspect_media(req)
             }
             fn resume_all(&self, r: bool) -> BoxFut<'_, Result<u32, IpcError>> {
                 self.inner.resume_all(r)

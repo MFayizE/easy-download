@@ -277,7 +277,7 @@ describe("the button on videos", () => {
     expect(state.scripts).toMatchObject([
       { js: ["video-button.js"], matches: ["<all_urls>"], allFrames: true, runAt: "document_idle", persistAcrossSessions: true },
     ]);
-    expect(state.scripts[0]!.excludeMatches).toContain("*://*.youtube.com/*");
+    expect(state.scripts[0]!.excludeMatches).toBeUndefined();
     expect(state.calls).toContain("inject:7");
     // A listener from before the grant would get no event.
     expect(remove).toHaveBeenCalledTimes(1);
@@ -305,7 +305,7 @@ describe("the button on videos", () => {
       sent = request.items;
       return takes()(request);
     };
-    expect(await send({ type: "video_save", src: "https://cdn.example.com/clip.mp4" }, PAGE)).toEqual({ text: "Sent to Downdeck" });
+    expect(await send({ type: "video_save", src: "https://cdn.example.com/clip.mp4" }, PAGE)).toMatchObject({ text: "Sent to Downdeck" });
     expect(sent).toEqual([
       {
         url: "https://cdn.example.com/clip.mp4",
@@ -316,10 +316,22 @@ describe("the button on videos", () => {
     ]);
   });
 
-  it("opens the choice for a stream that was found in the tab", async () => {
+  it("opens the choice for a stream that was found in the tab, or sends page media to the daemon", async () => {
     const { state, browser } = await start();
     await grant();
-    expect(await send({ type: "video_offer" }, PAGE)).toEqual({ offer: null });
+    expect(await send({ type: "video_offer" }, PAGE)).toEqual({ offer: "media" });
+    let mediaReq: Record<string, unknown> | undefined;
+    state.host = (request) => {
+      if (request.op === "enqueue_media") {
+        mediaReq = request;
+        return { v: 1, rid: request.rid, ok: true, id: "m1", state: "Running" };
+      }
+      return takes()(request);
+    };
+    const ytSender = { ...PAGE, url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" };
+    expect(await send({ type: "video_save" }, ytSender)).toMatchObject({ text: "Sent to Downdeck" });
+    expect(mediaReq).toMatchObject({ op: "enqueue_media", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" });
+
     browser.webRequest.onHeadersReceived.fire({ tabId: 7, url: "https://cdn.example.com/m.m3u8", statusCode: 200 });
     await settle();
     expect(await send({ type: "video_offer" }, PAGE)).toEqual({ offer: "choose" });
@@ -369,7 +381,7 @@ describe("the start of Downdeck", () => {
     browser.runtime.onStartup.fire();
     await settle();
     state.allUrls = true;
-    expect(await send({ type: "video_save", src: FILE }, PAGE)).toEqual({ text: "The download engine is not running." });
+    expect(await send({ type: "video_save", src: FILE }, PAGE)).toMatchObject({ text: "The download engine is not running." });
     expect(starts()).toBe(0);
   });
 
@@ -377,7 +389,7 @@ describe("the start of Downdeck", () => {
     const { state } = await start();
     state.allUrls = true;
     state.host = offline({ starts: true });
-    expect(await send({ type: "video_save", src: FILE }, PAGE)).toEqual({ text: "Sent to Downdeck" });
+    expect(await send({ type: "video_save", src: FILE }, PAGE)).toMatchObject({ text: "Sent to Downdeck" });
     expect(state.calls).toEqual(["enqueue", "start_daemon", "enqueue"]);
   });
 

@@ -19,7 +19,9 @@ use dm_postproc::media::manifest::{
     DrmVerdict, MAX_MANIFEST_BYTES, ManifestKind, inspect_manifest,
 };
 use dm_postproc::media::private_temp::sweep_stale;
-use dm_postproc::media::runner::{RunnerError, YtDlpOptions, prepare_ytdlp};
+use dm_postproc::media::runner::{
+    RunnerError, YtDlpOptions, prepare_ytdlp, probe_ytdlp_formats,
+};
 use dm_postproc::postproc::{PostProcSettings, PostProcessor, SessionPowerAction};
 use dm_postproc::sidecars::{
     ReleaseSource, SidecarError, SidecarKind, SidecarManager, SidecarOrigin, SidecarRecord,
@@ -403,7 +405,7 @@ impl DaemonPostProc {
                 req.allow_private_network,
                 None,
                 MAX_MANIFEST_BYTES,
-                cancel,
+                cancel.clone(),
             )
             .await
             .map_err(|e| ApiError::bad_request(e.to_error_code(), e.to_string()))?;
@@ -417,6 +419,51 @@ impl DaemonPostProc {
 
         let inspected = inspect_manifest(&resp.body, Some(&resp.final_url))
             .map_err(|e| ApiError::bad_request(ErrorCode::Conflict, e.to_string()))?;
+
+        // HTML video pages (YouTube, Vimeo, Twitch, etc.) are not HLS/DASH manifests;
+        // probe their real qualities via the verified `yt-dlp` sidecar instead.
+        if matches!(inspected.kind, ManifestKind::Unknown) {
+            let probed = probe_ytdlp_formats(&self.processor.sidecars, &req.url, cancel)
+                .await
+                .map_err(|e| match e {
+                    RunnerError::Sidecar(e) => {
+                        ApiError::conflict(ErrorCode::Conflict, e.to_string())
+                    }
+                    RunnerError::InvalidUrl(e) => ApiError::bad_request(ErrorCode::InvalidUrl, e),
+                    e => ApiError::bad_request(ErrorCode::InternalError, e.to_string()),
+                })?;
+            let drm_status = if probed.drm_protected {
+                "drm_unsupported"
+            } else {
+                "clear"
+            }
+            .to_owned();
+            let variants = probed
+                .formats
+                .into_iter()
+                .map(|f| MediaVariantDto {
+                    url: None,
+                    bandwidth: f.bandwidth,
+                    resolution: f.resolution,
+                    codecs: None,
+                    mime_type: None,
+                    format_selector: Some(f.format_selector),
+                    label: Some(f.label),
+                    ext: Some(f.ext),
+                    estimated_bytes: f.estimated_bytes,
+                    audio_only: f.audio_only,
+                })
+                .collect();
+            return Ok(MediaInspectResponse {
+                kind: "media".to_owned(),
+                is_live: probed.is_live,
+                drm_status,
+                drm_systems: Vec::new(),
+                variants,
+                title: probed.title,
+                duration_ms: probed.duration_ms,
+            });
+        }
 
         let kind = match inspected.kind {
             ManifestKind::Hls => "hls",
@@ -440,6 +487,7 @@ impl DaemonPostProc {
                 resolution: v.resolution,
                 codecs: v.codecs,
                 mime_type: v.mime_type,
+                ..MediaVariantDto::default()
             })
             .collect();
 
@@ -449,6 +497,8 @@ impl DaemonPostProc {
             drm_status,
             drm_systems,
             variants,
+            title: None,
+            duration_ms: None,
         })
     }
 

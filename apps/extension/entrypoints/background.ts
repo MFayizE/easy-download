@@ -73,7 +73,6 @@ import type {
 import {
   offerVideo,
   readVideoMessage,
-  VIDEO_SCRIPT_EXCLUDED,
   VIDEO_SCRIPT_FILE,
   VIDEO_SCRIPT_ID,
   type VideoMessage,
@@ -278,7 +277,6 @@ function syncVideoButton(): Promise<void> {
           id: VIDEO_SCRIPT_ID,
           js: [VIDEO_SCRIPT_FILE],
           matches: ["<all_urls>"],
-          excludeMatches: VIDEO_SCRIPT_EXCLUDED,
           allFrames: true,
           runAt: "document_idle",
           persistAcrossSessions: true,
@@ -753,9 +751,221 @@ async function sendStream(
   }
 }
 
+/** Formats a byte count cleanly for the in-page quality dropdown (e.g. `~48 MB`, `1.2 GB`). */
+function formatChoiceSize(bytes: number | undefined, approx = true): string | undefined {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return undefined;
+  const prefix = approx ? "~" : "";
+  if (bytes >= 1_000_000_000) return `${prefix}${(bytes / 1_000_000_000).toFixed(1)} GB`;
+  if (bytes >= 1_000_000) return `${prefix}${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
+  return `${prefix}${Math.max(1, Math.round(bytes / 1_000))} KB`;
+}
+
+function qualityBadge(height?: number, label?: string): string | undefined {
+  if (height !== undefined) {
+    if (height >= 2160) return "4K";
+    if (height >= 720) return "HD";
+    return undefined;
+  }
+  if (label && /\b(2160|4k)\b/i.test(label)) return "4K";
+  if (label && /\b(1440|1080|720)p\b/i.test(label)) return "HD";
+  return undefined;
+}
+
+/** Probes available qualities for a page URL (YouTube, Vimeo, etc.) via the daemon's `yt-dlp` sidecar. */
+async function probeMediaQualities(tabId: number, pageUrl: URL): Promise<Record<string, unknown>> {
+  const tabTitle = cleanTitle((await browser.tabs.get(tabId).catch(() => undefined))?.title);
+  try {
+    const reply = await requestStarting(
+      "inspect_media",
+      { url: pageUrl.href },
+      STREAM_REQUEST_TIMEOUT_MS,
+      undefined,
+      startDaemon,
+    );
+    if (reply.drm === true) {
+      return { title: typeof reply.title === "string" ? reply.title : tabTitle, drm: true, choices: [] };
+    }
+    const rawOpts = Array.isArray(reply.options) ? reply.options : [];
+    const choices = rawOpts
+      .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
+      .map((o, idx) => {
+        const label = typeof o.label === "string" && o.label ? o.label : "Best quality";
+        const audioOnly = o.audio_only === true;
+        const ext = typeof o.ext === "string" && o.ext ? o.ext : audioOnly ? "M4A" : "MP4";
+        const formatSelector = typeof o.format_selector === "string" ? o.format_selector : undefined;
+        const sizeText = formatChoiceSize(
+          typeof o.estimated_bytes === "number" ? o.estimated_bytes : undefined,
+        );
+        const badge = audioOnly ? "AUDIO" : qualityBadge(undefined, label);
+        return {
+          id: `m:${idx}`,
+          label,
+          ...(badge ? { badge } : {}),
+          format: ext,
+          ...(sizeText ? { sizeText } : {}),
+          ...(audioOnly ? { audioOnly: true } : {}),
+          kind: "media" as const,
+          ...(formatSelector ? { formatSelector } : {}),
+        };
+      });
+    return {
+      title: typeof reply.title === "string" && reply.title ? reply.title : tabTitle,
+      ...(typeof reply.duration_ms === "number" ? { durationMs: reply.duration_ms } : {}),
+      choices,
+    };
+  } catch (err) {
+    return {
+      title: tabTitle,
+      error: STREAM_FAILURE_TEXT[streamFailure(err)],
+      choices: [],
+    };
+  }
+}
+
+/** Probes available qualities for the tab's detected streams (HLS/DASH or progressive files). */
+async function probeTabStreamQualities(
+  tabId: number,
+  src: URL | null,
+  pageUrl: string | undefined,
+  streams: DetectedStream[],
+): Promise<Record<string, unknown>> {
+  const tabTitle = cleanTitle((await browser.tabs.get(tabId).catch(() => undefined))?.title);
+  if (src) {
+    const found = classifyStreamResponse({ tabId, url: src.href, documentUrl: pageUrl });
+    if (found) addStream(found);
+  }
+  const videoStreams = streams.filter((s) => s.kind !== "audio" && canSendStream(s));
+  const segmented = videoStreams.filter(isSegmented);
+  const target = (src ? segmented.find((s) => s.url === src.href) : undefined) ?? segmented[0];
+
+  if (target) {
+    const res = await inspectStream(tabId, target.url);
+    const inspection = res.inspection as
+      | {
+          supported: boolean;
+          drm: boolean;
+          durationMs?: number;
+          variants: Array<{ id: number; height?: number; bandwidth?: number; supported: boolean }>;
+          audio: Array<{ id: number; default: boolean }>;
+        }
+      | undefined;
+    if (inspection?.drm) return { title: tabTitle, drm: true, choices: [] };
+    if (inspection && !inspection.supported) {
+      return { title: tabTitle, error: STREAM_FAILURE_TEXT.refused, choices: [] };
+    }
+    if (inspection) {
+      const defaultAudio = inspection.audio.find((a) => a.default) ?? inspection.audio[0];
+      const sorted = [...inspection.variants]
+        .filter((v) => v.supported)
+        .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bandwidth ?? 0) - (a.bandwidth ?? 0));
+      // Deduplicate by height so the user sees one crisp row per resolution (1080p, 720p, ...).
+      const seenHeights = new Set<number>();
+      const choices = sorted
+        .filter((v) => {
+          if (!v.height) return true;
+          if (seenHeights.has(v.height)) return false;
+          seenHeights.add(v.height);
+          return true;
+        })
+        .slice(0, 10)
+        .map((v, idx) => {
+          const label = v.height
+            ? v.height >= 2160
+              ? `4K (${v.height}p)`
+              : `${v.height}p`
+            : `Quality ${idx + 1}`;
+          const estBytes =
+            v.bandwidth && inspection.durationMs
+              ? Math.round((v.bandwidth / 8) * (inspection.durationMs / 1000))
+              : undefined;
+          const sizeText = formatChoiceSize(estBytes);
+          const badge = qualityBadge(v.height);
+          return {
+            id: `s:${idx}:${v.id}`,
+            label,
+            ...(badge ? { badge } : {}),
+            format: "MP4",
+            ...(sizeText ? { sizeText } : {}),
+            kind: "stream" as const,
+            streamUrl: target.url,
+            variantId: v.id,
+            ...(defaultAudio ? { audioId: defaultAudio.id } : {}),
+          };
+        });
+      return {
+        title: tabTitle,
+        ...(inspection.durationMs !== undefined ? { durationMs: inspection.durationMs } : {}),
+        choices,
+      };
+    }
+    // If native HLS/DASH inspection failed (e.g. site requires yt-dlp), fall back to page media probe.
+    const page = pageUrl ? parseHttpUrl(pageUrl) : null;
+    if (page) return await probeMediaQualities(tabId, page);
+    return {
+      title: tabTitle,
+      error: STREAM_FAILURE_TEXT[(res.error as StreamFailure) ?? "failed"],
+      choices: [],
+    };
+  }
+
+  // Progressive files detected in tab (non-segmented): show clean human-readable rows.
+  const choices = videoStreams.slice(0, 8).map((s, idx) => {
+    const extMatch = /\.([a-z0-9]{2,5})$/i.exec(s.label);
+    const fmt = extMatch ? extMatch[1]!.toUpperCase() : "MP4";
+    const sizeText = formatChoiceSize(s.contentLength, false);
+    const isUuid = /^[0-9a-f-]{20,}\.[a-z0-9]+$/i.test(s.label);
+    return {
+      id: `f:${idx}`,
+      label: isUuid ? `Video ${idx + 1}` : s.label.slice(0, 32),
+      format: fmt,
+      ...(sizeText ? { sizeText } : {}),
+      kind: "file" as const,
+      streamUrl: s.url,
+    };
+  });
+  return { title: tabTitle, choices };
+}
+
+/** Sends a page URL (e.g. YouTube, Vimeo) to the daemon's verified `yt-dlp` media runner. */
+async function sendMediaPage(
+  tabId: number,
+  pageUrl: URL,
+  formatSelector?: string,
+): Promise<SendResult> {
+  try {
+    const title = cleanTitle((await browser.tabs.get(tabId).catch(() => undefined))?.title);
+    const reply = await requestStarting(
+      "enqueue_media",
+      {
+        url: pageUrl.href,
+        ...(formatSelector ? { format_selector: formatSelector } : {}),
+      },
+      STREAM_REQUEST_TIMEOUT_MS,
+      undefined,
+      startDaemon,
+    );
+    const id = reply.id;
+    if (typeof id !== "string") {
+      void updateBadge("error");
+      return { ok: false, error: "failed" };
+    }
+    await appendRecent({
+      id,
+      filename: title ?? pageUrl.hostname,
+      state: "Running",
+      ts: Date.now(),
+    });
+    void updateBadge("ok");
+    return { ok: true, id };
+  } catch (err) {
+    void updateBadge("error");
+    return { ok: false, error: streamFailure(err) };
+  }
+}
+
 /** What the button on a video asks. `pageUrl` is the frame of the video. */
 async function answerVideo(
-  { type, src }: VideoMessage,
+  { type, src, choice }: VideoMessage,
   tab: { id: number },
   pageUrl: string | undefined,
 ): Promise<Record<string, unknown>> {
@@ -764,19 +974,80 @@ async function answerVideo(
     hasOptionalPermissions(),
     loadStreamStore(),
   ]);
+  const tabStreams = getTabStreams(store, tab.id);
   const offer =
-    settings.videoButton && allUrls ? offerVideo(src, getTabStreams(store, tab.id)) : null;
+    settings.videoButton && allUrls ? offerVideo(src, tabStreams, pageUrl) : null;
   if (type === "video_offer") return { offer: offer?.kind ?? null };
-  if (!offer) return { text: STREAM_FAILURE_TEXT.refused };
+  if (type === "video_qualities") {
+    if (!offer) return { error: STREAM_FAILURE_TEXT.refused, choices: [] };
+    if (offer.kind === "media") return await probeMediaQualities(tab.id, offer.url);
+    if (offer.kind === "choose") {
+      return await probeTabStreamQualities(tab.id, src, pageUrl, tabStreams);
+    }
+    const sizeText = formatChoiceSize(offer.stream?.contentLength, false);
+    return {
+      title: cleanTitle((await browser.tabs.get(tab.id).catch(() => undefined))?.title),
+      choices: [
+        {
+          id: "f:0",
+          label: "Original video",
+          format: "MP4",
+          ...(sizeText ? { sizeText } : {}),
+          kind: "file",
+          streamUrl: offer.url.href,
+        },
+      ],
+    };
+  }
+  if (!offer) return { ok: false, text: STREAM_FAILURE_TEXT.refused };
+
+  // User picked a specific quality in the in-page dropdown.
+  if (choice) {
+    const pickedLabel = choice.label ? ` ${choice.label}` : "";
+    if (choice.kind === "media") {
+      const target = offer.kind === "media" ? offer.url : pageUrl ? parseHttpUrl(pageUrl) : null;
+      if (!target) return { ok: false, text: STREAM_FAILURE_TEXT.refused };
+      const sent = await sendMediaPage(tab.id, target, choice.formatSelector);
+      return {
+        ok: sent.ok,
+        text: sent.ok ? `Downloading${pickedLabel} in Downdeck` : STREAM_FAILURE_TEXT[sent.error],
+      };
+    }
+    if (choice.kind === "stream" && choice.streamUrl) {
+      const sent = await sendTabStream(tab.id, choice.streamUrl.href, {
+        ...(choice.variantId !== undefined ? { variantId: choice.variantId } : {}),
+        ...(choice.audioId !== undefined ? { audioId: choice.audioId } : {}),
+      });
+      return {
+        ok: sent.ok,
+        text: sent.ok ? `Downloading${pickedLabel} in Downdeck` : STREAM_FAILURE_TEXT[sent.error],
+      };
+    }
+    if (choice.kind === "file" && choice.streamUrl) {
+      const entry =
+        tabStreams.find((s) => s.url === choice.streamUrl!.href) ??
+        describeVideo(tab.id, choice.streamUrl, pageUrl);
+      const sent = await sendStream(tab.id, entry);
+      return {
+        ok: sent.ok,
+        text: sent.ok ? "Sent to Downdeck" : STREAM_FAILURE_TEXT[sent.error],
+      };
+    }
+  }
+
   if (offer.kind === "choose") {
-    // A video that was already there before the access was given is not in the list yet.
+    // Fallback when saved without a specific choice (e.g. older caller or fallback button).
     const found = src && classifyStreamResponse({ tabId: tab.id, url: src.href, documentUrl: pageUrl });
     if (found) addStream(found);
     openStreamPicker(tab);
     return {};
   }
+  if (offer.kind === "media") {
+    const sent = await sendMediaPage(tab.id, offer.url);
+    return { ok: sent.ok, text: sent.ok ? "Sent to Downdeck" : STREAM_FAILURE_TEXT[sent.error] };
+  }
   const sent = await sendStream(tab.id, offer.stream ?? describeVideo(tab.id, offer.url, pageUrl));
-  return { text: sent.ok ? "Sent to Downdeck" : STREAM_FAILURE_TEXT[sent.error] };
+  return { ok: sent.ok, text: sent.ok ? "Sent to Downdeck" : STREAM_FAILURE_TEXT[sent.error] };
 }
 
 async function loadArmedRefresh(): Promise<ArmedRefreshState | null> {
@@ -1208,7 +1479,7 @@ export default defineBackground(() => {
     if (sender.id !== browser.runtime.id || tabId === undefined || isTrustedSender(sender)) return false;
     const video = readVideoMessage(msg);
     if (!video) return false;
-    void answerVideo(video, { id: tabId }, sender.url).then(sendResponse, () => sendResponse({}));
+    void answerVideo(video, { id: tabId }, sender.url ?? sender.tab?.url).then(sendResponse, () => sendResponse({}));
     return true;
   });
 

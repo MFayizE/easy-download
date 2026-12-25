@@ -143,6 +143,7 @@ export type StreamFailure =
   | "daemon_offline"
   | "host_missing"
   | "no_space"
+  | "install_ytdlp"
   | "refused"
   | "failed";
 
@@ -153,6 +154,7 @@ export function streamFailure(err: unknown): StreamFailure {
   if (err.code === "daemon_offline") return "daemon_offline";
   if (err.code === "host_missing") return "host_missing";
   if (err.daemonCode === "InsufficientDiskSpace") return "no_space";
+  if (err.http === 409 && err.daemonCode === "Conflict") return "install_ytdlp";
   if (err.http === 422) return "refused";
   return "failed";
 }
@@ -162,6 +164,7 @@ export const STREAM_FAILURE_TEXT: Record<StreamFailure, string> = {
   daemon_offline: "The download engine is not running.",
   host_missing: "The Downdeck app is not connected.",
   no_space: "Not enough free disk space for this stream.",
+  install_ytdlp: "Install yt-dlp in Downdeck Settings to save this video.",
   refused: "This stream cannot be saved.",
   failed: "The stream could not be read.",
 };

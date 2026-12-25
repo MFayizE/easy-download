@@ -579,6 +579,386 @@ const NO_FFMPEG: &str = "no-approved-ffmpeg";
 const NO_RUNTIME_HINT: &str = "this site needs a JavaScript runtime: install Deno, or approve a \
      local Deno or Node, in Settings under Media & Sidecars";
 
+/// Maximum JSON bytes read from `yt-dlp --dump-single-json` (`4 MiB`).
+pub const MAX_PROBE_JSON_BYTES: usize = 4 * 1024 * 1024;
+
+/// One human-friendly quality choice returned by [`probe_ytdlp_formats`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaProbeFormat {
+    pub label: String,
+    pub resolution: Option<String>,
+    pub ext: String,
+    pub format_selector: String,
+    pub estimated_bytes: Option<u64>,
+    pub bandwidth: Option<u64>,
+    pub audio_only: bool,
+}
+
+/// Structured result of probing a video page with `yt-dlp --dump-single-json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MediaProbeResult {
+    pub title: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub is_live: bool,
+    pub drm_protected: bool,
+    pub formats: Vec<MediaProbeFormat>,
+}
+
+/// Builds hardened `argv` for `yt-dlp --dump-single-json` (metadata only, no download).
+pub fn build_ytdlp_probe_args(
+    url: &str,
+    js_runtime: Option<&JsRuntime>,
+) -> Result<Vec<OsString>, RunnerError> {
+    validate_http_url(url)?;
+    let mut args = vec![
+        OsString::from("--no-config"),
+        OsString::from("--no-exec"),
+        OsString::from("--no-playlist"),
+        OsString::from("--skip-download"),
+        OsString::from("--dump-single-json"),
+        OsString::from("--no-warnings"),
+        OsString::from("--no-js-runtimes"),
+    ];
+    if let Some(runtime) = js_runtime {
+        args.push(OsString::from("--js-runtimes"));
+        args.push(runtime.argument());
+    }
+    args.push(OsString::from("--no-remote-components"));
+    args.push(OsString::from("--"));
+    args.push(OsString::from(url));
+    Ok(args)
+}
+
+fn format_bytes_estimate(fmt: &serde_json::Value, duration_secs: Option<f64>) -> Option<u64> {
+    if let Some(sz) = fmt
+        .get("filesize")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|&v| v > 0)
+    {
+        return Some(sz);
+    }
+    if let Some(sz) = fmt
+        .get("filesize_approx")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|&v| v > 0)
+    {
+        return Some(sz);
+    }
+    let tbr = fmt
+        .get("tbr")
+        .or_else(|| fmt.get("vbr"))
+        .or_else(|| fmt.get("abr"))
+        .and_then(serde_json::Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)?;
+    let dur = duration_secs.filter(|d| d.is_finite() && *d > 0.0)?;
+    let est = (tbr * 1000.0 / 8.0) * dur;
+    if est.is_finite() && est > 0.0 && est < (u64::MAX as f64) {
+        Some(est as u64)
+    } else {
+        None
+    }
+}
+
+/// Parses `yt-dlp --dump-single-json` output into deduplicated, highest-first quality options.
+pub fn parse_ytdlp_probe_json(raw: &[u8]) -> Result<MediaProbeResult, RunnerError> {
+    let val: serde_json::Value = serde_json::from_slice(raw)
+        .map_err(|e| RunnerError::NonZeroExit(format!("invalid yt-dlp metadata JSON: {e}")))?;
+    let title = val
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| {
+            s.chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        })
+        .filter(|s| !s.is_empty());
+    let duration_secs = val
+        .get("duration")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|d| d.is_finite() && *d >= 0.0);
+    let duration_ms = duration_secs.map(|d| (d * 1000.0) as u64);
+    let is_live = val
+        .get("is_live")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+
+    let Some(formats_arr) = val.get("formats").and_then(serde_json::Value::as_array) else {
+        return Ok(MediaProbeResult {
+            title,
+            duration_ms,
+            is_live,
+            drm_protected: false,
+            formats: Vec::new(),
+        });
+    };
+
+    let mut saw_drm = false;
+    let mut best_audio_bytes: Option<u64> = None;
+    let mut best_audio_bw: Option<u64> = None;
+    let mut best_audio_ext = "M4A".to_owned();
+    let mut best_audio_score: u64 = 0;
+
+    // Height -> (score, has_audio, bytes, bandwidth, width)
+    let mut by_height: std::collections::BTreeMap<u32, (u64, bool, Option<u64>, Option<u64>, Option<u32>)> =
+        std::collections::BTreeMap::new();
+
+    for fmt in formats_arr {
+        if fmt
+            .get("has_drm")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            saw_drm = true;
+            continue;
+        }
+        let vcodec = fmt
+            .get("vcodec")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("none");
+        let acodec = fmt
+            .get("acodec")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("none");
+        let ext = fmt
+            .get("ext")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let bytes = format_bytes_estimate(fmt, duration_secs);
+        let tbr_bps = fmt
+            .get("tbr")
+            .or_else(|| fmt.get("vbr"))
+            .or_else(|| fmt.get("abr"))
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| (v * 1000.0) as u64);
+
+        // Audio-only track
+        if vcodec == "none" && acodec != "none" {
+            let ext_bonus = if ext.eq_ignore_ascii_case("m4a") { 10_000_000 } else { 0 };
+            let score = ext_bonus + tbr_bps.unwrap_or(0);
+            if score >= best_audio_score {
+                best_audio_score = score;
+                best_audio_bytes = bytes;
+                best_audio_bw = tbr_bps;
+                if !ext.is_empty() && ext.len() <= 8 {
+                    best_audio_ext = ext.to_ascii_uppercase();
+                }
+            }
+            continue;
+        }
+
+        // Video track (either muxed or adaptive video-only)
+        let Some(height) = fmt
+            .get("height")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|h| u32::try_from(h).ok())
+            .filter(|&h| h >= 144 && h <= 8640)
+        else {
+            continue;
+        };
+        if vcodec == "none" {
+            continue;
+        }
+        let width = fmt
+            .get("width")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|w| u32::try_from(w).ok());
+        let has_audio = acodec != "none";
+        let mp4_bonus = if ext.eq_ignore_ascii_case("mp4") { 100_000_000 } else { 0 };
+        let score = mp4_bonus + tbr_bps.unwrap_or(0);
+        let replace = by_height
+            .get(&height)
+            .is_none_or(|prev| score > prev.0);
+        if replace {
+            by_height.insert(height, (score, has_audio, bytes, tbr_bps, width));
+        }
+    }
+
+    if by_height.is_empty() && best_audio_score == 0 && saw_drm {
+        return Ok(MediaProbeResult {
+            title,
+            duration_ms,
+            is_live,
+            drm_protected: true,
+            formats: Vec::new(),
+        });
+    }
+
+    let mut formats = Vec::new();
+    for (height, (_score, has_audio, bytes, bw, width)) in by_height.into_iter().rev().take(12) {
+        let total_bytes = match (bytes, has_audio, best_audio_bytes) {
+            (Some(v), false, Some(a)) => Some(v.saturating_add(a)),
+            (Some(v), _, _) => Some(v),
+            _ => None,
+        };
+        let label = if height >= 2160 {
+            format!("4K ({height}p)")
+        } else {
+            format!("{height}p")
+        };
+        let resolution = Some(match width {
+            Some(w) if w > 0 => format!("{w}x{height}"),
+            _ => format!("{height}p"),
+        });
+        formats.push(MediaProbeFormat {
+            label,
+            resolution,
+            ext: "MP4".to_owned(),
+            format_selector: format!(
+                "bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio/best[height<={height}]"
+            ),
+            estimated_bytes: total_bytes,
+            bandwidth: bw,
+            audio_only: false,
+        });
+    }
+
+    if best_audio_score > 0 || !formats.is_empty() {
+        formats.push(MediaProbeFormat {
+            label: "Audio only".to_owned(),
+            resolution: None,
+            ext: best_audio_ext,
+            format_selector: "bestaudio[ext=m4a]/bestaudio/best".to_owned(),
+            estimated_bytes: best_audio_bytes,
+            bandwidth: best_audio_bw,
+            audio_only: true,
+        });
+    }
+
+    Ok(MediaProbeResult {
+        title,
+        duration_ms,
+        is_live,
+        drm_protected: false,
+        formats,
+    })
+}
+
+/// Probes available video/audio qualities for a page URL using verified `yt-dlp --dump-single-json`.
+pub async fn probe_ytdlp_formats(
+    sidecars: &SidecarManager,
+    url: &str,
+    cancel: CancellationToken,
+) -> Result<MediaProbeResult, RunnerError> {
+    let manager = sidecars.clone();
+    let url_owned = url.to_owned();
+    let stop = cancel.child_token();
+    let stop_on_return = stop.clone().drop_guard();
+
+    let (exe, args, temp) = tokio::task::spawn_blocking(move || {
+        let ytdlp = manager.verify_before_exec(SidecarKind::YtDlp)?;
+        let js_runtime = manager
+            .verify_js_runtime()?
+            .map(|r| JsRuntime::from_verified(&r))
+            .transpose()?;
+        let args = build_ytdlp_probe_args(&url_owned, js_runtime.as_ref())?;
+        let temp = PrivateTempDir::create(manager.data_dir())?;
+        Ok::<_, RunnerError>((ytdlp.exe_path, args, temp))
+    })
+    .await
+    .map_err(|e| RunnerError::Io(std::io::Error::other(e.to_string())))??;
+
+    let mut cmd = prepare_command(&exe, &args, &temp, false);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_command_process_group(&mut cmd);
+
+    let mut child = cmd.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            let name = Path::new(cmd.get_program()).file_name();
+            RunnerError::NotExecutable(name.unwrap_or_default().to_string_lossy().into_owned())
+        } else {
+            RunnerError::Io(error)
+        }
+    })?;
+    let guard = ProcessTreeGuard::attach(&child)?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let stdout_task = stdout.map(|mut out| {
+        tokio::task::spawn_blocking(move || {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = out.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let space = MAX_PROBE_JSON_BYTES.saturating_sub(buf.len());
+                if space > 0 {
+                    buf.extend_from_slice(&chunk[..n.min(space)]);
+                }
+            }
+            buf
+        })
+    });
+    let stderr_task = stderr.map(|mut err| {
+        tokio::task::spawn_blocking(move || {
+            let mut tail = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while let Ok(n) = err.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                tail.extend_from_slice(&chunk[..n]);
+                if tail.len() > MAX_STDERR_TAIL_BYTES {
+                    let excess = tail.len() - MAX_STDERR_TAIL_BYTES;
+                    tail.drain(..excess);
+                }
+            }
+            String::from_utf8_lossy(&tail).into_owned()
+        })
+    });
+
+    let stop_wait = stop.clone();
+    let wait_res = tokio::task::spawn_blocking(move || {
+        let _ = &guard;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok((status, guard)),
+                Ok(None) => {
+                    if stop_wait.is_cancelled() {
+                        let _ = guard.terminate_tree();
+                        let _ = child.wait();
+                        return Err(RunnerError::Cancelled);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => return Err(RunnerError::Io(e)),
+            }
+        }
+    })
+    .await
+    .map_err(|e| RunnerError::Io(std::io::Error::other(e.to_string())))?;
+
+    drop(stop_on_return);
+    let out_bytes = match stdout_task {
+        Some(t) => t.await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let err_tail = match stderr_task {
+        Some(t) => t.await.unwrap_or_default(),
+        None => String::new(),
+    };
+    let _ = tokio::task::spawn_blocking(move || drop(temp)).await;
+
+    let (status, _guard) = wait_res?;
+    if !status.success() {
+        let detail = err_tail.trim();
+        let msg = if detail.is_empty() {
+            format!("exit status {status}")
+        } else {
+            detail.to_owned()
+        };
+        return Err(RunnerError::NonZeroExit(msg));
+    }
+
+    parse_ytdlp_probe_json(&out_bytes)
+}
+
 /// Convenience helper invoking a verified `FFmpeg` sidecar with lossless recipes.
 pub async fn run_ffmpeg_remux(
     verified: &VerifiedSidecar,

@@ -25,7 +25,7 @@ Capture was built around a permission that the user had to find and grant. Witho
 | `D-6` | `relink` gets `move_file` instead of a new route, so `POLICY_ROWS` stays at 72. Remote callers are refused. | A new route. |
 | `D-7` | The connector starts the application at the first download of a browser session, in the tray. | Starting it with Windows; starting it at every download, which would bring it back after the user quits it. |
 | `D-8` | The button on videos is a script registered at run time after a grant. The manifest still has no `content_scripts`. | A declared content script, which needs access to all sites at installation. |
-| `D-9` | YouTube is left out of the extension. Its terms and those of the extension stores do not allow a download button for it. | An exception that the user could switch on: the stores reject the whole extension. |
+| `D-9` | The button runs site-agnostically (including YouTube and Vimeo) as an IDM-style thin bridge: the extension renders an in-page quality dropdown and delegates MSE/page-fed videos without HLS/DASH manifests to the local daemon's verified `yt-dlp` sidecar via `inspect_media` / `enqueue_media`. | Sniffing `googlevideo.com` / `vimeocdn.com` adaptive byte-range chunks in the extension, which breaks on SABR and produces muted track-split fragments. |
 | `D-10` | At its start the application refreshes the connector copy of its own installation. | Asking the user to connect the browsers again after each update; nobody would know why capture got worse. |
 
 ## 3. Dependencies
@@ -34,7 +34,7 @@ No crate, feature flag or npm runtime dependency changes. The pinned features of
 
 ## 4. Security
 
-- **Web page to extension.** The script on videos runs in an isolated world with a closed shadow root. It can send two message types, with an address or none. The background page checks the sender, the address, the switch and the grant again. A page that controls its own renderer could therefore start a download of an address of its choice in Downdeck; it can already start one in the browser.
+- **Web page to extension.** The script on videos runs in an isolated world with a closed shadow root inside a Top-Layer popover. It can send three message types (`video_offer`, `video_qualities`, `video_save`), with an HTTP(S) address or none and strictly validated quality choice fields (no leading `-`, no control chars). The background page checks the sender, the address, the switch and the grant again. A page that controls its own renderer could therefore start a download of an address of its choice in Downdeck; it can already start one in the browser.
 - **Save window.** It has its own capability file with two event permissions and four commands. It sends no path: folders are named as an index of a list that Rust keeps. The gate refuses the commands for every other window.
 - **Moving.** The daemon accepts an absolute path from local callers only, never overwrites a file, and keeps the origin mark, also when it copies to another volume.
 - **Starting programs.** The connector starts only `downdeck-desktop` from the folder of the daemon that the checked `downdeck-native-host.json` names.

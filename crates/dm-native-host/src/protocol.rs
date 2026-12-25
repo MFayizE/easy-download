@@ -82,6 +82,15 @@ pub struct Item {
     pub consent: Consent,
 }
 
+/// What `enqueue_media` asks for (page URL handed to the daemon's `yt-dlp` sidecar).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaItem {
+    pub url: String,
+    pub filename: Option<String>,
+    pub dest_dir: Option<String>,
+    pub format_selector: Option<String>,
+}
+
 /// What `enqueue_stream` asks for. `Request` lists the same fields itself because flattened
 /// types are not allowed here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +192,19 @@ pub enum Request {
         dest_dir: Option<String>,
         source_title: Option<String>,
     },
+    InspectMedia {
+        v: u32,
+        rid: u32,
+        url: String,
+    },
+    EnqueueMedia {
+        v: u32,
+        rid: u32,
+        url: String,
+        filename: Option<String>,
+        dest_dir: Option<String>,
+        format_selector: Option<String>,
+    },
 }
 
 impl Request {
@@ -203,7 +225,9 @@ impl Request {
             | Self::Unsubscribe { rid, .. }
             | Self::StartDaemon { rid, .. }
             | Self::InspectStream { rid, .. }
-            | Self::EnqueueStream { rid, .. } => *rid,
+            | Self::EnqueueStream { rid, .. }
+            | Self::InspectMedia { rid, .. }
+            | Self::EnqueueMedia { rid, .. } => *rid,
         }
     }
 
@@ -255,7 +279,9 @@ impl Request {
             | Self::Unsubscribe { .. }
             | Self::StartDaemon { .. }
             | Self::InspectStream { .. }
-            | Self::EnqueueStream { .. } => {}
+            | Self::EnqueueStream { .. }
+            | Self::InspectMedia { .. }
+            | Self::EnqueueMedia { .. } => {}
         }
         Ok(())
     }
@@ -408,6 +434,52 @@ pub fn validate_inspect_stream(
         headers: sanitized.headers,
         dropped_headers: sanitized.dropped,
     })
+}
+
+/// Sanitized `enqueue_media` request payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedMedia {
+    pub url: String,
+    pub filename: Option<String>,
+    pub dest_dir: Option<PathBuf>,
+    pub format_selector: Option<String>,
+}
+
+impl MediaItem {
+    /// Applies URL, file-name, folder and format-selector sanitization.
+    pub fn validate(&self) -> Result<ValidatedMedia, ErrorCode> {
+        let url = sanitize::validate_url(&self.url).map_err(ErrorCode::from_sanitize)?;
+        let filename = self
+            .filename
+            .as_deref()
+            .map(sanitize::sanitize_filename_hint)
+            .transpose()
+            .map_err(ErrorCode::from_sanitize)?;
+        let dest_dir = self
+            .dest_dir
+            .as_deref()
+            .map(sanitize::validate_folder)
+            .transpose()
+            .map_err(ErrorCode::from_sanitize)?;
+        let format_selector = match self.format_selector.as_deref() {
+            None | Some("") => None,
+            Some(sel) => {
+                if sel.len() > 256
+                    || sel.starts_with('-')
+                    || sel.bytes().any(|b| b <= 0x1F || b == 0x7F)
+                {
+                    return Err(ErrorCode::InvalidRequest);
+                }
+                Some(sel.to_owned())
+            }
+        };
+        Ok(ValidatedMedia {
+            url,
+            filename,
+            dest_dir,
+            format_selector,
+        })
+    }
 }
 
 /// Sanitized `enqueue_stream` request payload.
@@ -855,6 +927,39 @@ pub struct EnqueueStreamOk {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dedup: Option<DedupInfo>,
     pub dropped_headers: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InspectMediaOptionOut {
+    pub label: String,
+    pub ext: String,
+    pub format_selector: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_bytes: Option<u64>,
+    pub audio_only: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InspectMediaOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub drm: bool,
+    pub is_live: bool,
+    pub options: Vec<InspectMediaOptionOut>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EnqueueMediaOk {
+    pub v: u32,
+    pub rid: u32,
+    pub ok: bool,
+    pub id: String,
+    pub state: String,
 }
 
 // ---------------------------------------------------------------------------------------------

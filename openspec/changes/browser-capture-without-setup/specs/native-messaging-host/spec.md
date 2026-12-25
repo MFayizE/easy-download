@@ -32,7 +32,7 @@ The host process SHALL end when the browser closes the port, also while an event
 - **THEN** no host process remains
 
 ### Requirement: Application Start on the First Download
-At the first accepted `enqueue` or `enqueue_stream` of a session the host SHALL start `downdeck-desktop --background` from the folder of the daemon that `downdeck-native-host.json` names, under the same trust checks. It MUST do so at most once in a session, and a failure MUST NOT affect the download.
+At the first accepted `enqueue`, `enqueue_stream`, or `enqueue_media` of a session the host SHALL start `downdeck-desktop --background` from the folder of the daemon that `downdeck-native-host.json` names, under the same trust checks. It MUST do so at most once in a session, and a failure MUST NOT affect the download.
 
 #### Scenario: User quits the application
 - **WHEN** the user quits the application and the same session hands over another download
@@ -56,3 +56,14 @@ Browsers use a copy of the host in the data folder. At every start in standard m
 #### Scenario: Replacing fails
 - **WHEN** the new copy cannot be put in place
 - **THEN** the old copy is put back and browsers go on using it
+
+### Requirement: Closed `inspect_media` and `enqueue_media` RPCs
+`downdeck-native-host` v1 SHALL provide closed `inspect_media` and `enqueue_media` RPCs forwarding validated HTTP(S) page URLs (and, for `enqueue_media`, an optional `format_selector`, `filename`, and confined `dest_dir`) to `downdeck-daemon` `POST /v1/media/inspect` and `POST /v1/media/enqueue` with `allow_private_network = false`, enforcing the same rate limit and sanitizer rules as `enqueue_stream`.
+
+#### Scenario: Unsafe scheme or option injection is rejected
+- **WHEN** `inspect_media` or `enqueue_media` receives a non-HTTP(S) URL or a `format_selector` starting with `-`, exceeding 256 bytes, or containing control characters
+- **THEN** the host MUST reject the request with `invalid_request` or `invalid_url` without calling the daemon
+
+#### Scenario: `inspect_media` returns bounded quality options
+- **WHEN** the daemon probes a video page via its verified `yt-dlp` sidecar
+- **THEN** `inspect_media` returns bounded, control-char-stripped title, duration, DRM flag, and deduplicated quality options (including audio-only)
