@@ -56,6 +56,7 @@
   /** The address that the command gave: `review` is about this text only. */
   let readCommandAs = $state("");
   let inputEl = $state<HTMLTextAreaElement | null>(null);
+  let duplicateMatch = $state<{ filename: string; state: string } | null>(null);
   let closed = false;
 
   const isCurl = $derived(isCurlCommand(text));
@@ -89,6 +90,27 @@
     const more = initialText;
     if (!more) return;
     untrack(() => (text = text.trim() ? `${text.trimEnd()}\n${more}` : more));
+  });
+
+  $effect(() => {
+    const candidate = single && !single.problem && single.kind === "link" ? single.text : null;
+    if (!candidate) {
+      duplicateMatch = null;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void api
+        .searchHistory({ query: candidate, limit: 3, offset: 0 })
+        .then((res) => {
+          if (closed) return;
+          const exact = res.items.find((r) => r.url === candidate);
+          duplicateMatch = exact ? { filename: exact.filename, state: exact.state } : null;
+        })
+        .catch(() => {
+          duplicateMatch = null;
+        });
+    }, 250);
+    return () => clearTimeout(timer);
   });
 
   onMount(() => {
@@ -285,6 +307,12 @@
 
     {#if single?.problem}
       <p class="hint warn">{single.problem}</p>
+    {/if}
+    {#if duplicateMatch}
+      <p class="message warn" role="status">
+        Already in your downloads: <strong>{duplicateMatch.filename}</strong> ({duplicateMatch.state}).
+        You can still add another copy below.
+      </p>
     {/if}
     {#if refused.length > 0}
       <div class="message err" role="alert">

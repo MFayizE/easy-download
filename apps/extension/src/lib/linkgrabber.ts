@@ -321,6 +321,41 @@ export function expandSequence(pattern: string): SequenceResult {
   return { ok: true, urls };
 }
 
+/**
+ * Expands detected same-origin pagination links (e.g. `?page=2`, `/page/3`) into a bounded
+ * series of up to `maxPages` (`<= 50`) URLs without making any network requests (`R-6`).
+ */
+export function expandPaginationSeries(
+  paginationUrls: readonly string[],
+  maxPages = 20,
+): string[] {
+  const cap = Math.max(1, Math.min(50, maxPages));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of paginationUrls) {
+    const parsed = parseHttpUrl(raw);
+    if (!parsed) continue;
+    if (!seen.has(parsed.href)) {
+      seen.add(parsed.href);
+      out.push(parsed.href);
+    }
+    const q = parsed.searchParams.get("page") ?? parsed.searchParams.get("p");
+    if (q && /^\d{1,3}$/.test(q)) {
+      const key = parsed.searchParams.has("page") ? "page" : "p";
+      for (let n = 1; n <= cap && out.length < cap; n++) {
+        const clone = new URL(parsed.href);
+        clone.searchParams.set(key, String(n));
+        if (!seen.has(clone.href)) {
+          seen.add(clone.href);
+          out.push(clone.href);
+        }
+      }
+      break;
+    }
+  }
+  return out.slice(0, cap);
+}
+
 /** Chunks selected URLs into <= 200 items per `enqueue` frame (`source: "linkgrabber"`). */
 export async function sendLinkGrabberBatches(
   items: readonly Pick<GrabberItem, "url" | "host" | "filename" | "text">[],

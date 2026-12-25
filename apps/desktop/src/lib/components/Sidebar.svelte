@@ -4,6 +4,13 @@
   import type { IconName } from "../brand/icons";
   import type { Deck } from "../deck.svelte";
   import type { Preferences } from "../preferences.svelte";
+  import {
+    formatQueueSchedule,
+    isQueueActiveNow,
+    loadNamedQueues,
+    saveNamedQueues,
+    type DownloadQueueSpec,
+  } from "../queues.svelte";
   import type { PortableStatus, QueueFilter } from "../types";
 
   let {
@@ -41,6 +48,42 @@
   const categories = $derived(
     Object.entries(deck.stats.countsByCategory).sort((a, b) => a[0].localeCompare(b[0])),
   );
+
+  let namedQueues = $state<DownloadQueueSpec[]>(loadNamedQueues());
+  let addingQueue = $state(false);
+  let newQueueName = $state("");
+
+  function createQueue() {
+    const trimmed = newQueueName.trim();
+    if (!trimmed) return;
+    const slug = trimmed
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 24);
+    if (!slug || namedQueues.some((q) => q.id === slug)) return;
+    namedQueues = [
+      ...namedQueues,
+      {
+        id: slug,
+        name: trimmed.slice(0, 40),
+        maxConcurrent: 2,
+        maxBps: null,
+        scheduleStartHour: null,
+        scheduleEndHour: null,
+        enabled: true,
+      },
+    ];
+    saveNamedQueues(namedQueues);
+    newQueueName = "";
+    addingQueue = false;
+  }
+
+  function toggleQueueEnabled(id: string) {
+    if (id === "default") return;
+    namedQueues = namedQueues.map((q) => (q.id === id ? { ...q, enabled: !q.enabled } : q));
+    saveNamedQueues(namedQueues);
+  }
 </script>
 
 <nav class="sidebar" class:collapsed aria-label="Queue filters and categories">
@@ -69,6 +112,54 @@
         </button>
       {/each}
     </div>
+
+    {#if !collapsed}
+      <div class="group">
+        <div class="label-row">
+          <div class="label">Queues</div>
+          <button
+            type="button"
+            class="mini-add"
+            aria-label="New named queue"
+            title="Create named queue"
+            onclick={() => (addingQueue = !addingQueue)}
+          >
+            <Icon name="plus" size={14} />
+          </button>
+        </div>
+        {#if addingQueue}
+          <form
+            class="new-queue"
+            onsubmit={(e) => {
+              e.preventDefault();
+              createQueue();
+            }}
+          >
+            <input
+              type="text"
+              class="input"
+              placeholder="Queue name…"
+              aria-label="New queue name"
+              bind:value={newQueueName}
+            />
+            <button type="submit" class="btn primary small">Add</button>
+          </form>
+        {/if}
+        {#each namedQueues as q (q.id)}
+          {@const activeNow = isQueueActiveNow(q)}
+          <button
+            type="button"
+            class="item queue-item"
+            title={`${q.name} · ${formatQueueSchedule(q)} · Max ${q.maxConcurrent} concurrent`}
+            onclick={() => toggleQueueEnabled(q.id)}
+          >
+            <span class="q-dot" class:on={activeNow}></span>
+            <span class="item-label ellipsis">{q.name}</span>
+            <span class="q-meta">{formatQueueSchedule(q)}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
 
     {#if !collapsed && categories.length > 0}
       <div class="group">
@@ -189,6 +280,56 @@
     font-weight: var(--fw-bold);
     letter-spacing: 0.06em;
     text-transform: uppercase;
+  }
+  .label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-right: 6px;
+  }
+  .mini-add {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .mini-add:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .new-queue {
+    display: flex;
+    gap: 4px;
+    padding: 2px 6px 6px;
+  }
+  .new-queue .input {
+    height: 26px;
+    flex: 1;
+    font-size: var(--fs-xs);
+  }
+  .queue-item {
+    min-height: 28px;
+  }
+  .q-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: var(--radius-pill);
+    background: var(--line-strong);
+    flex-shrink: 0;
+  }
+  .q-dot.on {
+    background: var(--status-success);
+  }
+  .q-meta {
+    font-size: 10px;
+    color: var(--text-muted);
+    white-space: nowrap;
   }
   .item {
     display: flex;

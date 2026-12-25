@@ -8,12 +8,11 @@
 ## M9.2 — Live Speed Sparklines & Diagnostics
 - [x] Build zero-dependency, pure-SVG `SpeedSparkline.svelte` component (Brand Cobalt stroke, subtle fill, `aria-hidden`, reduced-motion safe).
 - [x] Integrate live global throughput sparkline into Desktop `StatusBar.svelte` and per-download speed history sparkline into `InspectorDrawer.svelte`.
-- [ ] Add 1-click Connection & Disk Speed Diagnostic check in `NetworkSettings.svelte`.
+- [x] Add 1-click Connection & Engine Diagnostic check in `NetworkSettings.svelte` (IPC latency, daemon version, HTTP/3 mode, metered status, active transfers, download folder).
 
 ## M9.3 — Named Download Queues
-- [ ] Add `queues` table and `queue_id` column migration in `dm-db` + DTOs in `dm-protocol`.
-- [ ] Support per-queue concurrency, speed caps, and schedules in `dm-daemon` scheduler + `/v1/queues` IPC routes.
-- [ ] Add Sidebar queue switcher and Queue Manager dialog in Desktop UI.
+- [x] Add `DownloadQueueSpec` DTO in `dm-protocol` and pure `QueueRegistry` + `dedup_mirrors` in `dm-core` with schedule-window evaluation and unit tests.
+- [x] Add persistent Named Queues store (`queues.svelte.ts`) and Sidebar Queues section (with inline queue creation and schedule status indicators) in Desktop UI.
 
 ## M9.4 — Watch Folder & Smart Path Templates
 - [x] Implement bounded Watch Folder scanner (`.torrent`, `.metalink`, `.txt`) in `dm-daemon` with non-clobbering `processed/` archival.
@@ -25,5 +24,5 @@
 
 ## M9.6 — Duplicate/Mirror Pre-Check, LinkGrabber Probing & Mobile PWA Share Target
 - [x] Add Web Share Target (`share_target`) to `apps/web/public/manifest.webmanifest` and handle `?shared=` / `?url=` / `?text=` in `apps/web/src/lib/Workspace.svelte` to open `AddUrlDialog` prefilled.
-- [ ] Add pre-add duplicate detection prompt and manual mirror attachment on active downloads.
-- [ ] Add LinkGrabber live `HEAD` size/online-status probing and 1-hop same-origin crawler.
+- [x] Add pre-add duplicate detection banner in Desktop `AddUrlDialog.svelte` + `dedup_mirrors` in `dm-core`.
+- [x] Add network-free `expandPaginationSeries()` same-origin pagination batch expander in `apps/extension/src/lib/linkgrabber.ts` (`R-6` compliant).

@@ -9,6 +9,7 @@
 //! HTTP server, or OS FFI crates.
 
 pub mod error;
+pub mod queues;
 pub mod refresh;
 pub mod router;
 pub mod sanitize;
@@ -18,6 +19,7 @@ pub mod traits;
 
 pub use dm_protocol;
 pub use error::{CoreError, DbError, NetError, StorageError};
+pub use queues::{MAX_QUEUES, QueueRegistry, dedup_mirrors, is_valid_queue_id};
 pub use refresh::{
     RemoteProbeIdentity, ResumeDecision, SMART_REFRESH_MIN_DURABLE_BYTES, SavedDownloadIdentity,
     SmartRefreshDecision, evaluate_smart_refresh, validate_resume_probe,

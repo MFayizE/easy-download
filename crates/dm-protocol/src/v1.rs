@@ -1677,6 +1677,36 @@ pub struct AuthSessionInfo {
     pub expires_in: u64,
 }
 
+/// Named download queue configuration with independent concurrency, speed cap, and schedule window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadQueueSpec {
+    pub id: String,
+    pub name: String,
+    pub max_concurrent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_start_hour: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_end_hour: Option<u8>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for DownloadQueueSpec {
+    fn default() -> Self {
+        Self {
+            id: "default".to_owned(),
+            name: "Main Queue".to_owned(),
+            max_concurrent: 4,
+            max_bps: None,
+            schedule_start_hour: None,
+            schedule_end_hour: None,
+            enabled: true,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
