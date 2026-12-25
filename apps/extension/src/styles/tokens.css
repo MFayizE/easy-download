@@ -1,34 +1,39 @@
-/* Downdeck Semantic Design Tokens - extension subset (Brand Kit v1.0.0).
- * Every declaration here MUST match apps/desktop/src/styles/tokens.css verbatim (npm run tokens:parity).
- * Zero backdrop-filter, blur, gradients, glows, or remote fonts/CDNs.
- * Light defaults + dark emitted twice (`[data-theme="dark"]` and `prefers-color-scheme: dark`).
+/* Design tokens of Downdeck, the part that the extension needs. Every declaration is the same as in
+ * apps/desktop/src/styles/tokens.css (npm run tokens:parity). No gradients, blur, glows or remote fonts.
  */
+
+@font-face {
+  font-family: "Manrope";
+  src: url("../assets/fonts/Manrope-Variable.woff2") format("woff2");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+}
 
 :root {
   color-scheme: light dark;
 
-  /* Surfaces */
+  /* Surfaces. Brand: Surface Alt #F5F8FF, White, Pale Blue #E6F0FF */
   --bg-app: #f5f8ff;
   --bg-surface: #ffffff;
-  --bg-subtle: #eef3fc;
-  --bg-hover: #e6f0ff;
-  --bg-selected: #dbe8ff;
+  --bg-subtle: #ecf1fa;
+  --bg-hover: #eff5ff;
+  --bg-selected: #dfeaff;
 
-  /* Lines */
-  --line-hairline: #dde6f5;
-  --line-control: #c5d4ec;
+  /* Lines: hairline separates, control outlines something to type in or to tick (3:1) */
+  --line-hairline: #e2e9f5;
+  --line-control: #8391ad;
   --line-strong: #73839e;
 
-  /* Text */
+  /* Text. Brand: Ink Slate #0B1220, Slate Secondary #33415C, Slate Muted #52607A */
   --text-primary: #0b1220;
   --text-secondary: #33415c;
   --text-muted: #52607a;
 
-  /* Accent & Status */
+  /* Accent and status. Brand: Cobalt #1F5FD1, hover #184DB0. Status colours are darker than in the kit, for 4.5:1 */
   --accent: #1f5fd1;
   --accent-hover: #184db0;
   --accent-subtle: #e6f0ff;
-  --accent-ring: rgba(31, 95, 209, 0.22);
   --on-accent: #ffffff;
   --status-success: #0f7050;
   --status-success-bg: #e7f6f0;
@@ -41,15 +46,24 @@
   --status-info-bg: #e6f0ff;
   --focus-ring: #1f5fd1;
 
-  /* Typography */
+  /* The deck: the ink base plate at the bottom of the window (docs/design/MASTER.md 5.2) */
+  --deck-bg: #0b1220;
+  --deck-hover: #1e2c45;
+  --deck-line: #2a3b5c;
+  --deck-text: #f1f5fd;
+  --deck-muted: #9aaec9;
+  --deck-accent: #6ea4ff;
+  --deck-warning: #f0b43a;
+
+  /* Typography. Figures are tabular in the interface font; the monospace font is for addresses and checksums */
   --font-system: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "SF Pro Text",
     Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-sans: "Manrope", var(--font-system);
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas,
     "Liberation Mono", monospace;
-
-  --fs-xs: 11px;
+  --fs-xs: 11.5px;
   --fs-sm: 12.5px;
-  --fs-md: 13.5px;
+  --fs-md: 13px;
   --fs-lg: 15px;
   --fs-xl: 20px;
   --fw-regular: 400;
@@ -63,16 +77,22 @@
   --sp-3: 12px;
   --sp-4: 16px;
   --sp-5: 24px;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-pill: 999px;
+  --sp-6: 32px;
+
+  /* Layout */
+  --control-h: 30px;
+  --control-h-small: 26px;
+
+  /* Shape: small for marks and tags, medium for controls and rows, large for what floats */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
   --hairline: 1px;
-  --shadow-sm: 0 1px 2px rgba(11, 18, 32, 0.06);
+  --shadow-popover: 0 6px 20px rgba(11, 18, 32, 0.16);
 
   /* Motion */
-  --t-fast: 110ms;
-  --t-ui: 150ms;
+  --t-fast: 100ms;
+  --t-ui: 140ms;
 }
 
 :root[data-theme="light"] {
@@ -83,22 +103,18 @@
   color-scheme: dark;
   --bg-app: #0b1220;
   --bg-surface: #111b2e;
-  --bg-subtle: #162238;
-  --bg-hover: #1e2c45;
-  --bg-selected: #19325c;
-
-  --line-hairline: #1f2f4d;
-  --line-control: #2d4268;
+  --bg-subtle: #1a2740;
+  --bg-hover: #18253d;
+  --bg-selected: #1b3560;
+  --line-hairline: #1f2d47;
+  --line-control: #617599;
   --line-strong: #6c80a1;
-
   --text-primary: #f1f5fd;
   --text-secondary: #c3d2ec;
-  --text-muted: #8ea4c4;
-
+  --text-muted: #9aaec9;
   --accent: #6ea4ff;
   --accent-hover: #8ab6ff;
   --accent-subtle: #162b4d;
-  --accent-ring: rgba(110, 164, 255, 0.28);
   --on-accent: #0b1220;
   --status-success: #3dd69f;
   --status-success-bg: #10322b;
@@ -110,8 +126,14 @@
   --status-info: #6cc0ff;
   --status-info-bg: #142c4c;
   --focus-ring: #6ea4ff;
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --deck-bg: #1a2740;
+  --deck-hover: #263657;
+  --deck-line: #33486f;
+  --deck-text: #f1f5fd;
+  --deck-muted: #a9bbd4;
+  --deck-accent: #6ea4ff;
+  --deck-warning: #f0b43a;
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -119,22 +141,18 @@
     color-scheme: dark;
     --bg-app: #0b1220;
     --bg-surface: #111b2e;
-    --bg-subtle: #162238;
-    --bg-hover: #1e2c45;
-    --bg-selected: #19325c;
-
-    --line-hairline: #1f2f4d;
-    --line-control: #2d4268;
+    --bg-subtle: #1a2740;
+    --bg-hover: #18253d;
+    --bg-selected: #1b3560;
+    --line-hairline: #1f2d47;
+    --line-control: #617599;
     --line-strong: #6c80a1;
-
     --text-primary: #f1f5fd;
     --text-secondary: #c3d2ec;
-    --text-muted: #8ea4c4;
-
+    --text-muted: #9aaec9;
     --accent: #6ea4ff;
     --accent-hover: #8ab6ff;
     --accent-subtle: #162b4d;
-    --accent-ring: rgba(110, 164, 255, 0.28);
     --on-accent: #0b1220;
     --status-success: #3dd69f;
     --status-success-bg: #10322b;
@@ -146,15 +164,21 @@
     --status-info: #6cc0ff;
     --status-info-bg: #142c4c;
     --focus-ring: #6ea4ff;
-
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --deck-bg: #1a2740;
+    --deck-hover: #263657;
+    --deck-line: #33486f;
+    --deck-text: #f1f5fd;
+    --deck-muted: #a9bbd4;
+    --deck-accent: #6ea4ff;
+    --deck-warning: #f0b43a;
+    --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.5);
   }
 }
 
 @media (prefers-contrast: more) {
   :root {
     --line-hairline: var(--line-strong);
-    --line-control: var(--line-strong);
+    --line-control: var(--text-secondary);
   }
 }
 
@@ -189,6 +213,12 @@
     --on-accent: Canvas;
     --on-danger: Canvas;
     --focus-ring: Highlight;
+    --deck-bg: Canvas;
+    --deck-hover: Highlight;
+    --deck-line: CanvasText;
+    --deck-text: CanvasText;
+    --deck-muted: CanvasText;
+    --deck-accent: LinkText;
   }
   *:focus-visible {
     outline: 2px solid Highlight !important;

@@ -50,22 +50,22 @@
   });
 </script>
 
-<main class="stack">
-  <header>
-    <h1><BrandMark wordmark size={28} /></h1>
+<main>
+  <header class="pagehead">
+    <h1><BrandMark wordmark size={24} /></h1>
     <span class="badge {connection.tone}"><Icon name={connection.icon} size={16} />{connection.text}</span>
   </header>
 
-  <section class="panel">
+  <section class="stack">
     {#if snap?.connection === "host_missing"}
       <h2>One step left: connect this browser</h2>
       <p>Until then, the browser loads your downloads itself, as before.</p>
       <ol>
         <li>Open the Downdeck app on this computer. If you do not have it yet, install it first.</li>
-        <li>In the app, open <strong>Settings</strong>, then <strong>Browser &amp; Media</strong>.</li>
+        <li>In the app, open <strong>Settings</strong>, then <strong>Browser and video</strong>.</li>
         <li>Click <strong>Connect…</strong> next to this browser, and come back to this page.</li>
       </ol>
-      <button type="button" class="btn" onclick={() => void checkAgain()}>
+      <button type="button" class="btn primary" onclick={() => void checkAgain()}>
         <Icon name="refresh" size={16} /> Check again
       </button>
     {:else}
@@ -79,7 +79,7 @@
     {/if}
   </section>
 
-  <section class="panel">
+  <section class="stack">
     <h2>Videos</h2>
     <p>
       Downdeck can show a download button when you point at a video. For that, the browser asks if Downdeck may read data
@@ -88,47 +88,52 @@
     {#if videoReady}
       <p class="message ok"><Icon name="check-circle" size={16} /> The button on videos is on.</p>
     {:else}
-      <button type="button" class="btn primary" disabled={!snap} onclick={() => void onVideos()}>
+      <button
+        type="button"
+        class="btn"
+        class:primary={snap?.connection !== "host_missing"}
+        disabled={!snap}
+        onclick={() => void onVideos()}
+      >
         Show a download button on videos
       </button>
     {/if}
     <p class="hint">Copy-protected videos and YouTube do not get the button.</p>
   </section>
 
-  <p class="hint" role="status" aria-live="polite">{message}</p>
+  <p class="toast" role="status" aria-live="polite">{message}</p>
 </main>
 
 <style>
   main {
-    max-width: 560px;
+    max-width: 600px;
     margin: 0 auto;
-    padding: var(--sp-5) var(--sp-4);
+    padding: var(--sp-4) var(--sp-5) var(--sp-6);
+    line-height: 1.55;
   }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
+  section {
+    align-items: flex-start;
+    padding: var(--sp-5) 0;
   }
-  h1 {
-    display: flex;
+  section + section {
+    border-top: var(--hairline) solid var(--line-hairline);
   }
   h2 {
-    font-size: var(--fs-lg);
-    font-weight: var(--fw-semibold);
+    font-size: var(--fs-xl);
+    letter-spacing: -0.015em;
+    line-height: 28px;
   }
-  .panel {
-    padding: var(--sp-4);
-    background: var(--bg-surface);
+  section + section h2 {
+    font-size: var(--fs-lg);
+    line-height: 22px;
   }
   ol {
-    margin: 0;
-    padding-left: var(--sp-5);
-  }
-  .panel > .btn {
-    align-self: flex-end;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding-left: 20px;
   }
   .message :global(.icon) {
-    vertical-align: middle;
+    vertical-align: -3px;
   }
 </style>

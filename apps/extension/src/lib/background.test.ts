@@ -329,14 +329,52 @@ describe("the button on videos", () => {
       return takes()(request);
     };
     const ytSender = { ...PAGE, url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" };
-    expect(await send({ type: "video_save" }, ytSender)).toMatchObject({ text: "Sent to Downdeck" });
+    expect(await send({ type: "video_save", choice: { kind: "media" } }, ytSender)).toMatchObject({ text: "Sent to Downdeck" });
     expect(mediaReq).toMatchObject({ op: "enqueue_media", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" });
 
     browser.webRequest.onHeadersReceived.fire({ tabId: 7, url: "https://cdn.example.com/m.m3u8", statusCode: 200 });
     await settle();
     expect(await send({ type: "video_offer" }, PAGE)).toEqual({ offer: "choose" });
-    expect(await send({ type: "video_save" }, PAGE)).toEqual({});
-    expect(state.calls.at(-1)).toBe("popup");
+    expect(await send({ type: "video_save" }, PAGE)).toEqual({ offer: "choose" });
+    expect(state.calls).not.toContain("popup");
+  });
+
+  it("lists the qualities of a stream of its frame, and sends the chosen one", async () => {
+    const { state, browser } = await start();
+    await grant();
+    const sent: Array<Record<string, unknown>> = [];
+    state.host = (request) => {
+      sent.push(request);
+      if (request.op !== "inspect_stream") return { id: "s1", state: "Running" };
+      const variants = String(request.url).includes("master") ? [{ id: 1, height: 720, bandwidth: 2_000_000, supported: true }] : [];
+      return { supported: true, drm_status: "clear", duration_ms: 60_000, variants, audio: [] };
+    };
+    const saw = (url: string, frameId = 0) => browser.webRequest.onHeadersReceived.fire({ tabId: 7, frameId, url, statusCode: 200 });
+    saw("https://cdn.example.com/master.m3u8");
+    saw("https://cdn.example.com/720.m3u8");
+    saw("https://ads.example.com/master.m3u8", 4);
+    await settle();
+    const list = (await send({ type: "video_qualities" }, { ...PAGE, frameId: 0 })) as { rows: Array<{ label: string; pick: object }> };
+    expect(list.rows.map((row) => row.label)).toEqual(["720p"]);
+    expect(await send({ type: "video_save", choice: list.rows[0]!.pick }, { ...PAGE, frameId: 0 })).toEqual({ ok: true, text: "Sent to Downdeck" });
+    expect(sent.at(-1)).toMatchObject({ op: "enqueue_stream", url: "https://cdn.example.com/master.m3u8", variant_id: 1 });
+    expect(sent.filter(({ op }) => op === "inspect_stream")).toHaveLength(2);
+  });
+
+  it("stays hidden on a site until the person shows it again, also after a change of old settings", async () => {
+    await start();
+    await grant();
+    const watch = { ...PAGE, url: "https://www.example.com/watch", tab: { id: 7, url: "https://www.example.com/watch" } };
+    const old = await send({ type: "toggle_capture", enabled: true }, OWN);
+    // Both at once: neither may undo the other.
+    await Promise.all([send({ type: "video_mute_host" }, watch), send({ type: "toggle_capture", enabled: false }, OWN)]);
+    expect(await send({ type: "video_offer", src: FILE }, watch)).toEqual({ offer: null });
+    expect(await send({ type: "save_settings", settings: old }, OWN)).toMatchObject({
+      captureEnabled: true,
+      videoButtonMutedHosts: ["www.example.com"],
+    });
+    expect(await send({ type: "unmute_video_host", host: "example.com" }, OWN)).toMatchObject({ videoButtonMutedHosts: [] });
+    expect(await send({ type: "video_offer", src: FILE }, watch)).toEqual({ offer: "file" });
   });
 
   it("gets nothing else from the background page", async () => {
@@ -381,7 +419,10 @@ describe("the start of Downdeck", () => {
     browser.runtime.onStartup.fire();
     await settle();
     state.allUrls = true;
-    expect(await send({ type: "video_save", src: FILE }, PAGE)).toMatchObject({ text: "The download engine is not running." });
+    expect(await send({ type: "video_save", src: FILE }, PAGE)).toMatchObject({ text: expect.stringContaining("Downdeck is not running.") });
+    // The same for the video of a page, which goes another way.
+    expect(await send({ type: "video_qualities" }, PAGE)).toMatchObject({ rows: [], error: expect.stringContaining("Downdeck is not running.") });
+    expect(await send({ type: "video_save", choice: { kind: "media" } }, PAGE)).toMatchObject({ ok: false });
     expect(starts()).toBe(0);
   });
 

@@ -167,16 +167,16 @@ try {
   await picker.waitForURL(`chrome-extension://${extId}/popup.html#picker=${videoTab}`);
 
   // 3. Picker.
-  const panel = picker.getByRole("region", { name: "Save stream" });
-  await panel.getByLabel("Video").waitFor({ timeout: 5_000 });
-  assert.deepEqual(await panel.getByLabel("Video").locator("option").allInnerTexts(), [
+  const panel = picker.getByRole("region", { name: "Save video" });
+  await panel.getByLabel("Quality").waitFor({ timeout: 5_000 });
+  assert.deepEqual(await panel.getByLabel("Quality").locator("option").allInnerTexts(), [
     "Best quality",
     "1080p · 5.0 Mbit/s",
     "720p · 2.5 Mbit/s",
   ]);
   assert.equal(await panel.getByLabel("Audio").inputValue(), "1", "the default track is chosen");
   assert.equal(await panel.locator("b").count(), 0, "a track name is never markup");
-  await panel.getByLabel("Video").selectOption("1");
+  await panel.getByLabel("Quality").selectOption("1");
   await panel.getByRole("button", { name: "Download as MP4" }).click();
   await panel.getByRole("button", { name: "Sent to Downdeck" }).waitFor({ timeout: 5_000 });
   await badgeIs("✓", "the result covers the count");
@@ -209,7 +209,7 @@ try {
   ]);
 
   // 4. DRM.
-  await panel.getByLabel("Stream").selectOption(`${origin}/drm.m3u8`);
+  await panel.getByLabel("Video").selectOption(`${origin}/drm.m3u8`);
   await panel.getByText("DRM — Unsupported").waitFor({ timeout: 5_000 });
   assert.equal(await panel.getByRole("button", { name: /Download|Sent/ }).count(), 0);
   const refused = await picker.evaluate(

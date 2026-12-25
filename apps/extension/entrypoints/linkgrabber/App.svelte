@@ -14,6 +14,7 @@
     filterLinksSlice,
     groupIntoPackages,
     LINKGRABBER_PAGE_SIZE,
+    normalizeDedupKey,
     parseExtensionList,
     type BatchSendSummary,
     type GrabberItem,
@@ -22,7 +23,7 @@
   } from "../../src/lib/linkgrabber";
 
   const PRESETS: Array<{ id: LinkPreset; label: string }> = [
-    { id: "all", label: "All" },
+    { id: "all", label: "All links" },
     { id: "archives", label: "Archives" },
     { id: "programs", label: "Programs" },
     { id: "documents", label: "Documents" },
@@ -57,8 +58,6 @@
   let includeCookies = $state(false);
   let startPaused = $state(false);
   let sending = $state(false);
-  let sendDone = $state(0);
-  let sendTotal = $state(0);
   let summary = $state<BatchSendSummary | null>(null);
   let liveNotice = $state("");
   let filterToken = 0;
@@ -73,6 +72,11 @@
   const packages = $derived(groupIntoPackages(filteredItems, groupMode, groupRegex));
   const paginationLinks = $derived(detectPaginationLinks(allItems, pageUrl));
   const selectedCount = $derived(selectedIds.size);
+  const counts = $derived.by(() => {
+    const out: Partial<Record<GrabberItem["preset"] | "all", number>> = { all: allItems.length };
+    for (const item of allItems) out[item.preset] = (out[item.preset] ?? 0) + 1;
+    return out;
+  });
 
   function togglePackageCollapse(key: string): void {
     if (collapsedPackages.has(key)) collapsedPackages.delete(key);
@@ -104,14 +108,14 @@
     });
     if (token !== filterToken) return;
     if (result.invalidRegex) {
-      regexError = "Invalid regular expression.";
+      regexError = "This pattern is not a valid regular expression.";
       filteredItems = [];
     } else {
       filteredItems = result.items;
       regexAborted = result.aborted;
     }
     if (result.truncatedPattern) {
-      regexError = "Regex pattern was capped at 256 characters.";
+      regexError = "Only the first 256 characters of the pattern are used.";
     }
     pageIndex = 0;
   }
@@ -139,23 +143,26 @@
     liveNotice = "Selection cleared.";
   }
 
-  function onAddSequence(): void {
+  function onAddSequence(e: SubmitEvent): void {
+    e.preventDefault();
     seqError = "";
     const res = expandSequence(seqInput);
     if (!res.ok) {
-      seqError = res.error ?? "Invalid sequence.";
+      seqError = res.error ?? "This pattern does not work.";
       return;
     }
-    const existing = allItems.map((i) => ({ url: i.url, text: i.text, tag: i.tag }));
-    const appended = res.urls.map((u) => ({ url: u, text: "", tag: "a" as const }));
-    const merged = dedupLinks([...existing, ...appended]);
-    allItems = merged;
-    const addedSet = new Set(res.urls);
-    for (const item of merged) {
-      if (addedSet.has(item.url)) selectedIds.add(item.id);
-    }
+    const before = allItems.length;
+    const generated = res.urls.map((url) => ({ url, text: "", tag: "a" as const }));
+    allItems = dedupLinks([...allItems, ...generated]);
+    // An address with a "#" part is stored without it, so the keys are compared, not the addresses.
+    const keys = new Set(res.urls.map((url) => normalizeDedupKey(url)));
+    for (const item of allItems) if (keys.has(item.dedupKey)) selectedIds.add(item.id);
     seqInput = "";
-    liveNotice = `Added ${res.urls.length} sequence URLs.`;
+    const added = allItems.length - before;
+    liveNotice =
+      added === res.urls.length
+        ? `Added ${added} links.`
+        : `Added ${added} links. The other ${res.urls.length - added} were in the list already.`;
     void applyFilter();
   }
 
@@ -163,7 +170,7 @@
     if (sending) return;
     const chosen = allItems.filter((i) => selectedIds.has(i.id));
     if (chosen.length === 0) {
-      liveNotice = "Select at least one link first.";
+      liveNotice = "Select a link first.";
       return;
     }
     let grantCookies = includeCookies;
@@ -177,13 +184,11 @@
         grantCookies = false;
       }
       if (!grantCookies) {
-        liveNotice = "Cookie permission declined; sending without cookies.";
+        liveNotice = "Without the permission, the links are sent without your login.";
       }
     }
     sending = true;
     summary = null;
-    sendDone = 0;
-    sendTotal = chosen.length;
     try {
       const res = await ask<BatchSendSummary>({
         type: "linkgrabber_send",
@@ -200,13 +205,12 @@
       });
       if (res && typeof res === "object" && "accepted" in res) {
         summary = res;
-        sendDone = res.total;
         liveNotice = `Sent ${res.accepted} of ${res.total} links to Downdeck.`;
       } else {
-        liveNotice = "Unable to send batch to native host.";
+        liveNotice = "Downdeck did not answer. No link was sent.";
       }
     } catch {
-      liveNotice = "Batch send failed.";
+      liveNotice = "The links were not sent.";
     } finally {
       sending = false;
     }
@@ -241,505 +245,572 @@
           await applyFilter();
         }
       } catch {
-        liveNotice = "Could not load captured links.";
+        liveNotice = "The links of the page could not be loaded.";
       }
     })();
   });
 </script>
 
-<main class="shell">
-  <header class="header">
-    <BrandMark size={32} />
+<main>
+  <header>
+    <h1 title="LinkGrabber"><BrandMark size={26} /><span class="sr-only">LinkGrabber</span></h1>
     <div class="titles">
-      <h1>LinkGrabber</h1>
-      <p class="hint ellipsis">
+      <strong class="ellipsis">{pageTitle || pageUrl || "Collect links"}</strong>
+      <span class="hint ellipsis">
         {#if pageTitle || pageUrl}
-          {pageTitle || pageUrl} · {allItems.length} unique links
-          {#if truncated}(capped at 5,000){/if}
+          {allItems.length.toLocaleString()} different links{truncated ? ", only the first 5,000 are read" : ""}
         {:else}
-          Capture links from a tab or generate a numeric sequence below.
+          Click “Collect the links of this page” in the Downdeck popup, or add numbered links here.
         {/if}
-      </p>
+      </span>
     </div>
-    <div class="header-meta">
-      <span class="badge mono">{filteredItems.length} shown</span>
-      <span class="badge badge-accent mono">{selectedCount} selected</span>
-    </div>
-  </header>
-
-  <section class="toolbar" aria-label="Filters">
-    <div class="preset-row" role="group" aria-label="File type presets">
-      {#each PRESETS as p (p.id)}
-        <button
-          type="button"
-          class="btn"
-          aria-pressed={preset === p.id}
-          onclick={() => {
-            preset = p.id;
-            void applyFilter();
-          }}
-        >
-          {p.label}
-        </button>
-      {/each}
-    </div>
-
-    <div class="filter-grid">
-      <label class="field">
-        <span>Search text</span>
-        <input
-          type="search"
-          bind:value={search}
-          placeholder="filename, host, or text"
-          oninput={() => void applyFilter()}
-        />
-      </label>
-      <label class="field">
-        <span>Include extensions</span>
-        <input
-          type="text"
-          bind:value={includeExtsText}
-          placeholder="zip, iso, pdf"
-          oninput={() => void applyFilter()}
-        />
-      </label>
-      <label class="field">
-        <span>Exclude extensions</span>
-        <input
-          type="text"
-          bind:value={excludeExtsText}
-          placeholder="html, svg"
-          oninput={() => void applyFilter()}
-        />
-      </label>
-      <label class="field">
-        <span>Regex (max 256 chars)</span>
-        <input
-          type="text"
-          maxlength="256"
-          bind:value={regexPattern}
-          placeholder="archive_\d+\.zip$"
-          oninput={() => void applyFilter()}
-        />
-      </label>
-    </div>
-
-    {#if regexError}
-      <p class="message warn" role="alert">{regexError}</p>
-    {/if}
-    {#if regexAborted}
-      <p class="message warn" role="alert">
-        Regex evaluation stopped at the 1.5 s safety cap; showing partial matches.
-      </p>
-    {/if}
-  </section>
-
-  <section class="toolbar seq-row" aria-label="Numeric sequence generator">
-    <label class="field flex1">
-      <span>Sequence pattern (max 5,000 URLs, scheme/host fixed)</span>
+    <label class="search">
+      <span class="sr-only">Search the links</span>
+      <Icon name="search" size={16} />
       <input
-        type="text"
-        bind:value={seqInput}
-        placeholder="example.com/archive_[001-020].zip"
-        onkeydown={(e) => {
-          if (e.key === "Enter") onAddSequence();
-        }}
+        type="search"
+        class="input"
+        bind:value={search}
+        placeholder="Search by name, site or text"
+        oninput={() => void applyFilter()}
       />
     </label>
-    <button type="button" class="btn" onclick={onAddSequence}><Icon name="plus" size={16} /> Expand sequence</button>
-    {#if seqError}
-      <p class="message err" role="alert">{seqError}</p>
-    {/if}
-  </section>
+  </header>
 
-  <section class="actions-bar">
-    <div class="btn-group">
-      <button type="button" class="btn" onclick={selectAllFiltered}>Select all shown</button>
-      <button type="button" class="btn" onclick={invertFiltered}>Invert shown</button>
-      <button type="button" class="btn" onclick={clearSelection}>Clear</button>
-      <label class="group-picker">
-        <span>Group:</span>
-        <select class="input" bind:value={groupMode} aria-label="Package grouping">
-          <option value="none">None</option>
-          <option value="domain">Domain</option>
-          <option value="preset">Type</option>
-          <option value="regex">Regex</option>
-        </select>
-      </label>
-      {#if groupMode === "regex"}
-        <input
-          type="text"
-          class="input"
-          maxlength="256"
-          bind:value={groupRegex}
-          placeholder="^(season_\d+)"
-          aria-label="Package group regex"
-        />
-      {/if}
-    </div>
-    <div class="btn-group">
-      <label class="check">
-        <input type="checkbox" bind:checked={includeCookies} />
-        <span>Include login cookies</span>
-      </label>
-      <label class="check">
-        <input type="checkbox" bind:checked={startPaused} />
-        <span>Start paused</span>
-      </label>
-      <button
-        type="button"
-        class="btn primary"
-        disabled={sending || selectedCount === 0}
-        onclick={() => void onSendSelected()}
-      >
-        <Icon name="download" size={16} />
-        {sending ? `Sending ${sendDone}/${sendTotal}…` : `Send selected (${selectedCount})`}
-      </button>
-    </div>
-  </section>
-
-  {#if summary}
-    <section class="summary" role="status">
-      <strong>Batch complete:</strong>
-      <span class="mono">{summary.accepted} accepted</span>
-      <span>·</span>
-      <span class="mono">{summary.rejected.length} rejected</span>
-      {#if summary.droppedHeaders > 0}
-        <span>· {summary.droppedHeaders} headers dropped</span>
-      {/if}
-      {#if summary.fatalError}
-        <span class="danger-text">· {whyKept(summary.fatalError)}</span>
-      {/if}
-      {#if summary.rejected.length > 0}
-        <ul class="reject-list">
-          {#each summary.rejected.slice(0, 10) as r, idx (`${r.url}-${idx}`)}
-            <li>{whyKept(r.code)} <span class="mono">{r.url}</span></li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
-  {/if}
-
-  {#if paginationLinks.length > 0}
-    <section class="toolbar pager-helper" aria-label="Detected gallery pages">
-      <span class="muted">Detected gallery pages:</span>
-      {#each paginationLinks as pl (pl.pageNumber)}
-        <button type="button" class="btn" onclick={() => openPaginationTab(pl.url)}>
-          Open {pl.label}
-        </button>
-      {/each}
-    </section>
-  {/if}
-
-  {#if groupMode !== "none"}
-    <section class="packages" aria-label="Nested packages">
-      {#each packages as pkg (pkg.key)}
-        {@const isOpen = !collapsedPackages.has(pkg.key)}
-        <div class="pkg-card">
-          <div class="pkg-head">
+  <div class="columns">
+    <aside aria-label="Filters">
+      <ul>
+        {#each PRESETS as p (p.id)}
+          <li>
             <button
               type="button"
-              class="pkg-toggle"
-              aria-expanded={isOpen}
-              onclick={() => togglePackageCollapse(pkg.key)}
+              class="type"
+              aria-pressed={preset === p.id}
+              onclick={() => {
+                preset = p.id;
+                void applyFilter();
+              }}
             >
-              <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={16} />
-              <strong>{pkg.label}</strong>
-              <span class="mono muted">({pkg.items.length})</span>
+              {p.label}<span class="num" aria-hidden="true">{counts[p.id]?.toLocaleString() ?? ""}</span>
             </button>
-            <div class="btn-group">
-              <button type="button" class="btn" onclick={() => selectPackage(pkg.items, true)}>
-                Select all
-              </button>
-              <button type="button" class="btn" onclick={() => selectPackage(pkg.items, false)}>
-                Clear
-              </button>
-            </div>
+          </li>
+        {/each}
+      </ul>
+
+      <details class="advanced">
+        <summary>More filters</summary>
+        <div class="stack">
+          <label class="field">
+            <span>Only these file types</span>
+            <input type="text" bind:value={includeExtsText} placeholder="zip, iso, pdf" oninput={() => void applyFilter()} />
+          </label>
+          <label class="field">
+            <span>Not these file types</span>
+            <input type="text" bind:value={excludeExtsText} placeholder="html, svg" oninput={() => void applyFilter()} />
+          </label>
+          <label class="field">
+            <span>Regular expression</span>
+            <input
+              type="text"
+              maxlength="256"
+              bind:value={regexPattern}
+              placeholder="archive_\d+\.zip$"
+              aria-invalid={regexError !== ""}
+              oninput={() => void applyFilter()}
+            />
+          </label>
+        </div>
+      </details>
+
+      <details class="advanced" open={allItems.length === 0}>
+        <summary>Add numbered links</summary>
+        <form class="stack" onsubmit={onAddSequence}>
+          <label class="field">
+            <span>Address with a range</span>
+            <input
+              type="text"
+              bind:value={seqInput}
+              placeholder="https:…/part_[001-020].zip"
+              aria-invalid={seqError !== ""}
+              aria-describedby="seq-help"
+              spellcheck="false"
+            />
+          </label>
+          <span id="seq-help" class={seqError ? "error" : "hint"} role={seqError ? "alert" : undefined}>
+            {seqError || "[001-020] stands for 20 links."}
+          </span>
+          <button type="submit" class="btn"><Icon name="plus" size={16} /> Add links</button>
+        </form>
+      </details>
+
+      {#if paginationLinks.length > 0}
+        <section class="pages" aria-labelledby="pages-title">
+          <h2 id="pages-title">Other pages of this list</h2>
+          <div>
+            {#each paginationLinks as pl (pl.pageNumber)}
+              <button type="button" class="btn small" onclick={() => openPaginationTab(pl.url)}>Open {pl.label}</button>
+            {/each}
           </div>
-          {#if isOpen}
-            <ul class="pkg-list">
-              {#each pkg.items.slice(0, LINKGRABBER_PAGE_SIZE) as item (item.id)}
-                <li class="pkg-item" class:selected={selectedIds.has(item.id)}>
-                  <label class="check">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.has(item.id)}
-                      onchange={() => toggleRow(item.id)}
-                    />
-                    <span class="mono" title={item.url}>{item.filename}</span>
-                  </label>
-                  <span class="type-badge">{item.preset}</span>
-                </li>
+        </section>
+      {/if}
+    </aside>
+
+    <section class="sheet" aria-label="Links">
+      <div class="viewbar">
+        <span class="shown">{filteredItems.length.toLocaleString()} shown</span>
+        <button type="button" class="btn small ghost" onclick={selectAllFiltered}>Select all shown</button>
+        <button type="button" class="btn small ghost" onclick={invertFiltered}>Invert</button>
+        <button type="button" class="btn small ghost" disabled={selectedCount === 0} onclick={clearSelection}>
+          Clear selection
+        </button>
+        <span class="group">
+          {#if groupMode === "regex"}
+            <input
+              type="text"
+              class="input"
+              maxlength="256"
+              bind:value={groupRegex}
+              placeholder="^(season_\d+)"
+              aria-label="Regular expression for the groups"
+            />
+          {/if}
+          <select class="input" bind:value={groupMode} aria-label="Group the links">
+            <option value="none">No groups</option>
+            <option value="domain">Group by site</option>
+            <option value="preset">Group by type</option>
+            <option value="regex">Group by pattern</option>
+          </select>
+        </span>
+      </div>
+
+      {#if regexError || regexAborted}
+        <p class="message warn" role="alert">
+          {regexError || "The pattern takes too long. Only a part of the links was compared."}
+        </p>
+      {/if}
+      {#if summary}
+        <div class="message summary" role="status">
+          <strong>{summary.accepted} accepted, {summary.rejected.length} rejected</strong>
+          {#if summary.droppedHeaders > 0}
+            <span>{summary.droppedHeaders} headers were left out.</span>
+          {/if}
+          {#if summary.fatalError}<span class="error">{whyKept(summary.fatalError)}</span>{/if}
+          {#if summary.rejected.length > 0}
+            <ul>
+              {#each summary.rejected.slice(0, 10) as r, idx (`${r.url}-${idx}`)}
+                <li>{whyKept(r.code)} <span class="hint">{r.url}</span></li>
               {/each}
+              {#if summary.rejected.length > 10}<li class="hint">and {summary.rejected.length - 10} more</li>{/if}
             </ul>
           {/if}
         </div>
-      {/each}
-    </section>
-  {:else}
-  <div class="table-wrap">
-    <table class="grid" aria-label="Captured links">
-      <thead>
-        <tr>
-          <th class="col-sel"><span class="sr-only">Select</span></th>
-          <th>File</th>
-          <th>Host</th>
-          <th>Ext</th>
-          <th>Type</th>
-          <th>Tag</th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each pageItems as item (item.id)}
-          <tr
-            class="row-item"
-            class:selected={selectedIds.has(item.id)}
-            onclick={() => toggleRow(item.id)}
-          >
-            <td class="col-sel">
-              <input
-                type="checkbox"
-                checked={selectedIds.has(item.id)}
-                aria-label={`Select ${item.filename}`}
-                onclick={(e) => e.stopPropagation()}
-                onchange={() => toggleRow(item.id)}
-              />
-            </td>
-            <td class="cell-file" title={item.url}>
-              <div class="fname">{item.filename}</div>
-              {#if item.text}
-                <div class="ftext">{item.text}</div>
+      {/if}
+
+      <div class="scroll">
+        {#if filteredItems.length === 0}
+          <p class="empty">
+            {allItems.length === 0 ? "There are no links here yet." : "No link matches these filters."}
+          </p>
+        {:else if groupMode !== "none"}
+          {#each packages as pkg (pkg.key)}
+            {@const isOpen = !collapsedPackages.has(pkg.key)}
+            <section class="pkg">
+              <div class="pkg-head">
+                <button
+                  type="button"
+                  class="pkg-toggle"
+                  aria-expanded={isOpen}
+                  onclick={() => togglePackageCollapse(pkg.key)}
+                >
+                  <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={16} />
+                  <strong class="ellipsis" class:type-name={groupMode === "preset"}>{pkg.label}</strong>
+                  <span class="hint">{pkg.items.length.toLocaleString()}</span>
+                </button>
+                <button type="button" class="btn small ghost" onclick={() => selectPackage(pkg.items, true)}>
+                  Select all
+                </button>
+                <button type="button" class="btn small ghost" onclick={() => selectPackage(pkg.items, false)}>
+                  Clear
+                </button>
+              </div>
+              {#if isOpen}
+                {@render table(pkg.items.slice(0, LINKGRABBER_PAGE_SIZE), pkg.label)}
+                {#if pkg.items.length > LINKGRABBER_PAGE_SIZE}
+                  <p class="hint more">
+                    and {(pkg.items.length - LINKGRABBER_PAGE_SIZE).toLocaleString()} more, which “Select all” selects too
+                  </p>
+                {/if}
               {/if}
-            </td>
-            <td class="mono muted">{item.host}</td>
-            <td class="mono">{item.ext || "—"}</td>
-            <td><span class="type-badge">{item.preset}</span></td>
-            <td class="mono muted">{item.tag}</td>
-          </tr>
+            </section>
+          {/each}
         {:else}
-          <tr>
-            <td colspan="6" class="empty">No links match the current filter.</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
+          {@render table(pageItems, "Captured links")}
+        {/if}
+      </div>
+
+      {#if totalPages > 1 && groupMode === "none"}
+        <nav aria-label="Pagination">
+          <button type="button" class="btn small" disabled={pageIndex === 0} onclick={() => (pageIndex -= 1)}>
+            Previous
+          </button>
+          <span class="hint">Page {pageIndex + 1} of {totalPages}</span>
+          <button
+            type="button"
+            class="btn small"
+            disabled={pageIndex + 1 >= totalPages}
+            onclick={() => (pageIndex += 1)}
+          >
+            Next
+          </button>
+        </nav>
+      {/if}
+    </section>
   </div>
-  {/if}
 
-  {#if totalPages > 1 && groupMode === "none"}
-    <nav class="pager" aria-label="Pagination">
-      <button
-        type="button"
-        class="btn"
-        disabled={pageIndex === 0}
-        onclick={() => (pageIndex = Math.max(0, pageIndex - 1))}
-      >
-        Previous
-      </button>
-      <span class="mono muted">Page {pageIndex + 1} of {totalPages}</span>
-      <button
-        type="button"
-        class="btn"
-        disabled={pageIndex + 1 >= totalPages}
-        onclick={() => (pageIndex = Math.min(totalPages - 1, pageIndex + 1))}
-      >
-        Next
-      </button>
-    </nav>
-  {/if}
-
-  <p class="sr-only" role="status" aria-live="polite">{liveNotice}</p>
+  <footer class="deck">
+    <div class="reading">
+      <strong class="selected-count">{selectedCount.toLocaleString()} selected</strong>
+      <span role="status" aria-live="polite">{liveNotice}</span>
+    </div>
+    <label class="check"><input type="checkbox" bind:checked={includeCookies} /> Include login cookies</label>
+    <label class="check"><input type="checkbox" bind:checked={startPaused} /> Start paused</label>
+    <button
+      type="button"
+      class="btn primary"
+      disabled={sending || selectedCount === 0}
+      onclick={() => void onSendSelected()}
+    >
+      <Icon name="download" size={16} />
+      {sending ? "Sending…" : `Send selected (${selectedCount})`}
+    </button>
+  </footer>
 </main>
 
+{#snippet table(items: GrabberItem[], label: string)}
+  <table aria-label={label}>
+    <colgroup><col class="tick" /><col /><col class="site" /><col class="kind" /></colgroup>
+    <thead class:sr-only={groupMode !== "none"}>
+      <tr>
+        <th class="tick"><span class="sr-only">Select</span></th>
+        <th>Name</th>
+        <th class="site">Site</th>
+        <th class="kind">Type</th>
+      </tr>
+    </thead>
+    <tbody>
+      {#each items as item (item.id)}
+        <tr class:selected={selectedIds.has(item.id)} onclick={() => toggleRow(item.id)}>
+          <td class="tick">
+            <input
+              type="checkbox"
+              checked={selectedIds.has(item.id)}
+              aria-label={`Select ${item.filename}`}
+              onclick={(e) => e.stopPropagation()}
+              onchange={() => toggleRow(item.id)}
+            />
+          </td>
+          <td title={item.url}>
+            <div class="name ellipsis">{item.filename}</div>
+            {#if item.text && item.text !== item.filename}<div class="hint ellipsis">{item.text}</div>{/if}
+          </td>
+          <td class="site ellipsis">{item.host}</td>
+          <td class="kind">{item.preset}</td>
+        </tr>
+      {/each}
+    </tbody>
+  </table>
+{/snippet}
+
 <style>
-  .shell {
+  main {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-3);
-    max-width: 1120px;
-    margin: 0 auto;
-    padding: var(--sp-4);
+    height: 100vh;
+    background: var(--bg-app);
     font-size: var(--fs-sm);
   }
-  .header {
+  header {
     display: flex;
+    flex: none;
     align-items: center;
     gap: var(--sp-3);
+    height: 60px;
+    padding: 0 var(--sp-4);
   }
   .titles {
+    display: flex;
     flex: 1;
+    flex-direction: column;
     min-width: 0;
   }
-  h1 {
-    font-size: var(--fs-xl);
-    font-weight: var(--fw-semibold);
-    line-height: 24px;
+  .titles strong {
+    font-size: var(--fs-lg);
+    font-weight: var(--fw-bold);
+    letter-spacing: -0.01em;
+    line-height: 20px;
   }
-  .header-meta {
+  .search {
+    position: relative;
     display: flex;
-    gap: var(--sp-1);
-    flex-shrink: 0;
+    flex: 0 1 340px;
+    align-items: center;
   }
-  .badge-accent {
-    border-color: var(--accent);
-    color: var(--accent);
+  .search > :global(.icon) {
+    position: absolute;
+    left: 10px;
+    color: var(--text-muted);
+    pointer-events: none;
   }
-  .toolbar,
-  .summary {
+  .search input {
+    width: 100%;
+    height: 34px;
+    padding-left: 34px;
+  }
+  .columns {
     display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+  aside {
+    display: flex;
+    flex: none;
     flex-direction: column;
-    gap: var(--sp-2);
-    padding: var(--sp-3);
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-md);
-    background: var(--bg-surface);
+    gap: var(--sp-4);
+    width: 248px;
+    padding: 0 var(--sp-3) var(--sp-4);
+    overflow-y: auto;
   }
-  .preset-row,
-  .btn-group,
-  .actions-bar {
+  aside > :not(ul) {
+    padding: 0 10px;
+  }
+  .type {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    height: 30px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+  }
+  .type:hover {
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+  }
+  .type[aria-pressed="true"] {
+    background: var(--bg-selected);
+    color: var(--text-primary);
+    font-weight: var(--fw-semibold);
+  }
+  .type .num {
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+  }
+  .pages > div {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
+    gap: 6px;
+    margin-top: var(--sp-2);
   }
-  .actions-bar {
-    justify-content: space-between;
+  h2 {
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
   }
-  .filter-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: var(--sp-2);
-  }
-  .seq-row {
-    flex-flow: row wrap;
-    align-items: flex-end;
-  }
-  .seq-row .message {
-    width: 100%;
-  }
-  .flex1 {
+  .sheet {
+    display: flex;
     flex: 1;
-    min-width: 240px;
+    flex-direction: column;
+    min-width: 0;
+    border: solid var(--line-hairline);
+    border-width: var(--hairline) 0 0 var(--hairline);
+    border-top-left-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    overflow: hidden;
   }
-  .group-picker {
-    display: inline-flex;
+  .viewbar {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-4);
+  }
+  .shown {
+    margin-right: var(--sp-2);
+    font-weight: var(--fw-semibold);
+    font-variant-numeric: tabular-nums;
+  }
+  .group {
+    display: flex;
+    gap: var(--sp-2);
+    margin-left: auto;
+  }
+  .sheet > .message {
+    margin: 0 var(--sp-4) var(--sp-2);
+  }
+  .summary {
+    flex: none;
+    max-height: 30%;
+    overflow-y: auto;
+  }
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    border-top: var(--hairline) solid var(--line-hairline);
+    overflow-y: auto;
+  }
+  .empty {
+    padding: 72px var(--sp-4);
+    color: var(--text-secondary);
+    font-size: var(--fs-md);
+    text-align: center;
+  }
+  table {
+    width: 100%;
+    border-spacing: 0;
+    table-layout: fixed;
+  }
+  th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    height: 30px;
+    border-bottom: var(--hairline) solid var(--line-hairline);
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    text-align: left;
+  }
+  :is(th, td) {
+    padding: 0 var(--sp-3) 0 0;
+  }
+  td {
+    height: 42px;
+    line-height: 16px;
+  }
+  .tick {
+    width: 48px;
+  }
+  :is(th, td).tick {
+    padding: 0 var(--sp-4);
+  }
+  .tick input {
+    display: block;
+  }
+  .site {
+    width: 24%;
+  }
+  .kind {
+    width: 110px;
+  }
+  .kind,
+  .type-name {
+    text-transform: capitalize;
+  }
+  td:is(.site, .kind) {
     color: var(--text-secondary);
   }
-  .danger-text {
-    color: var(--status-danger);
+  tr {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 42px;
   }
-  .reject-list {
-    padding-left: var(--sp-4);
-    list-style: disc;
-    font-size: var(--fs-xs);
-    overflow-wrap: anywhere;
+  tbody tr {
+    cursor: pointer;
   }
-  .pager-helper {
-    flex-flow: row wrap;
-    align-items: center;
+  tbody tr:hover {
+    background: var(--bg-hover);
   }
-  .packages {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
+  tbody tr.selected {
+    background: var(--bg-selected);
   }
-  .pkg-card,
-  .table-wrap {
-    border: var(--hairline) solid var(--line-hairline);
-    border-radius: var(--radius-md);
-    background: var(--bg-surface);
-  }
-  .pkg-head,
-  .pkg-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    padding: var(--sp-1) var(--sp-2);
+  .name {
+    font-weight: var(--fw-medium);
   }
   .pkg-head {
-    padding: var(--sp-2);
-  }
-  .pkg-item {
-    border-top: var(--hairline) solid var(--line-hairline);
-  }
-  .pkg-toggle {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: var(--sp-1);
-    min-height: 24px;
+    padding: 6px var(--sp-4);
+    border-bottom: var(--hairline) solid var(--line-hairline);
+    background: var(--bg-app);
+  }
+  .pkg-toggle {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    min-height: 26px;
     padding: 0;
     border: 0;
     background: none;
-    color: var(--text-primary);
-    font: inherit;
-    cursor: pointer;
-  }
-  .pkg-item.selected,
-  .row-item.selected {
-    background: var(--bg-selected);
-  }
-  .table-wrap {
-    overflow-x: auto;
-  }
-  .grid {
-    width: 100%;
-    border-collapse: collapse;
     font-size: var(--fs-sm);
-  }
-  .grid :is(th, td) {
-    padding: 6px var(--sp-2);
-    border-bottom: var(--hairline) solid var(--line-hairline);
     text-align: left;
-    vertical-align: top;
-  }
-  .grid th {
-    background: var(--bg-subtle);
-    color: var(--text-secondary);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-semibold);
-  }
-  .row-item {
-    content-visibility: auto;
-    contain-intrinsic-size: 0 36px;
     cursor: pointer;
   }
-  .row-item:hover:not(.selected) {
-    background: var(--bg-hover);
+  .more {
+    padding: var(--sp-2) var(--sp-4) var(--sp-3) 48px;
   }
-  .col-sel {
-    width: 32px;
-  }
-  .cell-file {
-    max-width: 420px;
-  }
-  .fname,
-  .ftext {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .fname {
-    font-weight: var(--fw-medium);
-  }
-  .ftext,
-  .type-badge {
-    color: var(--text-secondary);
-  }
-  .type-badge {
-    text-transform: capitalize;
-  }
-  .grid .empty {
-    padding: var(--sp-5);
-    text-align: center;
-    color: var(--text-secondary);
-  }
-  .pager {
+  nav {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: center;
-    gap: var(--sp-2);
+    gap: var(--sp-3);
+    padding: var(--sp-2);
+    border-top: var(--hairline) solid var(--line-hairline);
+  }
+  @media (max-width: 859px) {
+    main {
+      height: auto;
+      min-height: 100vh;
+    }
+    header,
+    .deck {
+      flex-wrap: wrap;
+      height: auto;
+      padding-block: var(--sp-3);
+    }
+    .search {
+      flex: 1 0 100%;
+    }
+    .deck {
+      position: sticky;
+      bottom: 0;
+      z-index: 2;
+    }
+    .columns {
+      flex-direction: column;
+    }
+    aside {
+      width: auto;
+      overflow: visible;
+    }
+    aside > ul {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--sp-1);
+    }
+    .type {
+      gap: 6px;
+    }
+    .sheet {
+      flex: 1;
+      border-left: 0;
+      border-radius: 0;
+      overflow: visible;
+    }
+    .scroll {
+      overflow: visible;
+    }
+    .site {
+      display: none;
+    }
   }
 </style>

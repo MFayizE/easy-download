@@ -28,7 +28,7 @@ export function describeConnection(state: ConnectionState | undefined, version?:
         icon: "alert",
         text: "Setup needed",
         tone: "err",
-        help: "In the app, open Settings, then Browser & Media, and connect this browser.",
+        help: "In the app, open Settings, then Browser and video, and connect this browser.",
       };
     default:
       return { icon: "refresh", text: "Checking…", tone: "" };

@@ -306,7 +306,7 @@ async function main() {
     }, activeTabId);
 
     await popupPage.reload();
-    await popupPage.getByText("Streams on this tab").waitFor({ timeout: 5_000 });
+    await popupPage.getByText("Videos on this page").waitFor({ timeout: 5_000 });
     await popupPage.getByTitle("FairPlay key URI").waitFor({ timeout: 5_000 });
     await popupPage.getByTitle("DASH ContentProtection").waitFor({ timeout: 5_000 });
     assert.equal(await popupPage.getByText("DRM — Unsupported").count(), 2);
@@ -315,11 +315,11 @@ async function main() {
     assert.equal(streamRows.length, 3, "expected 3 detected stream rows");
     for (const row of streamRows) {
       const text = await row.innerText();
-      const sendButtons = await row.getByRole("button", { name: "Send" }).count();
+      const sendButtons = await row.getByRole("button", { name: "Download" }).count();
       if (text.includes("DRM — Unsupported")) {
-        assert.equal(sendButtons, 0, `DRM row MUST have ZERO Send CTA: ${text}`);
+        assert.equal(sendButtons, 0, `DRM row MUST have ZERO Download CTA: ${text}`);
       } else {
-        assert.equal(sendButtons, 1, `Clean HLS row MUST have a Send CTA: ${text}`);
+        assert.equal(sendButtons, 1, `Clean HLS row MUST have a Download CTA: ${text}`);
       }
     }
 
@@ -364,9 +364,9 @@ async function main() {
     await lgPage.getByText("Open Page 3").waitFor({ timeout: 5_000 });
 
     // Switch package grouping: domain -> preset -> regex.
-    const groupSel = lgPage.getByLabel("Package grouping");
+    const groupSel = lgPage.getByLabel("Group the links");
     await groupSel.selectOption("domain");
-    await lgPage.getByText("alpha.example").waitFor({ timeout: 3_000 });
+    await lgPage.locator(".pkg-toggle", { hasText: "alpha.example" }).waitFor({ timeout: 3_000 });
     const toggleBtn = lgPage.locator(".pkg-toggle").first();
     assert.equal(await toggleBtn.getAttribute("aria-expanded"), "true");
     await toggleBtn.click();
@@ -375,20 +375,20 @@ async function main() {
     assert.equal(await toggleBtn.getAttribute("aria-expanded"), "true");
 
     // Per-package Select all -> Clear.
-    const firstCard = lgPage.locator(".pkg-card").first();
+    const firstCard = lgPage.locator(".pkg").first();
     await firstCard.getByRole("button", { name: "Select all" }).click();
-    const selBadgeText = await lgPage.locator(".badge-accent").innerText();
+    const selBadgeText = await lgPage.locator(".selected-count").innerText();
     assert.match(selBadgeText, /^[1-9]\d* selected$/);
     await firstCard.getByRole("button", { name: "Clear" }).click();
-    assert.equal(await lgPage.locator(".badge-accent").innerText(), "0 selected");
+    assert.equal(await lgPage.locator(".selected-count").innerText(), "0 selected");
 
     await groupSel.selectOption("preset");
-    await lgPage.locator(".pkg-card").first().waitFor({ timeout: 3_000 });
-    const presetCount = await lgPage.locator(".pkg-card").count();
+    await lgPage.locator(".pkg").first().waitFor({ timeout: 3_000 });
+    const presetCount = await lgPage.locator(".pkg").count();
     assert.ok(presetCount >= 2, `expected >= 2 preset packages, got ${presetCount}`);
 
     await groupSel.selectOption("regex");
-    await lgPage.getByLabel("Package group regex").fill("^(season_\\d+)");
+    await lgPage.getByLabel("Regular expression for the groups").fill("^(season_\\d+)");
     await lgPage.locator(".pkg-toggle strong", { hasText: "season_01" }).waitFor({ timeout: 3_000 });
 
     // Zero automatic background fetches to ?page=2 or ?page=3.

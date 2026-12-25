@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeVideo, type DetectedStream } from "./streamSniffer";
-import { startVideoButton, VIDEO_BUTTON_LABEL, type AskBackground } from "./videoButton";
-import { offerVideo, readVideoMessage } from "./videoOffer";
+import { startVideoButton, type AskBackground } from "./videoButton";
+import { placeButton } from "./videoButton/place";
+import { VIDEO_BUTTON_LABEL } from "./videoButton/view";
+import { offerVideo, readVideoMessage, videoPage, type VideoRows } from "./videoOffer";
 
 const FILE = "https://cdn.example.com/clip.mp4";
 const stream = (url: string, over: Partial<DetectedStream> = {}): DetectedStream => ({
@@ -12,7 +14,7 @@ const stream = (url: string, over: Partial<DetectedStream> = {}): DetectedStream
 const hls = stream("https://cdn.example.com/a/master.m3u8", { kind: "hls" });
 
 describe("messages of the button", () => {
-  it("lets only three requests through, each with an http(s) address or none", () => {
+  it("lets only four requests through, each with an http(s) address or none", () => {
     expect(readVideoMessage({ type: "video_offer" })).toEqual({ type: "video_offer", src: null });
     expect(readVideoMessage({ type: "video_qualities" })).toEqual({ type: "video_qualities", src: null });
     expect(readVideoMessage({ type: "video_save", src: FILE, tabId: 9 })).toEqual({
@@ -22,13 +24,14 @@ describe("messages of the button", () => {
     expect(
       readVideoMessage({
         type: "video_save",
-        choice: { kind: "media", formatSelector: "bestvideo[height<=1080]+bestaudio", label: "1080p" },
+        choice: { kind: "media", formatSelector: "bestvideo[height<=1080]+bestaudio", embedSubtitles: true, dest: "C:/" },
       }),
     ).toEqual({
       type: "video_save",
       src: null,
-      choice: { kind: "media", formatSelector: "bestvideo[height<=1080]+bestaudio", label: "1080p" },
+      choice: { kind: "media", formatSelector: "bestvideo[height<=1080]+bestaudio", embedSubtitles: true },
     });
+    expect(readVideoMessage({ type: "video_mute_host", choice: { kind: "file" } })).toEqual({ type: "video_mute_host", src: null });
     for (const bad of [
       null,
       "video_offer",
@@ -40,8 +43,51 @@ describe("messages of the button", () => {
       { type: "video_save", src: `${FILE}\n` },
       { type: "video_save", src: null },
       { type: "video_save", choice: { kind: "media", formatSelector: "--exec=calc" } },
+      { type: "video_save", choice: { kind: "media", formatSelector: "best\u0000" } },
+      { type: "video_save", choice: { kind: "stream", streamUrl: "file:///etc/passwd" } },
+      { type: "video_save", choice: { kind: "stream", streamUrl: FILE, variantId: -1 } },
+      { type: "video_save", choice: { kind: "stream", streamUrl: FILE, audioId: 2 ** 32 } },
+      { type: "video_save", choice: "best" },
+      { type: "video_save", choice: null },
     ]) {
       expect(readVideoMessage(bad), JSON.stringify(bad)).toBeNull();
+    }
+  });
+
+  it("names the page that is open now, and believes that only on the same site", () => {
+    const first = "https://www.youtube.com/";
+    const second = new URL("https://www.youtube.com/watch?v=2");
+    expect(videoPage(second, first)).toBe(second.href);
+    expect(videoPage(undefined, first)).toBe(first);
+    expect(videoPage(new URL("https://bank.example/account"), first)).toBe(first);
+    expect(videoPage(second, "about:srcdoc")).toBeUndefined();
+    expect(readVideoMessage({ type: "video_offer", page: second.href })?.page).toEqual(second);
+    expect(readVideoMessage({ type: "video_offer", page: "about:blank" })).toEqual({ type: "video_offer", src: null });
+  });
+});
+
+describe("the place of the button", () => {
+  const box = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, width, height, right: left + width, bottom: top + height }) as DOMRect;
+  const window = { width: 1000, height: 700 };
+
+  it("keeps the list in the window", () => {
+    expect(placeButton(box(100, 100, 640, 360), window, "right")).toMatchObject({ offset: 108, inset: 268, panelUp: false, panelShift: 0 });
+    expect(placeButton(box(100, 100, 640, 360), window, "left")).toMatchObject({ offset: 108, inset: 108 });
+    // Low in the window it opens above, measured from the lower edge.
+    const low = placeButton(box(100, 560, 640, 360), window, "right")!;
+    expect(low).toMatchObject({ offset: 104, panelUp: true });
+    expect(low.panelHeight).toBeLessThanOrEqual(568);
+    // A narrow video at the left edge: the list goes over the end of the button.
+    const narrow = placeButton(box(0, 100, 210, 150), window, "right")!;
+    expect(narrow.inset + narrow.panelWidth - narrow.panelShift).toBe(992);
+    // A small frame around a player.
+    expect(placeButton(box(0, 0, 240, 180), { width: 240, height: 180 }, "right")).toMatchObject({ panelWidth: 224, panelHeight: 132 });
+  });
+
+  it("is nowhere when almost nothing of the video is in the window", () => {
+    for (const away of [box(100, -340, 640, 360), box(100, 680, 640, 360), box(-600, 100, 640, 360), box(960, 100, 640, 360)]) {
+      expect(placeButton(away, window, "right")).toBeNull();
     }
   });
 });
@@ -100,7 +146,18 @@ describe("the button in a page", () => {
   };
   const root = () => roots.at(-1)!;
   const host = () => root().host.parentElement!;
-  const button = () => root().querySelector<HTMLButtonElement>("button.pill")!;
+  const button = () => root().querySelector<HTMLButtonElement>("button.main")!;
+  const panel = () => root().querySelector<HTMLElement>(".panel")!;
+  const message = () => root().querySelector('[role="status"]')?.textContent;
+  const buttonNamed = (text: string) => [...root().querySelectorAll("button")].find((b) => b.textContent?.includes(text));
+  const asked = (type: string) => ask.mock.calls.map(([m]) => m).filter((m) => m.type === type);
+  const page = () => location.href;
+  const press = (key: string) => {
+    const target = root().activeElement ?? document.body;
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, composed: true, cancelable: true });
+    target.dispatchEvent(event);
+    return event;
+  };
   /** A click of the page is not trusted. This stands for a real one. */
   const realClick = (target?: HTMLButtonElement) => {
     const fn = target ? clicksByButton.get(target) : clicksByButton.get(button());
@@ -108,25 +165,26 @@ describe("the button in a page", () => {
     return vi.advanceTimersByTimeAsync(0);
   };
   let clicksByButton: Map<HTMLButtonElement, (event: Event) => void>;
+  let list: VideoRows;
 
   beforeEach(() => {
     vi.useFakeTimers();
     roots = [];
     clicksByButton = new Map();
     offer = "file";
+    list = {
+      title: "Sample Video",
+      durationMs: 252_000,
+      rows: [
+        { label: "1080p", format: "MP4", size: "~48 MB", pick: { kind: "media", formatSelector: "bestvideo[height<=1080]+bestaudio" } },
+        { label: "720p", format: "MP4", size: "~22 MB", pick: { kind: "media", formatSelector: "bestvideo[height<=720]+bestaudio" } },
+        { label: "Audio only", format: "M4A", size: "~3 MB", pick: { kind: "media", formatSelector: "bestaudio/best" } },
+      ],
+    };
     ask = vi.fn<AskBackground>(async ({ type }) => {
       if (type === "video_offer") return { offer };
-      if (type === "video_qualities") {
-        return {
-          title: "Sample Video",
-          durationMs: 252_000,
-          choices: [
-            { id: "m:0", label: "1080p", badge: "HD", format: "MP4", sizeText: "~48 MB", kind: "media", formatSelector: "bestvideo[height<=1080]+bestaudio" },
-            { id: "m:1", label: "720p", badge: "HD", format: "MP4", sizeText: "~22 MB", kind: "media", formatSelector: "bestvideo[height<=720]+bestaudio" },
-            { id: "m:2", label: "Audio only", badge: "AUDIO", format: "M4A", sizeText: "~3 MB", audioOnly: true, kind: "media", formatSelector: "bestaudio/best" },
-          ],
-        };
-      }
+      if (type === "video_qualities") return list;
+      if (type === "video_mute_host") return { ok: true };
       return { ok: true, text: "Sent to Downdeck" };
     });
     showPopover.mockClear();
@@ -172,12 +230,21 @@ describe("the button in a page", () => {
     expect(document.body.children).toHaveLength(1);
 
     await move(300, 200);
-    expect(ask).toHaveBeenCalledWith({ type: "video_offer", src: FILE });
+    expect(ask).toHaveBeenCalledWith({ type: "video_offer", src: FILE, page: page() });
     expect(host().isConnected).toBe(true);
     expect(showPopover).toHaveBeenCalledTimes(1);
     expect(button().textContent).toBe(VIDEO_BUTTON_LABEL);
     expect([host().style.top, host().style.right]).toEqual(["108px", "548px"]);
 
+    // It stays while the pointer rests on it, and goes also when the pointer leaves the window from there.
+    host().dispatchEvent(new Event("pointerenter"));
+    vi.advanceTimersByTime(20_000);
+    expect(host().isConnected).toBe(true);
+    host().dispatchEvent(new Event("pointerleave"));
+    vi.advanceTimersByTime(500);
+    expect(host().isConnected).toBe(false);
+
+    await move(300, 200);
     await move(10, 10);
     vi.advanceTimersByTime(500);
     expect(host().isConnected).toBe(false);
@@ -193,7 +260,7 @@ describe("the button in a page", () => {
     addVideo("blob:https://example.com/1");
     await move(300, 200);
     await move(310, 200);
-    expect(ask.mock.calls).toEqual([[{ type: "video_offer" }]]);
+    expect(ask.mock.calls).toEqual([[{ type: "video_offer", page: page() }]]);
     expect(host().isConnected).toBe(false);
     offer = "choose";
     vi.advanceTimersByTime(2_000);
@@ -226,9 +293,50 @@ describe("the button in a page", () => {
     expect(ask).toHaveBeenCalledTimes(1);
 
     await realClick();
-    expect(ask).toHaveBeenLastCalledWith({ type: "video_save", src: FILE });
-    expect(root().querySelector('[role="status"]')?.textContent).toBe("Sent to Downdeck");
+    expect(ask).toHaveBeenLastCalledWith({ type: "video_save", src: FILE, page: page() });
+    expect(message()).toBe("Sent to Downdeck");
     vi.advanceTimersByTime(4_100);
+    expect(host().isConnected).toBe(false);
+  });
+
+  it("sends a file once, however often the person clicks, also after the button was away", async () => {
+    addVideo(FILE);
+    await move(300, 200);
+    let finish: (answer: unknown) => void = () => {};
+    ask.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    void realClick();
+    await realClick();
+    vi.spyOn(document.querySelector("video")!, "getBoundingClientRect").mockReturnValueOnce(new DOMRect(0, -900, 640, 360));
+    document.dispatchEvent(new Event("scroll"));
+    expect(host().isConnected).toBe(false);
+    await move(310, 200);
+    await realClick();
+    expect(asked("video_save")).toHaveLength(1);
+
+    finish({ ok: true, text: "Sent to Downdeck" });
+    await vi.advanceTimersByTimeAsync(0);
+    await realClick();
+    expect(asked("video_save")).toHaveLength(1);
+    vi.advanceTimersByTime(3_100);
+    await move(320, 200);
+    await realClick();
+    expect(asked("video_save")).toHaveLength(2);
+  });
+
+  it.each([
+    ["a reason", { ok: false, text: "Downdeck is not running." }, "Downdeck is not running."],
+    ["no answer at all", undefined, "Downdeck did not answer."],
+  ])("shows a problem long enough to read it: %s", async (_, answer, text) => {
+    ask.mockImplementation(async ({ type }) => (type === "video_offer" ? { offer } : answer));
+    addVideo(FILE);
+    await move(300, 200);
+    await realClick();
+    // The list was below the pointer and is gone.
+    host().dispatchEvent(new Event("pointerleave"));
+    vi.advanceTimersByTime(7_000);
+    expect(host().isConnected).toBe(true);
+    expect(message()).toContain(text);
+    vi.advanceTimersByTime(3_000);
     expect(host().isConnected).toBe(false);
   });
 
@@ -259,6 +367,7 @@ describe("the button in a page", () => {
   it("stays while the keyboard has it", async () => {
     addVideo(FILE);
     await move(300, 200);
+    button().focus();
     const matches = vi.spyOn(button(), "matches").mockImplementation((s) => s === ":focus-visible");
     vi.advanceTimersByTime(20_000);
     expect(host().isConnected).toBe(true);
@@ -297,8 +406,8 @@ describe("the button in a page", () => {
     expect(host().isConnected).toBe(true);
 
     await realClick();
-    expect(ask).toHaveBeenCalledWith({ type: "video_qualities" });
-    const opts = [...root().querySelectorAll<HTMLButtonElement>("button.opt")];
+    expect(ask).toHaveBeenCalledWith({ type: "video_qualities", page: page() });
+    const opts = [...root().querySelectorAll<HTMLButtonElement>("button.row")];
     expect(opts).toHaveLength(3);
     expect(opts[0]!.textContent).toContain("1080p");
     expect(opts[0]!.textContent).toContain("~48 MB");
@@ -306,18 +415,198 @@ describe("the button in a page", () => {
 
     // Stays open even while timers advance until user picks or closes.
     vi.advanceTimersByTime(10_000);
-    expect(root().querySelector<HTMLElement>(".panel")!.hidden).toBe(false);
+    expect(panel().hidden).toBe(false);
 
     await realClick(opts[0]);
     expect(ask).toHaveBeenLastCalledWith({
       type: "video_save",
-      choice: {
-        kind: "media",
-        formatSelector: "bestvideo[height<=1080]+bestaudio",
-        label: "1080p",
-      },
+      choice: { kind: "media", formatSelector: "bestvideo[height<=1080]+bestaudio" },
+      page: page(),
     });
-    expect(root().querySelector<HTMLElement>(".panel")!.hidden).toBe(true);
+    expect(panel().hidden).toBe(true);
+  });
+
+  describe("the list", () => {
+    const openList = async () => {
+      offer = "media";
+      const video = addVideo("blob:https://www.youtube.com/1");
+      await move(300, 200);
+      await realClick();
+      return video;
+    };
+    afterEach(() => history.replaceState({}, "", "/"));
+
+    it("closes when the page goes on to another video, so that no click takes the wrong one", async () => {
+      await openList();
+      const old = buttonNamed("1080p");
+      history.pushState({}, "", "/watch?v=next");
+      await realClick(old);
+      expect(asked("video_save")).toEqual([]);
+      expect(host().isConnected).toBe(false);
+
+      await move(310, 200);
+      await realClick();
+      expect(asked("video_qualities").at(-1)).toEqual({ type: "video_qualities", page: page() });
+      history.pushState({}, "", "/watch?v=third");
+      vi.advanceTimersByTime(500);
+      expect(host().isConnected).toBe(false);
+    });
+
+    it("is asked for again after a choice that did not work", async () => {
+      await openList();
+      const plain = ask.getMockImplementation()!;
+      ask.mockImplementation(async (m) => (m.type === "video_save" ? { ok: false, text: "No." } : await plain(m)));
+      await realClick(buttonNamed("1080p") as HTMLButtonElement);
+      expect(message()).toBe("No.");
+      await realClick();
+      expect(asked("video_qualities")).toHaveLength(2);
+    });
+
+    it("sends no best quality for a page that is gone", async () => {
+      list = { rows: [], error: "Downdeck could not read this video.", best: true };
+      await openList();
+      history.pushState({}, "", "/watch?v=other");
+      await realClick(buttonNamed("best quality") as HTMLButtonElement);
+      expect(asked("video_save")).toEqual([]);
+    });
+
+    it("goes with its video", async () => {
+      (await openList()).remove();
+      vi.advanceTimersByTime(500);
+      expect(host().isConnected).toBe(false);
+    });
+
+    it("is asked for once and kept, but not after a problem", async () => {
+      const rows = list;
+      list = { rows: [], error: "Downdeck could not read this video.", again: true, best: true };
+      await openList();
+      expect(root().querySelector('[role="alert"]')?.textContent).toBe("Downdeck could not read this video.");
+      list = rows;
+      await realClick(buttonNamed("Try again") as HTMLButtonElement);
+      expect(root().querySelectorAll(".row")).toHaveLength(3);
+      await realClick();
+      expect(panel().hidden).toBe(true);
+      await realClick();
+      expect(root().querySelectorAll(".row")).toHaveLength(3);
+      expect(asked("video_qualities")).toHaveLength(2);
+    });
+
+    it("offers the best quality without a list only where that can work", async () => {
+      list = { rows: [], error: "Downdeck could not read this video.", again: true, best: true };
+      await openList();
+      await realClick(buttonNamed("best quality") as HTMLButtonElement);
+      expect(asked("video_save").at(-1)).toMatchObject({ choice: { kind: "media" } });
+      vi.advanceTimersByTime(5_000);
+      list = { rows: [], error: "This video is copy-protected." };
+      await move(320, 200);
+      await realClick();
+      expect(panel().textContent).toContain("copy-protected");
+      expect(buttonNamed("best quality") ?? buttonNamed("Try again")).toBeUndefined();
+    });
+
+    it("shows the extras only for the video of a page, and the playlist only on one", async () => {
+      await openList();
+      const shown = () => [...root().querySelectorAll<HTMLElement>(".extras label")].filter((l) => !l.closest("[hidden]")).map((l) => l.textContent);
+      expect(shown()).toEqual(["Subtitles", "Thumbnail"]);
+      // The styles must not bring back what is hidden.
+      expect(root().querySelector("style")!.textContent).toContain("[hidden] { display: none !important; }");
+      history.pushState({}, "", "/watch?v=1&list=PL1");
+      vi.advanceTimersByTime(500);
+      await move(310, 200);
+      await realClick();
+      expect(shown()).toEqual(["Subtitles", "Thumbnail", "Whole playlist"]);
+      root().querySelectorAll<HTMLInputElement>("input").forEach((input) => (input.checked = true));
+      await realClick(buttonNamed("720p") as HTMLButtonElement);
+      expect(asked("video_save").at(-1)).toMatchObject({
+        choice: { embedSubtitles: true, embedThumbnail: true, allowPlaylist: true },
+      });
+    });
+
+    it("works with the keyboard, and Escape closes only the list", async () => {
+      await openList();
+      button().focus();
+      await realClick();
+      await realClick();
+      const focused = () => root().activeElement?.textContent ?? "";
+      const pageKeys = vi.fn();
+      document.addEventListener("keydown", pageKeys);
+      expect(focused()).toContain("1080p");
+      press("ArrowDown");
+      expect(focused()).toContain("720p");
+      press("ArrowUp");
+      press("ArrowUp");
+      expect(focused()).toBe("Hide on this site");
+      press("Home");
+      expect(focused()).toContain("1080p");
+      expect(press("Escape").defaultPrevented).toBe(true);
+      expect(panel().hidden).toBe(true);
+      expect(root().activeElement).toBe(button());
+      expect(button().getAttribute("aria-expanded")).toBe("false");
+      press("ArrowDown");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(panel().hidden).toBe(false);
+      expect(pageKeys).not.toHaveBeenCalled();
+      // A choice does not throw the keyboard back to the top of the page.
+      await realClick(buttonNamed("1080p") as HTMLButtonElement);
+      expect(root().activeElement).toBe(button());
+      document.removeEventListener("keydown", pageKeys);
+    });
+
+    it("hides the button on this site, also for a plain file, and gives the focus back", async () => {
+      offer = "file";
+      const field = document.createElement("input");
+      document.body.append(field);
+      field.focus();
+      addVideo(FILE);
+      await move(300, 200);
+      const more = root().querySelector<HTMLButtonElement>("button.more")!;
+      expect(more.hidden).toBe(false);
+      more.focus();
+      await realClick(more);
+      offer = null;
+      await realClick(buttonNamed("Hide on this site") as HTMLButtonElement);
+      expect(asked("video_mute_host")).toHaveLength(1);
+      expect(host().isConnected).toBe(false);
+      expect(document.activeElement).toBe(field);
+      // The old offer does not count any more.
+      await move(310, 200);
+      expect(host().isConnected).toBe(false);
+    });
+  });
+
+  it("opens the list when a file turns out to be a stream", async () => {
+    const plain = ask.getMockImplementation()!;
+    ask.mockImplementation(async (m) => (m.type === "video_save" ? { offer: "choose" } : await plain(m)));
+    addVideo(FILE);
+    await move(300, 200);
+    await realClick();
+    expect(root().querySelectorAll(".row")).toHaveLength(3);
+  });
+
+  it("asks again after a while, because the button can have been switched off", async () => {
+    addVideo(FILE);
+    await move(300, 200);
+    offer = null;
+    vi.advanceTimersByTime(30_000);
+    await move(310, 200);
+    expect(asked("video_offer")).toHaveLength(2);
+    expect(host().isConnected).toBe(false);
+  });
+
+  it("keeps its clicks from the page, and stays usable in a modal dialog", async () => {
+    const seen = vi.fn();
+    for (const type of ["click", "mousedown", "pointerdown", "touchstart", "focusin"]) document.addEventListener(type, seen);
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    document.body.append(dialog);
+    dialog.append(addVideo(FILE));
+    await move(300, 200);
+    expect(host().parentElement).toBe(dialog);
+    for (const type of ["click", "mousedown", "pointerdown", "touchstart", "focusin"]) {
+      button().dispatchEvent(new Event(type, { bubbles: true, composed: true }));
+    }
+    expect(seen).not.toHaveBeenCalled();
+    for (const type of ["click", "mousedown", "pointerdown", "touchstart", "focusin"]) document.removeEventListener(type, seen);
   });
 
   it("leaves nothing in the page after its end", async () => {

@@ -348,17 +348,18 @@ try {
   assert.ok(await lgPage.getByText("ssrf-blocked.zip").isVisible(), "Archives preset should keep ssrf-blocked.zip");
 
   // Search input narrows to archive-001.zip, then clearing restores both.
-  const searchInput = lgPage.getByPlaceholder("filename, host, or text");
+  const searchInput = lgPage.getByPlaceholder("Search by name, site or text");
   await searchInput.fill("archive-001");
   await lgPage.waitForFunction(() => !document.body.innerText.includes("ssrf-blocked.zip"));
   await searchInput.fill("");
   await lgPage.getByText("ssrf-blocked.zip").waitFor({ timeout: 5_000 });
 
   // Numeric sequence expansion adds 2 new zip URLs (selected automatically).
+  await lgPage.getByText("Add numbered links").click();
   await lgPage
-    .getByPlaceholder("example.com/archive_[001-020].zip")
+    .getByPlaceholder("https:…/part_[001-020].zip")
     .fill("https://cdn.example.com/seq/part_[001-002].zip");
-  await lgPage.getByRole("button", { name: "Expand sequence" }).click();
+  await lgPage.getByRole("button", { name: "Add links" }).click();
   await lgPage.getByText("part_001.zip").waitFor({ timeout: 5_000 });
   await lgPage.getByText("part_002.zip").waitFor({ timeout: 5_000 });
 
@@ -370,7 +371,7 @@ try {
   await lgPage.getByLabel("Start paused").check();
   await lgPage.getByRole("button", { name: "Send selected (4)" }).click();
 
-  const summary = lgPage.locator("section.summary");
+  const summary = lgPage.locator(".summary");
   await summary.waitFor({ timeout: 15_000 });
   const summaryText = (await summary.textContent()) ?? "";
   assert.match(summaryText, /3 accepted/, `Expected 3 accepted in summary, got: ${summaryText}`);

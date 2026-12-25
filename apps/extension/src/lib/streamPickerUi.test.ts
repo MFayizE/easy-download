@@ -86,7 +86,7 @@ afterEach(cleanup);
 async function openPicker(): Promise<HTMLElement> {
   sessionGet.mockResolvedValue({ [OPEN_PICKER_KEY]: Date.now() });
   render(PopupApp);
-  return await screen.findByRole("region", { name: "Save stream" });
+  return await screen.findByRole("region", { name: "Save video" });
 }
 
 describe("stream picker (M7.2)", () => {
@@ -94,7 +94,7 @@ describe("stream picker (M7.2)", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network"));
     const xhrSpy = vi.spyOn(XMLHttpRequest.prototype, "open");
     const picker = await openPicker();
-    const video = (await within(picker).findByLabelText("Video")) as HTMLSelectElement;
+    const video = (await within(picker).findByLabelText("Quality")) as HTMLSelectElement;
     const audio = within(picker).getByLabelText("Audio") as HTMLSelectElement;
     expect([...video.options].map((o) => [o.text, o.disabled])).toEqual([
       ["Best quality", false],
@@ -125,10 +125,10 @@ describe("stream picker (M7.2)", () => {
     streams = [stream("clip.mp4", "video")];
     sessionGet.mockResolvedValue({ [OPEN_PICKER_KEY]: Date.now() });
     render(PopupApp);
-    const list = await screen.findByRole("region", { name: "Streams on this tab" });
+    const list = await screen.findByRole("region", { name: "Videos on this page" });
     expect(within(list).getByText("clip.mp4")).toBeTruthy();
-    expect(within(list).getByRole("button", { name: "Send" })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Save stream" })).toBeNull();
+    expect(within(list).getByRole("button", { name: "Download" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Save video" })).toBeNull();
   });
 
   it("offers no download for DRM, in the picker or in the list", async () => {
@@ -143,7 +143,8 @@ describe("stream picker (M7.2)", () => {
     expect(within(picker).getByText("copy protection")).toBeTruthy();
     expect(within(picker).queryByRole("button", { name: /Download/ })).toBeNull();
     // Only the progressive file keeps its button.
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Send" })).toHaveLength(1));
+    await fireEvent.click(within(picker).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Download" })).toHaveLength(1));
   });
 
   it("asks for an update when the application is older, without another try", async () => {
@@ -158,20 +159,20 @@ describe("stream picker (M7.2)", () => {
     render(PopupApp);
     const choose = await screen.findAllByRole("button", { name: "Choose…" });
     expect(choose).toHaveLength(1);
-    expect(screen.queryByRole("region", { name: "Save stream" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Save video" })).toBeNull();
     await waitFor(() => expect(choose[0]?.hasAttribute("disabled")).toBe(false));
     await fireEvent.click(choose[0] as HTMLElement);
-    const picker = await screen.findByRole("region", { name: "Save stream" });
-    expect((within(picker).getByLabelText("Stream") as HTMLSelectElement).options).toHaveLength(1);
+    const picker = await screen.findByRole("region", { name: "Save video" });
+    expect((within(picker).getByLabelText("Video") as HTMLSelectElement).options).toHaveLength(1);
     await fireEvent.click(within(picker).getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("region", { name: "Save stream" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Save video" })).toBeNull();
   });
 
   it("uses the tab named in the address when it runs in its own window", async () => {
     location.hash = "#picker=42";
     streams = [];
     render(PopupApp);
-    expect(await screen.findByText(/No stream detected on this tab/)).toBeTruthy();
+    expect(await screen.findByText(/No video was found on this tab/)).toBeTruthy();
     expect(tabsGet).toHaveBeenCalledWith(42);
     expect(sent("get_tab_streams")).toEqual([{ type: "get_tab_streams", tabId: 42 }]);
   });
@@ -180,6 +181,6 @@ describe("stream picker (M7.2)", () => {
     sessionGet.mockResolvedValue({ [OPEN_PICKER_KEY]: Date.now() - 60_000 });
     render(PopupApp);
     await screen.findAllByRole("button", { name: "Choose…" });
-    expect(screen.queryByRole("region", { name: "Save stream" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Save video" })).toBeNull();
   });
 });

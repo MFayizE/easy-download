@@ -144,6 +144,7 @@ export type StreamFailure =
   | "host_missing"
   | "no_space"
   | "install_ytdlp"
+  | "no_answer"
   | "refused"
   | "failed";
 
@@ -153,18 +154,21 @@ export function streamFailure(err: unknown): StreamFailure {
   if (err.code === "invalid_request" || err.code === "unsupported_version") return "update_app";
   if (err.code === "daemon_offline") return "daemon_offline";
   if (err.code === "host_missing") return "host_missing";
+  if (err.code === "timeout" || err.code === "host_disconnected") return "no_answer";
   if (err.daemonCode === "InsufficientDiskSpace") return "no_space";
+  // The answer of the daemon while yt-dlp is missing, too old or not the file that was checked.
   if (err.http === 409 && err.daemonCode === "Conflict") return "install_ytdlp";
   if (err.http === 422) return "refused";
   return "failed";
 }
 
 export const STREAM_FAILURE_TEXT: Record<StreamFailure, string> = {
-  update_app: "Update the Downdeck app to save streams from the browser.",
-  daemon_offline: "The download engine is not running.",
-  host_missing: "The Downdeck app is not connected.",
-  no_space: "Not enough free disk space for this stream.",
-  install_ytdlp: "Install yt-dlp in Downdeck Settings to save this video.",
-  refused: "This stream cannot be saved.",
-  failed: "The stream could not be read.",
+  update_app: "Update the Downdeck app to save videos from the browser.",
+  daemon_offline: "Downdeck is not running. Open it, then try again.",
+  host_missing: "This browser is not connected to Downdeck. Open Downdeck to connect it.",
+  no_space: "There is not enough free disk space for this video.",
+  install_ytdlp: "This site needs yt-dlp, a free helper. Install it in Downdeck: Settings, Browser and video.",
+  no_answer: "Downdeck did not answer in time. Try again.",
+  refused: "Downdeck cannot save this video.",
+  failed: "Downdeck could not read this video.",
 };

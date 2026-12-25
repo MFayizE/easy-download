@@ -78,19 +78,21 @@
   }
 </script>
 
-<section class="picker" aria-label="Save stream">
+<section class="stack" aria-label="Save video">
   <div class="head">
-    <strong>Save stream</strong>
-    <button type="button" class="btn ghost small" onclick={onClose}><Icon name="close" size={16} /> Close</button>
+    <h2>Save video</h2>
+    <button type="button" class="btn ghost icon-only small" aria-label="Close" onclick={onClose}>
+      <Icon name="close" size={16} />
+    </button>
   </div>
 
   {#if streams.length === 0}
     <p class="hint">
-      No stream detected on this tab. Load the page again and play the video; detection needs “Button on videos”.
+      No video was found on this tab. Load the page again and play the video. “Button on videos” must be on.
     </p>
   {:else}
-    <label class="choice">
-      <span>Stream</span>
+    <label class="field">
+      <span>Video</span>
       <select
         value={url}
         disabled={sending}
@@ -100,21 +102,21 @@
         }}
       >
         {#each streams as s (s.id)}
-          <option value={s.url}>{s.kind.toUpperCase()} · {s.label} · {s.host}</option>
+          <option value={s.url}>{s.label} · {s.kind.toUpperCase()} · {s.host}</option>
         {/each}
       </select>
     </label>
 
     {#if loading}
-      <p class="hint" role="status">Reading qualities…</p>
+      <p class="hint" role="status">Reading the qualities…</p>
     {:else if inspection && !inspection.supported}
-      <p class="refused" role="status">
-        {inspection.drm ? "DRM — Unsupported" : "Cannot be saved"}
-        {#if inspection.reason}<span class="hint">{inspection.reason}</span>{/if}
+      <p class="message err" role="status">
+        <strong>{inspection.drm ? "DRM — Unsupported" : "Cannot be saved"}</strong>
+        {#if inspection.reason}<span>{inspection.reason}</span>{/if}
       </p>
     {:else if inspection}
-      <label class="choice">
-        <span>Video</span>
+      <label class="field">
+        <span>Quality</span>
         <select bind:value={variantId} disabled={sending}>
           <option value="">Best quality</option>
           {#each inspection.variants as v (v.id)}
@@ -122,7 +124,7 @@
           {/each}
         </select>
       </label>
-      <label class="choice">
+      <label class="field">
         <span>Audio</span>
         <select bind:value={audioId} disabled={sending || inspection.audio.length === 0}>
           {#each inspection.audio as a (a.id)}
@@ -145,51 +147,19 @@
       </button>
     {/if}
     {#if failure}
-      <p class="refused" role="alert">{STREAM_FAILURE_TEXT[failure]}</p>
+      <p class="message err" role="alert">{STREAM_FAILURE_TEXT[failure]}</p>
     {/if}
   {/if}
 </section>
 
 <style>
-  .picker {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    padding: var(--sp-2);
-    border: var(--hairline) solid var(--accent);
-    border-radius: var(--radius-sm);
-    background: var(--bg-app);
-    font-size: var(--fs-sm);
-  }
   .head {
     display: flex;
     align-items: center;
     justify-content: space-between;
   }
-  .choice {
-    display: grid;
-    grid-template-columns: 52px minmax(0, 1fr);
-    align-items: center;
-    gap: var(--sp-1);
-  }
-  select {
-    min-width: 0;
-    height: 28px;
-    padding: 0 var(--sp-1);
-    border: var(--hairline) solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    font-size: var(--fs-sm);
-  }
-  .refused {
+  .message {
     display: flex;
     flex-direction: column;
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-semibold);
-    color: var(--status-danger);
-  }
-  .refused .hint {
-    font-weight: var(--fw-regular);
   }
 </style>

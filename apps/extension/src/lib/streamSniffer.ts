@@ -40,11 +40,14 @@ export interface StreamInspectionInfo {
 export interface DetectedStream {
   id: string;
   tabId: number;
+  /** The frame that asked for it. An advertisement plays in another one than the film. */
+  frameId?: number;
   url: string;
   host: string;
   label: string;
   kind: StreamKind;
   contentType: string;
+  /** The size of the whole file, also when the browser asked only for a part. */
   contentLength?: number;
   referrer?: string;
   seenAt: number;
@@ -89,12 +92,26 @@ function deriveStreamLabel(parsed: URL): string {
   return parsed.hostname;
 }
 
+/** After a jump in a video the browser asks for the rest only, so `Content-Range` names the real size. */
+function fileSize(headers: ReadonlyArray<{ name: string; value?: string }> | undefined): number | undefined {
+  const total = /^bytes\s[^/]*\/(\d+)$/i.exec(getHeader(headers, "content-range").trim())?.[1];
+  const raw = total ?? getHeader(headers, "content-length").trim();
+  return /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : undefined;
+}
+
+/** A piece of one track, as YouTube, Vimeo and `?range=` players load it. It is no file of its own. */
+function isFragment({ hostname, pathname, searchParams }: URL): boolean {
+  const youtube = /(^|\.)googlevideo\.com$/i.test(hostname) && pathname.startsWith("/videoplayback");
+  return youtube || hostname.includes("vod-adaptive") || searchParams.has("range");
+}
+
 /**
  * Classifies an HTTP response observed via `webRequest.onHeadersReceived` (100% network-free).
  * Returns `null` for non-media responses or tiny progressive media (`< 512 KiB`).
  */
 export function classifyStreamResponse(details: {
   tabId: number;
+  frameId?: number;
   url: string;
   statusCode?: number;
   responseHeaders?: ReadonlyArray<{ name: string; value?: string }>;
@@ -108,23 +125,9 @@ export function classifyStreamResponse(details: {
   }
   const parsed = parseHttpUrl(details.url);
   if (!parsed) return null;
-  const hostLower = parsed.hostname.toLowerCase();
   const pathLower = parsed.pathname.toLowerCase();
-  // Adaptive DASH/MSE chunk requests (YouTube `googlevideo.com/videoplayback`, Vimeo
-  // `vod-adaptive-*.vimeocdn.com`, or byte-range chunk URLs with `?range=`) are track-split
-  // fragments rather than standalone files; the in-page picker handles them cleanly via the
-  // page URL or manifest instead.
-  if (
-    ((hostLower === "googlevideo.com" || hostLower.endsWith(".googlevideo.com")) &&
-      pathLower.startsWith("/videoplayback")) ||
-    hostLower.includes("vod-adaptive") ||
-    parsed.searchParams.has("range")
-  ) {
-    return null;
-  }
   const mime = stripMimeParams(getHeader(details.responseHeaders, "content-type"));
-  const lenRaw = getHeader(details.responseHeaders, "content-length").trim();
-  const contentLength = /^\d+$/.test(lenRaw) ? Number.parseInt(lenRaw, 10) : undefined;
+  const contentLength = fileSize(details.responseHeaders);
 
   let kind: StreamKind;
   if (
@@ -136,6 +139,8 @@ export function classifyStreamResponse(details: {
     kind = "hls";
   } else if (pathLower.endsWith(".mpd") || mime === "application/dash+xml") {
     kind = "dash";
+  } else if (isFragment(parsed)) {
+    return null;
   } else if (mime.startsWith("video/")) {
     if (contentLength === undefined || contentLength < MIN_PROGRESSIVE_MEDIA_BYTES) return null;
     kind = "video";
@@ -152,6 +157,7 @@ export function classifyStreamResponse(details: {
   return {
     id: `st-${details.tabId}-${parsed.href.length}-${hashShort(parsed.href)}`,
     tabId: details.tabId,
+    ...(details.frameId !== undefined ? { frameId: details.frameId } : {}),
     url: parsed.href,
     host: parsed.hostname.toLowerCase(),
     label: deriveStreamLabel(parsed),
@@ -188,15 +194,15 @@ function hashShort(input: string): string {
   return (h >>> 0).toString(16);
 }
 
-/** Canonical deduplication key: collapses repeated progressive media requests that only differ by query params. */
-function streamDedupKey(entry: Pick<DetectedStream, "url" | "kind">): string {
-  if (entry.kind === "hls" || entry.kind === "dash") return entry.url;
-  try {
-    const u = new URL(entry.url);
-    return `${u.origin}${u.pathname}`;
-  } catch {
-    return entry.url;
-  }
+/**
+ * Whether two entries of a tab are the same thing. Players repeat the request for a file with another
+ * token in the address. `video.php?id=1` and `video.php?id=2` are two files, which their sizes show.
+ */
+function isSameStream(a: DetectedStream, b: DetectedStream): boolean {
+  if (a.tabId !== b.tabId) return false;
+  if (a.url === b.url) return true;
+  if (isSegmented(a) || isSegmented(b) || a.contentLength !== b.contentLength) return false;
+  return a.url.split(/[?#]/)[0] === b.url.split(/[?#]/)[0];
 }
 
 /** Inserts/refreshes a stream entry enforcing `<= 20` per tab and `<= 100` global LRU bounds. */
@@ -204,13 +210,8 @@ export function recordStreamEntry(
   state: StreamStoreState,
   entry: DetectedStream,
 ): StreamStoreState {
-  const key = streamDedupKey(entry);
-  const withoutDup = state.entries.filter(
-    (e) => !(e.tabId === entry.tabId && streamDedupKey(e) === key),
-  );
-  const existing = state.entries.find(
-    (e) => e.tabId === entry.tabId && streamDedupKey(e) === key,
-  );
+  const withoutDup = state.entries.filter((e) => !isSameStream(e, entry));
+  const existing = state.entries.find((e) => isSameStream(e, entry));
   const merged: DetectedStream = existing?.inspection
     ? { ...entry, inspection: existing.inspection }
     : entry;

@@ -5,105 +5,123 @@ import { canSendStream, isSegmented, type DetectedStream } from "./streamSniffer
 export const VIDEO_SCRIPT_ID = "downdeck-video-button";
 export const VIDEO_SCRIPT_FILE = "video-button.js";
 
-/** One validated quality choice echoed back when the user picks an item in the in-page dropdown. */
-export interface VideoSaveChoice {
+/** One thing to download: a file, one quality of a stream, or one format of the video of a page. */
+export interface VideoPick {
   kind: "file" | "stream" | "media";
-  streamUrl?: URL;
+  streamUrl?: string;
   variantId?: number;
   audioId?: number;
   formatSelector?: string;
-  label?: string;
+}
+
+/** Extras for the video of a page. */
+export interface VideoExtras {
   embedSubtitles?: boolean;
   embedThumbnail?: boolean;
   allowPlaylist?: boolean;
 }
 
+/** A row of the list in the page. `pick` comes back when the person clicks it. */
+export interface VideoRow {
+  label: string;
+  format?: string;
+  size?: string;
+  pick: VideoPick;
+}
+
+/** What the button gets for its list: rows, or a sentence that says why there are none. */
+export interface VideoRows {
+  title?: string;
+  durationMs?: number;
+  rows: VideoRow[];
+  error?: string;
+  /** Whether asking again can help, and whether the best quality can be tried without a list. */
+  again?: boolean;
+  best?: boolean;
+  /** What would give more qualities. */
+  hint?: string;
+}
+
+/** What the button in a page can ask. `page` is the address that the page has now. */
+export type VideoRequest = { src?: string; page?: string } & (
+  | { type: "video_offer" | "video_qualities" | "video_mute_host" }
+  | { type: "video_save"; choice?: VideoPick & VideoExtras }
+);
+
+/** The same request after the check. */
 export interface VideoMessage {
-  type: "video_offer" | "video_qualities" | "video_save" | "video_mute_host";
+  type: VideoRequest["type"];
   /** The address of the video. `null`: the page feeds the video itself, as it does for a stream. */
   src: URL | null;
-  choice?: VideoSaveChoice;
+  page?: URL;
+  choice?: VideoPick & VideoExtras;
 }
 
-function readUint32(v: unknown): number | undefined {
-  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 0xffffffff ? v : undefined;
-}
+const TYPES: readonly unknown[] = ["video_offer", "video_qualities", "video_save", "video_mute_host"];
+const KINDS: readonly unknown[] = ["file", "stream", "media"];
 
-function readSafeSelector(v: unknown): string | undefined {
-  if (typeof v !== "string" || v.length === 0 || v.length > 256 || v.startsWith("-")) return undefined;
-  if (/\p{Cc}/u.test(v)) return undefined;
-  return v;
-}
+const isUint32 = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 0xffffffff;
 
-function readSafeLabel(v: unknown): string | undefined {
-  if (typeof v !== "string") return undefined;
-  const clean = v.replace(/\p{Cc}+/gu, " ").trim().slice(0, 48);
-  return clean || undefined;
-}
+/** A yt-dlp format. It must never look like an option of the program. */
+const isSelector = (v: unknown): v is string =>
+  typeof v === "string" && v.length > 0 && v.length <= 256 && !v.startsWith("-") && !/\p{Cc}/u.test(v);
 
-function readChoice(raw: unknown): VideoSaveChoice | undefined | null {
-  if (raw === undefined) return undefined;
+const httpUrl = (v: unknown): URL | null => (typeof v === "string" ? parseHttpUrl(v) : null);
+
+function readChoice(raw: unknown): (VideoPick & VideoExtras) | null {
   if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
-  if (obj.kind !== "file" && obj.kind !== "stream" && obj.kind !== "media") return null;
-  let streamUrl: URL | undefined;
-  if (obj.streamUrl !== undefined) {
-    const parsed = typeof obj.streamUrl === "string" ? parseHttpUrl(obj.streamUrl) : null;
-    if (!parsed) return null;
-    streamUrl = parsed;
-  }
-  const variantId = obj.variantId === undefined ? undefined : readUint32(obj.variantId);
-  if (obj.variantId !== undefined && variantId === undefined) return null;
-  const audioId = obj.audioId === undefined ? undefined : readUint32(obj.audioId);
-  if (obj.audioId !== undefined && audioId === undefined) return null;
-  const formatSelector = obj.formatSelector === undefined ? undefined : readSafeSelector(obj.formatSelector);
-  if (obj.formatSelector !== undefined && formatSelector === undefined) return null;
-  const label = readSafeLabel(obj.label);
+  const { kind, streamUrl, variantId, audioId, formatSelector, ...extras } = raw as Record<string, unknown>;
+  if (!KINDS.includes(kind)) return null;
+  const url = httpUrl(streamUrl);
+  if (streamUrl !== undefined && !url) return null;
+  if (variantId !== undefined && !isUint32(variantId)) return null;
+  if (audioId !== undefined && !isUint32(audioId)) return null;
+  if (formatSelector !== undefined && !isSelector(formatSelector)) return null;
   return {
-    kind: obj.kind,
-    ...(streamUrl ? { streamUrl } : {}),
+    kind: kind as VideoPick["kind"],
+    ...(url ? { streamUrl: url.href } : {}),
     ...(variantId !== undefined ? { variantId } : {}),
     ...(audioId !== undefined ? { audioId } : {}),
-    ...(formatSelector ? { formatSelector } : {}),
-    ...(label ? { label } : {}),
-    ...(obj.embedSubtitles === true ? { embedSubtitles: true } : {}),
-    ...(obj.embedThumbnail === true ? { embedThumbnail: true } : {}),
-    ...(obj.allowPlaylist === true ? { allowPlaylist: true } : {}),
+    ...(formatSelector !== undefined ? { formatSelector } : {}),
+    ...(extras.embedSubtitles === true ? { embedSubtitles: true } : {}),
+    ...(extras.embedThumbnail === true ? { embedThumbnail: true } : {}),
+    ...(extras.allowPlaylist === true ? { allowPlaylist: true } : {}),
   };
 }
 
 /** Reads what a page script asks. The page can control such a script, so nothing else gets through. */
 export function readVideoMessage(raw: unknown): VideoMessage | null {
   if (!raw || typeof raw !== "object") return null;
-  const { type, src, choice } = raw as Record<string, unknown>;
-  if (
-    type !== "video_offer" &&
-    type !== "video_qualities" &&
-    type !== "video_save" &&
-    type !== "video_mute_host"
-  ) {
-    return null;
-  }
-  let parsedSrc: URL | null = null;
-  if (src !== undefined) {
-    const url = typeof src === "string" ? parseHttpUrl(src) : null;
-    if (!url) return null;
-    parsedSrc = url;
-  }
-  const parsedChoice = type === "video_save" ? readChoice(choice) : undefined;
-  if (parsedChoice === null) return null;
+  const { type, src, page, choice } = raw as Record<string, unknown>;
+  if (!TYPES.includes(type)) return null;
+  const video = httpUrl(src);
+  if (src !== undefined && !video) return null;
+  const wanted = type === "video_save" && choice !== undefined ? readChoice(choice) : undefined;
+  if (wanted === null) return null;
+  // Not every page has an http address, for example one that another page has written.
+  const address = httpUrl(page);
   return {
-    type,
-    src: parsedSrc,
-    ...(parsedChoice ? { choice: parsedChoice } : {}),
+    type: type as VideoMessage["type"],
+    src: video,
+    ...(address ? { page: address } : {}),
+    ...(wanted ? { choice: wanted } : {}),
   };
 }
 
 /**
- * `file`: one click is enough for a direct video URL.
- * `choose`: the tab has detected streams — open the in-page quality dropdown.
- * `media`: page-fed (MSE/blob) video without a detected manifest (e.g. YouTube, Vimeo) —
- *          probe qualities and download via the local daemon's verified `yt-dlp` sidecar.
+ * The address of the page with the video. After a click inside a page such as YouTube, Chromium goes on
+ * naming the address that was loaded first as the sender, so the script says the present one. It
+ * counts only on the same site, because a page can change its address only there.
+ */
+export function videoPage(page: URL | undefined, senderUrl: string | undefined): string | undefined {
+  const sender = senderUrl ? parseHttpUrl(senderUrl) : null;
+  return page && page.origin === sender?.origin ? page.href : sender?.href;
+}
+
+/**
+ * `file`: a video with its own address, one click is enough.
+ * `choose`: the page has loaded streams, so the person picks a quality.
+ * `media`: the page feeds the video and no stream was seen (YouTube, Vimeo). yt-dlp reads the page.
  */
 export type VideoOffer =
   | { kind: "file"; url: URL; stream?: DetectedStream }
@@ -111,22 +129,18 @@ export type VideoOffer =
   | { kind: "media"; url: URL }
   | null;
 
-/** What Downdeck can load of a video, from its address, tab streams, and frame page URL. */
-export function offerVideo(
-  src: URL | null,
-  streams: DetectedStream[],
-  pageUrl?: string,
-): VideoOffer {
+/** What Downdeck can load of a video. `streams` are the ones of its frame, newest first. */
+export function offerVideo(src: URL | null, streams: DetectedStream[], pageUrl?: string): VideoOffer {
   if (src) {
     const stream = streams.find((s) => s.url === src.href);
     if (stream && !canSendStream(stream)) return null;
     const playlist = stream ? isSegmented(stream) : /\.(m3u8|mpd)$/i.test(src.pathname);
     return playlist ? { kind: "choose" } : { kind: "file", url: src, stream };
   }
-  const videoStreams = streams.filter((s) => s.kind !== "audio");
-  if (videoStreams.some((s) => canSendStream(s))) return { kind: "choose" };
-  // Never fall back to page-media if a detected video stream in this tab was explicitly refused (e.g. DRM).
-  if (videoStreams.length > 0) return null;
+  const videos = streams.filter((s) => s.kind !== "audio");
+  if (videos.some(canSendStream)) return { kind: "choose" };
+  // What was refused, for example because of copy protection, is not tried in another way.
+  if (videos.length > 0) return null;
   const page = pageUrl ? parseHttpUrl(pageUrl) : null;
   return page ? { kind: "media", url: page } : null;
 }

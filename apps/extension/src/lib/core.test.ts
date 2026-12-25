@@ -12,7 +12,16 @@ import {
   recordBeforeRequest,
 } from "./methodCache";
 import { computeBackoffMs, NativeClientError, NativePortClient, type NativePortLike, type NativeReply } from "./nativePort";
-import { defaultSettings, hostMatchesRules, isOneShotBypassActive, normalizeHost, sanitizeSettings } from "./settings";
+import {
+  defaultSettings,
+  hostMatchesRules,
+  isOneShotBypassActive,
+  isVideoButtonMuted,
+  MAX_MUTED_VIDEO_HOSTS,
+  normalizeHost,
+  sanitizeSettings,
+  setVideoButtonMuted,
+} from "./settings";
 import type { DownloadLike, MethodCacheState } from "./types";
 
 function makeGetCache(url: string, nowMs = 1_000, tabId = 7) {
@@ -642,6 +651,7 @@ describe("nativePort, settings, format helpers", () => {
   it("sanitizes settings and matches hosts/formatting", () => {
     expect(normalizeHost("  Files.Example.COM. ")).toBe("files.example.com");
     expect(normalizeHost("https://bad/path")).toBeNull();
+    expect(normalizeHost("my_files.example.com")).toBe("my_files.example.com");
     expect(
       hostMatchesRules("sub.example.com", [{ host: "example.com", includeSubdomains: true }]),
     ).toBe(true);
@@ -654,5 +664,35 @@ describe("nativePort, settings, format helpers", () => {
     expect(formatBytes(1536)).toBe("1.50 KB");
     expect(formatSpeed(2 * 1024 * 1024)).toBe("2.00 MB/s");
     expect(formatAge(125)).toBe("2m");
+  });
+});
+
+describe("sites without the button on videos", () => {
+  const muted = (...hosts: string[]) => ({ ...defaultSettings(), videoButtonMutedHosts: hosts });
+
+  it("cover the site with and without www and what is below it, and nothing else", () => {
+    const settings = muted("www.video.example", "en.wiki.example");
+    for (const host of ["www.video.example", "video.example", "m.video.example", "EN.wiki.example"]) {
+      expect(isVideoButtonMuted(settings, host), host).toBe(true);
+    }
+    for (const host of ["myvideo.example", "example", "de.wiki.example", "wiki.example"]) {
+      expect(isVideoButtonMuted(settings, host), host).toBe(false);
+    }
+  });
+
+  it("can be shown again from every address of the site", () => {
+    const once = setVideoButtonMuted(muted("www.video.example"), "m.video.example", true);
+    expect(once.videoButtonMutedHosts).toEqual(["m.video.example"]);
+    expect(setVideoButtonMuted(muted("www.video.example", "b.example"), "m.video.example", false).videoButtonMutedHosts).toEqual(["b.example"]);
+  });
+
+  it("read old and broken settings, and keep the newest sites when the list is full", () => {
+    expect(sanitizeSettings({ captureEnabled: false }).videoButtonMutedHosts).toEqual([]);
+    expect(sanitizeSettings({ videoButtonMutedHosts: "a.example" }).videoButtonMutedHosts).toEqual([]);
+    expect(sanitizeSettings({ videoButtonMutedHosts: ["A.example", 5, "a.example", "bad/host"] }).videoButtonMutedHosts).toEqual(["a.example"]);
+    const full = muted(...Array.from({ length: MAX_MUTED_VIDEO_HOSTS }, (_, i) => `s${i}.example`));
+    const { videoButtonMutedHosts } = sanitizeSettings(setVideoButtonMuted(full, "new.example", true));
+    expect(videoButtonMutedHosts).toHaveLength(MAX_MUTED_VIDEO_HOSTS);
+    expect(videoButtonMutedHosts.at(-1)).toBe("new.example");
   });
 });

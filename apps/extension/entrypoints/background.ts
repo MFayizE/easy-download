@@ -21,6 +21,7 @@ import {
   normalizeHost,
   ONE_SHOT_BYPASS_MS,
   sanitizeSettings,
+  setVideoButtonMuted,
   SETTINGS_STORAGE_KEY,
 } from "../src/lib/settings";
 import {
@@ -36,7 +37,6 @@ import {
   attachStreamInspection,
   canSendStream,
   classifyStreamResponse,
-  describeVideo,
   emptyStreamStore,
   evictTabStreams,
   getTabStreams,
@@ -54,10 +54,8 @@ import {
   OPEN_PICKER_COMMAND,
   OPEN_PICKER_KEY,
   readInspection,
-  STREAM_FAILURE_TEXT,
   STREAM_REQUEST_TIMEOUT_MS,
   streamFailure,
-  type StreamFailure,
 } from "../src/lib/streamPicker";
 import type {
   AttentionSummary,
@@ -70,13 +68,8 @@ import type {
   RecentHandoff,
   StatusSummary,
 } from "../src/lib/types";
-import {
-  offerVideo,
-  readVideoMessage,
-  VIDEO_SCRIPT_FILE,
-  VIDEO_SCRIPT_ID,
-  type VideoMessage,
-} from "../src/lib/videoOffer";
+import { readVideoMessage, VIDEO_SCRIPT_FILE, VIDEO_SCRIPT_ID } from "../src/lib/videoOffer";
+import { answerVideo, type InspectResult, type SendResult, type VideoDeps } from "../src/lib/videoRequests";
 
 const ALARM_NAME = "downdeck_status_tick";
 const MAX_LOG_ENTRIES = 50;
@@ -112,6 +105,7 @@ let cacheWriteChain: Promise<void> = Promise.resolve();
 let pausedChain: Promise<void> = Promise.resolve();
 let autoStarting: Promise<boolean> | null = null;
 let videoButtonChain: Promise<void> = Promise.resolve();
+let settingsChain: Promise<unknown> = Promise.resolve();
 let memoryMethodCache: MethodCacheState = emptyMethodCache();
 let methodCacheReady: Promise<void> = Promise.resolve();
 let memoryStreamStore: StreamStoreState = emptyStreamStore();
@@ -146,6 +140,13 @@ async function saveSettings(next: ExtensionSettings): Promise<ExtensionSettings>
   await browser.storage.local.set({ [SETTINGS_STORAGE_KEY]: clean });
   await syncAlarm(clean.alarmPeriodSecs);
   return clean;
+}
+
+/** Reads, changes and stores the settings, one change after the other, so that none undoes another. */
+function changeSettings(change: (settings: ExtensionSettings) => ExtensionSettings): Promise<ExtensionSettings> {
+  const changed = settingsChain.then(async () => await saveSettings(change(await loadSettings())));
+  settingsChain = changed.catch(() => {});
+  return changed;
 }
 
 async function loadBypassNextUntil(): Promise<number> {
@@ -541,13 +542,14 @@ const onRedirect: RedirectListener = ({ url, redirectUrl, method, tabId, request
 const onHeaders: HeadersListener = (details) => {
   const detected = classifyStreamResponse({
     tabId: details.tabId,
+    frameId: details.frameId,
     url: details.url,
     statusCode: details.statusCode,
     responseHeaders: details.responseHeaders,
     documentUrl: (details as { documentUrl?: string }).documentUrl,
     initiator: (details as { initiator?: string }).initiator,
   });
-  if (detected) addStream(detected);
+  if (detected) void addStream(detected);
   return undefined;
 };
 
@@ -570,13 +572,12 @@ function listenToRequests(): void {
   );
 }
 
-function addStream(stream: DetectedStream): void {
+async function addStream(stream: DetectedStream): Promise<void> {
   // A worker that has just started reads the stored entries before it adds to them.
-  void streamStoreReady.then(() => {
-    memoryStreamStore = recordStreamEntry(memoryStreamStore, stream);
-    persistStreamStore();
-    void renderBadge();
-  });
+  await streamStoreReady;
+  memoryStreamStore = recordStreamEntry(memoryStreamStore, stream);
+  persistStreamStore();
+  void renderBadge();
 }
 
 function persistStreamStore(): void {
@@ -644,13 +645,13 @@ async function streamCredentials(url: URL, tabId: number) {
 }
 
 /** Asks the daemon, through the native host, what a stream offers. */
-async function inspectStream(tabId: number, rawUrl: string): Promise<Record<string, unknown>> {
+async function inspectStream(tabId: number, rawUrl: string): Promise<InspectResult> {
   const parsed = parseHttpUrl(rawUrl);
   const entry = getTabStreams(await loadStreamStore(), tabId).find((s) => s.url === rawUrl);
   if (!parsed || !entry) return { ok: false, error: "failed" };
   try {
     const creds = await streamCredentials(parsed, tabId);
-    const reply = await nativeClient.request(
+    const reply = await requestStarting(
       "inspect_stream",
       {
         url: parsed.href,
@@ -675,7 +676,9 @@ async function inspectStream(tabId: number, rawUrl: string): Promise<Record<stri
   }
 }
 
-type SendResult = { ok: true; id: string } | { ok: false; error: StreamFailure };
+async function tabTitle(tabId: number): Promise<string | undefined> {
+  return cleanTitle((await browser.tabs.get(tabId).catch(() => undefined))?.title);
+}
 
 /** Sends one detected stream to the application. */
 async function sendTabStream(
@@ -701,7 +704,7 @@ async function sendStream(
     let id: unknown;
     let filename = entry.label;
     if (isSegmented(entry)) {
-      const title = cleanTitle((await browser.tabs.get(tabId).catch(() => undefined))?.title);
+      const title = await tabTitle(tabId);
       filename = title ?? entry.label;
       const reply = await requestStarting(
         "enqueue_stream",
@@ -751,327 +754,22 @@ async function sendStream(
   }
 }
 
-/** Formats a byte count cleanly for the in-page quality dropdown (e.g. `~48 MB`, `1.2 GB`). */
-function formatChoiceSize(bytes: number | undefined, approx = true): string | undefined {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return undefined;
-  const prefix = approx ? "~" : "";
-  if (bytes >= 1_000_000_000) return `${prefix}${(bytes / 1_000_000_000).toFixed(1)} GB`;
-  if (bytes >= 1_000_000) return `${prefix}${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
-  return `${prefix}${Math.max(1, Math.round(bytes / 1_000))} KB`;
-}
-
-function qualityBadge(height?: number, label?: string): string | undefined {
-  if (height !== undefined) {
-    if (height >= 2160) return "4K";
-    if (height >= 720) return "HD";
-    return undefined;
-  }
-  if (label && /\b(2160|4k)\b/i.test(label)) return "4K";
-  if (label && /\b(1440|1080|720)p\b/i.test(label)) return "HD";
-  return undefined;
-}
-
-/** Probes available qualities for a page URL (YouTube, Vimeo, etc.) via the daemon's `yt-dlp` sidecar. */
-async function probeMediaQualities(tabId: number, pageUrl: URL): Promise<Record<string, unknown>> {
-  const tabTitle = cleanTitle((await browser.tabs.get(tabId).catch(() => undefined))?.title);
-  try {
-    const reply = await requestStarting(
-      "inspect_media",
-      { url: pageUrl.href },
-      STREAM_REQUEST_TIMEOUT_MS,
-      undefined,
-      startDaemon,
-    );
-    if (reply.drm === true) {
-      return { title: typeof reply.title === "string" ? reply.title : tabTitle, drm: true, choices: [] };
-    }
-    const rawOpts = Array.isArray(reply.options) ? reply.options : [];
-    const choices = rawOpts
-      .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
-      .map((o, idx) => {
-        const label = typeof o.label === "string" && o.label ? o.label : "Best quality";
-        const audioOnly = o.audio_only === true;
-        const ext = typeof o.ext === "string" && o.ext ? o.ext : audioOnly ? "M4A" : "MP4";
-        const formatSelector = typeof o.format_selector === "string" ? o.format_selector : undefined;
-        const sizeText = formatChoiceSize(
-          typeof o.estimated_bytes === "number" ? o.estimated_bytes : undefined,
-        );
-        const badge = audioOnly ? "AUDIO" : qualityBadge(undefined, label);
-        return {
-          id: `m:${idx}`,
-          label,
-          ...(badge ? { badge } : {}),
-          format: ext,
-          ...(sizeText ? { sizeText } : {}),
-          ...(audioOnly ? { audioOnly: true } : {}),
-          kind: "media" as const,
-          ...(formatSelector ? { formatSelector } : {}),
-        };
-      });
-    return {
-      title: typeof reply.title === "string" && reply.title ? reply.title : tabTitle,
-      ...(typeof reply.duration_ms === "number" ? { durationMs: reply.duration_ms } : {}),
-      choices,
-    };
-  } catch (err) {
-    return {
-      title: tabTitle,
-      error: STREAM_FAILURE_TEXT[streamFailure(err)],
-      choices: [],
-    };
-  }
-}
-
-/** Probes available qualities for the tab's detected streams (HLS/DASH or progressive files). */
-async function probeTabStreamQualities(
-  tabId: number,
-  src: URL | null,
-  pageUrl: string | undefined,
-  streams: DetectedStream[],
-): Promise<Record<string, unknown>> {
-  const tabTitle = cleanTitle((await browser.tabs.get(tabId).catch(() => undefined))?.title);
-  if (src) {
-    const found = classifyStreamResponse({ tabId, url: src.href, documentUrl: pageUrl });
-    if (found) addStream(found);
-  }
-  const videoStreams = streams.filter((s) => s.kind !== "audio" && canSendStream(s));
-  const segmented = videoStreams.filter(isSegmented);
-  const target = (src ? segmented.find((s) => s.url === src.href) : undefined) ?? segmented[0];
-
-  if (target) {
-    const res = await inspectStream(tabId, target.url);
-    const inspection = res.inspection as
-      | {
-          supported: boolean;
-          drm: boolean;
-          durationMs?: number;
-          variants: Array<{ id: number; height?: number; bandwidth?: number; supported: boolean }>;
-          audio: Array<{ id: number; default: boolean }>;
-        }
-      | undefined;
-    if (inspection?.drm) return { title: tabTitle, drm: true, choices: [] };
-    if (inspection && !inspection.supported) {
-      return { title: tabTitle, error: STREAM_FAILURE_TEXT.refused, choices: [] };
-    }
-    if (inspection) {
-      const defaultAudio = inspection.audio.find((a) => a.default) ?? inspection.audio[0];
-      const sorted = [...inspection.variants]
-        .filter((v) => v.supported)
-        .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bandwidth ?? 0) - (a.bandwidth ?? 0));
-      // Deduplicate by height so the user sees one crisp row per resolution (1080p, 720p, ...).
-      const seenHeights = new Set<number>();
-      const choices = sorted
-        .filter((v) => {
-          if (!v.height) return true;
-          if (seenHeights.has(v.height)) return false;
-          seenHeights.add(v.height);
-          return true;
-        })
-        .slice(0, 10)
-        .map((v, idx) => {
-          const label = v.height
-            ? v.height >= 2160
-              ? `4K (${v.height}p)`
-              : `${v.height}p`
-            : `Quality ${idx + 1}`;
-          const estBytes =
-            v.bandwidth && inspection.durationMs
-              ? Math.round((v.bandwidth / 8) * (inspection.durationMs / 1000))
-              : undefined;
-          const sizeText = formatChoiceSize(estBytes);
-          const badge = qualityBadge(v.height);
-          return {
-            id: `s:${idx}:${v.id}`,
-            label,
-            ...(badge ? { badge } : {}),
-            format: "MP4",
-            ...(sizeText ? { sizeText } : {}),
-            kind: "stream" as const,
-            streamUrl: target.url,
-            variantId: v.id,
-            ...(defaultAudio ? { audioId: defaultAudio.id } : {}),
-          };
-        });
-      return {
-        title: tabTitle,
-        ...(inspection.durationMs !== undefined ? { durationMs: inspection.durationMs } : {}),
-        choices,
-      };
-    }
-    // If native HLS/DASH inspection failed (e.g. site requires yt-dlp), fall back to page media probe.
-    const page = pageUrl ? parseHttpUrl(pageUrl) : null;
-    if (page) return await probeMediaQualities(tabId, page);
-    return {
-      title: tabTitle,
-      error: STREAM_FAILURE_TEXT[(res.error as StreamFailure) ?? "failed"],
-      choices: [],
-    };
-  }
-
-  // Progressive files detected in tab (non-segmented): show clean human-readable rows.
-  const choices = videoStreams.slice(0, 8).map((s, idx) => {
-    const extMatch = /\.([a-z0-9]{2,5})$/i.exec(s.label);
-    const fmt = extMatch ? extMatch[1]!.toUpperCase() : "MP4";
-    const sizeText = formatChoiceSize(s.contentLength, false);
-    const isUuid = /^[0-9a-f-]{20,}\.[a-z0-9]+$/i.test(s.label);
-    return {
-      id: `f:${idx}`,
-      label: isUuid ? `Video ${idx + 1}` : s.label.slice(0, 32),
-      format: fmt,
-      ...(sizeText ? { sizeText } : {}),
-      kind: "file" as const,
-      streamUrl: s.url,
-    };
-  });
-  return { title: tabTitle, choices };
-}
-
-/** Sends a page URL (e.g. YouTube, Vimeo) to the daemon's verified `yt-dlp` media runner. */
-async function sendMediaPage(
-  tabId: number,
-  pageUrl: URL,
-  opts: {
-    formatSelector?: string;
-    embedSubtitles?: boolean;
-    embedThumbnail?: boolean;
-    allowPlaylist?: boolean;
-  } = {},
-): Promise<SendResult> {
-  try {
-    const title = cleanTitle((await browser.tabs.get(tabId).catch(() => undefined))?.title);
-    const reply = await requestStarting(
-      "enqueue_media",
-      {
-        url: pageUrl.href,
-        ...(opts.formatSelector ? { format_selector: opts.formatSelector } : {}),
-        ...(opts.embedSubtitles ? { embed_subtitles: true } : {}),
-        ...(opts.embedThumbnail ? { embed_thumbnail: true } : {}),
-        ...(opts.allowPlaylist ? { allow_playlist: true } : {}),
-      },
-      STREAM_REQUEST_TIMEOUT_MS,
-      undefined,
-      startDaemon,
-    );
-    const id = reply.id;
-    if (typeof id !== "string") {
-      void updateBadge("error");
-      return { ok: false, error: "failed" };
-    }
-    await appendRecent({
-      id,
-      filename: title ?? pageUrl.hostname,
-      state: "Running",
-      ts: Date.now(),
-    });
-    void updateBadge("ok");
-    return { ok: true, id };
-  } catch (err) {
-    void updateBadge("error");
-    return { ok: false, error: streamFailure(err) };
-  }
-}
-
-/** What the button on a video asks. `pageUrl` is the frame of the video. */
-async function answerVideo(
-  { type, src, choice }: VideoMessage,
-  tab: { id: number },
-  pageUrl: string | undefined,
-): Promise<Record<string, unknown>> {
-  const [settings, { allUrls }, store] = await Promise.all([
-    loadSettings(),
-    hasOptionalPermissions(),
-    loadStreamStore(),
-  ]);
-  const pageHost = pageUrl ? parseHttpUrl(pageUrl)?.hostname.toLowerCase() : undefined;
-  if (type === "video_mute_host") {
-    if (!pageHost) return { ok: false };
-    const prev = settings.videoButtonMutedHosts ?? [];
-    if (!prev.includes(pageHost)) {
-      await saveSettings({ ...settings, videoButtonMutedHosts: [...prev, pageHost] });
-    }
-    return { ok: true };
-  }
-  const muted = Boolean(pageHost && (settings.videoButtonMutedHosts ?? []).includes(pageHost));
-  const tabStreams = getTabStreams(store, tab.id);
-  const offer =
-    settings.videoButton && allUrls && !muted ? offerVideo(src, tabStreams, pageUrl) : null;
-  if (type === "video_offer") return { offer: offer?.kind ?? null };
-  if (type === "video_qualities") {
-    if (!offer) return { error: STREAM_FAILURE_TEXT.refused, choices: [] };
-    if (offer.kind === "media") return await probeMediaQualities(tab.id, offer.url);
-    if (offer.kind === "choose") {
-      return await probeTabStreamQualities(tab.id, src, pageUrl, tabStreams);
-    }
-    const sizeText = formatChoiceSize(offer.stream?.contentLength, false);
-    return {
-      title: cleanTitle((await browser.tabs.get(tab.id).catch(() => undefined))?.title),
-      choices: [
-        {
-          id: "f:0",
-          label: "Original video",
-          format: "MP4",
-          ...(sizeText ? { sizeText } : {}),
-          kind: "file",
-          streamUrl: offer.url.href,
-        },
-      ],
-    };
-  }
-  if (!offer) return { ok: false, text: STREAM_FAILURE_TEXT.refused };
-
-  // User picked a specific quality in the in-page dropdown.
-  if (choice) {
-    const pickedLabel = choice.label ? ` ${choice.label}` : "";
-    if (choice.kind === "media") {
-      const target = offer.kind === "media" ? offer.url : pageUrl ? parseHttpUrl(pageUrl) : null;
-      if (!target) return { ok: false, text: STREAM_FAILURE_TEXT.refused };
-      const sent = await sendMediaPage(tab.id, target, {
-        ...(choice.formatSelector ? { formatSelector: choice.formatSelector } : {}),
-        ...(choice.embedSubtitles ? { embedSubtitles: true } : {}),
-        ...(choice.embedThumbnail ? { embedThumbnail: true } : {}),
-        ...(choice.allowPlaylist ? { allowPlaylist: true } : {}),
-      });
-      return {
-        ok: sent.ok,
-        text: sent.ok ? `Downloading${pickedLabel} in Downdeck` : STREAM_FAILURE_TEXT[sent.error],
-      };
-    }
-    if (choice.kind === "stream" && choice.streamUrl) {
-      const sent = await sendTabStream(tab.id, choice.streamUrl.href, {
-        ...(choice.variantId !== undefined ? { variantId: choice.variantId } : {}),
-        ...(choice.audioId !== undefined ? { audioId: choice.audioId } : {}),
-      });
-      return {
-        ok: sent.ok,
-        text: sent.ok ? `Downloading${pickedLabel} in Downdeck` : STREAM_FAILURE_TEXT[sent.error],
-      };
-    }
-    if (choice.kind === "file" && choice.streamUrl) {
-      const entry =
-        tabStreams.find((s) => s.url === choice.streamUrl!.href) ??
-        describeVideo(tab.id, choice.streamUrl, pageUrl);
-      const sent = await sendStream(tab.id, entry);
-      return {
-        ok: sent.ok,
-        text: sent.ok ? "Sent to Downdeck" : STREAM_FAILURE_TEXT[sent.error],
-      };
-    }
-  }
-
-  if (offer.kind === "choose") {
-    // Fallback when saved without a specific choice (e.g. older caller or fallback button).
-    const found = src && classifyStreamResponse({ tabId: tab.id, url: src.href, documentUrl: pageUrl });
-    if (found) addStream(found);
-    openStreamPicker(tab);
-    return {};
-  }
-  if (offer.kind === "media") {
-    const sent = await sendMediaPage(tab.id, offer.url);
-    return { ok: sent.ok, text: sent.ok ? "Sent to Downdeck" : STREAM_FAILURE_TEXT[sent.error] };
-  }
-  const sent = await sendStream(tab.id, offer.stream ?? describeVideo(tab.id, offer.url, pageUrl));
-  return { ok: sent.ok, text: sent.ok ? "Sent to Downdeck" : STREAM_FAILURE_TEXT[sent.error] };
-}
+/** What the answers for the button on videos (`videoRequests.ts`) need from here. */
+const videoDeps: VideoDeps = {
+  settings: loadSettings,
+  hasSiteAccess: async () => (await hasOptionalPermissions()).allUrls,
+  muteSite: async (host) => void (await changeSettings((s) => setVideoButtonMuted(s, host, true))),
+  streams: async (tabId) => getTabStreams(await loadStreamStore(), tabId),
+  addStream,
+  tabTitle,
+  request: (op, payload) => requestStarting(op, payload, STREAM_REQUEST_TIMEOUT_MS),
+  inspectStream,
+  sendStream: (tabId, stream, { variantId, audioId }) => sendStream(tabId, stream, { variantId, audioId }),
+  report: async (sent) => {
+    if (sent) await appendRecent({ ...sent, state: "Running", ts: Date.now() });
+    void updateBadge(sent ? "ok" : "error");
+  },
+};
 
 async function loadArmedRefresh(): Promise<ArmedRefreshState | null> {
   try {
@@ -1389,7 +1087,7 @@ export default defineBackground(() => {
   });
 
   browser.runtime.onInstalled.addListener(({ reason }) => {
-    void loadSettings().then((s) => saveSettings(s));
+    void changeSettings((s) => s);
     void registerContextMenus();
     void updateBadge();
     // The browser forgets registered scripts when the extension gets a new version.
@@ -1486,9 +1184,7 @@ export default defineBackground(() => {
     if (command === OPEN_PICKER_COMMAND) {
       openStreamPicker(tab);
     } else if (command === "toggle-capture") {
-      void loadSettings().then((s) =>
-        saveSettings({ ...s, captureEnabled: !s.captureEnabled }).then(() => updateBadge()),
-      );
+      void changeSettings((s) => ({ ...s, captureEnabled: !s.captureEnabled })).then(() => updateBadge());
     } else if (command === "bypass-next") {
       void browser.storage.session
         .set({ [BYPASS_NEXT_KEY]: Date.now() + ONE_SHOT_BYPASS_MS })
@@ -1502,7 +1198,8 @@ export default defineBackground(() => {
     if (sender.id !== browser.runtime.id || tabId === undefined || isTrustedSender(sender)) return false;
     const video = readVideoMessage(msg);
     if (!video) return false;
-    void answerVideo(video, { id: tabId }, sender.url ?? sender.tab?.url).then(sendResponse, () => sendResponse({}));
+    const asker = { tabId, frameId: sender.frameId, url: sender.url, tabUrl: sender.tab?.url };
+    void answerVideo(video, asker, videoDeps).then(sendResponse, () => sendResponse({}));
     return true;
   });
 
@@ -1519,48 +1216,48 @@ export default defineBackground(() => {
           return await buildSnapshot();
         }
         case "save_settings": {
-          const next = await saveSettings(req.settings as ExtensionSettings);
+          // The page can have been open for a while. Sites are hidden and shown again elsewhere only.
+          const next = await changeSettings(({ videoButtonMutedHosts }) => ({
+            ...sanitizeSettings(req.settings),
+            videoButtonMutedHosts,
+          }));
           await Promise.all([updateBadge(), syncVideoButton()]);
           return next;
         }
         case "toggle_capture": {
-          const s = await loadSettings();
-          const next = await saveSettings({ ...s, captureEnabled: Boolean(req.enabled) });
+          const next = await changeSettings((s) => ({ ...s, captureEnabled: Boolean(req.enabled) }));
           await updateBadge();
           return next;
         }
         case "toggle_video_button": {
-          const s = await loadSettings();
-          const next = await saveSettings({ ...s, videoButton: Boolean(req.enabled) });
+          const next = await changeSettings((s) => ({ ...s, videoButton: Boolean(req.enabled) }));
           await syncVideoButton();
           return next;
         }
         case "unmute_video_host": {
           const host = typeof req.host === "string" ? normalizeHost(req.host) : null;
           if (!host) return await loadSettings();
-          const s = await loadSettings();
-          const videoButtonMutedHosts = (s.videoButtonMutedHosts ?? []).filter((h) => h !== host);
-          return await saveSettings({ ...s, videoButtonMutedHosts });
+          return await changeSettings((s) => setVideoButtonMuted(s, host, false));
         }
         case "toggle_site_bypass": {
           const host = typeof req.host === "string" ? normalizeHost(req.host) : null;
           if (!host) return await loadSettings();
-          const s = await loadSettings();
-          const exists = s.bypassHosts.some((r) => r.host === host && !r.includeSubdomains);
-          const bypassHosts = exists
-            ? s.bypassHosts.filter((r) => !(r.host === host && !r.includeSubdomains))
-            : [...s.bypassHosts, { host, includeSubdomains: false }];
-          return await saveSettings({ ...s, bypassHosts });
+          return await changeSettings((s) => {
+            const others = s.bypassHosts.filter((r) => r.host !== host || r.includeSubdomains);
+            const exists = others.length < s.bypassHosts.length;
+            return { ...s, bypassHosts: exists ? others : [...others, { host, includeSubdomains: false }] };
+          });
         }
         case "trust_host": {
           const host = typeof req.host === "string" ? normalizeHost(req.host) : null;
           if (!host) return await loadSettings();
-          const s = await loadSettings();
-          const trustedHosts = s.trustedHosts.some((r) => r.host === host)
-            ? s.trustedHosts
-            : [...s.trustedHosts, { host, includeSubdomains: Boolean(req.includeSubdomains) }];
           await browser.storage.session.remove(PENDING_TRUST_KEY).catch(() => {});
-          return await saveSettings({ ...s, trustedHosts });
+          return await changeSettings((s) => ({
+            ...s,
+            trustedHosts: s.trustedHosts.some((r) => r.host === host)
+              ? s.trustedHosts
+              : [...s.trustedHosts, { host, includeSubdomains: Boolean(req.includeSubdomains) }],
+          }));
         }
         case "dismiss_trust_prompt": {
           await browser.storage.session.remove(PENDING_TRUST_KEY).catch(() => {});

@@ -5,7 +5,8 @@ import { defaultSettings, MAX_MIN_SIZE_BYTES, sanitizeSettings, SETTINGS_STORAGE
 import { joinSize, splitSize } from "./size";
 import type { ExtensionSettings } from "./types";
 
-const { sendMessage, storageGet, getAll } = vi.hoisted(() => ({
+const { sendMessage, storageGet, getAll, onChanged } = vi.hoisted(() => ({
+  onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
   sendMessage: vi.fn(),
   storageGet: vi.fn(),
   getAll: vi.fn(),
@@ -14,7 +15,7 @@ const { sendMessage, storageGet, getAll } = vi.hoisted(() => ({
 vi.mock("wxt/browser", () => ({
   browser: {
     runtime: { sendMessage },
-    storage: { local: { get: storageGet, set: vi.fn() } },
+    storage: { local: { get: storageGet }, onChanged },
     permissions: { request: vi.fn(async () => true), contains: vi.fn(async () => true) },
     commands: { getAll },
   },
@@ -88,14 +89,16 @@ describe("options page (M8.3)", () => {
     render(OptionsApp);
     const field = await size();
     await waitFor(() => expect(field.value).toBe("1"));
-    await fireEvent.input(field, { target: { value: "99999999" } });
-    await save();
-    expect(saved().at(-1)!.settings.minSizeBytes).toBe(MAX_MIN_SIZE_BYTES);
-    for (const value of ["", "-5"]) {
+    // The browser says at the field what is wrong, and the form is not sent.
+    for (const value of ["99999999", "", "-5"]) {
       await fireEvent.input(field, { target: { value } });
       await save();
-      expect(saved().at(-1)!.settings.minSizeBytes, value).toBe(MAX_MIN_SIZE_BYTES);
+      expect(field.checkValidity(), value).toBe(false);
+      expect(saved(), value).toHaveLength(0);
     }
+    await fireEvent.input(field, { target: { value: "10240" } });
+    await save();
+    expect(saved().at(-1)!.settings.minSizeBytes).toBe(MAX_MIN_SIZE_BYTES);
   });
 
   it("has nothing left of the unfinished sign-in setting, and forgets its stored value", async () => {
@@ -133,5 +136,56 @@ describe("size of the threshold", () => {
     expect(joinSize(0.001, "KB")).toBe(1);
     expect(joinSize(0, "MB")).toBe(0);
     for (const bad of [null, undefined, NaN, Infinity, -1]) expect(joinSize(bad, "MB")).toBeNull();
+  });
+});
+
+describe("options page, changes from elsewhere", () => {
+  const change = (next: Partial<ExtensionSettings>) => {
+    stored = { ...stored, ...next };
+    for (const [listener] of onChanged.addListener.mock.calls) {
+      (listener as (c: object, area: string) => void)({ [SETTINGS_STORAGE_KEY]: { newValue: stored } }, "local");
+    }
+  };
+  beforeEach(() => onChanged.addListener.mockReset());
+
+  it("takes over what the popup changed, and keeps what is being typed", async () => {
+    render(OptionsApp);
+    const never = await screen.findByLabelText("Never capture these file types");
+    await waitFor(() => expect(onChanged.addListener).toHaveBeenCalled());
+    await fireEvent.input(never, { target: { value: "txt" } });
+    change({ bypassHosts: [{ host: "new.example", includeSubdomains: false }] });
+    expect(await screen.findByText("new.example")).toBeTruthy();
+    expect(never).toHaveProperty("value", "txt");
+    await save();
+    const last = saved().at(-1)!.settings;
+    expect(last.bypassHosts.map((r) => r.host)).toEqual(["new.example"]);
+    expect(last.excludeExtensions).toEqual(["txt"]);
+  });
+
+  it("does not store unsaved text when only a site is added", async () => {
+    render(OptionsApp);
+    await fireEvent.input(await screen.findByLabelText("Never capture these file types"), { target: { value: "txt" } });
+    await fireEvent.input(screen.getByLabelText("Site to leave to the browser"), { target: { value: "a.example" } });
+    await fireEvent.click(screen.getAllByRole("button", { name: "Add" })[0]!);
+    const last = saved().at(-1)!.settings;
+    expect(last.bypassHosts).toEqual([{ host: "a.example", includeSubdomains: false }]);
+    expect(last.excludeExtensions).toEqual(defaultSettings().excludeExtensions);
+  });
+
+  it("lists the sites without the button on videos, and shows it there again", async () => {
+    stored = { ...stored, videoButtonMutedHosts: ["quiet.example"] };
+    render(OptionsApp);
+    await fireEvent.click(await screen.findByRole("button", { name: "Show again quiet.example" }));
+    expect(sendMessage).toHaveBeenCalledWith({ type: "unmute_video_host", host: "quiet.example" });
+    await waitFor(() => expect(screen.queryByText("quiet.example")).toBeNull());
+  });
+
+  it("says that nothing was saved when the background page does not answer", async () => {
+    render(OptionsApp);
+    const field = await size();
+    await waitFor(() => expect(field.value).toBe("1"));
+    sendMessage.mockImplementation(async () => ({ error: "not_done" }));
+    await save();
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The settings were not saved."));
   });
 });

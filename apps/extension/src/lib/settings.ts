@@ -8,6 +8,8 @@ export const MAX_MIN_SIZE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
 export const MIN_ALARM_SECS = 30;
 export const MAX_ALARM_SECS = 300;
 export const DEFAULT_ALARM_SECS = 60;
+/** The newest entries stay, so that hiding the button on one more site always works. */
+export const MAX_MUTED_VIDEO_HOSTS = 200;
 
 export const DEFAULT_INCLUDE_EXTENSIONS: string[] = [
   "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst",
@@ -52,7 +54,7 @@ export function normalizeHost(raw: string): string | null {
   const trimmed = raw.trim().toLowerCase().replace(/\.$/, "");
   if (!trimmed || trimmed.length > 253) return null;
   if (/[\s/\\@:?#]/.test(trimmed)) return null;
-  if (!/^[a-z0-9.-]+$/.test(trimmed)) return null;
+  if (!/^[a-z0-9._-]+$/.test(trimmed)) return null;
   return trimmed;
 }
 
@@ -87,6 +89,12 @@ function normalizeHostRules(input: unknown): BypassHostRule[] {
   return out;
 }
 
+function normalizeMutedHosts(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const hosts = input.map((host) => (typeof host === "string" ? normalizeHost(host) : null));
+  return [...new Set(hosts.filter((host) => host !== null))].slice(-MAX_MUTED_VIDEO_HOSTS);
+}
+
 export function sanitizeSettings(raw: unknown): ExtensionSettings {
   const d = defaultSettings();
   if (!raw || typeof raw !== "object") return d;
@@ -109,9 +117,7 @@ export function sanitizeSettings(raw: unknown): ExtensionSettings {
     trustedHosts: normalizeHostRules(r.trustedHosts),
     alarmPeriodSecs: alarm,
     videoButton: typeof r.videoButton === "boolean" ? r.videoButton : d.videoButton,
-    videoButtonMutedHosts: Array.isArray(r.videoButtonMutedHosts)
-      ? [...new Set(r.videoButtonMutedHosts.map((h) => (typeof h === "string" ? normalizeHost(h) : null)).filter((h): h is string => Boolean(h)))].slice(0, 200)
-      : [],
+    videoButtonMutedHosts: normalizeMutedHosts(r.videoButtonMutedHosts),
   };
 }
 
@@ -123,6 +129,23 @@ export function hostMatchesRules(host: string, rules: (BypassHostRule | TrustedH
     if (rule.includeSubdomains && lower.endsWith(`.${rule.host}`)) return true;
   }
   return false;
+}
+
+/** Whether an entry of the mute list covers a site: the site itself and what is below it, with or without `www.`. */
+function mutes(entry: string, host: string): boolean {
+  const site = entry.replace(/^www\./, "");
+  return host === site || host.endsWith(`.${site}`);
+}
+
+/** Whether the person has hidden the button on videos on this site. */
+export function isVideoButtonMuted(settings: Pick<ExtensionSettings, "videoButtonMutedHosts">, host: string): boolean {
+  return settings.videoButtonMutedHosts.some((entry) => mutes(entry, host.toLowerCase()));
+}
+
+/** Hides the button on one site, or shows it again there. */
+export function setVideoButtonMuted(settings: ExtensionSettings, host: string, muted: boolean): ExtensionSettings {
+  const others = settings.videoButtonMutedHosts.filter((entry) => !mutes(entry, host.toLowerCase()));
+  return { ...settings, videoButtonMutedHosts: muted ? [...others, host] : others };
 }
 
 export function isOneShotBypassActive(untilMs: number, nowMs = Date.now()): boolean {

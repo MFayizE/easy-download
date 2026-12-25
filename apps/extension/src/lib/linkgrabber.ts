@@ -321,39 +321,37 @@ export function expandSequence(pattern: string): SequenceResult {
   return { ok: true, urls };
 }
 
+const PAGE_IN_PATH = /(\/page\/)\d{1,5}(?=\/|$)/i;
+
+/** The address of page `n` of the same list, or `null` for a link without a page number. */
+function withPageNumber(link: URL, n: number): string | null {
+  const url = new URL(link);
+  url.hash = "";
+  const key = ["page", "p"].find((name) => /^\d{1,5}$/.test(url.searchParams.get(name) ?? ""));
+  if (key) url.searchParams.set(key, String(n));
+  else if (PAGE_IN_PATH.test(url.pathname)) url.pathname = url.pathname.replace(PAGE_IN_PATH, (_, before: string) => before + n);
+  else return null;
+  return url.href;
+}
+
 /**
- * Expands detected same-origin pagination links (e.g. `?page=2`, `/page/3`) into a bounded
- * series of up to `maxPages` (`<= 50`) URLs without making any network requests (`R-6`).
+ * NOT USED: nothing in the extension calls this yet.
+ *
+ * Takes the first link with a page number (`?page=2`, `?p=2`, `/page/2`) and returns the addresses of the
+ * pages 1, 2, 3 and so on of that list, `maxPages` of them and never more than 50. It asks no server, so
+ * the last ones may not exist. Without such a link the result is empty.
  */
 export function expandPaginationSeries(
   paginationUrls: readonly string[],
   maxPages = 20,
 ): string[] {
-  const cap = Math.max(1, Math.min(50, maxPages));
-  const out: string[] = [];
-  const seen = new Set<string>();
+  const cap = Number.isFinite(maxPages) ? Math.max(1, Math.min(50, Math.floor(maxPages))) : 20;
   for (const raw of paginationUrls) {
-    const parsed = parseHttpUrl(raw);
-    if (!parsed) continue;
-    if (!seen.has(parsed.href)) {
-      seen.add(parsed.href);
-      out.push(parsed.href);
-    }
-    const q = parsed.searchParams.get("page") ?? parsed.searchParams.get("p");
-    if (q && /^\d{1,3}$/.test(q)) {
-      const key = parsed.searchParams.has("page") ? "page" : "p";
-      for (let n = 1; n <= cap && out.length < cap; n++) {
-        const clone = new URL(parsed.href);
-        clone.searchParams.set(key, String(n));
-        if (!seen.has(clone.href)) {
-          seen.add(clone.href);
-          out.push(clone.href);
-        }
-      }
-      break;
-    }
+    const link = parseHttpUrl(raw);
+    if (!link || withPageNumber(link, 1) === null) continue;
+    return Array.from({ length: cap }, (_, i) => withPageNumber(link, i + 1)).filter((url) => url !== null);
   }
-  return out.slice(0, cap);
+  return [];
 }
 
 /** Chunks selected URLs into <= 200 items per `enqueue` frame (`source: "linkgrabber"`). */

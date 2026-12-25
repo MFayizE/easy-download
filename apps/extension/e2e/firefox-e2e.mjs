@@ -429,7 +429,7 @@ try {
       });
       const page = await api.tabs.create({ url: api.runtime.getURL("popup.html") + "#picker=" + video.id, active: false });
       const picker = () => api.extension.getViews({ type: "tab" }).find((w) => w.location.hash === "#picker=" + video.id);
-      const panelIn = (w) => w?.document.querySelector('section[aria-label="Save stream"]');
+      const panelIn = (w) => w?.document.querySelector('section[aria-label="Save video"]');
       await until("picker page", () => panelIn(picker()));
       // A new address drops the streams of that tab, and the background page stores its own list
       // within 200 ms. The entries are written after that, and a read makes it take them over.
@@ -463,7 +463,7 @@ try {
   assert.deepEqual(m72.refused, ["SsrfBlocked", "SsrfBlocked"]);
   assert.equal(m72.shortcut, "Alt+Shift+V");
   assert.deepEqual(m72.choices, ["HLS · b.m3u8 · 127.0.0.1", "HLS · a.m3u8 · 127.0.0.1"]);
-  assert.equal(m72.failure, "The stream could not be read.");
+  assert.equal(m72.failure, "Downdeck could not read this video.");
   assert.deepEqual(m72.buttons, ["Close"], "no download without an inspection");
   assert.deepEqual(m72.badges, ["", "2", ""]);
 

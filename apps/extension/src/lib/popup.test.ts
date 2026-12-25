@@ -89,7 +89,7 @@ describe("Popup accessibility & controls", () => {
     expect(screen.getByText(/1 queued/)).toBeTruthy();
 
     const captureSwitch = screen.getByRole("switch", { name: /capture downloads/i });
-    expect(captureSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(captureSwitch).toHaveProperty("checked", true);
 
     const liveRegion = screen.getByRole("status");
     expect(liveRegion.getAttribute("aria-live")).toBe("polite");
@@ -106,31 +106,33 @@ describe("Popup accessibility & controls", () => {
     expect(screen.getByRole("button", { name: /trust files\.example\.com/i })).toBeTruthy();
 
     // Keyboard-accessible pause button triggers message & updates live region
-    const bypassBtn = screen.getByRole("button", { name: "Pause capture 10s" });
+    const bypassBtn = screen.getByRole("button", { name: "Pause capture for 10 seconds" });
     await fireEvent.click(bypassBtn);
     expect(sendMessage).toHaveBeenCalledWith({ type: "arm_bypass_next" });
 
-    // Per-site bypass switch renders for active tab host and toggles cleanly
-    const siteSwitch = await screen.findByRole("switch", { name: /bypass example\.com/i });
-    expect(siteSwitch.getAttribute("aria-checked")).toBe("false");
+    // One switch for the site of the tab
+    const siteSwitch = await screen.findByRole("switch", { name: /capture from example\.com/i });
+    expect(siteSwitch).toHaveProperty("checked", true);
     await waitFor(() => expect(siteSwitch).toHaveProperty("disabled", false));
     await fireEvent.click(siteSwitch);
     expect(sendMessage).toHaveBeenCalledWith({ type: "toggle_site_bypass", host: "example.com" });
   });
 
-  it("has switches with a track and a thumb, a name from their label, and no state in words", async () => {
+  it("has switches with a name from their label, which show what is true and not what was clicked", async () => {
     render(PopupApp);
     const capture = await screen.findByRole("switch", { name: "Capture downloads" });
     const videos = screen.getByRole("switch", { name: "Button on videos" });
-    const site = await screen.findByRole("switch", { name: "Bypass example.com" });
+    const site = await screen.findByRole("switch", { name: "Capture from example.com" });
     expect([capture.id, videos.id, site.id]).toEqual(["sw-capture", "sw-video", "sw-site"]);
     for (const el of [capture, videos, site]) {
-      expect(el.querySelector(".track > .thumb")).toBeTruthy();
-      expect(el.textContent).toBe("");
+      expect(el.classList.contains("switch")).toBe(true);
       expect(document.querySelector<HTMLLabelElement>(`label[for="${el.id}"]`)?.htmlFor).toBe(el.id);
     }
     await fireEvent.click(capture);
     expect(sendMessage).toHaveBeenCalledWith({ type: "toggle_capture", enabled: false });
+    // The background page still says that capture is on.
+    await waitFor(() => expect(capture).toHaveProperty("disabled", false));
+    expect(capture).toHaveProperty("checked", true);
   });
 
   it("uses icons, not text glyphs, for states", async () => {
@@ -182,7 +184,7 @@ describe("Popup accessibility & controls", () => {
     const capture = await screen.findByRole("switch", { name: "Capture downloads" });
     const videos = screen.getByRole("switch", { name: "Button on videos" });
     await waitFor(() => expect(capture).toHaveProperty("disabled", false));
-    expect([capture, videos].map((el) => el.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+    expect([capture, videos].map((el) => (el as HTMLInputElement).checked)).toEqual([true, false]);
     await fireEvent.click(capture);
     await waitFor(() => expect(sendMessage).toHaveBeenCalledWith({ type: "toggle_capture", enabled: false }));
     expect(requestPermission).not.toHaveBeenCalled();
@@ -202,7 +204,7 @@ describe("Popup accessibility & controls", () => {
     requestPermission.mockClear();
     render(PopupApp);
     const videos = await screen.findByRole("switch", { name: "Button on videos" });
-    await waitFor(() => expect(videos.getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect(videos).toHaveProperty("checked", true));
     await fireEvent.click(videos);
     expect(sendMessage).toHaveBeenCalledWith({ type: "toggle_video_button", enabled: false });
     expect(requestPermission).not.toHaveBeenCalled();
@@ -213,12 +215,12 @@ describe("Popup accessibility & controls", () => {
     render(PopupApp);
     await screen.findByText("Setup needed");
     const capture = screen.getByRole("switch", { name: "Capture downloads" });
-    expect(capture.getAttribute("aria-checked")).toBe("false");
+    expect(capture).toHaveProperty("checked", false);
     for (const control of [
       capture,
       screen.getByRole("switch", { name: "Button on videos" }),
-      await screen.findByRole("switch", { name: "Bypass example.com" }),
-      screen.getByRole("button", { name: "Pause capture 10s" }),
+      await screen.findByRole("switch", { name: "Capture from example.com" }),
+      screen.getByRole("button", { name: "Pause capture for 10 seconds" }),
     ]) {
       expect(control).toHaveProperty("disabled", true);
     }
@@ -226,7 +228,7 @@ describe("Popup accessibility & controls", () => {
 
   it.each([
     ["button", "Pause all"],
-    ["button", "Pause capture 10s"],
+    ["button", "Pause capture for 10 seconds"],
     ["switch", "Capture downloads"],
     ["switch", "Button on videos"],
     ["button", "Dismiss"],

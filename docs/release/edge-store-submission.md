@@ -60,7 +60,7 @@ The pictures show the real pages with sample data.
 > The extension needs the desktop application Downdeck, which is free: [address of the download]. No account is needed.
 >
 > 1. Install and start Downdeck.
-> 2. In Downdeck, open Settings, Browser & Media, and press "Connect…" next to Edge.
+> 2. In Downdeck, open Settings, Browser and video, and press "Connect…" next to Edge.
 > 3. Install the extension. Its welcome page shows "Connected".
 > 4. Click any download link of a file over 1 MB. Downdeck asks where to save it.
 >

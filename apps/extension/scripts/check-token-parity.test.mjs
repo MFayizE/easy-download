@@ -21,8 +21,11 @@ describe("token parity", () => {
     }
   });
 
-  it("the extension uses the fonts of the system", () =>
-    expect(real.extensionCss).not.toMatch(/@font-face|\.woff2?/));
+  it("the only font file of the extension is the one of the brand, and it is its own copy", () => {
+    expect(real.extensionCss.match(/url\([^)]*\)/g)).toEqual(['url("../assets/fonts/Manrope-Variable.woff2")']);
+    const [own, desktop] = [".", "../desktop"].map((app) => readFileSync(`${app}/src/assets/fonts/Manrope-Variable.woff2`));
+    expect(own.equals(desktop)).toBe(true);
+  });
 
   it("the shared controls use only tokens that the extension has", () => {
     const own = [...parseTokens(real.extensionCss).keys()].join("\n");

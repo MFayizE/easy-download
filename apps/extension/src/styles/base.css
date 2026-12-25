@@ -1,4 +1,4 @@
-/* Base of the popup, the options page and LinkGrabber. */
+/* Base of the pages of the extension: popup, settings, link list and welcome page. */
 @import "./tokens.css";
 @import "./controls.css";
 
@@ -9,33 +9,124 @@
 }
 body {
   margin: 0;
-  background: var(--bg-app);
+  background: var(--bg-surface);
   color: var(--text-primary);
-  font: var(--fw-regular) var(--fs-md) / 18px var(--font-system);
+  font: var(--fw-regular) var(--fs-md) / 18px var(--font-sans);
 }
 button,
 input,
 select {
+  color: inherit;
   font-family: inherit;
 }
 h1,
 h2,
 p,
-ul {
+ul,
+ol {
   margin: 0;
+}
+h1 {
+  display: flex;
+}
+h2 {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-bold);
 }
 ul {
   padding: 0;
   list-style: none;
 }
-input[type="checkbox"] {
-  margin: 0;
-  accent-color: var(--accent);
-}
 :focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-.muted {
-  color: var(--text-secondary);
+
+/* The head of a page in a tab. */
+.pagehead {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-4) 0;
+  border-bottom: var(--hairline) solid var(--line-hairline);
+}
+.pagehead .badge {
+  margin-left: auto;
+}
+
+/* What just happened. The element stays in the page while it is empty, because screen readers watch it. */
+.toast {
+  position: fixed;
+  right: var(--sp-4);
+  bottom: var(--sp-4);
+  z-index: 20;
+  max-width: min(420px, 100vw - 2 * var(--sp-4));
+  padding: 10px 14px;
+  border: var(--hairline) solid var(--line-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-popover);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+.toast:empty {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+
+/* The base plate of a window, as in the app: what goes on, and what acts on all of it. */
+.deck {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 52px;
+  padding: var(--sp-2) var(--sp-4);
+  /* Visible only in forced colours, where every surface has the same colour. */
+  border-top: var(--hairline) solid transparent;
+  background: var(--deck-bg);
+  color: var(--deck-text);
+  font-variant-numeric: tabular-nums;
+  --focus-ring: var(--deck-accent);
+}
+.deck .reading {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-right: auto;
+  line-height: 16px;
+}
+.deck .reading strong {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-bold);
+  letter-spacing: -0.01em;
+  line-height: 18px;
+}
+.deck .reading span {
+  color: var(--deck-muted);
+  font-size: var(--fs-xs);
+}
+.deck .check {
+  color: var(--deck-text);
+}
+.deck .check input:not(:checked) {
+  border-color: var(--deck-muted);
+  background: transparent;
+}
+.deck .btn.ghost {
+  color: var(--deck-text);
+}
+.deck .btn.ghost:hover:not(:disabled) {
+  background: var(--deck-hover);
+  color: var(--deck-text);
+}
+.deck .btn.primary,
+.deck .btn.primary:hover:not(:disabled) {
+  background: var(--deck-accent);
+  color: var(--deck-bg);
+}
+.deck .btn.primary:hover:not(:disabled) {
+  background: var(--deck-text);
 }

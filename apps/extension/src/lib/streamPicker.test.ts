@@ -116,6 +116,9 @@ describe("failures", () => {
     expect(streamFailure(new NativeClientError("invalid_request", ""))).toBe("update_app");
     expect(streamFailure(new NativeClientError("daemon_offline", ""))).toBe("daemon_offline");
     expect(streamFailure(new NativeClientError("host_missing", ""))).toBe("host_missing");
+    expect(streamFailure(new NativeClientError("timeout", ""))).toBe("no_answer");
+    expect(streamFailure(new NativeClientError("host_disconnected", ""))).toBe("no_answer");
+    expect(streamFailure(daemon(409, "Conflict"))).toBe("install_ytdlp");
     expect(streamFailure(daemon(507, "InsufficientDiskSpace"))).toBe("no_space");
     expect(streamFailure(daemon(422, "InvalidUrl"))).toBe("refused");
     expect(streamFailure(daemon(400, "SsrfBlocked"))).toBe("failed");
