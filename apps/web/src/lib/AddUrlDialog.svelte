@@ -3,15 +3,18 @@
   import { parseUrls } from "./parseUrls";
 
   let {
+    initialText = "",
     onAdd,
     onClose,
   }: {
+    initialText?: string;
     /** Adds the links and returns those that were refused. */
     onAdd: (urls: string[], paused: boolean) => Promise<string[]>;
     onClose: () => void;
   } = $props();
 
-  let text = $state("");
+  // svelte-ignore state_referenced_locally
+  let text = $state(initialText);
   let paused = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -39,7 +42,7 @@
 <Dialog title="Add downloads" width={520} {onClose}>
   <form class="stack" onsubmit={submit}>
     <div class="field">
-      <label for="add-urls">One URL per line (http, https)</label>
+      <label for="add-urls">One URL per line (http, https; supports [01-24] batch wildcards)</label>
       <textarea id="add-urls" class="mono" rows="6" bind:value={text} spellcheck="false" autocapitalize="none" data-autofocus></textarea>
     </div>
     <label class="check"><input type="checkbox" bind:checked={paused} /> Add paused</label>

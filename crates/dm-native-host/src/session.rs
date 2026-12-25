@@ -613,6 +613,10 @@ impl SessionState {
                 filename,
                 dest_dir,
                 format_selector,
+                allow_playlist,
+                embed_subtitles,
+                embed_chapters,
+                embed_thumbnail,
                 ..
             } => {
                 let item = MediaItem {
@@ -620,6 +624,10 @@ impl SessionState {
                     filename,
                     dest_dir,
                     format_selector,
+                    allow_playlist,
+                    embed_subtitles,
+                    embed_chapters,
+                    embed_thumbnail,
                 };
                 self.handle_enqueue_media(rid, &item).await
             }
@@ -1194,10 +1202,10 @@ impl SessionState {
             dest_dir: valid.dest_dir.map(|d| d.to_string_lossy().into_owned()),
             filename: valid.filename,
             format_selector: valid.format_selector,
-            allow_playlist: false,
-            embed_subtitles: false,
-            embed_chapters: false,
-            embed_thumbnail: false,
+            allow_playlist: valid.allow_playlist,
+            embed_subtitles: valid.embed_subtitles,
+            embed_chapters: valid.embed_chapters,
+            embed_thumbnail: valid.embed_thumbnail,
         };
         match self.api.enqueue_media(&req).await {
             Ok(resp) => {

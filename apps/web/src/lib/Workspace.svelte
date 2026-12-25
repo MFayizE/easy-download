@@ -31,7 +31,23 @@
   let selectedId = $state<string | null>(null);
   let selected = $derived(ws.visible.find((r) => r.id === selectedId) ?? ws.rows.find((r) => r.id === selectedId) ?? null);
   let adding = $state(false);
+  let sharedUrl = $state("");
   let settingsOpen = $state(false);
+
+  // PWA Web Share Target: when launched via OS Share sheet (`?url=...` or `?text=...`),
+  // prefill AddUrlDialog and clean the query string without reloading.
+  $effect(() => {
+    if (!ws.canControl) return;
+    const params = new URLSearchParams(location.search);
+    const candidate = [params.get("url"), params.get("text")]
+      .flatMap((v) => (v ? (v.match(/https?:\/\/\S+/gi) ?? []) : []))
+      .find(Boolean);
+    if (candidate) {
+      sharedUrl = candidate;
+      adding = true;
+      history.replaceState(null, "", location.pathname + location.hash);
+    }
+  });
   /** The download that the open question is about. */
   let removing = $state.raw<Row | null>(null);
   let theme = $state<"auto" | "light" | "dark">("auto");
@@ -152,7 +168,14 @@
 </div>
 
 {#if adding}
-  <AddUrlDialog onAdd={addUrls} onClose={() => (adding = false)} />
+  <AddUrlDialog
+    initialText={sharedUrl}
+    onAdd={addUrls}
+    onClose={() => {
+      adding = false;
+      sharedUrl = "";
+    }}
+  />
 {/if}
 {#if settingsOpen}
   <SettingsDialog onClose={() => (settingsOpen = false)} onError={(e) => ws.handleError(e, "Request failed.")} />

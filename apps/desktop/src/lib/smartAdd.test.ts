@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { isAddable, isCurlCommand, isOneSite, readInput, splitHosts } from "./smartAdd";
+import {
+  expandWildcardUrl,
+  isAddable,
+  isCurlCommand,
+  isOneSite,
+  MAX_BATCH_EXPANSION,
+  readInput,
+  splitHosts,
+} from "./smartAdd";
 
 const kinds = (text: string) => readInput(text).map((l) => (l.problem ? "refused" : l.kind));
 
@@ -56,5 +64,35 @@ describe("smart add input (M8.2)", () => {
 
   it("splits host names", () => {
     expect(splitHosts(" a.test, b.test\nc.test ;")).toEqual(["a.test", "b.test", "c.test"]);
+  });
+
+  it("expands numeric, stepped, and alphabetic batch wildcards while respecting safety caps and IPv6", () => {
+    expect(expandWildcardUrl("https://cdn.example.com/ep[01-03].mp4")).toEqual({
+      urls: [
+        "https://cdn.example.com/ep01.mp4",
+        "https://cdn.example.com/ep02.mp4",
+        "https://cdn.example.com/ep03.mp4",
+      ],
+    });
+    expect(expandWildcardUrl("https://cdn.example.com/img_[1-5:2]_[a-b].jpg")).toEqual({
+      urls: [
+        "https://cdn.example.com/img_1_a.jpg",
+        "https://cdn.example.com/img_1_b.jpg",
+        "https://cdn.example.com/img_3_a.jpg",
+        "https://cdn.example.com/img_3_b.jpg",
+        "https://cdn.example.com/img_5_a.jpg",
+        "https://cdn.example.com/img_5_b.jpg",
+      ],
+    });
+    // IPv6 host brackets are never treated as wildcards.
+    expect(expandWildcardUrl("http://[::1]:8080/file.bin")).toEqual({
+      urls: ["http://[::1]:8080/file.bin"],
+    });
+    // Exceeding MAX_BATCH_EXPANSION fails safely with a clear message.
+    const huge = expandWildcardUrl(`https://cdn.example.com/f[1-${MAX_BATCH_EXPANSION + 10}].bin`);
+    expect(huge.urls).toEqual([]);
+    expect(huge.problem).toContain(String(MAX_BATCH_EXPANSION));
+    // Integrates cleanly with readInput.
+    expect(readInput("https://cdn.example.com/part[01-04].zip")).toHaveLength(4);
   });
 });

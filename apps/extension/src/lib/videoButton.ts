@@ -35,6 +35,9 @@ export type AskBackground = (message: {
     audioId?: number;
     formatSelector?: string;
     label?: string;
+    embedSubtitles?: boolean;
+    embedThumbnail?: boolean;
+    allowPlaylist?: boolean;
   };
 }) => Promise<Record<string, unknown> | undefined>;
 
@@ -254,6 +257,32 @@ const CSS = `
   cursor: pointer;
 }
 .fallback:hover { background: rgba(37, 99, 235, 0.15); }
+.opts-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  background: #f5f8ff;
+  font: 500 11px/1 system-ui, sans-serif;
+  color: #33415c;
+}
+.opts-bar[hidden] { display: none; }
+.opt-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  user-select: none;
+}
+.opt-check input {
+  accent-color: #1f5fd1;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  cursor: pointer;
+}
 
 @media (prefers-color-scheme: dark) {
   .pill {
@@ -296,6 +325,12 @@ const CSS = `
     color: #6ea4ff;
   }
   .fallback:hover { background: #19325c; }
+  .opts-bar {
+    border-top-color: #1f2f4d;
+    background: #0b1220;
+    color: #c3d2ec;
+  }
+  .opt-check input { accent-color: #6ea4ff; }
 }
 `;
 
@@ -383,7 +418,26 @@ export function startVideoButton(ask: AskBackground): () => void {
 
   const body = document.createElement("div");
   body.className = "body";
-  panel.append(head, body);
+
+  const optsBar = document.createElement("div");
+  optsBar.className = "opts-bar";
+  optsBar.hidden = true;
+  const makeCheck = (text: string) => {
+    const lbl = document.createElement("label");
+    lbl.className = "opt-check";
+    const inp = document.createElement("input");
+    inp.type = "checkbox";
+    const span = document.createElement("span");
+    span.textContent = text;
+    lbl.append(inp, span);
+    return { lbl, inp };
+  };
+  const subOpt = makeCheck("Subtitles");
+  const thumbOpt = makeCheck("Thumbnail");
+  const playlistOpt = makeCheck("Full playlist");
+  optsBar.append(subOpt.lbl, thumbOpt.lbl, playlistOpt.lbl);
+
+  panel.append(head, body, optsBar);
 
   const result = document.createElement("p");
   result.className = "toast";
@@ -413,6 +467,7 @@ export function startVideoButton(ask: AskBackground): () => void {
   const closeMenu = (): void => {
     menuOpen = false;
     panel.hidden = true;
+    optsBar.hidden = true;
     button.setAttribute("aria-expanded", "false");
     body.replaceChildren();
   };
@@ -519,6 +574,9 @@ export function startVideoButton(ask: AskBackground): () => void {
               ...(choice.audioId !== undefined ? { audioId: choice.audioId } : {}),
               ...(choice.formatSelector ? { formatSelector: choice.formatSelector } : {}),
               label: choice.label,
+              ...(choice.kind === "media" && subOpt.inp.checked ? { embedSubtitles: true } : {}),
+              ...(choice.kind === "media" && thumbOpt.inp.checked ? { embedThumbnail: true } : {}),
+              ...(choice.kind === "media" && playlistOpt.inp.checked ? { allowPlaylist: true } : {}),
             },
           }
         : {}),
@@ -586,6 +644,10 @@ export function startVideoButton(ask: AskBackground): () => void {
     }
 
     subEl.textContent = `${dur}Select quality to download`;
+    const isMedia = choices.some((c) => c.kind === "media");
+    optsBar.hidden = !isMedia;
+    playlistOpt.lbl.hidden = !/[?&]list=|\/playlist\b/i.test(location.href);
+    if (playlistOpt.lbl.hidden) playlistOpt.inp.checked = false;
     let addedAudioDivider = false;
     for (const opt of choices) {
       if (opt.audioOnly && !addedAudioDivider && choices.some((c) => !c.audioOnly)) {

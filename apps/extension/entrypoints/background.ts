@@ -930,7 +930,12 @@ async function probeTabStreamQualities(
 async function sendMediaPage(
   tabId: number,
   pageUrl: URL,
-  formatSelector?: string,
+  opts: {
+    formatSelector?: string;
+    embedSubtitles?: boolean;
+    embedThumbnail?: boolean;
+    allowPlaylist?: boolean;
+  } = {},
 ): Promise<SendResult> {
   try {
     const title = cleanTitle((await browser.tabs.get(tabId).catch(() => undefined))?.title);
@@ -938,7 +943,10 @@ async function sendMediaPage(
       "enqueue_media",
       {
         url: pageUrl.href,
-        ...(formatSelector ? { format_selector: formatSelector } : {}),
+        ...(opts.formatSelector ? { format_selector: opts.formatSelector } : {}),
+        ...(opts.embedSubtitles ? { embed_subtitles: true } : {}),
+        ...(opts.embedThumbnail ? { embed_thumbnail: true } : {}),
+        ...(opts.allowPlaylist ? { allow_playlist: true } : {}),
       },
       STREAM_REQUEST_TIMEOUT_MS,
       undefined,
@@ -1007,7 +1015,12 @@ async function answerVideo(
     if (choice.kind === "media") {
       const target = offer.kind === "media" ? offer.url : pageUrl ? parseHttpUrl(pageUrl) : null;
       if (!target) return { ok: false, text: STREAM_FAILURE_TEXT.refused };
-      const sent = await sendMediaPage(tab.id, target, choice.formatSelector);
+      const sent = await sendMediaPage(tab.id, target, {
+        ...(choice.formatSelector ? { formatSelector: choice.formatSelector } : {}),
+        ...(choice.embedSubtitles ? { embedSubtitles: true } : {}),
+        ...(choice.embedThumbnail ? { embedThumbnail: true } : {}),
+        ...(choice.allowPlaylist ? { allowPlaylist: true } : {}),
+      });
       return {
         ok: sent.ok,
         text: sent.ok ? `Downloading${pickedLabel} in Downdeck` : STREAM_FAILURE_TEXT[sent.error],

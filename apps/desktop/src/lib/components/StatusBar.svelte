@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { formatSpeed } from "../format";
   import PowerActionSelect from "./PowerActionSelect.svelte";
+  import SpeedSparkline from "./SpeedSparkline.svelte";
   import type { SessionPowerAction, StatsView } from "../types";
 
   let {
@@ -22,10 +24,21 @@
   };
 
   const limitReason = $derived(LIMIT_REASONS[stats.throttleReason ?? ""]);
+  let speedHistory = $state<number[]>([]);
+
+  $effect(() => {
+    const bps = stats.globalBps;
+    untrack(() => {
+      speedHistory = [...speedHistory.slice(-29), bps];
+    });
+  });
 </script>
 
 <footer class="status-bar">
-  <span class="num" title="Total speed">↓ {formatSpeed(stats.globalBps)}</span>
+  <span class="speed-group" title="Total speed">
+    <SpeedSparkline samples={speedHistory} width={72} height={16} />
+    <span class="num">↓ {formatSpeed(stats.globalBps)}</span>
+  </span>
   {#if limitReason && stats.effectiveMaxBps != null}
     <span class="badge warn" title="Active speed limit">
       Limit {formatSpeed(stats.effectiveMaxBps)} ({limitReason})
@@ -60,7 +73,12 @@
     white-space: nowrap;
     overflow: hidden;
   }
-  .status-bar > .num {
+  .speed-group {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .speed-group > .num {
     color: var(--text-primary);
     font-weight: var(--fw-semibold);
   }

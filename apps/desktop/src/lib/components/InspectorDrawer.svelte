@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import {
     formatBytes,
     formatPercent,
@@ -34,6 +35,7 @@
   import Menu, { type MenuItem } from "./Menu.svelte";
   import ReceiptCheck from "./settings/ReceiptCheck.svelte";
   import SegmentMap from "./SegmentMap.svelte";
+  import SpeedSparkline from "./SpeedSparkline.svelte";
   import WhySlow from "./WhySlow.svelte";
 
   type InspectorTab = "overview" | "segments" | "peers" | "log";
@@ -138,6 +140,21 @@
 
   let peersView = $state<DownloadPeersView | null>(null);
   let peersError = $state<string | null>(null);
+  let speedHistory = $state<number[]>([]);
+  let speedRowId = $state<string | null>(null);
+
+  $effect(() => {
+    const id = effectiveRow?.id ?? null;
+    const bps = activeSpeed;
+    untrack(() => {
+      if (id !== speedRowId) {
+        speedRowId = id;
+        speedHistory = bps > 0 ? [bps] : [];
+      } else if (id) {
+        speedHistory = [...speedHistory.slice(-39), bps];
+      }
+    });
+  });
 
   // Poll the swarm view only while the Peers tab is the visible one.
   $effect(() => {
@@ -557,10 +574,15 @@
           </dd>
 
           <dt>Progress</dt>
-          <dd class="num">
-            {formatBytes(progressRow?.downloadedBytes)} / {formatBytes(progressRow?.totalBytes)}
-            {#if progressPercent !== null} · {progressPercent}%{/if}
-            {#if activeSpeed > 0} · {formatSpeed(activeSpeed)}{/if}
+          <dd class="num progress-row">
+            <span>
+              {formatBytes(progressRow?.downloadedBytes)} / {formatBytes(progressRow?.totalBytes)}
+              {#if progressPercent !== null} · {progressPercent}%{/if}
+              {#if activeSpeed > 0} · {formatSpeed(activeSpeed)}{/if}
+            </span>
+            {#if speedHistory.some((v) => v > 0)}
+              <SpeedSparkline samples={speedHistory} width={110} height={18} />
+            {/if}
           </dd>
 
           <dt>Category</dt>
@@ -898,6 +920,13 @@
   .kv-grid dd {
     margin: 0;
     min-width: 0;
+  }
+  .kv-grid dd.progress-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    flex-wrap: wrap;
+    text-align: left;
   }
   .copyable {
     display: flex;

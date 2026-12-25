@@ -89,6 +89,10 @@ pub struct MediaItem {
     pub filename: Option<String>,
     pub dest_dir: Option<String>,
     pub format_selector: Option<String>,
+    pub allow_playlist: bool,
+    pub embed_subtitles: bool,
+    pub embed_chapters: bool,
+    pub embed_thumbnail: bool,
 }
 
 /// What `enqueue_stream` asks for. `Request` lists the same fields itself because flattened
@@ -204,6 +208,14 @@ pub enum Request {
         filename: Option<String>,
         dest_dir: Option<String>,
         format_selector: Option<String>,
+        #[serde(default)]
+        allow_playlist: bool,
+        #[serde(default)]
+        embed_subtitles: bool,
+        #[serde(default)]
+        embed_chapters: bool,
+        #[serde(default)]
+        embed_thumbnail: bool,
     },
 }
 
@@ -443,6 +455,10 @@ pub struct ValidatedMedia {
     pub filename: Option<String>,
     pub dest_dir: Option<PathBuf>,
     pub format_selector: Option<String>,
+    pub allow_playlist: bool,
+    pub embed_subtitles: bool,
+    pub embed_chapters: bool,
+    pub embed_thumbnail: bool,
 }
 
 impl MediaItem {
@@ -478,6 +494,10 @@ impl MediaItem {
             filename,
             dest_dir,
             format_selector,
+            allow_playlist: self.allow_playlist,
+            embed_subtitles: self.embed_subtitles,
+            embed_chapters: self.embed_chapters,
+            embed_thumbnail: self.embed_thumbnail,
         })
     }
 }

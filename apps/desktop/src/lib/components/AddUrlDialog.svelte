@@ -261,7 +261,7 @@
         {onkeydown}
       ></textarea>
       <div class="files">
-        <span id="add-hint" class="hint">One link per line. Shift+Enter starts a new line.</span>
+        <span id="add-hint" class="hint">One link per line (supports [01-24] batch wildcards). Shift+Enter starts a new line.</span>
         <button
           type="button"
           class="btn small"

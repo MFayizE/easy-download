@@ -13,6 +13,9 @@ export interface VideoSaveChoice {
   audioId?: number;
   formatSelector?: string;
   label?: string;
+  embedSubtitles?: boolean;
+  embedThumbnail?: boolean;
+  allowPlaylist?: boolean;
 }
 
 export interface VideoMessage {
@@ -63,6 +66,9 @@ function readChoice(raw: unknown): VideoSaveChoice | undefined | null {
     ...(audioId !== undefined ? { audioId } : {}),
     ...(formatSelector ? { formatSelector } : {}),
     ...(label ? { label } : {}),
+    ...(obj.embedSubtitles === true ? { embedSubtitles: true } : {}),
+    ...(obj.embedThumbnail === true ? { embedThumbnail: true } : {}),
+    ...(obj.allowPlaylist === true ? { allowPlaylist: true } : {}),
   };
 }
 
