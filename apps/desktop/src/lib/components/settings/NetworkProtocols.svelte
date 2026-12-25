@@ -39,7 +39,7 @@
     const [now, found] = await Promise.all([api.getNetworkSettings(), api.listNetworkInterfaces()]);
     dnsMode = now.dns_mode;
     dohEndpoint = now.doh_endpoint ?? "";
-    dohBootstrap = now.doh_bootstrap_ips.join(", ");
+    dohBootstrap = (now.doh_bootstrap_ips ?? []).join(", ");
     bindInterface = now.bind_interface ?? "";
     vpnKillSwitch = now.vpn_kill_switch;
     interfaces = found;

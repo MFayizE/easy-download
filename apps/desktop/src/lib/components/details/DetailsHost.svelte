@@ -16,6 +16,7 @@
     notices,
     dock,
     dockIsFree,
+    open,
     actions,
     onClose,
     onOpenSettings,
@@ -27,6 +28,7 @@
     dock: "bottom" | "right";
     /** The window has room for both sides, so the user can choose. */
     dockIsFree: boolean;
+    open: boolean;
     actions: RowActions;
     onClose: () => void;
     onOpenSettings: (at: SettingsTarget) => void;
@@ -63,7 +65,7 @@
 </script>
 
 <DetailsPanel
-  open={prefs.drawerOpen}
+  {open}
   {dock}
   heightPx={prefs.drawerHeight}
   row={(inspector.id && deck.rowMap.get(inspector.id)) || null}

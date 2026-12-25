@@ -254,13 +254,8 @@ export function mockTauri(options) {
         detectFullscreen: false,
       },
     }),
-    get_network_settings: () => ({
-      dns_mode: "system",
-      doh_endpoint: null,
-      doh_bootstrap_ips: [],
-      bind_interface: null,
-      vpn_kill_switch: false,
-    }),
+    // The daemon leaves out what is empty.
+    get_network_settings: () => ({ dns_mode: "system", vpn_kill_switch: false }),
     list_network_interfaces: () => [],
     get_postproc_settings: () => ({
       settings: {

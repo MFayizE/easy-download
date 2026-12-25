@@ -754,7 +754,8 @@ export type DnsModeDto = "system" | "cloudflare" | "quad9" | "custom";
 export interface NetworkSettingsDto {
   dns_mode: DnsModeDto;
   doh_endpoint?: string | null;
-  doh_bootstrap_ips: string[];
+  /** Missing when it is empty. */
+  doh_bootstrap_ips?: string[];
   bind_interface?: string | null;
   vpn_kill_switch: boolean;
 }

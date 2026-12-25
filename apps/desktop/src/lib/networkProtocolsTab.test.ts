@@ -28,11 +28,10 @@ afterEach(() => {
 });
 
 function prime(bindInterface: string | null) {
+  // As the daemon answers: what is empty is left out.
   apiMock.getNetworkSettings.mockResolvedValue({
     dns_mode: "system",
-    doh_endpoint: null,
-    doh_bootstrap_ips: [],
-    bind_interface: bindInterface,
+    ...(bindInterface && { bind_interface: bindInterface }),
     vpn_kill_switch: true,
   });
   apiMock.listNetworkInterfaces.mockResolvedValue([iface({}), iface({ name: "lo", friendly_name: "Loopback", ips: ["127.0.0.1"], is_loopback: true })]);

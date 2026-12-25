@@ -1882,10 +1882,10 @@ const LOW_SPACE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 /// does not answer. Takes no path, so the WebView cannot look at other places.
 #[tauri::command]
 pub async fn get_disk_space(state: State<'_, AppState>) -> Result<DiskSpaceView, CommandError> {
-    let settings = with_client(&state.supervisor, |c| async move { c.get_settings().await }).await;
-    let folder = settings
-        .ok()
-        .map(|s| std::path::PathBuf::from(s.default_dest_dir))
+    // Without the settings the folder is not known, and another drive has another number.
+    let settings =
+        with_client(&state.supervisor, |c| async move { c.get_settings().await }).await?;
+    let folder = Some(std::path::PathBuf::from(settings.default_dest_dir))
         .filter(|folder| folder.is_absolute())
         .or_else(dm_platform::user_downloads_dir);
     // A sleeping or a network drive may take seconds to answer.

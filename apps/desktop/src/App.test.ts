@@ -554,6 +554,37 @@ describe("App shell (M2.3)", () => {
       expect(screen.queryByRole("menu")).toBeNull();
     });
 
+    it("keeps open details beside a list that no longer has their download, until it is removed", async () => {
+      const base = invokeMock.getMockImplementation();
+      let items = rows;
+      invokeMock.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+        if (cmd === "list_downloads") return { items, nextCursor: null };
+        if (cmd === "get_download_detail") return { summary: rows[0], segments: [], tags: [] };
+        return base?.(cmd, ...rest);
+      });
+      const name = rows[0]!.filename;
+      const main = screen.getByRole("main");
+      const details = () => screen.queryByRole("complementary", { name: "Download details" });
+      await fireEvent.click(rowOf(name));
+      await fireEvent.click(screen.getByRole("button", { name: "Details" }));
+      await waitFor(() => expect(details()).toBeTruthy());
+
+      await fireEvent.click(screen.getByRole("button", { name: "Clear the selection" }));
+      items = [];
+      await fireEvent.change(screen.getByRole("combobox", { name: "Size" }), { target: { value: "1073741824" } });
+      await screen.findByText("No downloads match these filters.");
+      expect(details()?.textContent).toContain(name);
+      expect(main.className).toContain("dock-right");
+
+      items = rows;
+      await fireEvent.change(screen.getByRole("combobox", { name: "Size" }), { target: { value: "0" } });
+      const row = await within(screen.getByRole("grid")).findByText(name);
+      await fireEvent.click(row.closest('[role="row"]')!);
+      await fireEvent.keyDown(screen.getByRole("grid"), { key: "Delete" });
+      await waitFor(() => expect(details()).toBeNull());
+      expect(main.className).not.toContain("dock-right");
+    });
+
     it("keeps the keyboard on the list when the clicked row is scrolled away", async () => {
       const grid = screen.getByRole("grid");
       const row = rowOf("film.mkv");

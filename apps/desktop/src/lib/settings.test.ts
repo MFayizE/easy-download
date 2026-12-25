@@ -64,9 +64,6 @@ beforeEach(() => {
     },
     getNetworkSettings: {
       dns_mode: "system",
-      doh_endpoint: null,
-      doh_bootstrap_ips: [],
-      bind_interface: null,
       vpn_kill_switch: true,
     },
     listNetworkInterfaces: [],

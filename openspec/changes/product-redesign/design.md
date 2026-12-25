@@ -20,6 +20,10 @@ Every screen of the three packages was looked at in both themes and in several w
 | Rules with a size could not be saved | An error without a reason | Repaired |
 | A clicked row took the keyboard focus with it when it was scrolled away | The arrow keys did nothing any more | The list itself holds the focus, in the desktop app and in the web page |
 | The counts of the web page were old until a download ended | Wrong numbers | They follow each event |
+| "DNS and VPN" expected a list that the daemon leaves out when it is empty | The section did not load with the default settings | The field is optional, and the test data answers like the daemon |
+| The free space was read before the daemon answered | For a moment, the number of another drive | It is read when the connection is there, and never guessed |
+| A filter or a search hid the list while details were open | The list had no height | Open details keep their place, and close when their download is removed |
+| The extension saved its list of videos after each new address, also without a video | A newer list could be overwritten | It saves only a change |
 
 ## 2. Decisions
 

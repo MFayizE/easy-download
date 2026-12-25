@@ -92,8 +92,11 @@
     if (dockIsFree) return prefs.drawerDock;
     return viewportWidth >= WIDE_WINDOW_PX ? "right" : "bottom";
   });
+  /** The open details stay when a filter or a search leaves their download out of the list. */
   const drawerShown = $derived(
-    prefs.drawerOpen && inspector.id !== null && deck.rowMap.has(inspector.id),
+    prefs.drawerOpen &&
+      inspector.id !== null &&
+      (deck.rowMap.has(inspector.id) || inspector.detail !== null),
   );
   const coveredPx = $derived(drawerShown && dock === "bottom" ? prefs.drawerHeight : 0);
   const emptyMessage = $derived.by(() => {
@@ -148,6 +151,11 @@
   function lookAt(id: string | null) {
     deck.pinnedId = id;
     inspector.show(id);
+  }
+
+  /** The details of a removed download close. The next selected one opens them again. */
+  function forget(ids: readonly string[]) {
+    if (inspector.id && ids.includes(inspector.id)) lookAt(null);
   }
 
   function showDetails(id: string | null) {
@@ -235,7 +243,10 @@
     cancel: (ids) => void deck.cancel(ids),
     remove: (ids, deleteFile) => {
       if (deleteFile) deleteIds = ids;
-      else deck.remove(ids);
+      else {
+        deck.remove(ids);
+        forget(ids);
+      }
     },
   };
 
@@ -304,6 +315,11 @@
     }),
   );
 
+  async function connected() {
+    void readDiskSpace();
+    await deck.refresh();
+  }
+
   async function readDiskSpace() {
     try {
       diskSpace = await api.getDiskSpace();
@@ -336,16 +352,15 @@
       portable = portableStatus;
       prefs.load(stored);
       void checkBrowsers();
-      void readDiskSpace();
       if (pending[0]) openAdd(pending[0]);
-      if (connection.state === "connected") await deck.refresh();
+      if (connection.state === "connected") await connected();
     } catch {
       // Shown outside of Tauri, or the daemon is not ready yet; an event follows.
     }
     return Promise.all([
       api.onConnectionState((state) => {
         deck.connection = state;
-        if (state.state === "connected") void deck.refresh();
+        if (state.state === "connected") void connected();
       }),
       api.onSilentModeChanged((silent) => (prefs.silentMode = silent)),
       api.onAskWhereToSaveChanged((ask) => (prefs.askWhereToSave = ask)),
@@ -482,6 +497,7 @@
             {dock}
             {dockIsFree}
             {actions}
+            open={drawerShown}
             onClose={() => showDetails(null)}
             onOpenSettings={(at) => (settingsAt = at)}
           />
@@ -576,6 +592,7 @@
     onCancel={() => (deleteIds = null)}
     onConfirm={() => {
       void deck.deleteFiles(ids);
+      forget(ids);
       deleteIds = null;
     }}
   />
