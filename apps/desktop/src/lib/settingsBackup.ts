@@ -1,10 +1,13 @@
 import { loadNamedQueues, saveNamedQueues, type DownloadQueueSpec } from "./queues.svelte";
+import type { RoutingRuleDto, ScheduleConfigDto } from "./types";
 
-/** Versioned, secret-free backup payload for portable settings & named queues. */
+/** Versioned, secret-free backup payload for portable settings, rules, schedule, and named queues. */
 export interface DowndeckBackupV1 {
   schema: "downdeck-backup-v1";
   exportedAt: string;
   queues: DownloadQueueSpec[];
+  rules?: RoutingRuleDto[];
+  schedule?: ScheduleConfigDto | null;
   ui: {
     completionSound?: boolean;
     quietHours?: boolean;
@@ -45,17 +48,26 @@ export function saveUxPrefs(next: {
   }
 }
 
-export function buildSettingsBackupJson(): string {
+export function buildSettingsBackupJson(extra?: {
+  rules?: RoutingRuleDto[];
+  schedule?: ScheduleConfigDto | null;
+}): string {
   const payload: DowndeckBackupV1 = {
     schema: "downdeck-backup-v1",
     exportedAt: new Date().toISOString(),
     queues: loadNamedQueues(),
+    ...(extra?.rules ? { rules: extra.rules } : {}),
+    ...(extra?.schedule !== undefined ? { schedule: extra.schedule } : {}),
     ui: loadUxPrefs(),
   };
   return JSON.stringify(payload, null, 2);
 }
 
-export function importSettingsBackupJson(raw: string): { ok: true; queueCount: number } | { ok: false; error: string } {
+export function importSettingsBackupJson(
+  raw: string,
+):
+  | { ok: true; queueCount: number; rules: RoutingRuleDto[]; schedule: ScheduleConfigDto | null }
+  | { ok: false; error: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -82,5 +94,10 @@ export function importSettingsBackupJson(raw: string): { ok: true; queueCount: n
       autoSortByCategory: ui.autoSortByCategory !== false,
     });
   }
-  return { ok: true, queueCount: validQueues.length };
+  const rules = Array.isArray(obj.rules) ? (obj.rules as RoutingRuleDto[]) : [];
+  const schedule =
+    obj.schedule && typeof obj.schedule === "object"
+      ? (obj.schedule as ScheduleConfigDto)
+      : null;
+  return { ok: true, queueCount: validQueues.length, rules, schedule };
 }

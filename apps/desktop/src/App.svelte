@@ -19,6 +19,7 @@
   import Toolbar from "./lib/components/Toolbar.svelte";
   import { Deck } from "./lib/deck.svelte";
   import { setupHint, type SetupHint } from "./lib/browsers";
+  import { playCompletionChime } from "./lib/chime";
   import { openDialogs } from "./lib/focusTrap";
   import { Inspector } from "./lib/inspector.svelte";
   import { messageOf } from "./lib/errors";
@@ -27,11 +28,13 @@
   import { paletteCommands } from "./lib/paletteCommands";
   import { Preferences } from "./lib/preferences.svelte";
   import type { RowActions } from "./lib/rowActions";
+  import { loadUxPrefs } from "./lib/settingsBackup";
   import type { SettingsTarget } from "./lib/settingsIndex";
   import { shortcutOf, type ShortcutId } from "./lib/shortcuts";
   import { isAddable } from "./lib/smartAdd";
   import { applyTheme } from "./lib/theme";
   import type {
+    DiskSpaceView,
     DownloadRow,
     HandoffResult,
     PortableStatus,
@@ -51,6 +54,9 @@
   deck.onChanged = (id) => void inspector.reload(id);
 
   let portable = $state<PortableStatus | null>(null);
+  let diskSpace = $state<DiskSpaceView | null>(null);
+  let filterToday = $state(false);
+  let filterLarge = $state(false);
   let powerAction = $state<SessionPowerAction>("none");
   let powerCountdown = $state<PowerCountdownPayload | null>(null);
   let clipboardUrl = $state<string | null>(null);
@@ -79,8 +85,24 @@
     prefs.drawerOpen && inspector.id !== null && deck.rowMap.has(inspector.id),
   );
   const coveredPx = $derived(drawerShown && dock === "bottom" ? prefs.drawerHeight : 0);
+  const visibleRowOrder = $derived.by(() => {
+    if (!filterToday && !filterLarge) return deck.rowOrder;
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const todayMs = todayStart.getTime();
+    const LARGE_BYTES = 100 * 1024 * 1024;
+    return deck.rowOrder.filter((id) => {
+      const row = deck.rowMap.get(id);
+      if (!row) return false;
+      if (filterLarge && (row.totalBytes ?? row.downloadedBytes) < LARGE_BYTES) return false;
+      if (filterToday && row.createdAt < todayMs) return false;
+      return true;
+    });
+  });
+
   const emptyMessage = $derived.by(() => {
     if (deck.searching) return `No downloads match “${deck.search.trim()}”`;
+    if (filterToday || filterLarge) return "No downloads match the active quick filters.";
     return deck.loaded ? "No downloads in this view." : "Waiting for the download daemon…";
   });
 
@@ -292,6 +314,7 @@
       portable = portableStatus;
       prefs.load(stored);
       void checkBrowsers();
+      void api.getDiskSpace?.().then((d) => (diskSpace = d)).catch(() => {});
       if (pending[0]) openAdd(pending[0]);
       if (connection.state === "connected") await deck.refresh();
     } catch {
@@ -317,7 +340,14 @@
       }),
       api.onProgress((payload) => deck.progress(payload)),
       api.onSegments((payload) => inspector.receiveSegments(payload)),
-      api.onDownloadEvent((event) => deck.event(event)),
+      api.onDownloadEvent((event) => {
+        deck.event(event);
+        if (event.type === "completed") {
+          const p = loadUxPrefs();
+          playCompletionChime({ enabled: p.completionSound, quietHours: p.quietHours });
+          void api.getDiskSpace?.().then((d) => (diskSpace = d)).catch(() => {});
+        }
+      }),
       api.onResync((payload) => deck.resync(payload)),
     ]);
   }
@@ -327,6 +357,7 @@
     const poll = setInterval(() => {
       if (deck.connection.state === "connected" && document.visibilityState === "visible") {
         void deck.loadStats();
+        void api.getDiskSpace?.().then((d) => (diskSpace = d)).catch(() => {});
       }
       // The extension can start to work while this window is in view but has no new focus.
       if (setup?.action && document.visibilityState === "visible") void checkBrowsers();
@@ -402,6 +433,22 @@
             {cat}
           </button>
         {/each}
+        <button
+          type="button"
+          class="q-chip"
+          aria-pressed={filterToday}
+          onclick={() => (filterToday = !filterToday)}
+        >
+          Today
+        </button>
+        <button
+          type="button"
+          class="q-chip"
+          aria-pressed={filterLarge}
+          onclick={() => (filterLarge = !filterLarge)}
+        >
+          Large &gt; 100 MB
+        </button>
         {#if clipboardHistory.length > 0}
           <div class="clip-tray">
             <button
@@ -448,9 +495,9 @@
         />
       {:else}
         <DownloadTable
-          rowOrder={deck.rowOrder}
+          rowOrder={visibleRowOrder}
           rowMap={deck.rowMap}
-          totalCount={deck.total}
+          totalCount={filterToday || filterLarge ? visibleRowOrder.length : deck.total}
           rowHeight={prefs.density === "compact" ? 36 : 42}
           bottomPaddingPx={coveredPx}
           columns={prefs.columns}
@@ -495,6 +542,7 @@
     <StatusBar
       stats={deck.stats}
       portable={isPortable}
+      {diskSpace}
       {powerAction}
       onPowerAction={setPowerAction}
       onSetSpeedLimit={(bps) => void setSpeedLimit(bps)}

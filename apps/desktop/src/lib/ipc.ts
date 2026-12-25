@@ -9,6 +9,7 @@ import type {
   ConnectionState,
   CurlImportView,
   DiscreteEventView,
+  DiskSpaceView,
   DownloadDetailView,
   DownloadDiagnostics,
   DownloadPeersView,
@@ -62,6 +63,7 @@ import type {
 export const api = {
   getHealth: () => invoke<HealthView>("get_health"),
   getStats: () => invoke<StatsView>("get_stats"),
+  getDiskSpace: () => invoke<DiskSpaceView>("get_disk_space"),
   getConnectionState: () => invoke<ConnectionState>("get_connection_state"),
   retryDaemon: () => invoke<ConnectionState>("retry_daemon"),
   listDownloads: (args?: {

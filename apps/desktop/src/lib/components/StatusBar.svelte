@@ -1,9 +1,9 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { formatSpeed } from "../format";
+  import { formatBytes, formatSpeed } from "../format";
   import PowerActionSelect from "./PowerActionSelect.svelte";
   import SpeedSparkline from "./SpeedSparkline.svelte";
-  import type { SessionPowerAction, StatsView } from "../types";
+  import type { DiskSpaceView, SessionPowerAction, StatsView } from "../types";
 
   let {
     stats,
@@ -11,12 +11,14 @@
     powerAction,
     onPowerAction,
     onSetSpeedLimit,
+    diskSpace = null,
   }: {
     stats: StatsView;
     portable: boolean;
     powerAction: SessionPowerAction;
     onPowerAction: (action: SessionPowerAction) => void;
     onSetSpeedLimit?: (maxBps: number | null) => void;
+    diskSpace?: DiskSpaceView | null;
   } = $props();
 
   const LIMIT_REASONS: Partial<Record<string, string>> = {
@@ -100,6 +102,17 @@
   {/if}
   <span><span class="num">{stats.active}</span> active</span>
   <span><span class="num">{stats.queued}</span> queued</span>
+  {#if diskSpace && diskSpace.availableBytes > 0}
+    <span
+      class:badge={diskSpace.lowSpace}
+      class:warn={diskSpace.lowSpace}
+      title={diskSpace.lowSpace
+        ? `Low disk space on download drive (${diskSpace.fsKind})`
+        : `Free space on download drive (${diskSpace.fsKind})`}
+    >
+      <span class="num">{formatBytes(diskSpace.availableBytes)}</span> free
+    </span>
+  {/if}
   <span role="status">
     {#if stats.meteredStatus === "metered"}
       <span class="badge warn" title="The current connection is metered">Metered</span>

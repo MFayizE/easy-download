@@ -96,6 +96,7 @@
     "allow-enqueue-stream",
     "allow-verify-receipt-file",
     "allow-quit-app",
-    "allow-quit-and-stop-daemon"
+    "allow-quit-and-stop-daemon",
+    "allow-get-disk-space"
   ]
 }

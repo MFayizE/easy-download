@@ -211,6 +211,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::verify_receipt_file,
             commands::quit_app,
             commands::quit_and_stop_daemon,
+            commands::get_disk_space,
         ])
         .setup(move |app| {
             let ui_path = ui_state::file_path(&setup_dirs, &app.path().app_local_data_dir()?);

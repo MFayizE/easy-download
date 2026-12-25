@@ -1856,6 +1856,44 @@ pub fn quit_and_stop_daemon<R: Runtime>(app: AppHandle<R>) {
     crate::lifecycle::quit(&app, true);
 }
 
+/// Free disk space snapshot for the active default download volume (Phase 10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskSpaceView {
+    pub available_bytes: u64,
+    pub fs_kind: String,
+    pub low_space: bool,
+}
+
+/// Probes free disk space on the daemon's configured download folder (falls back to OS Downloads).
+/// Takes no user-supplied path so the WebView cannot probe arbitrary filesystem locations.
+#[tauri::command]
+pub async fn get_disk_space(state: State<'_, AppState>) -> Result<DiskSpaceView, CommandError> {
+    const LOW_SPACE_THRESHOLD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+    let dir = match with_client(&state.supervisor, |c| async move { c.get_settings().await }).await
+    {
+        Ok(s) if !s.default_dest_dir.trim().is_empty() => {
+            std::path::PathBuf::from(s.default_dest_dir)
+        }
+        _ => dm_platform::user_downloads_dir().unwrap_or_else(|| std::path::PathBuf::from(".")),
+    };
+    let probe_target = if dir.exists() {
+        dir
+    } else {
+        dir.parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+    };
+    let info = dm_platform::probe_volume(&probe_target).map_err(|_| CommandError::Internal {
+        message: "Could not read free disk space.".to_owned(),
+    })?;
+    Ok(DiskSpaceView {
+        available_bytes: info.available_bytes,
+        fs_kind: format!("{:?}", info.fs_kind),
+        low_space: info.available_bytes < LOW_SPACE_THRESHOLD_BYTES,
+    })
+}
+
 enum FetchUpdateError {
     RemoteNotFound,
     Other(CommandError),

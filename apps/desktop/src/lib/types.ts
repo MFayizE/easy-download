@@ -636,6 +636,12 @@ export interface CommandError {
   retryable?: boolean;
 }
 
+export interface DiskSpaceView {
+  availableBytes: number;
+  fsKind: string;
+  lowSpace: boolean;
+}
+
 export type QueueFilter =
   | "All"
   | "Active"

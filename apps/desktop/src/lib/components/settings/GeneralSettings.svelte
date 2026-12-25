@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { api } from "../../ipc";
   import type { Preferences } from "../../preferences.svelte";
+  import { encodeQrMatrix } from "../../qrSvg";
   import { anchor } from "../../settingsIndex";
   import {
     buildSettingsBackupJson,
@@ -29,14 +30,20 @@
   let uxPrefs = $state(loadUxPrefs());
   let backupStatus = $state<{ text: string; tone: "ok" | "err" } | null>(null);
   let backupInput = $state<HTMLInputElement | null>(null);
+  let mobileUrl = $state("http://localhost:7890/");
+  const qr = $derived(encodeQrMatrix(mobileUrl));
 
   function updateUx(patch: Partial<typeof uxPrefs>) {
     uxPrefs = { ...uxPrefs, ...patch };
     saveUxPrefs(uxPrefs);
   }
 
-  function exportBackup() {
-    const json = buildSettingsBackupJson();
+  async function exportBackup() {
+    const [rules, schedule] = await Promise.all([
+      api.listRules().catch(() => []),
+      api.getSchedule().catch(() => null),
+    ]);
+    const json = buildSettingsBackupJson({ rules, schedule });
     const blob = new Blob([json], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -44,16 +51,36 @@
     a.download = `downdeck-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    backupStatus = { text: "Exported settings and named queues (no secrets included).", tone: "ok" };
+    backupStatus = {
+      text: `Exported ${rules.length} rule(s), schedule, named queues, and preferences (no secrets).`,
+      tone: "ok",
+    };
   }
 
   async function onImportFile(e: Event) {
     const file = (e.currentTarget as HTMLInputElement).files?.[0];
     if (!file) return;
     const res = importSettingsBackupJson(await file.text());
-    backupStatus = res.ok
-      ? { text: `Imported ${res.queueCount} queue(s) and preferences.`, tone: "ok" }
-      : { text: res.error, tone: "err" };
+    if (!res.ok) {
+      backupStatus = { text: res.error, tone: "err" };
+    } else {
+      let restoredRules = 0;
+      for (const rule of res.rules) {
+        try {
+          await api.createRule(rule);
+          restoredRules++;
+        } catch {
+          // Skip duplicate or invalid rules cleanly.
+        }
+      }
+      if (res.schedule) {
+        await api.updateSchedule(res.schedule).catch(() => {});
+      }
+      backupStatus = {
+        text: `Imported ${res.queueCount} queue(s), ${restoredRules} rule(s), and preferences.`,
+        tone: "ok",
+      };
+    }
     (e.currentTarget as HTMLInputElement).value = "";
   }
 </script>
@@ -176,23 +203,53 @@
       checked={uxPrefs.quietHours}
       onchange={(e) => updateUx({ quietHours: e.currentTarget.checked })}
     />
-    <span>Quiet hours: mute completion chimes overnight (22:00–08:00)</span>
+    <span>Quiet hours: mute completion chimes overnight (22:00–07:00)</span>
   </label>
 </section>
 
 <section class="panel" id="mobile-companion">
   <h3>Mobile companion (PWA Share Sheet)</h3>
   <p class="hint">
-    When your remote daemon is enabled, open its HTTPS URL on Android or iOS and choose “Add to Home Screen”.
+    Scan this offline QR code on your phone to open the Downdeck Web UI and choose “Add to Home Screen”.
     You can then share any YouTube link or file directly to Downdeck from your phone's Share sheet.
   </p>
+  <div class="qr-row">
+    <label class="field qr-field">
+      <span>Local Web UI address</span>
+      <input
+        type="url"
+        bind:value={mobileUrl}
+        placeholder="http://192.168.1.42:7890/"
+        spellcheck="false"
+      />
+    </label>
+    {#if qr}
+      <svg
+        class="qr-svg"
+        width="104"
+        height="104"
+        viewBox={`0 0 ${qr.size + 4} ${qr.size + 4}`}
+        role="img"
+        aria-label={`QR code for ${mobileUrl}`}
+      >
+        <rect width={qr.size + 4} height={qr.size + 4} fill="#ffffff" />
+        {#each qr.modules as row, r (r)}
+          {#each row as dark, c (c)}
+            {#if dark}
+              <rect x={c + 2} y={r + 2} width="1" height="1" fill="#0B1220" />
+            {/if}
+          {/each}
+        {/each}
+      </svg>
+    {/if}
+  </div>
 </section>
 
 <section class="panel" id="settings-backup">
   <h3>Backup & portability</h3>
-  <p class="hint">Export or restore your named queues and UI preferences as JSON. Vault passwords and API keys are never exported.</p>
+  <p class="hint">Export or restore your routing rules, schedule, named queues, and UI preferences as JSON. Vault passwords and API keys are never exported.</p>
   <div class="inline">
-    <button type="button" class="btn small" onclick={exportBackup}>Export backup (.json)</button>
+    <button type="button" class="btn small" onclick={() => void exportBackup()}>Export backup (.json)</button>
     <button type="button" class="btn small" onclick={() => backupInput?.click()}>Import backup…</button>
     <input
       bind:this={backupInput}
@@ -206,3 +263,22 @@
     <p class={`message ${backupStatus.tone}`} role="status">{backupStatus.text}</p>
   {/if}
 </section>
+
+<style>
+  .qr-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
+    flex-wrap: wrap;
+  }
+  .qr-field {
+    flex: 1;
+    min-width: 200px;
+  }
+  .qr-svg {
+    flex-shrink: 0;
+    border: var(--hairline) solid var(--line-hairline);
+    border-radius: var(--radius-md);
+    background: #ffffff;
+  }
+</style>

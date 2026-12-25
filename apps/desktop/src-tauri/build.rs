@@ -96,6 +96,7 @@ const APP_COMMANDS: &[&str] = &[
     "verify_receipt_file",
     "quit_app",
     "quit_and_stop_daemon",
+    "get_disk_space",
 ];
 
 /// The extension for browsers without a listing in a store, made by `npm run build:manual`.
