@@ -607,8 +607,12 @@ async function loadStreamStore(): Promise<StreamStoreState> {
 
 async function forgetTabStreams(tabId: number): Promise<void> {
   await streamStoreReady;
-  memoryStreamStore = evictTabStreams(memoryStreamStore, tabId);
-  persistStreamStore();
+  const kept = evictTabStreams(memoryStreamStore, tabId);
+  // Most pages have no video. Nothing is written for them.
+  if (kept !== memoryStreamStore) {
+    memoryStreamStore = kept;
+    persistStreamStore();
+  }
   await renderBadge();
 }
 

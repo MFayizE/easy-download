@@ -462,7 +462,7 @@ try {
   const m72 = JSON.parse(m72Raw);
   assert.deepEqual(m72.refused, ["SsrfBlocked", "SsrfBlocked"]);
   assert.equal(m72.shortcut, "Alt+Shift+V");
-  assert.deepEqual(m72.choices, ["HLS · b.m3u8 · 127.0.0.1", "HLS · a.m3u8 · 127.0.0.1"]);
+  assert.deepEqual(m72.choices, ["b.m3u8 · HLS · 127.0.0.1", "a.m3u8 · HLS · 127.0.0.1"]);
   assert.equal(m72.failure, "Downdeck could not read this video.");
   assert.deepEqual(m72.buttons, ["Close"], "no download without an inspection");
   assert.deepEqual(m72.badges, ["", "2", ""]);

@@ -465,3 +465,20 @@ describe("the welcome page", () => {
     expect(state.calls.filter((call) => call.startsWith("tab:"))).toEqual(["tab:chrome-extension://ext/welcome.html"]);
   });
 });
+
+describe("the list of detected videos", () => {
+  const KEY = "downdeck_streams_v1";
+  const saved = () => new Promise((resolve) => setTimeout(resolve, 230));
+  const video = (tabId: number) => ({ tabId, url: `https://example.com/${tabId}.m3u8`, kind: "hls" });
+
+  it("is written after a new address only when that tab had a video", async () => {
+    const { browser } = await start({ stored: { [KEY]: { entries: [video(7), video(8)] } } });
+    const set = vi.spyOn(browser.storage.session, "set");
+    browser.tabs.onUpdated.fire(9, { url: "https://example.com/" });
+    await saved();
+    expect(set.mock.calls.filter(([values]) => KEY in values)).toEqual([]);
+    browser.tabs.onUpdated.fire(7, { url: "https://example.com/" });
+    await saved();
+    expect(browser.storage.session.data[KEY]).toEqual({ entries: [video(8)] });
+  });
+});
