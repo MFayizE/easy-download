@@ -117,7 +117,7 @@
             <Icon name="ban" size={16} /> Cancel
           </button>
         {/if}
-        <button class="btn small ghost danger" type="button" onclick={onRemove}>
+        <button class="btn small ghost danger remove" type="button" onclick={onRemove}>
           <Icon name="trash" size={16} /> Remove
         </button>
       </div>
@@ -236,6 +236,10 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+  }
+  /* The others come and go with the state. This one must not move under the pointer. */
+  .remove {
+    margin-left: auto;
   }
   .tabs {
     display: flex;

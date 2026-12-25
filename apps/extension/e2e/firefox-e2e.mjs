@@ -444,7 +444,7 @@ try {
       });
       const choices = [...panel.querySelectorAll("option")].map((o) => o.textContent);
       const failure = await until("answer", () => panel.querySelector('[role="alert"]')?.textContent);
-      const buttons = [...panel.querySelectorAll("button")].map((b) => b.textContent.trim());
+      const buttons = [...panel.querySelectorAll("button")].map((b) => b.ariaLabel ?? b.textContent.trim());
       await api.tabs.remove(page.id);
 
       const badge = async (tab, text) => {
