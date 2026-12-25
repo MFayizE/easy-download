@@ -10,6 +10,7 @@
   import {
     dedupLinks,
     detectPaginationLinks,
+    expandPaginationSeries,
     expandSequence,
     filterLinksSlice,
     groupIntoPackages,
@@ -21,6 +22,7 @@
     type LinkPreset,
     type PackageGroupMode,
   } from "../../src/lib/linkgrabber";
+  import { MAX_PAGES, readPages, siteAccess } from "../../src/lib/morePages";
 
   const PRESETS: Array<{ id: LinkPreset; label: string }> = [
     { id: "all", label: "All links" },
@@ -55,6 +57,12 @@
   let seqInput = $state("");
   let seqError = $state("");
 
+  /** Up to which page of the list the links are read. Empty: as far as this page shows. */
+  let lastPage = $state<number | null>(null);
+  let reading = $state<{ page: number; stop: AbortController } | null>(null);
+  /** The access to the website was there before, so it stays. */
+  let hadAccess = true;
+
   let includeCookies = $state(false);
   let startPaused = $state(false);
   let sending = $state(false);
@@ -71,6 +79,8 @@
   );
   const packages = $derived(groupIntoPackages(filteredItems, groupMode, groupRegex));
   const paginationLinks = $derived(detectPaginationLinks(allItems, pageUrl));
+  const thisPage = $derived(detectPaginationLinks([{ url: pageUrl }], pageUrl)[0]?.pageNumber ?? 1);
+  const farthest = $derived(Math.min(MAX_PAGES, paginationLinks.at(-1)?.pageNumber ?? 1));
   const selectedCount = $derived(selectedIds.size);
   const counts = $derived.by(() => {
     const out: Partial<Record<GrabberItem["preset"] | "all", number>> = { all: allItems.length };
@@ -93,6 +103,47 @@
 
   function openPaginationTab(url: string): void {
     void browser.tabs?.create?.({ url }).catch(() => {});
+  }
+
+  /** Reads the links of the other pages too. The browser asks for the access to this website first. */
+  async function collectPages(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    const list = paginationLinks.map((link) => link.url);
+    const site = siteAccess(list[0] ?? "");
+    if (reading || !site) return;
+    // At once: the browser shows its question only in the handler of a click.
+    const access = { origins: [site] };
+    const granted = browser.permissions.request(access);
+    const stop = new AbortController();
+    const pages = expandPaginationSeries(list, lastPage ?? farthest)
+      .map((url, i) => ({ url, page: i + 1 }))
+      .filter(({ page }) => page !== thisPage);
+    reading = { page: pages[0]?.page ?? 1, stop };
+    try {
+      if (!(await granted)) {
+        liveNotice = "Without the permission, the other pages are not read.";
+        return;
+      }
+      const found = await readPages(
+        pages.map(({ url }) => url),
+        allItems.map(({ url }) => url),
+        stop.signal,
+        (at) => (reading = { page: pages[at]?.page ?? at + 1, stop }),
+      );
+      const before = allItems.length;
+      allItems = dedupLinks([...allItems, ...found.links]);
+      await applyFilter();
+      const added = (allItems.length - before).toLocaleString();
+      liveNotice =
+        found.pages > 0
+          ? `Added ${added} links from ${found.pages} more ${found.pages === 1 ? "page" : "pages"}.`
+          : "The other pages have no new links.";
+    } catch {
+      liveNotice = "The other pages could not be read.";
+    } finally {
+      reading = null;
+      if (!hadAccess) void browser.permissions.remove(access).catch(() => {});
+    }
   }
 
   async function applyFilter(): Promise<void> {
@@ -243,6 +294,8 @@
           const deduped = dedupLinks(payload.links);
           allItems = deduped;
           await applyFilter();
+          const site = siteAccess(paginationLinks[0]?.url ?? "");
+          if (site) hadAccess = await browser.permissions.contains({ origins: [site] });
         }
       } catch {
         liveNotice = "The links of the page could not be loaded.";
@@ -351,6 +404,29 @@
               <button type="button" class="btn small" onclick={() => openPaginationTab(pl.url)}>Open {pl.label}</button>
             {/each}
           </div>
+          <form onsubmit={(e) => void collectPages(e)}>
+            <label>
+              Up to page
+              <input
+                type="number"
+                class="input"
+                min="1"
+                max={MAX_PAGES}
+                placeholder={String(farthest)}
+                bind:value={lastPage}
+              />
+            </label>
+            {#if reading}
+              <button type="button" class="btn small" onclick={() => reading?.stop.abort()}>Stop</button>
+            {:else}
+              <button type="submit" class="btn small primary">Collect their links</button>
+            {/if}
+          </form>
+          <p class="hint" role="status">
+            {reading
+              ? `Reading page ${reading.page}…`
+              : "Each page opens for a moment in a tab in the background."}
+          </p>
         </section>
       {/if}
     </aside>
@@ -616,6 +692,17 @@
     flex-wrap: wrap;
     gap: 6px;
     margin-top: var(--sp-2);
+  }
+  .pages form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: var(--sp-3) 0 var(--sp-1);
+  }
+  .pages input {
+    width: 60px;
+    margin-left: var(--sp-1);
   }
   h2 {
     font-size: var(--fs-sm);

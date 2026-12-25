@@ -334,9 +334,13 @@ function withPageNumber(link: URL, n: number): string | null {
   return url.href;
 }
 
+/** Whether the link leads to a page of a list, and not to something on it. */
+export function isListPage(raw: string): boolean {
+  const link = parseHttpUrl(raw);
+  return link !== null && withPageNumber(link, 1) !== null;
+}
+
 /**
- * NOT USED: nothing in the extension calls this yet.
- *
  * Takes the first link with a page number (`?page=2`, `?p=2`, `/page/2`) and returns the addresses of the
  * pages 1, 2, 3 and so on of that list, `maxPages` of them and never more than 50. It asks no server, so
  * the last ones may not exist. Without such a link the result is empty.
