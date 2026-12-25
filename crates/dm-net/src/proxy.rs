@@ -10,8 +10,9 @@ use crate::dns::resolve_and_validate;
 /// Hard maximum size for HTTP proxy `CONNECT` response headers (`16 KiB`).
 const MAX_CONNECT_RESPONSE_BYTES: usize = 16 * 1024;
 
-/// Standard RFC 4648 base64 encoder (used strictly for `Proxy-Authorization: Basic`).
-pub(crate) fn encode_base64(input: &[u8]) -> String {
+/// Standard RFC 4648 base64 encoder.
+#[must_use]
+pub fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {

@@ -94,7 +94,6 @@ pub struct YtDlpOptions {
 }
 
 /// Options controlling locked `FFmpeg` remux & conversion recipes (`OD-4.1`, Phase 9 M9.5).
-/// Nothing calls the last three yet: `ExtractMp3`, `ConvertMp4H264` and `Trim`.
 #[derive(Debug, Clone)]
 pub enum FfmpegRecipe {
     /// Lossless stream copy to MP4 with web-friendly faststart moov atom.
@@ -117,14 +116,35 @@ pub enum FfmpegRecipe {
         dst: PathBuf,
         bitrate_kbps: u16,
     },
-    /// Transcode to broadly compatible 8-bit H.264/AAC MP4 with `+faststart`.
-    ConvertMp4H264 { src: PathBuf, dst: PathBuf },
-    /// Lossless stream-copy trim from `start_secs` for `duration_secs`.
+    /// An MP4 with 8-bit H.264, AAC and `+faststart`, which every player knows.
+    ConvertMp4H264 {
+        src: PathBuf,
+        dst: PathBuf,
+        video: H264,
+        /// The sound is AAC already.
+        copy_audio: bool,
+    },
+    /// Lossless stream-copy trim from `start_secs` for `duration_secs`. `dst` is the same kind of
+    /// file as `src`.
     Trim {
         src: PathBuf,
         dst: PathBuf,
         start_secs: u64,
         duration_secs: u64,
+    },
+}
+
+/// How [`FfmpegRecipe::ConvertMp4H264`] makes the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum H264 {
+    /// It is H.264 already.
+    Copy,
+    /// `libx264` with a constant quality.
+    X264,
+    /// Another encoder, which only knows a size per second.
+    Encoder {
+        name: &'static str,
+        bits_per_second: u64,
     },
 }
 
@@ -276,6 +296,10 @@ pub fn build_ffmpeg_remux_args(recipe: &FfmpegRecipe) -> Vec<OsString> {
     const FASTSTART: [&str; 2] = ["-movflags", "+faststart"];
     const COPY: [&str; 2] = ["-c", "copy"];
     const BOTH_INPUTS: [&str; 4] = ["-map", "0", "-map", "1"];
+    // A downloaded file may be a playlist in truth, which must not make FFmpeg open addresses.
+    const ONLY_FILES: [&str; 2] = ["-protocol_whitelist", "file"];
+    // The picture of an H.264 video has even sides.
+    const EVEN_SIDES: [&str; 2] = ["-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2"];
     match recipe {
         FfmpegRecipe::RemuxFaststart { src, dst } => {
             ffmpeg_args(&[], &[src], &[&COPY, &FASTSTART], dst)
@@ -307,15 +331,40 @@ pub fn build_ffmpeg_remux_args(recipe: &FfmpegRecipe) -> Vec<OsString> {
         } => {
             let bitrate = format!("{}k", bitrate_kbps.clamp(&64, &320));
             let audio = ["-vn", "-c:a", "libmp3lame", "-b:a", &bitrate];
-            ffmpeg_args(&[], &[src], &[&audio], dst)
+            ffmpeg_args(&ONLY_FILES, &[src], &[&audio], dst)
         }
-        FfmpegRecipe::ConvertMp4H264 { src, dst } => {
+        FfmpegRecipe::ConvertMp4H264 {
+            src,
+            dst,
+            video,
+            copy_audio,
+        } => {
             // Most players cannot show H.264 with 10 bits, which a 10-bit source would give.
-            let video = [
-                "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
-            ];
-            let audio = ["-c:a", "aac", "-b:a", "192k"];
-            ffmpeg_args(&[], &[src], &[&video, &audio, &FASTSTART], dst)
+            const EIGHT_BITS: [&str; 2] = ["-pix_fmt", "yuv420p"];
+            let bits;
+            let video: Vec<&str> = match video {
+                H264::Copy => vec!["-c:v", "copy"],
+                H264::X264 => vec!["-c:v", "libx264", "-preset", "medium", "-crf", "20"],
+                H264::Encoder {
+                    name,
+                    bits_per_second,
+                } => {
+                    bits = bits_per_second.to_string();
+                    vec!["-c:v", name, "-b:v", &bits]
+                }
+            };
+            let encoded: [&[&str]; 2] = if video == ["-c:v", "copy"] {
+                [&[], &[]]
+            } else {
+                [&EIGHT_BITS, &EVEN_SIDES]
+            };
+            let audio: &[&str] = if *copy_audio {
+                &["-c:a", "copy"]
+            } else {
+                &["-c:a", "aac", "-b:a", "192k"]
+            };
+            let output = [&video, encoded[0], encoded[1], audio, &FASTSTART];
+            ffmpeg_args(&ONLY_FILES, &[src], &output, dst)
         }
         FfmpegRecipe::Trim {
             src,
@@ -325,12 +374,16 @@ pub fn build_ffmpeg_remux_args(recipe: &FfmpegRecipe) -> Vec<OsString> {
         } => {
             let start = start_secs.to_string();
             let duration = duration_secs.max(&1).to_string();
-            ffmpeg_args(
-                &["-ss", &start],
-                &[src],
-                &[&["-t", &duration], &COPY, &FASTSTART],
-                dst,
-            )
+            let before = [ONLY_FILES[0], ONLY_FILES[1], "-ss", &start];
+            // FFmpeg refuses this option for other kinds of files.
+            let mp4 = dst.extension().is_some_and(|ext| {
+                ["mp4", "m4v", "m4a", "mov"]
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+            });
+            let faststart: &[&str] = if mp4 { &FASTSTART } else { &[] };
+            let output = [&["-t", &duration], &COPY[..], faststart];
+            ffmpeg_args(&before, &[src], &output, dst)
         }
     }
 }
@@ -471,6 +524,13 @@ pub(crate) fn prepare_command(
     cmd
 }
 
+/// A command without a private folder, for a program that writes no temporary files.
+pub(super) fn prepare_plain(exe: &Path, args: &[OsString]) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.args(args);
+    cmd
+}
+
 /// Runs `cmd` as [`run_process_tree_with_cancel`] describes.
 pub(crate) async fn run_command(
     cmd: Command,
@@ -495,7 +555,7 @@ fn forward_lines(on_line: mpsc::Sender<String>) -> impl FnOnce(ChildStdout) + Se
 
 /// What happens to programs that the ended one had started and left behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Leftovers {
+pub(super) enum Leftovers {
     /// They go on where the system allows it. A hook may start an app on purpose.
     Keep,
     /// They are ended, so that they cannot hold the output open.
@@ -504,7 +564,7 @@ enum Leftovers {
 
 /// Runs `cmd` as a process tree of its own until it ends or `cancel` ends all of it. `read` gets the
 /// output on a thread of its own; its result is `None` when it is not done soon after the program.
-async fn run_child<T: Send + 'static>(
+pub(super) async fn run_child<T: Send + 'static>(
     mut cmd: Command,
     cancel: CancellationToken,
     leftovers: Leftovers,
@@ -724,7 +784,7 @@ const NO_FFMPEG: &str = "no-approved-ffmpeg";
 const NO_RUNTIME_HINT: &str = "This site needs a JavaScript runtime: install Deno, or approve a \
      local Deno or Node, in Settings under Media & Sidecars";
 
-/// Convenience helper invoking a verified `FFmpeg` sidecar with lossless recipes.
+/// Runs a verified `FFmpeg` with one of the recipes. [`parse_ffmpeg_progress`] reads its lines.
 pub async fn run_ffmpeg_remux(
     verified: &VerifiedSidecar,
     recipe: &FfmpegRecipe,

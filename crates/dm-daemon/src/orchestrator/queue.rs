@@ -1,6 +1,7 @@
 //! The waiting line: downloads without a free place, downloads that try again after a network
 //! failure, and what continues after a restart of the daemon.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,7 +11,7 @@ use dm_protocol::v1::DownloadState;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::{DownloadManager, handoff};
+use super::{DownloadManager, RunningTaskEntry, handoff};
 
 /// Settings key of the downloads that a shutdown interrupted (JSON list of ids).
 const INTERRUPTED_KEY: &str = "interrupted_downloads_v1";
@@ -31,6 +32,16 @@ pub(super) struct Waiting {
     restart_from_zero: bool,
     /// Set after a network failure.
     not_before: Option<Instant>,
+}
+
+impl Waiting {
+    pub(super) fn now(id: String) -> Self {
+        Self {
+            id,
+            restart_from_zero: false,
+            not_before: None,
+        }
+    }
 }
 
 /// Tries since the last progress of one download.
@@ -88,8 +99,14 @@ impl DownloadManager {
         )
     }
 
+    /// Whether `id` can start next to what is running: there is a place, also in its queue.
+    fn has_place(&self, id: &str, running: &HashMap<String, RunningTaskEntry>) -> bool {
+        running.len() < self.max_running() && self.queues.admits(id, running.keys())
+    }
+
     /// `true` when it was in the line.
     pub(super) fn remove_from_queue(&self, id: &str) -> bool {
+        self.queues.release(id);
         self.pending_queue.lock().is_ok_and(|mut queue| {
             let before = queue.len();
             queue.retain(|w| w.id != id);
@@ -116,9 +133,9 @@ impl DownloadManager {
                     break;
                 };
                 let now = Instant::now();
-                let ready = queue
-                    .iter()
-                    .position(|w| w.not_before.is_none_or(|at| at <= now));
+                let ready = queue.iter().position(|w| {
+                    w.not_before.is_none_or(|at| at <= now) && self.has_place(&w.id, &running)
+                });
                 ready.and_then(|place| queue.remove(place))
             };
             let Some(next) = next else {
@@ -133,7 +150,7 @@ impl DownloadManager {
         let full = self
             .running
             .lock()
-            .is_ok_and(|running| running.len() >= self.max_running());
+            .is_ok_and(|running| !self.has_place(id, &running));
         if !full || from == DownloadState::Queued {
             return;
         }
@@ -146,7 +163,7 @@ impl DownloadManager {
         }
     }
 
-    /// Starts a download now, or puts it in the line when all places are taken.
+    /// Starts a download now, or puts it in the line when it has no place.
     pub(super) fn spawn_download_runner(self: &Arc<Self>, id: String, restart_from_zero: bool) {
         {
             let Ok(running) = self.running.lock() else {
@@ -158,15 +175,14 @@ impl DownloadManager {
             let Ok(mut queue) = self.pending_queue.lock() else {
                 return;
             };
-            if running.len() >= self.max_running() {
+            if !self.has_place(&id, &running) {
                 if let Some(waiting) = queue.iter_mut().find(|w| w.id == id) {
                     waiting.not_before = None;
                     waiting.restart_from_zero |= restart_from_zero;
                 } else {
                     queue.push_back(Waiting {
-                        id,
                         restart_from_zero,
-                        not_before: None,
+                        ..Waiting::now(id)
                     });
                 }
                 return;

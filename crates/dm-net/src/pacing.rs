@@ -5,8 +5,8 @@
 //! order, one of them sleeps on a timer and the rest on a lock: nothing spins. A change of the
 //! limit wakes the sleeper at once. Without a limit, `take` is one atomic load.
 
-use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, watch};
@@ -32,6 +32,8 @@ pub struct BandwidthPacer {
     schedule: StdMutex<Option<Schedule>>,
     /// Held by the one waiter that watches the clock. The lock is fair, so this is the queue.
     turn: Mutex<()>,
+    /// What passes here has to pass this one, too.
+    outer: Option<Arc<BandwidthPacer>>,
 }
 
 impl Default for BandwidthPacer {
@@ -41,11 +43,21 @@ impl Default for BandwidthPacer {
             limit: watch::Sender::new(UNLIMITED),
             schedule: StdMutex::new(None),
             turn: Mutex::new(()),
+            outer: None,
         }
     }
 }
 
 impl BandwidthPacer {
+    /// A limit for some of the transfers that share `outer`. The lower one of the two counts.
+    #[must_use]
+    pub fn within(outer: Arc<BandwidthPacer>) -> Self {
+        Self {
+            outer: Some(outer),
+            ..Self::default()
+        }
+    }
+
     /// Bytes per second for all transfers together; `None` is no limit, `Some(0)` holds them.
     pub fn set_limit(&self, bps: Option<u64>) {
         let bps = bps.unwrap_or(UNLIMITED);
@@ -56,7 +68,9 @@ impl BandwidthPacer {
 
     #[must_use]
     pub fn limit(&self) -> Option<u64> {
-        Some(self.fast.load(Ordering::Acquire)).filter(|bps| *bps != UNLIMITED)
+        let own = Some(self.fast.load(Ordering::Acquire)).filter(|bps| *bps != UNLIMITED);
+        let outer = self.outer.as_ref().and_then(|outer| outer.limit());
+        own.into_iter().chain(outer).min()
     }
 
     /// `true` while no byte may pass.
@@ -69,11 +83,22 @@ impl BandwidthPacer {
     pub async fn wait_while_on_hold(&self) {
         // The sender lives in `self`, so this cannot fail.
         let _ = self.limit.subscribe().wait_for(|bps| *bps != 0).await;
+        if let Some(outer) = &self.outer {
+            Box::pin(outer.wait_while_on_hold()).await;
+        }
     }
 
     /// Accounts for `bytes` just received and waits until they fit the limit. Returns the time
     /// waited. Dropping the future gives up the place in the queue without accounting anything.
     pub async fn take(&self, bytes: usize) -> Duration {
+        let own = self.take_here(bytes).await;
+        match &self.outer {
+            Some(outer) => own + outer.take_here(bytes).await,
+            None => own,
+        }
+    }
+
+    async fn take_here(&self, bytes: usize) -> Duration {
         if self.fast.load(Ordering::Acquire) == UNLIMITED {
             return Duration::ZERO;
         }

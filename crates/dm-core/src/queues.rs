@@ -1,7 +1,5 @@
 //! Named Download Queues & schedule window evaluation (Phase 9, Milestone 9.3).
 //!
-//! Nothing calls this yet: the daemon has one queue, and no setting creates another.
-//!
 //! Pure, I/O-free queue registry supporting independent concurrency limits, speed caps,
 //! and overnight/custom hour windows (`schedule_start_hour..schedule_end_hour`), plus
 //! safe mirror URL deduplication.

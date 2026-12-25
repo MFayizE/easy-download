@@ -43,8 +43,11 @@ async fn every_enabled_step_runs_after_a_real_download() {
     let done = bed.finished(&id).await;
     assert_eq!(done.summary.state, DownloadState::Completed);
     assert_eq!(
-        (done.postproc_status.as_deref(), done.postproc_message),
-        (Some("ok"), None)
+        (
+            done.postproc_status.as_deref(),
+            done.postproc_message.as_deref()
+        ),
+        (Some("ok"), Some("extracted to the folder data"))
     );
     let signature = done.signature.expect("signature");
     assert_eq!(signature.status, SignatureStatus::Verified);
@@ -56,7 +59,7 @@ async fn every_enabled_step_runs_after_a_real_download() {
     );
 
     assert_eq!(
-        std::fs::read(bed.files().join("inside.txt")).unwrap(),
+        std::fs::read(bed.files().join("data").join("inside.txt")).unwrap(),
         b"extracted content"
     );
     let note = std::fs::read_to_string(bed.hook_note()).unwrap();

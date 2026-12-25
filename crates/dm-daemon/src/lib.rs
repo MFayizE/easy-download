@@ -198,6 +198,8 @@ impl DaemonRuntime {
         );
 
         orchestrator::spawn_speed_governor(Arc::clone(&manager), shutdown.clone());
+        orchestrator::spawn_queue_clock(Arc::clone(&manager), shutdown.clone());
+        orchestrator::spawn_watcher(Arc::clone(&manager), shutdown.clone());
         metered::spawn_metered_watcher(
             Arc::clone(&manager),
             metered_source,

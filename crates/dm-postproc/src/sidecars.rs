@@ -14,6 +14,7 @@
 //! - System `PATH` detection is **suggestion-only** (never auto-executes, skips `.`,
 //!   download dirs, and temp dirs) until explicitly approved by canonical path.
 
+mod build;
 mod release;
 mod unpack;
 mod version;
@@ -74,6 +75,7 @@ impl SidecarKind {
     /// Whether this app installs and updates the tool itself on this system.
     pub fn has_managed_install(self) -> bool {
         release::asset_for_this_system(self).is_some()
+            || (self == Self::Ffmpeg && build::PinnedBuild::for_this_system().is_some())
     }
 
     /// Reads a tool name as used in routes and settings.
@@ -132,7 +134,7 @@ impl SidecarVariant {
     pub const fn license_disclosure(kind: SidecarKind, variant: Self) -> &'static str {
         match (kind, variant) {
             (SidecarKind::Ffmpeg, Self::Lgpl | Self::Upstream) => {
-                "FFmpeg LGPLv2.1+ optional external sidecar (lossless remux, faststart, subtitles, chapters, thumbnails)."
+                "FFmpeg (LGPLv2.1+) joins picture and sound, and converts or cuts videos. Downloaded separately from the builds of BtbN on GitHub."
             }
             (SidecarKind::Ffmpeg, Self::Gpl) => {
                 "FFmpeg GPLv3 optional external sidecar (includes libx264/libx265). Downloaded separately; never bundled in Downdeck."
@@ -174,6 +176,9 @@ pub struct SidecarRecord {
     pub origin: SidecarOrigin,
     pub version: Option<String>,
     pub approved_at_ms: u64,
+    /// The other files of the program with their SHA-256, by name, in the same folder.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub companions: BTreeMap<String, String>,
 }
 
 /// On-disk manifest schema for pinned sidecars (`sidecars.json`).
@@ -250,6 +255,8 @@ pub enum SidecarError {
     UnknownVersion(SidecarKind),
     #[error("the selected file does not answer `--version` as {name} does: {1}", name = .0.as_str())]
     NotTheProgram(SidecarKind, String),
+    #[error("{} is being installed already", .0.as_str())]
+    Busy(SidecarKind),
     #[error("there is no previous version of {} to return to", .0.as_str())]
     NoPreviousVersion(SidecarKind),
     #[error("network error downloading sidecar: {0}")]
@@ -281,6 +288,37 @@ pub struct SidecarManager {
     manifest_path: PathBuf,
     /// Held while `sidecars.json` is read, changed and written back.
     changing: Arc<Mutex<()>>,
+    installing: Arc<Mutex<BTreeMap<SidecarKind, InstallProgress>>>,
+}
+
+/// How much of a program is here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InstallProgress {
+    pub done: u64,
+    /// `0` until the size is known.
+    pub total: u64,
+}
+
+/// One running install. Its entry goes away with it, also after a failure.
+struct Installing {
+    kind: SidecarKind,
+    all: Arc<Mutex<BTreeMap<SidecarKind, InstallProgress>>>,
+}
+
+impl Installing {
+    fn report(&self, done: u64, total: u64) {
+        lock(&self.all).insert(self.kind, InstallProgress { done, total });
+    }
+}
+
+impl Drop for Installing {
+    fn drop(&mut self) {
+        lock(&self.all).remove(&self.kind);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl SidecarManager {
@@ -291,7 +329,25 @@ impl SidecarManager {
             sidecars_dir: dir,
             manifest_path,
             changing: Arc::new(Mutex::new(())),
+            installing: Arc::default(),
         }
+    }
+
+    /// The progress of an install that runs now.
+    pub fn install_progress(&self, kind: SidecarKind) -> Option<InstallProgress> {
+        lock(&self.installing).get(&kind).copied()
+    }
+
+    fn begin_install(&self, kind: SidecarKind) -> Result<Installing, SidecarError> {
+        let mut all = lock(&self.installing);
+        if all.contains_key(&kind) {
+            return Err(SidecarError::Busy(kind));
+        }
+        all.insert(kind, InstallProgress::default());
+        Ok(Installing {
+            kind,
+            all: Arc::clone(&self.installing),
+        })
     }
 
     pub fn sidecars_dir(&self) -> &Path {
@@ -304,7 +360,7 @@ impl SidecarManager {
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
-        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.changing)
     }
 
     pub fn load_manifest(&self) -> Result<SidecarManifest, SidecarError> {
@@ -426,6 +482,7 @@ impl SidecarManager {
             origin: SidecarOrigin::UserApprovedPath,
             version,
             approved_at_ms: now_ms(),
+            companions: BTreeMap::new(),
         };
         self.make_current(&record)
     }
@@ -510,7 +567,8 @@ impl SidecarManager {
     /// Installs or updates `yt-dlp` or Deno from its official release. The archive or program must
     /// match both the checksum file of the release and the digest published by GitHub before it is
     /// opened. `version` selects a release; without it Deno is installed at
-    /// [`INITIAL_DENO_VERSION`] and `yt-dlp` at the latest one.
+    /// [`INITIAL_DENO_VERSION`] and `yt-dlp` at the latest one. Of `FFmpeg` there is the one build
+    /// that this version of Downdeck knows by its hash.
     #[allow(clippy::too_many_arguments)]
     pub async fn install_release(
         &self,
@@ -523,6 +581,12 @@ impl SidecarManager {
     ) -> Result<(VerifiedSidecar, String), SidecarError> {
         if !license_accepted {
             return Err(SidecarError::LicenseNotAccepted);
+        }
+        let installing = self.begin_install(kind)?;
+        if kind == SidecarKind::Ffmpeg {
+            return self
+                .install_build(transport, source, version, &installing, cancel)
+                .await;
         }
         if !kind.has_managed_install() {
             return Err(SidecarError::NoManagedInstall(kind));
@@ -545,7 +609,9 @@ impl SidecarManager {
         let expected = source
             .agreed_sha256(transport, &release, cancel.clone())
             .await?;
-        let data = source.download(transport, &release, cancel).await?;
+        let data = source
+            .download(transport, &release, &installing, cancel)
+            .await?;
         let actual = sha256_hex_bytes(&data);
         if actual != expected {
             return Err(SidecarError::ChecksumMismatch { expected, actual });
@@ -553,18 +619,21 @@ impl SidecarManager {
         let manager = self.clone();
         let record_version = version.clone();
         let verified = tokio::task::spawn_blocking(move || {
+            let program = kind.candidate_exe_names()[0];
             manager.place_managed(
                 kind,
                 SidecarVariant::Upstream,
                 Some(record_version),
-                |out| {
-                    if release.asset.zipped {
-                        let program = kind.candidate_exe_names()[0];
-                        unpack::unpack_single_file(&data, program, MAX_PROGRAM_BYTES, out)?;
-                    } else {
-                        out.write_all(&data)?;
-                    }
-                    Ok(())
+                |folder| {
+                    let sha256 = write_program(&folder.join(program), |out| {
+                        if release.asset.zipped {
+                            unpack::unpack_single_file(&data, program, MAX_PROGRAM_BYTES, out)?;
+                        } else {
+                            out.write_all(&data)?;
+                        }
+                        Ok(())
+                    })?;
+                    Ok(BTreeMap::from([(program.to_owned(), sha256)]))
                 },
             )
         })
@@ -581,6 +650,9 @@ impl SidecarManager {
         kind: SidecarKind,
         cancel: CancellationToken,
     ) -> Result<UpdateCheck, SidecarError> {
+        if kind == SidecarKind::Ffmpeg {
+            return self.check_build(source);
+        }
         let release = source.find(transport, kind, None, cancel).await?;
         let installed = self
             .load_manifest()?
@@ -684,7 +756,12 @@ impl SidecarManager {
                 actual: actual_sha,
             });
         }
-        self.place_managed(kind, variant, version, |out| Ok(out.write_all(&bin_bytes)?))
+        let program = kind.candidate_exe_names()[0];
+        self.place_managed(kind, variant, version, |folder| {
+            let sha256 =
+                write_program(&folder.join(program), |out| Ok(out.write_all(&bin_bytes)?))?;
+            Ok(BTreeMap::from([(program.to_owned(), sha256)]))
+        })
     }
 
     /// Asks the installed program for its version and records it. An old or wrong program is taken
@@ -696,7 +773,7 @@ impl SidecarManager {
     ) -> Result<String, SidecarError> {
         let entry = self.load_manifest()?.entries.remove(&kind);
         let rec = entry.ok_or(SidecarError::NotInstalled(kind))?;
-        verify_binary_integrity(kind, &rec.path, &rec.sha256_hex, rec.origin)?;
+        verify_files(&rec)?;
         let checked = match self.ask_version(kind, &rec.path, cancel).await {
             Ok(version) => {
                 let version = version.to_string();
@@ -726,14 +803,15 @@ impl SidecarManager {
         checked
     }
 
-    /// Writes a program into a new folder and makes it the current version. Until the last step
-    /// `sidecars.json` names the old one, which is never touched.
+    /// Writes a program into a new folder and makes it the current version. `write` returns the
+    /// SHA-256 of each file it has written. Until the last step `sidecars.json` names the old
+    /// version, which is never touched.
     fn place_managed(
         &self,
         kind: SidecarKind,
         variant: SidecarVariant,
         version: Option<String>,
-        write: impl FnOnce(&mut HashingWriter) -> Result<(), SidecarError>,
+        write: impl FnOnce(&Path) -> Result<BTreeMap<String, String>, SidecarError>,
     ) -> Result<VerifiedSidecar, SidecarError> {
         ensure_private_dir(&self.sidecars_dir)?;
         let versions = self.sidecars_dir.join(VERSIONS_DIR);
@@ -741,30 +819,21 @@ impl SidecarManager {
         let folder = versions.join(format!("{}-{}", kind.as_str(), uuid::Uuid::now_v7()));
         dm_platform::create_private_dir(&folder)
             .map_err(|e| SidecarError::Io(io::Error::other(e.to_string())))?;
-        let path = folder.join(kind.candidate_exe_names()[0]);
+        let program = kind.candidate_exe_names()[0];
         let placed = (|| {
-            let mut out = HashingWriter {
-                file: File::create_new(&path)?,
-                hasher: Sha256::new(),
-            };
-            write(&mut out)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                out.file
-                    .set_permissions(fs::Permissions::from_mode(0o700))?;
-            }
-            out.file.sync_all()?;
-            let sha256_hex = hex_lower(&out.hasher.finalize());
-            drop(out.file);
+            let mut files = write(&folder)?;
+            let sha256_hex = files
+                .remove(program)
+                .ok_or_else(|| SidecarError::Archive(format!("{program} is missing")))?;
             self.make_current(&SidecarRecord {
                 kind,
-                path: path.clone(),
+                path: folder.join(program),
                 sha256_hex,
                 variant,
                 origin: SidecarOrigin::Managed,
                 version,
                 approved_at_ms: now_ms(),
+                companions: files,
             })
         })();
         if placed.is_err() {
@@ -775,7 +844,7 @@ impl SidecarManager {
 
     /// Pins `record` and keeps the version it replaces for one rollback.
     fn make_current(&self, record: &SidecarRecord) -> Result<VerifiedSidecar, SidecarError> {
-        verify_binary_integrity(record.kind, &record.path, &record.sha256_hex, record.origin)?;
+        verify_files(record)?;
         let _guard = self.lock();
         let kind = record.kind;
         let mut manifest = self.load_manifest()?;
@@ -795,12 +864,15 @@ impl SidecarManager {
         Ok(VerifiedSidecar::from(record))
     }
 
-    /// Deletes the file of a managed version that is no longer listed. Never a user's own file.
+    /// Deletes the files of a managed version that is no longer listed. Never a user's own file.
     fn discard(&self, record: &SidecarRecord) {
         if record.origin != SidecarOrigin::Managed || !record.path.starts_with(&self.sidecars_dir) {
             return;
         }
         let _ = fs::remove_file(&record.path);
+        for name in record.companions.keys() {
+            let _ = fs::remove_file(record.path.with_file_name(name));
+        }
         // Only the version's own folder is empty afterwards.
         if let Some(folder) = record.path.parent()
             && folder != self.sidecars_dir
@@ -866,8 +938,57 @@ impl From<&SidecarRecord> for VerifiedSidecar {
 
 fn verify_record(record: &SidecarRecord) -> Result<VerifiedSidecar, SidecarError> {
     check_minimum(record.kind, record.version.as_deref())?;
-    verify_binary_integrity(record.kind, &record.path, &record.sha256_hex, record.origin)?;
+    verify_files(record)?;
     Ok(VerifiedSidecar::from(record))
+}
+
+/// Checks the program and the files it loads. Windows also loads other libraries from the folder of
+/// a program, so nothing else may lie there.
+fn verify_files(record: &SidecarRecord) -> Result<(), SidecarError> {
+    let check = |path: &Path, sha256: &str| {
+        verify_binary_integrity(record.kind, path, sha256, record.origin)
+    };
+    check(&record.path, &record.sha256_hex)?;
+    if record.companions.is_empty() {
+        return Ok(());
+    }
+    for (name, sha256) in &record.companions {
+        check(&record.path.with_file_name(name), sha256)?;
+    }
+    for entry in fs::read_dir(record.path.parent().unwrap_or(&record.path))? {
+        let name = entry?.file_name();
+        let listed = Some(name.as_os_str()) == record.path.file_name()
+            || name
+                .to_str()
+                .is_some_and(|n| record.companions.contains_key(n));
+        if !listed {
+            return Err(SidecarError::TamperedBinary(
+                record.kind,
+                format!("`{}` does not belong to it", name.to_string_lossy()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Writes one file of a program, for the current user only, and returns its SHA-256.
+fn write_program(
+    path: &Path,
+    write: impl FnOnce(&mut HashingWriter) -> Result<(), SidecarError>,
+) -> Result<String, SidecarError> {
+    let mut out = HashingWriter {
+        file: File::create_new(path)?,
+        hasher: Sha256::new(),
+    };
+    write(&mut out)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        out.file
+            .set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    out.file.sync_all()?;
+    Ok(hex_lower(&out.hasher.finalize()))
 }
 
 /// The canonical path of a regular file that is not a link.
@@ -1036,6 +1157,26 @@ async fn fetch_bounded(
     allow_private_network: bool,
     cancel: CancellationToken,
 ) -> Result<Vec<u8>, SidecarError> {
+    fetch_reported(
+        transport,
+        url,
+        max_bytes,
+        allow_private_network,
+        cancel,
+        |_| {},
+    )
+    .await
+}
+
+/// As [`fetch_bounded`]. `on_bytes` hears how many bytes are here after each piece.
+async fn fetch_reported(
+    transport: &SecureHttpTransport,
+    url: &str,
+    max_bytes: usize,
+    allow_private_network: bool,
+    cancel: CancellationToken,
+    on_bytes: impl Fn(u64) + Send,
+) -> Result<Vec<u8>, SidecarError> {
     let mut stream = transport
         .open_range_stream_with_cancel(
             RangeRequest {
@@ -1062,6 +1203,7 @@ async fn fetch_bounded(
             )));
         }
         out.extend_from_slice(&chunk);
+        on_bytes(out.len() as u64);
     }
     Ok(out)
 }

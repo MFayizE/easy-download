@@ -1082,6 +1082,7 @@ async fn restart_from_zero_discards_staged_data_and_still_completes() {
         &id,
         ResumeRequest {
             restart_from_zero: true,
+            queue: None,
         },
     )
     .await

@@ -45,7 +45,9 @@
         "error_code": null,
         "created_at": 1797619200000,
         "updated_at": 1797619205000,
-        "completed_at": null
+        "completed_at": null,
+        "queue": "night",
+        "extract": true
       }
     ],
     "next_cursor": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6b"
@@ -160,7 +162,30 @@
       "type": "QueueDrainedPowerAction",
       "action": "sleep",
       "countdown_secs": 60
+    },
+    {
+      "type": "ActionsChanged",
+      "id": "0190a3f2-7b1c-7d2e-9a4b-1c2d3e4f5a6c",
+      "status": "needs_password",
+      "message": "This archive needs a password"
     }
+  ],
+  "queues": [
+    {
+      "id": "night",
+      "name": "Night",
+      "max_concurrent": 1,
+      "max_bps": 5000000,
+      "schedule_start_hour": 23,
+      "schedule_end_hour": 7,
+      "enabled": true
+    }
+  ],
+  "mediaRecipes": [
+    { "kind": "mp3" },
+    { "kind": "mp4" },
+    { "kind": "cut", "start_secs": 5, "end_secs": 65 },
+    { "kind": "stop" }
   ],
   "ruleTest": {
     "matched": true,
@@ -196,8 +221,9 @@
     "name": "ffmpeg",
     "installed": false,
     "license_disclosure": "FFmpeg LGPLv2.1+ optional external sidecar.",
-    "managed_install": false,
-    "below_minimum": false
+    "managed_install": true,
+    "below_minimum": false,
+    "installing": { "done_bytes": 20000000, "total_bytes": 82800000 }
   },
   "sidecarUpdate": {
     "installed": "2.9.9",

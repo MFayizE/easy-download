@@ -12,9 +12,10 @@ use dm_core::sanitize::{SafeDestPath, resolve_safe_dest};
 use dm_core::traits::MetadataStore as _;
 use dm_db::SigningKeyRow;
 use dm_ipc::ApiError;
+use dm_postproc::archive::ArchiveFormat;
 use dm_postproc::checksum::{SiblingAccess, fetch_sibling_signature};
 use dm_postproc::minisign::{self, MinisignError, PublicKey, Signature};
-use dm_postproc::postproc::CompletedDownloadCtx;
+use dm_postproc::postproc::{CompletedDownloadCtx, PostProcSettings};
 use dm_postproc::receipt::ReceiptSigner;
 use dm_protocol::ErrorCode;
 use dm_protocol::receipt::{RECEIPT_SCHEMA, Receipt};
@@ -28,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use super::handoff::is_deceptive;
+use super::unpacking::Plan;
 use super::{DownloadManager, EphemeralJobConfig, db_to_api_error, now_epoch_ms};
 
 /// Settings key prefix of a download's [`SignatureRecord`].
@@ -74,6 +76,8 @@ pub(super) enum FoundSignature {
 pub(super) struct ActionTask {
     cancel: CancellationToken,
     handle: JoinHandle<()>,
+    /// The user asked for this work on this file.
+    asked_for: bool,
 }
 
 /// A completed web download, for its post-download actions.
@@ -456,17 +460,39 @@ impl DownloadManager {
 
     // ----- post-download actions --------------------------------------------------------------
 
-    /// Records that actions will follow, before the row says `Completed`. Returns whether they do.
-    pub(super) async fn announce_actions(&self, id: &str, file: &Path) -> bool {
-        let wanted = self.postproc.current_settings_runtime().applies_to(file);
-        if wanted {
-            self.save_actions(id, "running", None).await;
+    /// The settings for the actions of one download, with what the user planned for it.
+    fn action_settings(&self, id: &str, plan: Option<&Plan>) -> PostProcSettings {
+        let mut settings = self.postproc.current_settings_runtime();
+        if let Some(plan) = plan {
+            settings.auto_extract = plan.extract;
+            settings.delete_archive_after_extract = plan.delete_archive;
+        } else {
+            settings.auto_extract = self.plans.wants(id, settings.auto_extract);
         }
-        wanted
+        settings
     }
 
-    async fn save_actions(&self, id: &str, status: &str, message: Option<String>) {
+    /// Whether anything follows when `file` is complete.
+    pub(super) fn has_actions(&self, id: &str, file: &Path) -> bool {
+        self.action_settings(id, None).applies_to(file)
+    }
+
+    /// Records that actions will follow, before the row says `Completed`.
+    pub(super) async fn announce_actions(&self, id: &str, file: &Path) {
+        if self.has_actions(id, file) {
+            self.save_actions(id, "running", None).await;
+        }
+    }
+
+    pub(super) async fn save_actions(&self, id: &str, status: &str, message: Option<String>) {
+        // Before the event, so that who reads the row because of it sees that it still waits.
+        self.plans.note_status(id, status, &self.store).await;
         let key = format!("{POSTPROC_KEY}:{id}");
+        self.emit(DownloadEvent::ActionsChanged {
+            id: id.to_owned(),
+            status: status.to_owned(),
+            message: message.clone(),
+        });
         let stored = match message {
             Some(text) => self.store.set_setting(&key, text).await,
             None => self.store.delete_setting(&key).await,
@@ -499,7 +525,8 @@ impl DownloadManager {
             total_bytes: Some(file.total_bytes),
             sha256_hex: file.sha256_hex,
             blake3_hex: Some(file.blake3_hex),
-            archive_password_label: None,
+            archive_password: None,
+            saved_passwords: Vec::new(),
             sibling: self.sibling_access(config),
             allow_private_for_test: self
                 .postproc
@@ -520,7 +547,12 @@ impl DownloadManager {
             }
             mgr.offer_power_action(0);
         });
-        tasks.insert(id.to_owned(), ActionTask { cancel, handle });
+        let task = ActionTask {
+            cancel,
+            handle,
+            asked_for: false,
+        };
+        tasks.insert(id.to_owned(), task);
     }
 
     async fn run_actions(&self, id: &str, ctx: CompletedDownloadCtx, cancel: CancellationToken) {
@@ -534,10 +566,39 @@ impl DownloadManager {
         if turn.is_err() {
             return;
         }
-        let settings = self.postproc.current_settings_runtime();
+        let plan = self.plans.take(id, &self.store).await;
+        let mut settings = self.action_settings(id, plan.as_ref());
+        let mut ctx = ctx;
+        let mut others = Vec::new();
+        if settings.auto_extract && ArchiveFormat::detect(&ctx.file_path).is_some() {
+            others = self.missing_parts(id, &ctx.file_path).await;
+            settings.auto_extract = others.is_empty();
+            if let Some(plan) = plan.as_ref().filter(|_| !others.is_empty()) {
+                self.leave_to_other_parts(&others, plan).await;
+            }
+            ctx.archive_password = plan.and_then(|plan| plan.password);
+            let service = Arc::clone(&self.postproc);
+            ctx.saved_passwords = tokio::task::spawn_blocking(move || {
+                let saved = service.saved_archive_passwords();
+                saved.into_iter().map(dm_protocol::Redacted::new).collect()
+            })
+            .await
+            .unwrap_or_default();
+            if settings.auto_extract {
+                self.save_actions(id, "running", Some("Extracting".to_owned()))
+                    .await;
+            }
+        }
         let report = self.postproc.processor.run(&settings, &ctx, cancel).await;
-        let message = report.message();
-        self.save_actions(id, &report.status, message).await;
+        let status = if report.needs_password {
+            "needs_password"
+        } else {
+            &report.status
+        };
+        let waits = (!others.is_empty() && report.blocked_by.is_none())
+            .then(|| "Extracted when the other parts are complete".to_owned());
+        self.save_actions(id, status, report.message().or(waits))
+            .await;
         let _ = self
             .store
             .update_postproc_result(
@@ -556,6 +617,66 @@ impl DownloadManager {
                     .map(|p| p.to_string_lossy().into_owned()),
             )
             .await;
+    }
+
+    /// Runs work on a complete file that the user asked for. `doing` says what it is, and `work`
+    /// returns the status and the text for the user. There is one piece of work for each download
+    /// at a time.
+    pub(super) async fn start_work<W, F>(
+        self: &Arc<Self>,
+        id: &str,
+        doing: String,
+        work: W,
+    ) -> Result<(), ApiError>
+    where
+        W: FnOnce(Arc<Self>, CancellationToken) -> F + Send + 'static,
+        F: Future<Output = (&'static str, String)> + Send + 'static,
+    {
+        let cancel = self.shutdown_token.child_token();
+        let (mgr, own_id, stop) = (Arc::clone(self), id.to_owned(), cancel.clone());
+        // The task waits until its entry exists and the download says what is done with it.
+        let (go, ready) = tokio::sync::oneshot::channel::<()>();
+        {
+            let mut tasks = self
+                .actions
+                .lock()
+                .map_err(|_| ApiError::internal("lock poisoned"))?;
+            if tasks.contains_key(id) {
+                return Err(ApiError::conflict(
+                    ErrorCode::Conflict,
+                    "other work on this file is not done yet",
+                ));
+            }
+            let handle = tokio::spawn(async move {
+                let _ = ready.await;
+                let (status, message) = work(Arc::clone(&mgr), stop).await;
+                mgr.save_actions(&own_id, status, Some(message)).await;
+                if let Ok(mut tasks) = mgr.actions.lock() {
+                    tasks.remove(&own_id);
+                }
+                mgr.offer_power_action(0);
+            });
+            let task = ActionTask {
+                cancel,
+                handle,
+                asked_for: true,
+            };
+            tasks.insert(id.to_owned(), task);
+        }
+        self.save_actions(id, "running", Some(doing)).await;
+        let _ = go.send(());
+        Ok(())
+    }
+
+    /// Stops the work that the user asked for. Checks go on.
+    pub(super) async fn stop_work(&self, id: &str) {
+        let runs = self
+            .actions
+            .lock()
+            .is_ok_and(|tasks| tasks.get(id).is_some_and(|task| task.asked_for));
+        if runs {
+            self.stop_actions(id).await;
+        }
     }
 
     /// Stops the actions of a download and waits for them.

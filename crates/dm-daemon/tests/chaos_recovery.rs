@@ -846,6 +846,7 @@ async fn simulated_enospc_and_external_ddpart_corruption_are_handled_safely() {
             &enq_b.id,
             ResumeRequest {
                 restart_from_zero: true,
+                queue: None,
             },
         )
         .await
@@ -1276,6 +1277,8 @@ async fn max_concurrent_downloads_keeps_excess_downloads_queued() {
             sqlite_synchronous_full: None,
             pause_on_metered: None,
             overflow_dir: None,
+            queues: None,
+            watch_dir: None,
         })
         .await
         .expect("set max_concurrent_downloads=1");

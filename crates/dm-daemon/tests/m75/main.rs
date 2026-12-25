@@ -4,6 +4,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 mod after_download;
+mod extraction;
 mod overflow;
 mod provenance;
 mod remote;

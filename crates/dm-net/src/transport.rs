@@ -153,6 +153,15 @@ impl SecureHttpTransport {
         }
     }
 
+    /// The same transport with `pacer` for the bodies that are read through it.
+    #[must_use]
+    pub fn paced_by(&self, pacer: Arc<BandwidthPacer>) -> Self {
+        Self {
+            pacer,
+            ..self.clone()
+        }
+    }
+
     fn redirect_policy(&self, allow_private_network: bool) -> RedirectPolicy {
         RedirectPolicy {
             max_hops: self.config.max_redirect_hops,
@@ -196,6 +205,12 @@ impl SecureHttpTransport {
     #[must_use]
     pub fn pacer(&self) -> &BandwidthPacer {
         &self.pacer
+    }
+
+    /// The same, for [`BandwidthPacer::within`].
+    #[must_use]
+    pub fn shared_pacer(&self) -> Arc<BandwidthPacer> {
+        Arc::clone(&self.pacer)
     }
 
     /// Exposes the isolated H3 driver (e.g. to inspect circuit-breaker or

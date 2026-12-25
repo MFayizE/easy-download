@@ -1836,6 +1836,8 @@ mod tests {
                 updated_at: 1_000,
                 completed_at: None,
                 pause_reason: None,
+                queue: None,
+                extract: None,
             },
             final_url: None,
             referrer_url: referrer.map(str::to_owned),
@@ -1918,6 +1920,8 @@ mod tests {
                     sqlite_synchronous_full: false,
                     pause_on_metered: false,
                     overflow_dir: None,
+                    queues: Vec::new(),
+                    watch_dir: None,
                 })
             })
         }

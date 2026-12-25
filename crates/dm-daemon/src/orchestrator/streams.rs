@@ -738,6 +738,7 @@ impl DownloadManager {
         let mut context =
             self.stream_context(&url, detail.referrer_url.clone(), &config, cancel.clone());
         context.meter = self.meter(id);
+        context.transport = self.paced_transport(id, &config);
         let plan = engine::plan(&context, &url, descriptor.selection()).await?;
         let estimate = plan.estimated_bytes();
         let fingerprint = engine::fingerprint(&plan);

@@ -51,14 +51,20 @@ use crate::protocols_api::{
 use crate::resume::{self, ResumeDescriptor, ResumeKind};
 
 mod after_download;
+mod convert;
 mod handoff;
 mod place;
 mod policies;
 pub use policies::spawn_speed_governor;
+pub use queues::spawn_queue_clock;
+pub use watching::spawn_watcher;
 mod queue;
+mod queues;
 mod speeds;
 mod streams;
 mod target;
+mod unpacking;
+mod watching;
 use speeds::Speeds;
 
 const SETTINGS_DB_KEY: &str = "global_settings_v1";
@@ -177,6 +183,11 @@ pub struct DownloadManager {
     /// Downloads that a shutdown stopped before [`Self::drain_for_shutdown`] took over `running`.
     stopped_early: Mutex<Vec<String>>,
     pending_queue: Mutex<VecDeque<queue::Waiting>>,
+    queues: queues::Queues,
+    /// What to do with archives when they are complete.
+    plans: unpacking::Plans,
+    /// The user chose another watch folder.
+    watch_wake: tokio::sync::Notify,
     /// Failed tries of downloads that wait after a network failure.
     tries: Mutex<HashMap<String, queue::Tries>>,
     /// Makes choosing a partial file and storing the choice one unit.
@@ -238,6 +249,8 @@ impl DownloadManager {
             sqlite_synchronous_full: false,
             pause_on_metered: false,
             overflow_dir: None,
+            queues: Vec::new(),
+            watch_dir: None,
         };
 
         // `<data>/downloads`, next to `<data>/sidecars`.
@@ -280,6 +293,8 @@ impl DownloadManager {
         if let Err(err) = store.interrupt_unfinished_postproc().await {
             warn!(error = %err, "failed marking interrupted post-download actions");
         }
+        let queues = queues::Queues::load(&store, loaded_settings.queues.clone()).await;
+        let plans = unpacking::Plans::load(&store).await;
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let manager = Self {
             store,
@@ -294,6 +309,9 @@ impl DownloadManager {
             running: Mutex::new(HashMap::new()),
             stopped_early: Mutex::new(Vec::new()),
             pending_queue: Mutex::new(VecDeque::new()),
+            queues,
+            plans,
+            watch_wake: tokio::sync::Notify::new(),
             tries: Mutex::new(HashMap::new()),
             target_lock: tokio::sync::Mutex::new(()),
             shutdown_token,
@@ -354,6 +372,7 @@ impl DownloadManager {
             let outcome = work.await;
             mgr.finish_protocol_job(&id_task, outcome, &cancel_task, &pause_task)
                 .await;
+            mgr.back_in_line(&id_task).await;
             mgr.leave_registry(&id_task);
             mgr.transfer_ended(&id_task);
             mgr.scrub_ephemeral(&id_task);
@@ -547,6 +566,8 @@ impl DownloadManager {
                 sqlite_synchronous_full: false,
                 pause_on_metered: false,
                 overflow_dir: None,
+                queues: Vec::new(),
+                watch_dir: None,
             },
             |g| g.clone(),
         )
@@ -748,6 +769,8 @@ impl DownloadManager {
         for key in DOWNLOAD_KEYS {
             let _ = self.store.delete_setting(&format!("{key}:{id}")).await;
         }
+        self.queues.forget(id, &self.store).await;
+        self.plans.take(id, &self.store).await;
     }
 
     fn start_runner_now(self: &Arc<Self>, id: String, restart_from_zero: bool) {
@@ -775,6 +798,7 @@ impl DownloadManager {
                 pause_clone,
             ))
             .await;
+            mgr.back_in_line(&id_clone).await;
             mgr.leave_registry(&id_clone);
             mgr.transfer_ended(&id_clone);
             mgr.drain_queue();
@@ -1586,8 +1610,7 @@ impl DownloadManager {
                 }
 
                 let completed_size = finalized.total_bytes.max(total_bytes);
-                let has_actions = self
-                    .announce_actions(id, Path::new(&finalized.final_path))
+                self.announce_actions(id, Path::new(&finalized.final_path))
                     .await;
                 let place_lock = self.place_locks.lock(id).await;
                 if let Err(err) = self
@@ -1615,7 +1638,8 @@ impl DownloadManager {
                     total_bytes: completed_size,
                     blake3_hex: finalized.blake3_hex.clone(),
                 });
-                if has_actions {
+                // The user can plan an extraction until now.
+                if self.has_actions(id, Path::new(&final_path)) {
                     let sha256_hex = detail
                         .expected_checksum
                         .filter(|c| c.algo == ChecksumAlgo::Sha256)
@@ -1799,7 +1823,7 @@ impl DownloadManager {
         let streamed_total = Arc::new(AtomicU64::new(0));
         let mut rate_limit_retries: u8 = 0;
         let meter = self.meter(id);
-        let transport = self.job_transport(eph);
+        let transport = self.paced_transport(id, eph);
         // Cross-origin credential hygiene (CVE-2026-64684 + G-P3-2): if the probe
         // redirected to a different origin, never reuse original cookies/auth/full Referer.
         let (worker_referrer, worker_headers) = dm_net::sanitize_for_final_url(
@@ -2055,7 +2079,7 @@ impl DownloadManager {
                         .await;
                     }
                     _ = telemetry_tick.tick(), if first_err.is_none() && !round_cancel.is_cancelled() => {
-                        if self.transport.pacer().is_on_hold() {
+                        if transport.pacer().is_on_hold() {
                             // The schedule may hold transfers for hours; a server would drop the
                             // idle connections, and that would look like a failure.
                             held = true;
@@ -2092,7 +2116,7 @@ impl DownloadManager {
                         });
                         // Under a speed limit every worker looks slow, and a second copy of the
                         // tail would only use up the limit.
-                        let limited = self.transport.pacer().limit().is_some();
+                        let limited = transport.pacer().limit().is_some();
                         if let Some(sole) = hedge_candidate.filter(|_| !limited) {
                             let already_hedged = hedged_segments
                                 .lock()
@@ -2198,7 +2222,7 @@ impl DownloadManager {
                     self.park_segments(id, handle, &shared_plan, downloaded_bytes, &final_segments)
                         .await;
                     tokio::select! {
-                        () = self.transport.pacer().wait_while_on_hold() => {}
+                        () = transport.pacer().wait_while_on_hold() => {}
                         () = cancel.cancelled() => {
                             return TransferOutcome::Paused {
                                 downloaded_bytes,
@@ -2375,8 +2399,8 @@ impl DownloadManager {
             detail.referrer_url.as_deref(),
             &eph.headers,
         );
-        let mut stream = match self
-            .job_transport(eph)
+        let transport = self.paced_transport(id, eph);
+        let mut stream = match transport
             .open_range_stream_with_cancel(
                 RangeRequest {
                     url: probe.final_url.clone(),
@@ -2438,7 +2462,7 @@ impl DownloadManager {
             let network = asked.elapsed();
             let bytes = chunk_res.as_ref().map_or(0, bytes::Bytes::len);
             let limit = cancel
-                .run_until_cancelled(self.transport.pacer().take(bytes))
+                .run_until_cancelled(transport.pacer().take(bytes))
                 .await
                 .unwrap_or_default();
             if cancel.is_cancelled() {
@@ -3014,7 +3038,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .list_downloads(&filter, limit, cursor.as_deref())
                 .await
                 .map_err(db_to_api_error)?;
-            mgr.add_pause_reasons(&mut items);
+            mgr.add_reasons(&mut items);
             for item in &mut items {
                 mgr.add_live_bytes(item);
             }
@@ -3092,7 +3116,7 @@ impl DaemonService for DaemonServiceAdapter {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
             let mut detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
-            mgr.add_pause_reasons(std::slice::from_mut(&mut detail.summary));
+            mgr.add_reasons(std::slice::from_mut(&mut detail.summary));
             mgr.add_live_bytes(&mut detail.summary);
             if detail.summary.state == DownloadState::Completed {
                 let presence = mgr
@@ -3164,6 +3188,7 @@ impl DaemonService for DaemonServiceAdapter {
     fn pause_all(&self) -> BoxFuture<'_, Result<u32, ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            mgr.queues.release_all();
             let queued_ids: Vec<String> = mgr
                 .pending_queue
                 .lock()
@@ -3227,7 +3252,13 @@ impl DaemonService for DaemonServiceAdapter {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
             let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
-            match detail.summary.state {
+            let state = detail.summary.state;
+            if let Some(queue) = &req.queue
+                && !matches!(state, DownloadState::Completed | DownloadState::Cancelled)
+            {
+                mgr.move_to_queue(&id, queue).await?;
+            }
+            match state {
                 DownloadState::Paused | DownloadState::Failed | DownloadState::Queued => {
                     if mgr.running.lock().is_ok_and(|m| m.contains_key(&id)) {
                         return Ok(());
@@ -3243,10 +3274,11 @@ impl DaemonService for DaemonServiceAdapter {
                         .map_err(db_to_api_error)?;
                     mgr.override_metered(&id).await;
                     mgr.forget_tries(&id);
-                    mgr.show_waiting(&id, detail.summary.state).await;
+                    mgr.show_waiting(&id, state).await;
                     mgr.spawn_download_runner(id, req.restart_from_zero);
                     Ok(())
                 }
+                DownloadState::Running | DownloadState::Probing if req.queue.is_some() => Ok(()),
                 other => Err(ApiError::conflict(
                     ErrorCode::Conflict,
                     format!("cannot resume download in state {other:?}"),
@@ -3691,7 +3723,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .search_history(&query, presence, limit, offset)
                 .await
                 .map_err(db_to_api_error)?;
-            mgr.add_pause_reasons(&mut found.items);
+            mgr.add_reasons(&mut found.items);
             Ok(found)
         })
     }
@@ -3714,11 +3746,18 @@ impl DaemonService for DaemonServiceAdapter {
             if let Some(Some(dir)) = patch.overflow_dir.as_ref() {
                 patch.overflow_dir = Some(checked_overflow_dir(dir)?);
             }
+            if let Some(Some(dir)) = patch.watch_dir.as_ref() {
+                patch.watch_dir = Some(watching::checked(dir)?);
+            } else if patch.watch_dir.is_some() && dm_ipc::caller::is_remote() {
+                patch.watch_dir = None;
+            }
+            let queues = patch.queues.map(queues::checked).transpose()?;
             let updated = {
-                let mut g = mgr
+                let mut now = mgr
                     .settings
                     .write()
                     .map_err(|_| ApiError::internal("settings lock poisoned"))?;
+                let mut g = now.clone();
                 if let Some(dir) = patch.default_dest_dir {
                     g.default_dest_dir = dir;
                 }
@@ -3749,7 +3788,15 @@ impl DaemonService for DaemonServiceAdapter {
                 if let Some(v) = patch.overflow_dir {
                     g.overflow_dir = v;
                 }
-                g.clone()
+                if let Some(registry) = &queues {
+                    g.queues = queues::named(registry);
+                }
+                if let Some(v) = patch.watch_dir {
+                    g.watch_dir = v;
+                }
+                watching::refuse_download_folder(&g)?;
+                *now = g.clone();
+                g
             };
             let json =
                 serde_json::to_string(&updated).map_err(|e| ApiError::internal(e.to_string()))?;
@@ -3759,6 +3806,10 @@ impl DaemonService for DaemonServiceAdapter {
                 .map_err(db_to_api_error)?;
             mgr.refresh_speed_limit();
             mgr.metered.wake();
+            if let Some(registry) = queues {
+                mgr.queues.set(registry);
+            }
+            mgr.watch_wake.notify_one();
             mgr.drain_queue();
             debug!("updated daemon global settings");
             Ok(updated)
@@ -4137,6 +4188,12 @@ impl DaemonService for DaemonServiceAdapter {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
             mgr.refuse_failed_signature(&id).await?;
+            if let Some(recipe) = req.media {
+                return mgr.work_on_media(&id, recipe).await;
+            }
+            if req.background {
+                return mgr.extract_in_background(&id, req).await;
+            }
             mgr.postproc
                 .extract_download(&mgr.store, Some(&mgr.verifier), &id, req)
                 .await
@@ -4174,8 +4231,11 @@ impl DaemonService for DaemonServiceAdapter {
         kind: String,
         req: dm_protocol::v1::VaultWriteRequest,
     ) -> BoxFuture<'_, Result<(), ApiError>> {
-        let pp = Arc::clone(&self.0.postproc);
-        Box::pin(async move { pp.vault_set(&kind, &req) })
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            mgr.postproc.vault_set(&kind, &req)?;
+            mgr.postproc.save_archive_labels(&mgr.store).await
+        })
     }
 
     fn vault_delete(
@@ -4183,8 +4243,11 @@ impl DaemonService for DaemonServiceAdapter {
         kind: String,
         label: Option<String>,
     ) -> BoxFuture<'_, Result<(), ApiError>> {
-        let pp = Arc::clone(&self.0.postproc);
-        Box::pin(async move { pp.vault_delete(&kind, label.as_deref()) })
+        let mgr = Arc::clone(&self.0);
+        Box::pin(async move {
+            mgr.postproc.vault_delete(&kind, label.as_deref())?;
+            mgr.postproc.save_archive_labels(&mgr.store).await
+        })
     }
 
     fn set_power_action(

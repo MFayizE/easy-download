@@ -98,7 +98,12 @@ async fn the_routes_refuse_what_the_app_must_not_do() {
         .filter(|s| s.managed_install)
         .map(|s| s.name.as_str())
         .collect();
-    assert_eq!(managed, ["yt-dlp", "deno"]);
+    let expected: &[&str] = if cfg!(windows) {
+        &["yt-dlp", "deno", "ffmpeg"]
+    } else {
+        &["yt-dlp", "deno"]
+    };
+    assert_eq!(managed, expected);
 
     refused_with(
         client.install_sidecar("node", &install(None)).await,

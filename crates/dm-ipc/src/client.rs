@@ -521,7 +521,10 @@ impl IpcClient {
             .request_json(
                 Method::POST,
                 "/v1/downloads/resume-all",
-                Some(&ResumeRequest { restart_from_zero }),
+                Some(&ResumeRequest {
+                    restart_from_zero,
+                    queue: None,
+                }),
             )
             .await?;
         Ok(resp.affected)

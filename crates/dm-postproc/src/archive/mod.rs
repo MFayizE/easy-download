@@ -13,6 +13,7 @@
 //! - Smart single-folder unwrap & TOCTOU-safe non-clobbering move
 //! - Verified-only source archive cleanup (`delete_archive_after_extract = false` default)
 
+pub mod beside;
 pub mod budget;
 pub mod formats;
 pub mod multivolume;
@@ -28,6 +29,7 @@ use dm_platform::{OriginMetadata, PlatformError, read_origin_or_raw_motw, rename
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+pub use beside::{archive_stem, extract_beside, split_part};
 pub use budget::{BombLimitError, ExtractBudget, ExtractLimits};
 pub use multivolume::{MultiVolumeSet, inspect_multivolume};
 pub use sanitize::{MemberPathError, SeenPaths, sanitize_member_path};
@@ -65,7 +67,9 @@ impl ArchiveFormat {
             Some(Self::Tar)
         } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
             Some(Self::Zip)
-        } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("7z")) {
+        } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("7z"))
+            || (split_part(&name).is_some() && name.contains(".7z."))
+        {
             Some(Self::SevenZ)
         } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("rar")) {
             Some(Self::Rar)
@@ -88,6 +92,11 @@ pub enum ArchiveError {
     InsufficientDiskSpace { needed: u64, available: u64 },
     #[error("invalid or missing archive password")]
     InvalidPassword,
+    #[error(
+        "RAR archives need UnRAR or 7-Zip on this computer: approve it in the settings, under \
+         Browser and video"
+    )]
+    NoRarProgram,
     #[error("corrupt or unreadable archive: {0}")]
     Corrupt(String),
     #[error("forbidden archive entry `{0}` ({1})")]

@@ -211,6 +211,13 @@ pub struct DownloadSummary {
     /// Why the daemon paused it; absent after a manual pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_reason: Option<PauseReason>,
+    /// The id of its named queue; absent in the main queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<String>,
+    /// Whether it is extracted when it is complete, if the user chose that for this download. A
+    /// complete one with `true` waits for its password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract: Option<bool>,
 }
 
 /// A pause the daemon decided on and ends by itself.
@@ -307,10 +314,14 @@ pub struct ListDownloadsResponse {
 }
 
 /// Request payload for `POST /v1/downloads/{id}/resume`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumeRequest {
     #[serde(default)]
     pub restart_from_zero: bool,
+    /// Moves the download to this queue first, also while it runs. `default` is the main queue.
+    /// Not for `resume-all`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<String>,
 }
 
 /// Request payload for `POST /v1/downloads/{id}/cancel`.
@@ -656,6 +667,12 @@ pub struct SettingsView {
     /// Used for a new download that does not fit on its destination volume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overflow_dir: Option<String>,
+    /// The named queues. The main queue is not among them: it has the limits above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queues: Vec<DownloadQueueSpec>,
+    /// Lists of links, torrent and metalink files that appear in this folder are loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_dir: Option<String>,
 }
 
 /// Partial update payload for `PUT /v1/settings`.
@@ -691,6 +708,17 @@ pub struct SettingsPatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub overflow_dir: Option<Option<String>>,
+    /// Replaces all named queues. Downloads of a queue that is gone are in the main queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queues: Option<Vec<DownloadQueueSpec>>,
+    /// An existing folder with an absolute path, not the one for downloads; `null` removes it, an
+    /// absent field keeps it. Not for remote callers.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub watch_dir: Option<Option<String>>,
 }
 
 /// Tells `null` (`Some(None)`) from an absent field (`None`, through `#[serde(default)]`).
@@ -914,6 +942,14 @@ pub enum DownloadEvent {
         category: String,
         dest_dir: String,
     },
+    /// The checks and actions after a download went on or are done, or work that the user asked for.
+    /// The fields are those of the same name (`postproc_…`) in the download.
+    ActionsChanged {
+        id: String,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     /// Emitted when the queue drains to 0 active/queued while a session-scoped
     /// power action (`sleep` / `shutdown`) is armed (Phase 4 M4.3).
     QueueDrainedPowerAction {
@@ -957,6 +993,9 @@ pub struct SidecarStatusDto {
     /// `POST /v1/sidecars/{name}/install` can install it without further details.
     #[serde(default)]
     pub managed_install: bool,
+    /// An install runs now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installing: Option<SidecarProgressDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum_version: Option<String>,
     /// Installed, but too old (or of unknown version) to be started.
@@ -965,6 +1004,14 @@ pub struct SidecarStatusDto {
     /// The version `POST /v1/sidecars/{name}/rollback` returns to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_version: Option<String>,
+}
+
+/// How much of a program is loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidecarProgressDto {
+    pub done_bytes: u64,
+    /// `0` until the size is known.
+    pub total_bytes: u64,
 }
 
 /// `POST /v1/sidecars/{name}/check-update`. Checking installs nothing.
@@ -1196,6 +1243,21 @@ pub struct StreamEnqueueRequest {
     pub tags: Vec<String>,
 }
 
+/// What to make of a completed video or sound file. The new file goes beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MediaRecipe {
+    /// The sound as MP3.
+    Mp3,
+    /// A video that every player knows: MP4 with H.264 and AAC.
+    Mp4,
+    /// The part between two times, without a change of the quality.
+    Cut { start_secs: u64, end_secs: u64 },
+    /// Ends the work that runs for this download. One that is not complete is not extracted later,
+    /// whatever the settings say.
+    Stop,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractDownloadRequest {
     #[serde(
@@ -1206,6 +1268,14 @@ pub struct ExtractDownloadRequest {
     pub password: Option<Redacted<String>>,
     #[serde(default)]
     pub delete_archive: bool,
+    /// Works on a video or sound file instead of an archive. The answer comes when the work starts;
+    /// `postproc_status` and `postproc_message` of the download say how it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaRecipe>,
+    /// The answer comes at once, and `postproc_status` says how it goes. A download that is not
+    /// complete yet is extracted when it is.
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1399,6 +1469,7 @@ pub struct NetworkInterfaceDto {
 /// Request payload for `POST /v1/protocols/metalink`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetalinkEnqueueRequest {
+    /// The document, its address, or several lines with addresses of the same file.
     pub xml_or_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dest_dir: Option<String>,
@@ -1696,7 +1767,6 @@ pub struct AuthSessionInfo {
 }
 
 /// Named download queue configuration with independent concurrency, speed cap, and schedule window.
-/// Only `dm_core::queues` uses it, and nothing calls that yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadQueueSpec {
     pub id: String,

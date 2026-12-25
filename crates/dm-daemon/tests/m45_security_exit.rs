@@ -400,6 +400,8 @@ async fn m45_1_archive_security_motw_and_manual_extract_delete_semantics() {
             &ExtractDownloadRequest {
                 password: None,
                 delete_archive: true,
+                media: None,
+                background: false,
             },
         )
         .await
@@ -413,7 +415,7 @@ async fn m45_1_archive_security_motw_and_manual_extract_delete_semantics() {
         !good_path.exists(),
         "source archive must be gone after verified delete"
     );
-    let extracted_file = dest.join("readme.txt");
+    let extracted_file = dest.join("good-del").join("readme.txt");
     assert_eq!(
         std::fs::read(&extracted_file).unwrap(),
         b"safe-extracted-content"
@@ -439,6 +441,8 @@ async fn m45_1_archive_security_motw_and_manual_extract_delete_semantics() {
                 &ExtractDownloadRequest {
                     password: None,
                     delete_archive: true,
+                    media: None,
+                    background: false,
                 },
             )
             .await
@@ -482,6 +486,8 @@ async fn m45_1_archive_security_motw_and_manual_extract_delete_semantics() {
             &ExtractDownloadRequest {
                 password: None,
                 delete_archive: true,
+                media: None,
+                background: false,
             },
         )
         .await
@@ -758,7 +764,8 @@ async fn m45_5_hash_only_virustotal_zero_upload_and_auto_sha256() {
                 total_bytes: Some(bytes.len() as u64),
                 sha256_hex: None, // Force auto-SHA-256 on BLAKE3-only download!
                 blake3_hex: Some(blake3::hash(bytes).to_hex().to_string()),
-                archive_password_label: None,
+                archive_password: None,
+                saved_passwords: Vec::new(),
                 sibling,
                 allow_private_for_test: true,
                 vt_base_url_override_for_test: Some(format!("http://{addr}/api/v3")),
@@ -831,6 +838,8 @@ async fn m45_6_7_8_zero_secrets_portable_memory_vault_and_ipc_traversal_refusal(
                 &ExtractDownloadRequest {
                     password: None,
                     delete_archive: false,
+                    media: None,
+                    background: false,
                 }
             )
             .await

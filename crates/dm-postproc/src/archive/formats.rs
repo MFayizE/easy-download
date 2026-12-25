@@ -54,6 +54,21 @@ struct WriteTarget<'a> {
     stats: &'a mut FormatStats,
 }
 
+/// What cannot be decoded in an encrypted archive was most likely decoded with a wrong password.
+/// Errors of the disk and a stop by the user stay what they are.
+fn or_password(error: ArchiveError, encrypted: bool) -> ArchiveError {
+    let decoding = match &error {
+        ArchiveError::Io(e) => e.raw_os_error().is_none() && e.kind() != io::ErrorKind::Interrupted,
+        ArchiveError::Corrupt(_) => true,
+        _ => false,
+    };
+    if encrypted && decoding {
+        ArchiveError::InvalidPassword
+    } else {
+        error
+    }
+}
+
 fn extract_regular_file<R: Read + ?Sized>(
     target: &mut WriteTarget<'_>,
     rel: &Path,
@@ -133,14 +148,18 @@ pub(crate) fn extract_zip(
     let mut stats = FormatStats::default();
     for idx in 0..archive.len() {
         budget.record_entry()?;
-        let mut entry = match password {
-            Some(pw) => archive.by_index_decrypt(idx, pw.as_bytes()),
-            None => archive.by_index(idx),
-        }
-        .map_err(|e| match e {
-            zip::result::ZipError::InvalidPassword => ArchiveError::InvalidPassword,
-            other => ArchiveError::Corrupt(format!("zip entry {idx} error: {other}")),
-        })?;
+        let mut entry =
+            match password {
+                Some(pw) => archive.by_index_decrypt(idx, pw.as_bytes()),
+                None => archive.by_index(idx),
+            }
+            .map_err(|e| match e {
+                zip::result::ZipError::InvalidPassword
+                | zip::result::ZipError::UnsupportedArchive(
+                    zip::result::ZipError::PASSWORD_REQUIRED,
+                ) => ArchiveError::InvalidPassword,
+                other => ArchiveError::Corrupt(format!("zip entry {idx} error: {other}")),
+            })?;
 
         let raw_name = entry
             .name()
@@ -180,7 +199,9 @@ pub(crate) fn extract_zip(
                 motw,
                 stats: &mut stats,
             };
-            extract_regular_file(&mut target, &rel, &mut entry, unix_mode)?;
+            let encrypted = entry.encrypted();
+            extract_regular_file(&mut target, &rel, &mut entry, unix_mode)
+                .map_err(|e| or_password(e, encrypted))?;
         }
     }
     Ok(stats)
@@ -244,6 +265,9 @@ fn drive_sevenz_reader<R: Read + io::Seek>(
 ) -> Result<FormatStats, ArchiveError> {
     let mut stats = FormatStats::default();
     let mut inner_err: Option<ArchiveError> = None;
+    let mut coders = reader.archive().blocks.iter().flat_map(|b| &b.coders);
+    let encrypted =
+        coders.any(|c| c.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_AES256_SHA256);
 
     let walk_res = reader.for_each_entries(|entry, data_reader| {
         if let Err(e) = (|| -> Result<(), ArchiveError> {
@@ -306,14 +330,17 @@ fn drive_sevenz_reader<R: Read + io::Seek>(
     });
 
     if let Some(err) = inner_err {
-        return Err(err);
+        return Err(or_password(err, encrypted));
     }
     walk_res.map_err(|e| {
         let msg = e.to_string();
         if msg.to_ascii_lowercase().contains("password") {
             ArchiveError::InvalidPassword
         } else {
-            ArchiveError::Corrupt(format!("7z extraction error: {msg}"))
+            or_password(
+                ArchiveError::Corrupt(format!("7z extraction error: {msg}")),
+                encrypted,
+            )
         }
     })?;
     Ok(stats)

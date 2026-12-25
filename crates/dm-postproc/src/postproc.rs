@@ -22,19 +22,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use dm_net::SecureHttpTransport;
+use dm_protocol::Redacted;
 use dm_protocol::v1::ChecksumAlgo;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256, Sha512};
 use tokio_util::sync::CancellationToken;
 
-use crate::archive::{
-    ArchiveError, ArchiveFormat, ExtractRequest, extract_archive, rar::extract_rar_with_sidecar,
-};
+use crate::archive::{ArchiveError, ArchiveFormat, ExtractRequest, extract_beside};
 use crate::av::{AvConfig, AvVerdict, scan_file};
 use crate::checksum::{SiblingAccess, fetch_sibling_checksum};
 use crate::hooks::{HookConfig, HookContext, HookResult, run_hook};
-use crate::sidecars::{SidecarKind, SidecarManager};
-use crate::vault::{SecretKind, SecretVault};
+use crate::sidecars::SidecarManager;
+use crate::vault::SecretVault;
 use crate::virustotal::{VtLookupResult, VtRateLimiter, lookup_sha256};
 use crate::webhooks::{WebhookConfig, WebhookEventPayload, WebhookResult, send_webhook};
 
@@ -120,7 +119,9 @@ pub struct CompletedDownloadCtx {
     pub total_bytes: Option<u64>,
     pub sha256_hex: Option<String>,
     pub blake3_hex: Option<String>,
-    pub archive_password_label: Option<String>,
+    pub archive_password: Option<Redacted<String>>,
+    /// Tried when the archive asks for a password and none is given.
+    pub saved_passwords: Vec<Redacted<String>>,
     /// How files beside the download are requested.
     pub sibling: SiblingAccess,
     /// Lets webhooks reach a private address. Only tests set it.
@@ -143,12 +144,15 @@ pub struct PostProcReport {
     pub vt_result: Option<VtLookupResult>,
     pub extracted_to: Option<PathBuf>,
     pub extract_error: Option<String>,
+    /// The archive is not extracted, because its password is missing or wrong.
+    #[serde(default)]
+    pub needs_password: bool,
     pub hook_result: Option<HookResult>,
     pub webhook_results: Vec<(String, WebhookResult)>,
 }
 
 impl PostProcReport {
-    /// One line for the user when the result is not plain `ok`.
+    /// One line for the user when there is something to say.
     pub fn message(&self) -> Option<String> {
         let blocked = match self.blocked_by.as_deref() {
             Some("checksum") => Some("the file does not match the checksum beside it"),
@@ -162,6 +166,12 @@ impl PostProcReport {
             ));
         }
         let mut notes = Vec::new();
+        if let Some(folder) = self.extracted_to.as_ref().and_then(|dir| dir.file_name()) {
+            notes.push(format!(
+                "extracted to the folder {}",
+                folder.to_string_lossy()
+            ));
+        }
         if let Some(error) = &self.extract_error {
             notes.push(format!("extraction failed: {error}"));
         }
@@ -350,25 +360,11 @@ impl PostProcessor {
         // 4. Opt-in safe auto-extraction.
         if settings.auto_extract
             && !cancel.is_cancelled()
-            && let Some(format) = ArchiveFormat::detect(&ctx.file_path)
+            && ArchiveFormat::detect(&ctx.file_path).is_some()
         {
-            let dest_dir = ctx
-                .file_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .to_path_buf();
-            let password = ctx
-                .archive_password_label
-                .as_ref()
-                .and_then(|label| {
-                    self.vault
-                        .get(&SecretKind::ArchivePassword(label.clone()))
-                        .ok()
-                        .flatten()
-                })
-                .map(|r| r.expose_secret().to_owned());
-            let mut req = ExtractRequest::new(&ctx.file_path, &dest_dir);
-            req.password = password;
+            let plain = |secret: &Redacted<String>| secret.expose_secret().to_owned();
+            let mut req = ExtractRequest::new(&ctx.file_path, "");
+            req.password = ctx.archive_password.as_ref().map(plain);
             req.cancel = Some(cancel.clone());
             req.delete_archive_after_extract = settings.delete_archive_after_extract;
             // A checksum that was found must have matched before the archive may be deleted.
@@ -376,20 +372,14 @@ impl PostProcessor {
             req.checksum_verified = report.sibling_checksum_verified == Some(true);
 
             let sidecars = self.sidecars.clone();
-            let extracted = tokio::task::spawn_blocking(move || {
-                if format != ArchiveFormat::Rar {
-                    return extract_archive(&req);
+            let saved: Vec<String> = ctx.saved_passwords.iter().map(plain).collect();
+            let work = move || extract_beside(&sidecars, req, || saved);
+            match tokio::task::spawn_blocking(work).await {
+                Ok(Ok((folder, _))) => report.extracted_to = Some(folder),
+                Ok(Err(e)) => {
+                    report.needs_password = matches!(e, ArchiveError::InvalidPassword);
+                    report.extract_error = Some(e.to_string());
                 }
-                let tool = sidecars
-                    .verify_before_exec(SidecarKind::Unrar)
-                    .or_else(|_| sidecars.verify_before_exec(SidecarKind::SevenZip))
-                    .map_err(|e| ArchiveError::UnsupportedFormat(e.to_string()))?;
-                extract_rar_with_sidecar(&tool, &req)
-            })
-            .await;
-            match extracted {
-                Ok(Ok(_)) => report.extracted_to = Some(dest_dir),
-                Ok(Err(e)) => report.extract_error = Some(e.to_string()),
                 Err(e) => report.extract_error = Some(e.to_string()),
             }
             had_warning_or_error |= report.extract_error.is_some();

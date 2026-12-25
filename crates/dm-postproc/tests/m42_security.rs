@@ -13,7 +13,7 @@ use dm_postproc::media::manifest::{
     DrmVerdict, MAX_MANIFEST_BYTES, ManifestError, ManifestKind, inspect_manifest,
 };
 use dm_postproc::media::runner::{
-    FfmpegRecipe, MAX_PROGRESS_LINE_BYTES, RunnerError, YtDlpOptions, YtDlpReport,
+    FfmpegRecipe, H264, MAX_PROGRESS_LINE_BYTES, RunnerError, YtDlpOptions, YtDlpReport,
     build_ffmpeg_remux_args, build_ytdlp_args, parse_ffmpeg_progress, parse_ytdlp_report,
     read_bounded_line, run_process_tree_with_cancel,
 };
@@ -361,7 +361,51 @@ async fn sidecar_manager_enforces_consent_checksum_pinning_and_tamper_detection(
 }
 
 #[test]
-fn ytdlp_ffmpeg_builders_progress_parsers_and_bounded_line_reader() {
+fn ffmpeg_builder() {
+    let ff = build_ffmpeg_remux_args(&FfmpegRecipe::RemuxFaststart {
+        src: PathBuf::from("in.mkv"),
+        dst: PathBuf::from("out.mp4"),
+    });
+    assert!(ff.iter().any(|a| a == "copy"));
+    assert!(ff.iter().any(|a| a == "+faststart"));
+    assert!(ff.iter().any(|a| a == "--"));
+
+    let line = |recipe: &FfmpegRecipe| {
+        let args = build_ffmpeg_remux_args(recipe);
+        let words: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
+        words.join(" ")
+    };
+    let to_mp4 = |video, copy_audio| {
+        line(&FfmpegRecipe::ConvertMp4H264 {
+            src: PathBuf::from("in.webm"),
+            dst: PathBuf::from("out.mp4"),
+            video,
+            copy_audio,
+        })
+    };
+    let copied = to_mp4(H264::Copy, true);
+    assert!(copied.contains("-protocol_whitelist file -i in.webm -c:v copy -c:a copy -movflags"));
+    let software = H264::Encoder {
+        name: "libopenh264",
+        bits_per_second: 800_000,
+    };
+    let encoded = to_mp4(software, false);
+    assert!(encoded.contains("-c:v libopenh264 -b:v 800000 -pix_fmt yuv420p -vf crop="));
+    assert!(encoded.contains("-c:a aac"));
+    let cut = |name: &str| {
+        line(&FfmpegRecipe::Trim {
+            src: PathBuf::from(name),
+            dst: PathBuf::from(name),
+            start_secs: 5,
+            duration_secs: 7,
+        })
+    };
+    assert!(cut("a.MP4").contains("-ss 5 -i a.MP4 -t 7 -c copy -movflags +faststart -- a.MP4"));
+    assert!(cut("a.mkv").ends_with("-t 7 -c copy -- a.mkv"));
+}
+
+#[test]
+fn ytdlp_builder_and_progress_parsers() {
     let opts = YtDlpOptions {
         url: "https://example.com/watch?v=$(id);calc".to_owned(),
         output_template: PathBuf::from("/tmp/%(title)s.%(ext)s"),
@@ -395,14 +439,6 @@ fn ytdlp_ffmpeg_builders_progress_parsers_and_bounded_line_reader() {
         build_ytdlp_args(&bad),
         Err(RunnerError::InvalidUrl(_))
     ));
-
-    let ff = build_ffmpeg_remux_args(&FfmpegRecipe::RemuxFaststart {
-        src: PathBuf::from("in.mkv"),
-        dst: PathBuf::from("out.mp4"),
-    });
-    assert!(ff.iter().any(|a| a == "copy"));
-    assert!(ff.iter().any(|a| a == "+faststart"));
-    assert!(ff.iter().any(|a| a == "--"));
 
     assert_eq!(
         parse_ytdlp_report("downdeck-progress:1024/4096.7"),

@@ -10,26 +10,25 @@ use dm_core::traits::{IntegrityVerifier as _, MetadataStore as _};
 use dm_db::SqliteStore;
 use dm_ipc::ApiError;
 use dm_net::SecureHttpTransport;
-use dm_postproc::archive::{
-    ArchiveFormat, ExtractRequest, extract_archive, rar::extract_rar_with_sidecar,
-};
+use dm_postproc::archive::{ArchiveFormat, ExtractRequest, extract_beside};
 use dm_postproc::av::{AvConfig, AvEngine};
 use dm_postproc::hooks::HookConfig;
 use dm_postproc::media::private_temp::sweep_stale;
 use dm_postproc::media::runner::{RunnerError, YtDlpOptions, prepare_ytdlp};
 use dm_postproc::postproc::{PostProcSettings, PostProcessor, SessionPowerAction};
 use dm_postproc::sidecars::{
-    ReleaseSource, SidecarError, SidecarKind, SidecarManager, SidecarOrigin, SidecarRecord,
-    SidecarVariant, ToolVersion,
+    InstallProgress, ReleaseSource, SidecarError, SidecarKind, SidecarManager, SidecarManifest,
+    SidecarOrigin, SidecarRecord, SidecarVariant, ToolVersion,
 };
 use dm_postproc::vault::{SecretKind, SecretVault, build_default_vault};
 use dm_postproc::webhooks::{WebhookConfig, WebhookTemplate};
 use dm_protocol::ErrorCode;
 use dm_protocol::v1::{
-    AvConfigDto, DownloadEvent, DownloadState, ExtractDownloadRequest, ExtractDownloadResponse,
-    HookConfigDto, MediaEnqueueRequest, PostProcSettingsDto, PostProcSettingsView,
-    PowerActionRequest, PowerActionResponse, PreviewDownloadResponse, SessionPowerActionDto,
-    SidecarApprovePathRequest, SidecarInstallRequest, SidecarStatusDto, SidecarUpdateDto,
+    AvConfigDto, ChecksumAlgo, DownloadDetail, DownloadEvent, DownloadState,
+    ExtractDownloadRequest, ExtractDownloadResponse, HookConfigDto, MediaEnqueueRequest,
+    PostProcSettingsDto, PostProcSettingsView, PowerActionRequest, PowerActionResponse,
+    PreviewDownloadResponse, SessionPowerActionDto, SidecarApprovePathRequest,
+    SidecarInstallRequest, SidecarProgressDto, SidecarStatusDto, SidecarUpdateDto,
     VaultConfiguredView, VaultWriteRequest, WebhookConfigDto,
 };
 use tokio_util::sync::CancellationToken;
@@ -37,6 +36,9 @@ use tokio_util::sync::CancellationToken;
 mod media;
 
 pub const POSTPROC_SETTINGS_DB_KEY: &str = "postproc_settings";
+/// Labels of the archive passwords in the vault (JSON list).
+const ARCHIVE_PASSWORDS_DB_KEY: &str = "archive_password_labels";
+const MAX_TRIED_PASSWORDS: usize = 32;
 
 /// Allowed safe media extensions for `POST /v1/downloads/{id}/preview`.
 const SAFE_MEDIA_EXTS: &[&str] = &[
@@ -74,6 +76,24 @@ pub struct DaemonPostProc {
     probes: tokio::sync::Semaphore,
     /// Lets webhooks reach a private address. Only tests set it.
     pub webhooks_reach_private_for_test: AtomicBool,
+}
+
+/// Whether the file at `path` is the one that the user expects.
+pub(crate) async fn matches_checksum(
+    detail: &DownloadDetail,
+    path: &Path,
+    verifier: Option<&dm_storage::LocalIntegrityVerifier>,
+) -> bool {
+    let Some(spec) = &detail.expected_checksum else {
+        return false;
+    };
+    let known = match (verifier, spec.algo) {
+        (Some(verifier), algo) => verifier.compute_digest(path, algo).await.ok(),
+        (None, ChecksumAlgo::Blake3) => detail.summary.computed_blake3.clone(),
+        (None, ChecksumAlgo::Sha256) => detail.computed_sha256.clone(),
+        _ => None,
+    };
+    known.is_some_and(|actual| actual.eq_ignore_ascii_case(&spec.hex))
 }
 
 impl DaemonPostProc {
@@ -120,6 +140,9 @@ impl DaemonPostProc {
         if let Ok(true) = processor.vault.has(&SecretKind::FtpPassword) {
             labels.ftp_password = true;
         }
+        let saved = store.get_setting(ARCHIVE_PASSWORDS_DB_KEY).await;
+        let saved = saved.ok().flatten().unwrap_or_default();
+        labels.archive_passwords = serde_json::from_str(&saved).unwrap_or_default();
         for wh in &loaded_settings.webhooks {
             if !wh.name.is_empty()
                 && let Ok(true) = processor
@@ -214,38 +237,30 @@ impl DaemonPostProc {
     }
 
     pub fn list_sidecars(&self) -> Result<Vec<SidecarStatusDto>, ApiError> {
-        let manifest = self
-            .processor
-            .sidecars
+        let sidecars = &self.processor.sidecars;
+        let manifest = sidecars
             .load_manifest()
             .map_err(|e| ApiError::internal(e.to_string()))?;
         Ok(SidecarKind::ALL
             .into_iter()
-            .map(|kind| {
-                sidecar_status(
-                    kind,
-                    manifest.entries.get(&kind),
-                    manifest.previous.get(&kind),
-                )
-            })
+            .map(|kind| sidecar_status(kind, &manifest, sidecars.install_progress(kind)))
             .collect())
     }
 
     fn current_sidecar(&self, kind: SidecarKind) -> Result<SidecarStatusDto, ApiError> {
-        let manifest = self
-            .processor
-            .sidecars
+        let sidecars = &self.processor.sidecars;
+        let manifest = sidecars
             .load_manifest()
             .map_err(|e| ApiError::internal(e.to_string()))?;
         Ok(sidecar_status(
             kind,
-            manifest.entries.get(&kind),
-            manifest.previous.get(&kind),
+            &manifest,
+            sidecars.install_progress(kind),
         ))
     }
 
     /// Without addresses, `yt-dlp` and Deno come from their official release, where both hash
-    /// sources are checked. The older form with three addresses still works for every tool but
+    /// sources are checked, and `FFmpeg` is the one build with a known hash. The older form with three addresses still works for every tool but
     /// Deno, which arrives as an archive, and Node, which is never installed.
     pub async fn install_sidecar(
         &self,
@@ -442,63 +457,22 @@ impl DaemonPostProc {
             .ok_or_else(|| ApiError::conflict(ErrorCode::Conflict, "missing final_path"))?;
         // Extraction writes beside the archive and may delete it.
         dm_ipc::caller::jail_stored_path(&archive_path)?;
-        let format = ArchiveFormat::detect(&archive_path).ok_or_else(|| {
-            ApiError::bad_request(ErrorCode::Conflict, "unsupported archive format")
-        })?;
-        let dest_dir = archive_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
-        let mut ereq = ExtractRequest::new(&archive_path, &dest_dir);
+        if ArchiveFormat::detect(&archive_path).is_none() {
+            return Err(ApiError::bad_request(
+                ErrorCode::Conflict,
+                "unsupported archive format",
+            ));
+        }
+        let mut ereq = ExtractRequest::new(&archive_path, "");
         ereq.password = req.password.map(|r| r.expose_secret().to_owned());
         ereq.delete_archive_after_extract = req.delete_archive;
-        if req.delete_archive {
-            if let Some(ref spec) = detail.expected_checksum {
-                // If an expected checksum exists, delete the source archive ONLY when it matches.
-                ereq.require_checksum_verified = true;
-                ereq.checksum_verified = match hash_verifier {
-                    Some(v) => v
-                        .compute_digest(&archive_path, spec.algo)
-                        .await
-                        .is_ok_and(|actual| actual.eq_ignore_ascii_case(&spec.hex)),
-                    None => match spec.algo {
-                        dm_protocol::v1::ChecksumAlgo::Blake3 => detail
-                            .summary
-                            .computed_blake3
-                            .as_deref()
-                            .is_some_and(|actual| actual.eq_ignore_ascii_case(&spec.hex)),
-                        dm_protocol::v1::ChecksumAlgo::Sha256 => detail
-                            .computed_sha256
-                            .as_deref()
-                            .is_some_and(|actual| actual.eq_ignore_ascii_case(&spec.hex)),
-                        _ => false,
-                    },
-                };
-            } else {
-                // No expected checksum on record: `extract_archive` still only deletes after
-                // 100% staging extraction + atomic move succeed.
-                ereq.require_checksum_verified = false;
-                ereq.checksum_verified = false;
-            }
-        }
-
-        let report = if format == ArchiveFormat::Rar {
-            let verified = self
-                .processor
-                .sidecars
-                .verify_before_exec(SidecarKind::Unrar)
-                .or_else(|_| {
-                    self.processor
-                        .sidecars
-                        .verify_before_exec(SidecarKind::SevenZip)
-                })
-                .map_err(|e| ApiError::conflict(ErrorCode::Conflict, e.to_string()))?;
-            extract_rar_with_sidecar(&verified, &ereq)
-                .map_err(|e| ApiError::bad_request(ErrorCode::Conflict, e.to_string()))?
-        } else {
-            extract_archive(&ereq)
-                .map_err(|e| ApiError::bad_request(ErrorCode::Conflict, e.to_string()))?
-        };
+        ereq.require_checksum_verified = detail.expected_checksum.is_some();
+        ereq.checksum_verified =
+            req.delete_archive && matches_checksum(&detail, &archive_path, hash_verifier).await;
+        let (folder, report) = extract_beside(&self.processor.sidecars, ereq, || {
+            self.saved_archive_passwords()
+        })
+        .map_err(|e| ApiError::bad_request(ErrorCode::Conflict, e.to_string()))?;
 
         let _ = store
             .update_postproc_result(
@@ -506,7 +480,7 @@ impl DaemonPostProc {
                 Some("extracted".to_owned()),
                 None,
                 None,
-                Some(dest_dir.to_string_lossy().into_owned()),
+                Some(folder.to_string_lossy().into_owned()),
             )
             .await;
 
@@ -607,6 +581,36 @@ impl DaemonPostProc {
         Ok(())
     }
 
+    /// Writes down which archive passwords there are. The vault cannot list them.
+    pub async fn save_archive_labels(&self, store: &SqliteStore) -> Result<(), ApiError> {
+        let json = serde_json::to_string(&self.labels().archive_passwords)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        store
+            .set_setting(ARCHIVE_PASSWORDS_DB_KEY, json)
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))
+    }
+
+    fn labels(&self) -> std::sync::MutexGuard<'_, VaultLabelIndex> {
+        self.vault_labels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The archive passwords in the vault. Blocking: some systems ask the user first.
+    pub fn saved_archive_passwords(&self) -> Vec<String> {
+        let labels = self.labels().archive_passwords.clone();
+        labels
+            .into_iter()
+            .take(MAX_TRIED_PASSWORDS)
+            .filter_map(|label| {
+                let kind = SecretKind::ArchivePassword(label);
+                let secret = self.processor.vault.get(&kind).ok().flatten()?;
+                Some(secret.expose_secret().to_owned())
+            })
+            .collect()
+    }
+
     pub fn vault_delete(&self, kind: &str, label: Option<&str>) -> Result<(), ApiError> {
         let sk = parse_secret_kind(kind, label)?;
         let _ = self
@@ -703,9 +707,11 @@ fn sidecar_error(error: &SidecarError) -> ApiError {
 
 fn sidecar_status(
     kind: SidecarKind,
-    current: Option<&SidecarRecord>,
-    previous: Option<&SidecarRecord>,
+    manifest: &SidecarManifest,
+    installing: Option<InstallProgress>,
 ) -> SidecarStatusDto {
+    let current = manifest.entries.get(&kind);
+    let previous = manifest.previous.get(&kind);
     let version = |r: &SidecarRecord| r.version.as_deref().and_then(ToolVersion::parse);
     let minimum = kind.minimum_version().and_then(ToolVersion::parse);
     let default_variant = if kind == SidecarKind::Ffmpeg {
@@ -738,6 +744,10 @@ fn sidecar_status(
         )
         .to_owned(),
         managed_install: kind.has_managed_install(),
+        installing: installing.map(|p| SidecarProgressDto {
+            done_bytes: p.done,
+            total_bytes: p.total,
+        }),
         minimum_version: kind.minimum_version().map(str::to_owned),
         below_minimum: current.is_some_and(|r| !usable(r)),
         previous_version: previous

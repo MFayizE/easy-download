@@ -238,6 +238,7 @@ fn assert_whole(detail: &DownloadDetail, path: &str) {
 
 const RESUME: ResumeRequest = ResumeRequest {
     restart_from_zero: false,
+    queue: None,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

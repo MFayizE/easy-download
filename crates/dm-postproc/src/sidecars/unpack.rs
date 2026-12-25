@@ -1,8 +1,9 @@
-//! Reads the one program out of a release `.zip`, or refuses the archive.
+//! Reads the programs out of a release `.zip`, or refuses the archive.
 
+use std::collections::BTreeMap;
 use std::io::{Cursor, Read as _, Write};
 
-use super::SidecarError;
+use super::{HashingWriter, SidecarError};
 
 /// Largest program accepted from an archive, whatever size the archive declares.
 pub const MAX_PROGRAM_BYTES: u64 = 160 * 1024 * 1024;
@@ -46,6 +47,78 @@ pub(super) fn unpack_single_file(
         return Err(refuse("the program is larger than allowed"));
     }
     Ok(written)
+}
+
+/// The most libraries that a program may bring along.
+const MAX_LIBRARIES: usize = 24;
+
+type Content<'a> = Box<dyn FnOnce(&mut HashingWriter) -> Result<(), SidecarError> + 'a>;
+
+/// Hands `main`, `ffprobe` and the libraries in `<any folder>/bin/` to `write`, which stores one file
+/// under a plain name and returns its SHA-256. Everything else in the archive is left out.
+pub(super) fn unpack_programs(
+    archive: &[u8],
+    main: &str,
+    write: impl Fn(&str, Content<'_>) -> Result<String, SidecarError>,
+) -> Result<BTreeMap<String, String>, SidecarError> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(archive))
+        .map_err(|e| SidecarError::Archive(e.to_string()))?;
+    if zip.has_duplicate_names() {
+        return Err(refuse("a member name is used twice"));
+    }
+    let mut files = BTreeMap::new();
+    for index in 0..zip.len() {
+        let mut member = zip
+            .by_index(index)
+            .map_err(|e| SidecarError::Archive(e.to_string()))?;
+        let Some(name) = std::str::from_utf8(member.name_raw())
+            .ok()
+            .and_then(|path| wanted(path, main))
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let kind = member.unix_mode().unwrap_or(REGULAR_FILE) & FILE_TYPE;
+        if !member.is_file() || (kind != 0 && kind != REGULAR_FILE) {
+            return Err(refuse("the member is not a regular file"));
+        }
+        // Windows does not tell `A.dll` from `a.dll`.
+        if files.len() > MAX_LIBRARIES
+            || files.keys().any(|k: &String| k.eq_ignore_ascii_case(&name))
+        {
+            return Err(refuse("more files than expected"));
+        }
+        let sha256 = write(
+            &name,
+            Box::new(|out| {
+                let written = std::io::copy(&mut (&mut member).take(MAX_PROGRAM_BYTES + 1), out)?;
+                if written > MAX_PROGRAM_BYTES {
+                    return Err(refuse("a file is larger than allowed"));
+                }
+                Ok(())
+            }),
+        )?;
+        files.insert(name, sha256);
+    }
+    if !files.contains_key(main) {
+        return Err(refuse("the program is not in the archive"));
+    }
+    Ok(files)
+}
+
+/// The plain name of a member that is needed.
+fn wanted<'a>(path: &'a str, main: &str) -> Option<&'a str> {
+    let mut parts = path.split('/');
+    let (_folder, bin, name) = (parts.next()?, parts.next()?, parts.next()?);
+    let plain = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    let needed = name == main
+        || name.strip_suffix(".exe").unwrap_or(name) == "ffprobe"
+        || name
+            .strip_suffix(".dll")
+            .is_some_and(|stem| !stem.is_empty());
+    (bin == "bin" && parts.next().is_none() && plain && needed).then_some(name)
 }
 
 #[cfg(test)]

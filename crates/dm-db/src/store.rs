@@ -3003,6 +3003,8 @@ fn map_download_summary(row: &Row<'_>) -> rusqlite::Result<DownloadSummary> {
         completed_at: row.get(15)?,
         error_message: row.get("error_message")?,
         pause_reason: None,
+        queue: None,
+        extract: None,
     })
 }
 

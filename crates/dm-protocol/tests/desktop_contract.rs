@@ -1,7 +1,7 @@
 use dm_protocol::v1::{
-    DownloadDetail, DownloadDiagnostics, DownloadEvent, DownloadPeersResponse,
+    DownloadDetail, DownloadDiagnostics, DownloadEvent, DownloadPeersResponse, DownloadQueueSpec,
     DownloadStatsResponse, HealthResponse, ListDownloadsResponse, MediaInspectResponse,
-    MeteredStatus, PauseReason, PostProcSettingsView, PreviewDownloadResponse,
+    MediaRecipe, MeteredStatus, PauseReason, PostProcSettingsView, PreviewDownloadResponse,
     RecentFoldersResponse, RuleTestResponse, ScheduleConfig, SearchResponse, SidecarStatusDto,
 };
 use serde::Deserialize;
@@ -30,6 +30,9 @@ struct ContractBundle {
     diagnostics: DownloadDiagnostics,
     #[serde(rename = "recentFolders")]
     recent_folders: RecentFoldersResponse,
+    queues: Vec<DownloadQueueSpec>,
+    #[serde(rename = "mediaRecipes")]
+    media_recipes: Vec<MediaRecipe>,
 }
 
 #[test]
@@ -91,4 +94,27 @@ fn desktop_contract_fixtures_match_rust_dm_protocol() {
     assert_eq!(bundle.stats.metered_status, MeteredStatus::Metered);
     let paused = bundle.search.items.first().expect("item");
     assert_eq!(paused.pause_reason, Some(PauseReason::Metered));
+
+    let written = serde_json::to_value((
+        &bundle.queues,
+        &bundle.media_recipes,
+        bundle.events.last(),
+        &bundle.sidecar_status.installing,
+    ))
+    .expect("queues, recipes, event and progress");
+    let events = fixture["events"].as_array().expect("events");
+    assert_eq!(
+        written,
+        serde_json::json!([
+            fixture["queues"],
+            fixture["mediaRecipes"],
+            events.last(),
+            fixture["sidecarStatus"]["installing"]
+        ])
+    );
+    let queued = bundle.list.items.first().expect("item");
+    assert_eq!(
+        (queued.queue.as_deref(), queued.extract),
+        (Some("night"), Some(true))
+    );
 }

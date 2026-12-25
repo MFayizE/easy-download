@@ -168,7 +168,7 @@ fn parse_rfc5987_value(val: &str) -> Option<String> {
     percent_decode_utf8(encoded)
 }
 
-fn percent_decode_utf8(encoded: &str) -> Option<String> {
+pub fn percent_decode_utf8(encoded: &str) -> Option<String> {
     let bytes = encoded.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

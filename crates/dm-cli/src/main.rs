@@ -1298,6 +1298,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                         &dl_id,
                         ResumeRequest {
                             restart_from_zero: restart,
+                            queue: None,
                         },
                     )
                     .await

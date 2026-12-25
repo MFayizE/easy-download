@@ -1,13 +1,11 @@
 //! Bounded Watch Folder scanner (Phase 9, Milestone 9.4).
 //!
-//! Nothing calls this yet: the daemon watches no folder, and there is no setting for one.
-//!
 //! Scans an opt-in watch directory for trigger files (`.txt` URL lists, `.torrent`, `.meta4`,
 //! `.metalink`), extracts validated items within strict size/count bounds, and archives each
 //! processed trigger file into `<watch_dir>/processed/` so it is never re-imported.
 
 use std::fs::{self, DirEntry, File, Metadata};
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -43,9 +41,8 @@ pub enum WatchItem {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UrlList {
     pub urls: Vec<String>,
-    /// More links than [`MAX_URLS_PER_LIST`]. The user has to hear of them before the file is
-    /// archived.
-    pub left_out: usize,
+    /// Those over [`MAX_URLS_PER_LIST`]. The user has to hear of them.
+    pub left_out: Vec<String>,
 }
 
 /// Scans `watch_dir` (non-recursively, ignoring symlinks and subdirectories) and returns
@@ -119,14 +116,14 @@ pub fn parse_watch_url_list(raw: &str) -> UrlList {
         let Ok(url) = Url::parse(line) else {
             continue;
         };
-        if !matches!(url.scheme(), "http" | "https") || list.urls.iter().any(|u| u == url.as_str())
-        {
+        let known = |links: &[String]| links.iter().any(|link| link == url.as_str());
+        if !matches!(url.scheme(), "http" | "https") || known(&list.urls) || known(&list.left_out) {
             continue;
         }
         if list.urls.len() < MAX_URLS_PER_LIST {
             list.urls.push(url.into());
         } else {
-            list.left_out += 1;
+            list.left_out.push(url.into());
         }
     }
     list
@@ -137,6 +134,45 @@ pub fn parse_watch_url_list(raw: &str) -> UrlList {
 pub fn archive_processed_file(watch_dir: &Path, source: &Path) -> io::Result<PathBuf> {
     let processed_dir = watch_dir.join("processed");
     fs::create_dir_all(&processed_dir)?;
+    with_free_name(
+        &processed_dir,
+        source,
+        |target| match dm_platform::rename_noreplace(source, target) {
+            Ok(()) => Ok(()),
+            Err(PlatformError::AlreadyExists) => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(PlatformError::Io(error)) => Err(error),
+            Err(error) => Err(io::Error::other(error.to_string())),
+        },
+    )
+}
+
+/// Writes what could not be loaded from the file `name` to `<watch_dir>/failed/<name>.txt`. The
+/// reasons in `lines` are comments, so the file can go back to the watch folder as it is.
+pub fn note_failure(watch_dir: &Path, name: &Path, lines: &[String]) -> io::Result<PathBuf> {
+    let failed_dir = watch_dir.join("failed");
+    fs::create_dir_all(&failed_dir)?;
+    let is_list = name
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
+    let mut name = name.as_os_str().to_owned();
+    if !is_list {
+        name.push(".txt");
+    }
+    with_free_name(&failed_dir, Path::new(&name), |target| {
+        let mut file = File::create_new(target)?;
+        for line in lines {
+            writeln!(file, "{line}")?;
+        }
+        Ok(())
+    })
+}
+
+/// Calls `take` with a name in `dir` that may be free: the one of `source`, and then with numbers.
+fn with_free_name(
+    dir: &Path,
+    source: &Path,
+    take: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     let name = source
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file"))?;
@@ -146,17 +182,16 @@ pub fn archive_processed_file(watch_dir: &Path, source: &Path) -> io::Result<Pat
         .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
     let numbered = (1..=999).map(|n| PathBuf::from(format!("{stem} ({n}){ext}")));
     for candidate in std::iter::once(PathBuf::from(name)).chain(numbered) {
-        let target = processed_dir.join(candidate);
-        match dm_platform::rename_noreplace(source, &target) {
+        let target = dir.join(candidate);
+        match take(&target) {
             Ok(()) => return Ok(target),
-            Err(PlatformError::AlreadyExists) => {}
-            Err(PlatformError::Io(error)) => return Err(error),
-            Err(error) => return Err(io::Error::other(error.to_string())),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "too many processed files with this name",
+        "too many files with this name",
     ))
 }
 
@@ -191,7 +226,7 @@ mod tests {
                 "https://example.com/a.zip".to_owned(),
                 "http://example.com/b.iso".to_owned(),
             ],
-            left_out: 0,
+            left_out: Vec::new(),
         };
         assert_eq!(
             scan_at(dir.path(), later()).unwrap(),
@@ -219,6 +254,20 @@ mod tests {
         assert_eq!(second.file_name().unwrap(), "batch (1).txt");
         assert!(fs::read_to_string(first).unwrap().contains("a.zip"));
         assert!(archive_processed_file(dir.path(), &txt).is_err());
+    }
+
+    #[test]
+    fn what_was_not_loaded_is_written_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines = ["# refused".to_owned(), "https://example.com/a".to_owned()];
+        let first = note_failure(dir.path(), Path::new("list.TXT"), &lines).unwrap();
+        assert_eq!(first, dir.path().join("failed").join("list.TXT"));
+        let text = fs::read_to_string(&first).unwrap();
+        assert_eq!(parse_watch_url_list(&text).urls, lines[1..]);
+        let second = note_failure(dir.path(), Path::new("a.torrent"), &lines).unwrap();
+        assert_eq!(second.file_name().unwrap(), "a.torrent.txt");
+        let third = note_failure(dir.path(), Path::new("a.torrent"), &lines).unwrap();
+        assert_eq!(third.file_name().unwrap(), "a.torrent (1).txt");
     }
 
     #[test]
@@ -253,7 +302,7 @@ mod tests {
             .collect();
         let list = parse_watch_url_list(&format!("\u{feff}{}", lines.join("\r\n")));
         assert_eq!(list.urls, lines[..MAX_URLS_PER_LIST]);
-        assert_eq!(list.left_out, 5);
+        assert_eq!(list.left_out, lines[MAX_URLS_PER_LIST..]);
     }
 
     #[cfg(unix)]

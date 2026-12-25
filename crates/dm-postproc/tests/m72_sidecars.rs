@@ -101,6 +101,10 @@ impl Releases {
                 format!(r#"{{"tag_name":"{tag}","assets":[{}]}}"#, assets.join(",")).into_bytes(),
             );
         }
+        if path.starts_with("/BtbN/FFmpeg-Builds/releases/download/") {
+            let (_, release) = published.iter().find(|(t, _)| t == "ffmpeg")?;
+            return whole(release.file.clone());
+        }
         let (tag, file) = path
             .strip_prefix("/denoland/deno/releases/download/")?
             .split_once('/')?;
@@ -457,6 +461,109 @@ async fn versions_below_the_minimum_are_neither_installed_nor_started() {
         ));
         assert!(matches!(pin(None), Err(SidecarError::UnknownVersion(_))));
         assert!(pin(Some(accepted)).is_ok(), "{accepted}");
+    }
+}
+
+/// The archive as it is published: programs and libraries in `bin`, and more that is not needed.
+fn ffmpeg_zip(extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let program = format!(
+        "ffmpeg-9.1/bin/{}",
+        SidecarKind::Ffmpeg.candidate_exe_names()[0]
+    );
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let members: [(&str, &[u8]); 7] = [
+        ("ffmpeg-9.1/LICENSE.txt", b"LGPL"),
+        (&program, b"program"),
+        ("ffmpeg-9.1/bin/ffprobe.exe", b"probe"),
+        ("ffmpeg-9.1/bin/ffplay.exe", b"player"),
+        ("ffmpeg-9.1/bin/avcodec-63.dll", b"codecs"),
+        ("ffmpeg-9.1/lib/avcodec.dll", b"not in bin"),
+        ("ffmpeg-9.1/bin/doc/more.dll", b"deeper"),
+    ];
+    for (name, data) in members.iter().chain(extra) {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .expect("member");
+        zip.write_all(data).expect("data");
+    }
+    zip.finish().expect("zip").into_inner()
+}
+
+async fn install_ffmpeg(bed: &Bed, archive: Vec<u8>, sha: &str) -> Result<String, SidecarError> {
+    bed.releases.published.lock().expect("lock").clear();
+    bed.releases.publish("ffmpeg", Published::new(archive));
+    let source = bed
+        .source
+        .clone()
+        .with_test_build("ffmpeg-9.1.zip", "9.1", sha);
+    bed.manager
+        .install_release(
+            &bed.transport,
+            &source,
+            SidecarKind::Ffmpeg,
+            None,
+            true,
+            CancellationToken::new(),
+        )
+        .await
+        .map(|(_, version)| version)
+}
+
+#[tokio::test]
+async fn ffmpeg_comes_with_its_libraries_and_each_file_is_checked_before_a_start() {
+    let bed = Bed::new().await;
+    let archive = ffmpeg_zip(&[]);
+    let error = install_ffmpeg(&bed, archive.clone(), &"0".repeat(64))
+        .await
+        .expect_err("another file than the known one");
+    assert!(matches!(error, SidecarError::ChecksumMismatch { .. }));
+    assert_eq!(bed.files(), 0);
+
+    let sha = sha256(&archive);
+    let version = install_ffmpeg(&bed, archive, &sha).await.expect("install");
+    assert_eq!(version, "9.1");
+    assert_eq!(bed.manager.install_progress(SidecarKind::Ffmpeg), None);
+    let verify = || bed.manager.verify_before_exec(SidecarKind::Ffmpeg);
+    let folder = verify()
+        .expect("usable")
+        .exe_path
+        .parent()
+        .expect("folder")
+        .to_path_buf();
+    assert_eq!(bed.files(), 3, "the program, ffprobe and the library");
+
+    let library = folder.join("avcodec-63.dll");
+    std::fs::write(&library, b"changed").expect("change");
+    assert!(matches!(verify(), Err(SidecarError::TamperedBinary(..))));
+    std::fs::write(&library, b"codecs").expect("restore");
+    verify().expect("usable again");
+    // Windows would load it into the program.
+    std::fs::write(folder.join("version.dll"), b"planted").expect("plant");
+    assert!(matches!(verify(), Err(SidecarError::TamperedBinary(..))));
+    std::fs::remove_file(folder.join("version.dll")).expect("remove");
+
+    assert!(
+        bed.manager
+            .remove_sidecar(SidecarKind::Ffmpeg)
+            .expect("remove")
+    );
+    assert!(!folder.exists());
+}
+
+#[tokio::test]
+async fn an_ffmpeg_archive_with_surprises_is_refused() {
+    let bed = Bed::new().await;
+    for (what, archive) in [
+        (
+            "two names that are one on Windows",
+            ffmpeg_zip(&[("ffmpeg-9.1/bin/AVCODEC-63.dll", b"other")]),
+        ),
+        ("not an archive", b"text".to_vec()),
+        ("no program", deno_zip(b"deno")),
+    ] {
+        let sha = sha256(&archive);
+        let error = install_ffmpeg(&bed, archive, &sha).await.expect_err(what);
+        assert!(matches!(error, SidecarError::Archive(_)), "{what}: {error}");
+        assert_eq!(bed.files(), 0, "{what}");
     }
 }
 

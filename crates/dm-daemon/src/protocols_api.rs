@@ -417,7 +417,10 @@ impl DaemonProtocols {
                 "xml_or_url must not be empty",
             ));
         }
-        let xml_bytes = if input.starts_with("http://") || input.starts_with("https://") {
+        let is_link = input.starts_with("http://") || input.starts_with("https://");
+        let xml_bytes = if is_link && input.contains('\n') {
+            mirror_document(input)?.into_bytes()
+        } else if is_link {
             let resp = self
                 .transport
                 .get_bounded(
@@ -457,8 +460,9 @@ impl DaemonProtocols {
         desc.allow_private_network = req.allow_private_network;
         self.persist_resume(store, &id, desc, Some(&xml_bytes))
             .await?;
-        let origin_label = if input.starts_with("http") {
-            input.to_owned()
+        // Of several mirrors the first one stands for all.
+        let origin_label = if is_link {
+            input.lines().next().unwrap_or(input).trim().to_owned()
         } else {
             format!("metalink://{}", first_file.name)
         };
@@ -1222,6 +1226,44 @@ fn hex_prefix(bytes: &[u8; 20]) -> String {
     s
 }
 
+/// A metalink document for addresses of the same file, one in each line.
+fn mirror_document(lines: &str) -> Result<String, ApiError> {
+    let escaped = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let lines: Vec<String> = lines.lines().map(str::to_owned).collect();
+    let mirrors = dm_core::dedup_mirrors(&lines);
+    let first = mirrors
+        .first()
+        .and_then(|url| url::Url::parse(url).ok())
+        .ok_or_else(|| ApiError::bad_request(ErrorCode::InvalidUrl, "no usable address"))?;
+    let last = first
+        .path_segments()
+        .and_then(|mut parts| parts.next_back());
+    let last = last.unwrap_or_default();
+    let name = dm_net::headers::percent_decode_utf8(last).unwrap_or_else(|| last.to_owned());
+    let name = dm_core::sanitize_filename(&name);
+    let mut document = format!(
+        "<metalink xmlns=\"urn:ietf:params:xml:ns:metalink\"><file name=\"{}\">",
+        escaped(&name)
+    );
+    for (place, mirror) in (1..).zip(&mirrors) {
+        let mirror = escaped(mirror);
+        document.extend([
+            "<url priority=\"",
+            &place.to_string(),
+            "\">",
+            &mirror,
+            "</url>",
+        ]);
+    }
+    document += "</file></metalink>";
+    Ok(document)
+}
+
 /// Strict standard-alphabet base64 decoder: whitespace is ignored, `=` padding is accepted only
 /// in the final quantum, and the (already length-capped) input is never over-allocated.
 fn decode_base64_std(input: &str) -> Option<Vec<u8>> {
@@ -1440,6 +1482,27 @@ mod tests {
             plain.expected_checksum.is_none(),
             "S3 has no provider digest"
         );
+    }
+
+    #[test]
+    fn mirrors_become_one_file() {
+        let lines =
+            "https://a.test/x/My%20File.iso?a=1&b=2\n\n https://b.test/y.iso \nftp://c.test/z";
+        let document = mirror_document(lines).expect("document");
+        let parsed = parse_metalink(document.as_bytes()).expect("parsed");
+        let [file] = parsed.files.as_slice() else {
+            panic!("one file: {parsed:?}");
+        };
+        assert_eq!(file.name, "My File.iso");
+        let urls: Vec<_> = file.mirrors.iter().map(|m| m.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://a.test/x/My%20File.iso?a=1&b=2",
+                "https://b.test/y.iso"
+            ]
+        );
+        assert!(mirror_document("ftp://c.test/z\n").is_err());
     }
 
     #[test]

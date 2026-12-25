@@ -9,6 +9,7 @@ use dm_postproc::archive::sanitize::{
 };
 use dm_postproc::archive::{
     ArchiveError, ArchiveFormat, BombLimitError, ExtractLimits, ExtractRequest, extract_archive,
+    extract_beside,
 };
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -665,4 +666,84 @@ proptest! {
             prop_assert!(seen.record(&rel).is_err());
         }
     }
+}
+
+/// No sidecar is approved here.
+fn no_programs(dir: &Path) -> dm_postproc::sidecars::SidecarManager {
+    dm_postproc::sidecars::SidecarManager::new(dir.join("programs"))
+}
+
+#[test]
+fn an_archive_gets_a_folder_of_its_own() {
+    let tmp = TempDir::new().expect("tempdir");
+    let programs = no_programs(tmp.path());
+    let archive = tmp.path().join("photos.zip");
+    write_zip(
+        &archive,
+        &[("a.txt", b"a", None, None), ("b.txt", b"b", None, None)],
+    );
+    for name in ["photos", "photos (1)"] {
+        let req = ExtractRequest::new(&archive, "");
+        let (folder, report) = extract_beside(&programs, req, Vec::new).expect("extract");
+        assert_eq!(folder, tmp.path().join(name));
+        assert_eq!(report.files_extracted, 2);
+        assert_eq!(fs::read(folder.join("b.txt")).expect("read"), b"b");
+    }
+    let rar = tmp.path().join("photos.rar");
+    fs::write(&rar, b"Rar!").expect("write");
+    let refused = extract_beside(&programs, ExtractRequest::new(&rar, ""), Vec::new);
+    assert!(matches!(refused, Err(ArchiveError::NoRarProgram)));
+}
+
+#[test]
+fn saved_passwords_are_tried_only_when_none_is_given() {
+    let tmp = TempDir::new().expect("tempdir");
+    let programs = no_programs(tmp.path());
+    let zip = tmp.path().join("one.zip");
+    write_zip(&zip, &[("a.txt", b"secret", None, Some("right"))]);
+    let seven = tmp.path().join("two.7z");
+    write_7z(&seven, "a.txt", b"secret", Some("right"));
+    let saved = || vec!["wrong".to_owned(), "right".to_owned()];
+    for (archive, folder) in [(zip, "one"), (seven, "two")] {
+        let folder = tmp.path().join(folder);
+        for given in [None, Some("wrong".to_owned())] {
+            let mut req = ExtractRequest::new(&archive, "");
+            req.password.clone_from(&given);
+            let asked = std::cell::Cell::new(false);
+            let refused = extract_beside(&programs, req, || {
+                asked.set(true);
+                Vec::new()
+            });
+            assert!(matches!(refused, Err(ArchiveError::InvalidPassword)));
+            assert_eq!(asked.get(), given.is_none());
+            assert!(!folder.exists(), "an empty folder is left");
+        }
+        let req = ExtractRequest::new(&archive, "");
+        let (made, _) = extract_beside(&programs, req, saved).expect("extract");
+        assert_eq!(made, folder);
+        assert_eq!(fs::read(folder.join("a.txt")).expect("read"), b"secret");
+    }
+}
+
+#[test]
+fn any_part_stands_for_the_whole_set() {
+    let tmp = TempDir::new().expect("tempdir");
+    let programs = no_programs(tmp.path());
+    let whole = tmp.path().join("set.7z");
+    write_7z(&whole, "a.txt", b"in two parts", None);
+    let bytes = fs::read(&whole).expect("read");
+    fs::remove_file(&whole).expect("remove");
+    let (one, two) = bytes.split_at(bytes.len() / 2);
+    let parts = ["set.7z.001", "set.7z.002"].map(|name| tmp.path().join(name));
+    fs::write(&parts[0], one).expect("write");
+    fs::write(&parts[1], two).expect("write");
+    let mut req = ExtractRequest::new(&parts[1], "");
+    req.delete_archive_after_extract = true;
+    let (folder, _) = extract_beside(&programs, req, Vec::new).expect("extract");
+    assert_eq!(folder, tmp.path().join("set"));
+    assert_eq!(
+        fs::read(folder.join("a.txt")).expect("read"),
+        b"in two parts"
+    );
+    assert!(parts.iter().all(|part| !part.exists()), "a part is left");
 }

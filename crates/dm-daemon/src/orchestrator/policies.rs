@@ -200,7 +200,7 @@ impl DownloadManager {
         let seen = Observation {
             // Only HTTP transfers and native streams report to their meter.
             reading: Some(meter.read_at(now)).filter(|r| peers.is_none() || r.speed_bps > 0),
-            limit: self.effective_limit(),
+            limit: self.queues.limit_of(&id, self.effective_limit()),
             peers,
         };
         Ok(diagnostics::diagnose(id, state, &seen, now))
@@ -303,7 +303,11 @@ impl DownloadManager {
         }
     }
 
-    pub(super) fn add_pause_reasons(&self, rows: &mut [DownloadSummary]) {
+    /// What is known about these rows outside their table: why the daemon paused them, and their
+    /// queues.
+    pub(super) fn add_reasons(&self, rows: &mut [DownloadSummary]) {
+        self.queues.describe(rows);
+        self.plans.describe(rows);
         let automatic = self.metered.paused();
         for row in rows {
             if row.state == DownloadState::Paused && automatic.contains(&row.id) {

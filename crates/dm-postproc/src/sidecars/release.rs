@@ -5,8 +5,12 @@ use dm_net::SecureHttpTransport;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
+use super::build::PinnedBuild;
 use super::version::ToolVersion;
-use super::{SidecarError, SidecarKind, fetch_bounded, parse_sha256_sum_for_asset};
+use super::{
+    Installing, SidecarError, SidecarKind, fetch_bounded, fetch_reported,
+    parse_sha256_sum_for_asset,
+};
 
 /// Deno release installed when the user has not asked for another one.
 pub const INITIAL_DENO_VERSION: &str = "2.9.9";
@@ -22,6 +26,8 @@ pub struct ReleaseSource {
     pub(super) api: String,
     pub(super) downloads: String,
     pub(super) allow_private_network: bool,
+    /// The build of `FFmpeg` for this system, if there is one.
+    pub(super) ffmpeg: Option<PinnedBuild>,
 }
 
 impl ReleaseSource {
@@ -32,6 +38,7 @@ impl ReleaseSource {
             api: "https://api.github.com".to_owned(),
             downloads: "https://github.com".to_owned(),
             allow_private_network: false,
+            ffmpeg: PinnedBuild::for_this_system(),
         }
     }
 
@@ -43,7 +50,16 @@ impl ReleaseSource {
             api: base.to_owned(),
             downloads: base.to_owned(),
             allow_private_network: true,
+            ffmpeg: None,
         }
+    }
+
+    /// Gives the stand-in server a build of `FFmpeg` with this name and hash.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_test_build(mut self, name: &str, version: &str, sha256: &str) -> Self {
+        self.ffmpeg = Some(PinnedBuild::for_test(name, version, sha256));
+        self
     }
 }
 
@@ -211,14 +227,16 @@ impl ReleaseSource {
         &self,
         transport: &SecureHttpTransport,
         release: &Release,
+        installing: &Installing,
         cancel: CancellationToken,
     ) -> Result<Vec<u8>, SidecarError> {
-        fetch_bounded(
+        fetch_reported(
             transport,
             &self.file_url(release, release.asset.name),
             MAX_ASSET_BYTES,
             self.allow_private_network,
             cancel,
+            |done| installing.report(done, release.size),
         )
         .await
     }
