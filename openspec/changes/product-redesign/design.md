@@ -28,6 +28,7 @@ Every screen of the three packages was looked at in both themes and in several w
 | The events counted whole blocks of 1 MiB for each connection only | 0 % for up to a minute on a slow line, and a bar that went back | Events, list and details have the same live count. What is safe on the disk is still stored by whole blocks |
 | A video sent its own speed as the total, and other downloads sent the average since their start | Two speeds for one download on one screen, and a total that jumped | One table of speeds, measured over the last 5 s |
 | "Remove" in the web page moved when the state changed | A click could miss it | It has a fixed place |
+| Cancelling a video on a slow disk removed its folder while the last write was still going on | A hidden folder stayed among the downloads | It is removed again after the end of the write, and at the next start |
 
 ## 2. Decisions
 

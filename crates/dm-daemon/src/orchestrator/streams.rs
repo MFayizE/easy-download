@@ -36,6 +36,7 @@ use dm_storage::writer::CompletedWriterSummary;
 use dm_storage::{OsFinalizeHooks, execute_finalize};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
@@ -904,9 +905,29 @@ impl DownloadManager {
         }
     }
 
-    /// Finishes the cleanup of stream jobs that a crash interrupted after completion.
+    /// Removes what a cancelled or deleted stream has saved. A run that is `busy` can still write
+    /// into the folder, so the folder is removed again after the end of that run.
+    pub(super) async fn discard_stream(
+        self: &Arc<Self>,
+        id: &str,
+        dest_dir: &Path,
+        busy: Option<JoinHandle<()>>,
+    ) {
+        self.remove_stream_staging(id, dest_dir).await;
+        let Some(run) = busy else {
+            return;
+        };
+        let mgr = Arc::clone(self);
+        let (id, dest_dir) = (id.to_owned(), dest_dir.to_path_buf());
+        tokio::spawn(async move {
+            let _ = run.await;
+            mgr.remove_stream_staging(&id, &dest_dir).await;
+        });
+    }
+
+    /// Finishes the cleanup of stream jobs that a crash interrupted.
     pub(super) async fn sweep_stream_staging(&self) {
-        match self.store.completed_streams_with_staging().await {
+        match self.store.ended_streams_with_staging().await {
             Ok(rows) => {
                 for (id, dest_dir) in rows {
                     self.remove_stream_staging(&id, Path::new(&dest_dir)).await;
@@ -976,6 +997,36 @@ async fn finalize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_run_that_still_writes_after_the_cancellation_leaves_no_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mgr = super::super::remote_refresh_tests::manager(dir.path()).await;
+        let staging = staging_dir(dir.path(), "id");
+        std::fs::create_dir(&staging).expect("staging");
+        let (disk_is_free, waiting) = tokio::sync::oneshot::channel::<()>();
+        let (wrote, written) = tokio::sync::oneshot::channel::<()>();
+        let folder = staging.clone();
+        let run = tokio::spawn(async move {
+            waiting.await.expect("signal");
+            std::fs::create_dir_all(&folder).expect("folder");
+            std::fs::write(folder.join("t0-00001.seg"), b"x").expect("segment");
+            wrote.send(()).expect("signal");
+        });
+
+        mgr.discard_stream("id", dir.path(), Some(run)).await;
+        assert!(!staging.exists());
+        disk_is_free.send(()).expect("signal");
+        written.await.expect("the run ends");
+
+        for _ in 0..500 {
+            if !staging.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the folder stayed");
+    }
 
     #[test]
     fn only_files_the_job_writes_are_removed() {

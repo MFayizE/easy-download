@@ -926,9 +926,9 @@ impl SqliteStore {
             .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
     }
 
-    /// Completed stream jobs whose staging folder has not been removed yet (a crash can fall
-    /// between the two), as `(id, dest_dir)`.
-    pub async fn completed_streams_with_staging(&self) -> Result<Vec<(String, String)>, DbError> {
+    /// Completed and cancelled stream jobs whose staging folder has not been removed yet (a crash
+    /// can fall between the two), as `(id, dest_dir)`.
+    pub async fn ended_streams_with_staging(&self) -> Result<Vec<(String, String)>, DbError> {
         let reader = self.acquire_reader();
         tokio::task::spawn_blocking(move || {
             let conn = reader
@@ -936,7 +936,7 @@ impl SqliteStore {
                 .map_err(|_| DbError::Backend("reader mutex poisoned".to_owned()))?;
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, dest_dir FROM downloads d WHERE state = 'Completed'
+                    "SELECT id, dest_dir FROM downloads d WHERE state IN ('Completed', 'Cancelled')
                      AND EXISTS (SELECT 1 FROM stream_segments s WHERE s.download_id = d.id)",
                 )
                 .map_err(|e| DbError::Backend(e.to_string()))?;
@@ -947,7 +947,7 @@ impl SqliteStore {
                 .map_err(|e| DbError::Backend(e.to_string()))
         })
         .await
-        .map_err(|e| DbError::Backend(format!("completed_streams_with_staging panicked: {e}")))?
+        .map_err(|e| DbError::Backend(format!("ended_streams_with_staging panicked: {e}")))?
     }
 
     /// Reads a JSON-encoded setting value from the `settings` table.

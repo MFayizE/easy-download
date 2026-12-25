@@ -559,7 +559,15 @@ async fn cancel_and_delete_remove_the_staging_folder() {
                 .await
                 .expect("cancel");
         }
-        assert_eq!(bed.staging_folders(), 0, "delete={delete}");
+        // With a slow disk, the last write ends after the answer, and the folder goes then.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while bed.staging_folders() > 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the folder stayed, delete={delete}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
     assert!(!bed.dest.join("gone.mp4").exists());
 }

@@ -723,6 +723,19 @@ impl DownloadManager {
         Ok(allowed.then_some(files))
     }
 
+    /// Ends the run of a download and takes it out of the line. Waits for the end, but not longer
+    /// than `limit`; a run that is still busy then, for example with a slow disk, is returned.
+    async fn stop_run(&self, id: &str, limit: Duration) -> Option<JoinHandle<()>> {
+        self.remove_from_queue(id);
+        let entry = self.running.lock().ok().and_then(|mut m| m.remove(id))?;
+        entry.cancel.cancel();
+        let mut run = entry.handle;
+        let ended = tokio::time::timeout(limit, &mut run).await.is_ok();
+        // Again: the run that just ended may have put it in the line after a network failure.
+        self.remove_from_queue(id);
+        (!ended).then_some(run)
+    }
+
     fn scrub_ephemeral(&self, id: &str) {
         self.speeds.forget(id);
         if let Ok(mut guard) = self.ephemeral.lock() {
@@ -3277,13 +3290,7 @@ impl DaemonService for DaemonServiceAdapter {
             if req.delete_partial && mgr.deletable_files(&id).await?.is_none() {
                 return Err(dm_ipc::caller::outside_root_error());
             }
-            mgr.remove_from_queue(&id);
-            let running = mgr.running.lock().ok().and_then(|mut m| m.remove(&id));
-            if let Some(entry) = running {
-                entry.cancel.cancel();
-                let _ = tokio::time::timeout(Duration::from_secs(3), entry.handle).await;
-                mgr.remove_from_queue(&id);
-            }
+            let busy = mgr.stop_run(&id, Duration::from_secs(3)).await;
             mgr.forget_tries(&id);
             // The run that just ended may have moved the download, so the paths are checked again.
             let partial = if req.delete_partial {
@@ -3311,7 +3318,7 @@ impl DaemonService for DaemonServiceAdapter {
             }
             // A cancelled stream cannot be resumed, so its segments go either way.
             if dm_ipc::caller::jail_stored_path(Path::new(&detail.summary.dest_dir)).is_ok() {
-                mgr.remove_stream_staging(&id, Path::new(&detail.summary.dest_dir))
+                mgr.discard_stream(&id, Path::new(&detail.summary.dest_dir), busy)
                     .await;
             }
             mgr.store
@@ -3336,13 +3343,7 @@ impl DaemonService for DaemonServiceAdapter {
                 err.status = http::StatusCode::FORBIDDEN;
                 return Err(err);
             }
-            mgr.remove_from_queue(&id);
-            let running = mgr.running.lock().ok().and_then(|mut m| m.remove(&id));
-            if let Some(entry) = running {
-                entry.cancel.cancel();
-                let _ = tokio::time::timeout(Duration::from_secs(2), entry.handle).await;
-                mgr.remove_from_queue(&id);
-            }
+            let busy = mgr.stop_run(&id, Duration::from_secs(2)).await;
             mgr.forget_tries(&id);
             mgr.stop_actions(&id).await;
             // The run that just ended may have moved the download, so the paths are checked again.
@@ -3365,7 +3366,7 @@ impl DaemonService for DaemonServiceAdapter {
             if let Ok(detail) = mgr.store.get_download(&id).await
                 && dm_ipc::caller::jail_stored_path(Path::new(&detail.summary.dest_dir)).is_ok()
             {
-                mgr.remove_stream_staging(&id, Path::new(&detail.summary.dest_dir))
+                mgr.discard_stream(&id, Path::new(&detail.summary.dest_dir), busy)
                     .await;
             }
             if let Some(files) = files {
@@ -5006,7 +5007,7 @@ mod remote_refresh_tests {
         }
     }
 
-    async fn manager(root: &std::path::Path) -> std::sync::Arc<super::DownloadManager> {
+    pub(super) async fn manager(root: &std::path::Path) -> std::sync::Arc<super::DownloadManager> {
         use std::sync::Arc;
 
         let (store, _) =
