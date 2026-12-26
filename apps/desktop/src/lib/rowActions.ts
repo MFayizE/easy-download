@@ -12,7 +12,7 @@ import {
   canRelink,
   canResume,
 } from "./rowState";
-import type { DownloadRow, QueueDto } from "./types";
+import type { DownloadRow, LinePlace, QueueDto } from "./types";
 
 /** What the list, its menu and the toolbar can do. The main window provides it. */
 export interface RowActions {
@@ -31,6 +31,10 @@ export interface RowActions {
   stopWork: (rows: DownloadRow[]) => void;
   convert: (row: DownloadRow) => void;
   moveToQueue: (rows: DownloadRow[]) => void;
+  /** Moves them in the waiting line. One that is paused goes on. */
+  arrange: (ids: string[], place: LinePlace) => void;
+  /** Asks for the speed limit first. */
+  limit: (rows: DownloadRow[]) => void;
   copyUrls: (rows: DownloadRow[]) => void;
   cancel: (ids: string[]) => void;
   /** With `deleteFile` the user is asked first. */
@@ -56,6 +60,9 @@ export type CommandId =
   | "resume"
   | "pause"
   | "queue"
+  | "soonest"
+  | "latest"
+  | "limit"
   | "refresh"
   | "relink"
   | "handOff"
@@ -123,6 +130,11 @@ export function commandsFor(
   add("stop", "Stop this work", "stop", busy, actions.stopWork);
   add("resume", resume, "play", resumable, byId(actions.resume), true);
   add("pause", "Pause#", "pause", pausable, byId(actions.pause), resumable.length === 0);
+  const waiting = rows.filter((r) => r.state === "Queued");
+  const arrange = (place: LinePlace) => byId((which) => actions.arrange(which, place));
+  add("soonest", "Download# first", "chevron-up", [...waiting, ...resumable], arrange("first"));
+  add("latest", "Download# last", "chevron-down", waiting, arrange("last"));
+  add("limit", "Limit speed#…", "speed", rows.filter(canCancel), actions.limit);
   add("queue", "Move# to queue…", "layers", queueable, actions.moveToQueue);
   add("refresh", "New link…", "refresh", one.filter(canRefresh), each(actions.refresh));
   add("relink", "Locate file…", "link", one.filter(canRelink), each(actions.relink));

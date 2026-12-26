@@ -415,6 +415,7 @@ async fn m55_phase5_network_vault_tofu_metalink_torrent_and_kill_switch_e2e() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue under kill-switch");
@@ -664,6 +665,7 @@ fn direct_req(url: &str, dl_dir: &Path) -> EnqueueRequest {
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     }
 }
 
@@ -722,7 +724,7 @@ async fn m55_direct_transfer_urls_are_validated_before_sqlite_insert() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let detail = loop {
         let d = c.get_download(&ok.id).await.expect("get");
-        if d.summary.state != DownloadState::Running {
+        if ![DownloadState::Queued, DownloadState::Running].contains(&d.summary.state) {
             break d;
         }
         assert!(Instant::now() < deadline, "direct transfer never settled");

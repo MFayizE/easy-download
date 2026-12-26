@@ -366,6 +366,13 @@ impl DownloadManager {
 }
 
 impl Reporter {
+    /// Speeds count from here.
+    pub(super) fn begin(&self, done: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            *state = (Instant::now(), done);
+        }
+    }
+
     pub(super) fn over(self, protocol: ProtocolKind) -> Self {
         Self { protocol, ..self }
     }
@@ -950,7 +957,6 @@ fn request_config(
         proxy,
         allow_private_network,
         max_conns: None,
-        max_bps: None,
         explicit_dest_dir: None,
         explicit_filename: None,
         allowed_hosts: None,

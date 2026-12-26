@@ -17,7 +17,9 @@ A background program that somebody started by hand with own options (`--foregrou
 
 ## Speed limit of one download
 
-`BandwidthPacer::within` puts limits into each other. Each download with a limit gets its own, inside the one of its queue, inside the one for all. `POST /v1/downloads/{id}/resume` gets `max_bps`: like `queue`, it changes a download without starting it again. `0` takes the limit away. The value is stored as `dl_max_bps:{id}` and is part of the row.
+`BandwidthPacer::within` puts limits into each other. Each download with a limit gets its own, inside the one of its queue, inside the one for all. `POST /v1/downloads/{id}/resume` gets `max_bps`: like `queue`, it changes a download without starting it again. `0` takes the limit away. The values are stored as one list, `own_limits_v1`, and are part of the row.
+
+SFTP, FTP, Metalink and torrents had no limit at all, not even the one for everything. They get the same one. Videos come through `yt-dlp`, which has its own network code, but it already goes through the guard proxy of the daemon; the limit counts there.
 
 ## Plain FTP
 

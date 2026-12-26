@@ -638,6 +638,8 @@ describe("App shell (M2.3)", () => {
         "Show in folder",
         "Resume 1",
         "Pause 1",
+        "Download 1 first",
+        "Limit speed 2…",
         "Send 2 to another computer…",
         "Copy 3 URLs",
         "Cancel 2",

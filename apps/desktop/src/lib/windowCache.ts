@@ -246,6 +246,8 @@ export function sortLoadedRows(rows: DownloadRow[], sort: SortPref): DownloadRow
           (STATE_ORDER.indexOf(b.state) - STATE_ORDER.indexOf(a.state) ||
             partDone(a) - partDone(b)) * dir
         );
+      case "linePlace":
+        return ((a.linePlace ?? 1e9) - (b.linePlace ?? 1e9)) * dir;
       case "category":
         return a.category.localeCompare(b.category) * dir;
       case "createdAt":

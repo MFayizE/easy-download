@@ -392,6 +392,8 @@ impl Tools {
                 let keep = ResumeRequest {
                     restart_from_zero: false,
                     queue: None,
+                    place: None,
+                    max_bps: None,
                 };
                 ask(client.resume(id, keep)).await?;
                 Ok(json!({ "id": id, "resumed": true }))
@@ -465,6 +467,7 @@ fn enqueue_request(
         notes: None,
         allowed_hosts,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     }
 }
 

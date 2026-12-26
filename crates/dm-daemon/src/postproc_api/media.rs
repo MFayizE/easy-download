@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use dm_core::error::NetError;
 use dm_ipc::ApiError;
-use dm_net::GuardProxy;
+use dm_net::{GuardProxy, GuardRules};
 use dm_postproc::media::manifest::{
     DrmVerdict, MAX_MANIFEST_BYTES, ManifestInspection, ManifestKind, inspect_manifest,
 };
@@ -32,12 +32,17 @@ impl DaemonPostProc {
     ) -> Result<MediaInspectResponse, ApiError> {
         let work = async {
             let url = req.url.clone();
-            let guard = self.guard(req.allow_private_network).await?;
+            let guard = self
+                .guard(GuardRules {
+                    allow_private_network: req.allow_private_network,
+                    pacer: None,
+                })
+                .await?;
             if let Some(manifest) = self.fetch_manifest(req, cancel.clone()).await? {
                 return Ok(manifest_reply(manifest));
             }
             let _turn = self.probes.acquire().await;
-            let proxy = guard.as_ref().map(GuardProxy::url);
+            let proxy = Some(guard.url());
             probe_ytdlp_formats(&self.processor.sidecars, &url, proxy, cancel)
                 .await
                 .map(page_reply)
@@ -53,18 +58,11 @@ impl DaemonPostProc {
             })
     }
 
-    /// Keeps `yt-dlp` away from private addresses while it lives, unless they are allowed. A page
-    /// decides where `yt-dlp` goes.
-    pub(crate) async fn guard(
-        &self,
-        allow_private_network: bool,
-    ) -> Result<Option<GuardProxy>, ApiError> {
-        if allow_private_network {
-            return Ok(None);
-        }
-        GuardProxy::start(self.processor.transport.clone())
+    /// The only way to the network for `yt-dlp`, while it lives. A page decides where `yt-dlp`
+    /// goes.
+    pub(crate) async fn guard(&self, rules: GuardRules) -> Result<GuardProxy, ApiError> {
+        GuardProxy::start(self.processor.transport.clone(), rules)
             .await
-            .map(Some)
             .map_err(|e| ApiError::internal(e.to_string()))
     }
 

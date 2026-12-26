@@ -288,6 +288,7 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue redir");
@@ -338,6 +339,7 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue expiring");
@@ -423,6 +425,7 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue abort target");
@@ -470,6 +473,7 @@ async fn m32_cookie_referer_redirect_refresh_and_abort_handoff() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect_err("forbidden header rejected");

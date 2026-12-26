@@ -187,6 +187,8 @@ async fn a_download_never_leaves_its_allowed_hosts() {
     let resume = ResumeRequest {
         restart_from_zero: false,
         queue: None,
+        place: None,
+        max_bps: None,
     };
     client.resume(&id, resume).await.expect("resume");
     let (state, code, _) = finished(&client, &id).await;

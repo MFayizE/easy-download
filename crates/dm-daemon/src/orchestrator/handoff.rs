@@ -14,7 +14,7 @@ use dm_postproc::vault::{SecretKind, VaultError};
 use dm_protocol::v1::{
     DownloadDetail, DownloadState, EnqueueRequest, EnqueueResponse, HandoffRequest,
     HandoffResponse, HandoffView, PriorityMode, SavedRemoteCreateRequest, SavedRemoteListResponse,
-    SavedRemoteView,
+    SavedRemoteView, SchemeOptions,
 };
 use dm_protocol::{ErrorCode, Redacted};
 use http::StatusCode;
@@ -189,6 +189,7 @@ fn remote_request(
             &detail.summary.id,
             &detail.summary.original_url,
         )),
+        scheme: SchemeOptions::default(),
     }
 }
 

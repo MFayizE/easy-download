@@ -393,6 +393,8 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
                         headers: Vec::new(),
                         expected_checksum: None,
                         allowed_hosts: None,
+                        allow_private_network: None,
+                        allow_plaintext_ftp: None,
                     },
                 )
                 .await

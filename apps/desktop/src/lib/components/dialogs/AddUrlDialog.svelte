@@ -13,10 +13,12 @@
     fileNameOf,
     isCurlCommand,
     isOneSite,
+    isOwnNetwork,
     readInput,
     splitHosts,
     type InputLine,
   } from "../../smartAdd";
+  import { bpsOf } from "../../speedLimit";
   import type {
     AddUrlArgs,
     AddUrlResult,
@@ -69,6 +71,10 @@
   let checksumHex = $state("");
   let allowedHosts = $state("");
   let startPaused = $state(false);
+  let limitMb = $state<number | null>(null);
+  /** The user allows addresses in the own network, which a public name can hide. */
+  let ownAllowed = $state(false);
+  let ftpAllowed = $state(false);
   let queue = $state(MAIN_QUEUE);
   let extractChosen = $state<boolean | null>(null);
   let password = $state("");
@@ -100,6 +106,9 @@
   // everything is there to fill in.
   const oneSite = $derived(lines.length === 0 || isOneSite(lines));
   const plainLinks = $derived(oneSite && lines.every((l) => l.kind === "link"));
+  const ownTyped = $derived(good.some((l) => l.kind !== "magnet" && isOwnNetwork(l.text)));
+  const own = $derived((ownTyped || ownAllowed) && { allowPrivateNetwork: true });
+  const plainFtp = $derived(good.some((l) => /^ftp:/i.test(l.text)));
   const canPause = $derived(lines.length === 0 || lines.some((l) => l.kind !== "magnet"));
   const hasFilename = $derived(!!single && !single.problem && single.kind !== "magnet");
   const sentHeaders = $derived(oneSite ? headersToSend(headers) : []);
@@ -220,6 +229,8 @@
 
   /** Puts a new download in its queue, and says what to do with an archive. */
   async function finish({ id }: AddUrlResult, name: string) {
+    const maxBps = bpsOf(limitMb);
+    if (maxBps) await api.changeDownload(id, { maxBps });
     if (!startPaused && queue !== MAIN_QUEUE) await api.resumeDownload(id, false, queue);
     const wish = wishFor(name, { extract, usual: autoExtract, password });
     if (wish.extract === false) await api.workOnMedia(id, { kind: "stop" });
@@ -230,13 +241,14 @@
 
   async function addLine({ text: url, kind }: InputLine): Promise<AddUrlResult> {
     const dest = destDir.trim() && { destDir: destDir.trim() };
-    if (kind === "magnet") return api.enqueueTorrent({ magnetOrTorrentB64: url, ...dest });
+    if (kind === "magnet") return api.enqueueTorrent({ magnetOrTorrentB64: url, ...dest, ...own });
     const shared = {
       url,
       // The queue decides when it starts.
       startPaused: startPaused || queue !== MAIN_QUEUE,
       ...(hasFilename && filename.trim() && { filename: filename.trim() }),
       ...(sentHeaders.length > 0 && { headers: sentHeaders }),
+      ...own,
     };
     if (kind === "stream") {
       return api.enqueueStream({
@@ -246,7 +258,7 @@
         ...(audioId !== undefined && { audioId }),
       });
     }
-    const args: AddUrlArgs = { ...shared, ...dest };
+    const args: AddUrlArgs = { ...shared, ...dest, ...(ftpAllowed && { allowPlaintextFtp: true }) };
     if (plainLinks) {
       const hosts = splitHosts(allowedHosts);
       if (hosts.length > 0) args.allowedHosts = hosts;
@@ -267,6 +279,10 @@
       error = "Enter a link first.";
       return;
     }
+    if (plainFtp && !ftpAllowed) {
+      error = "Allow the unprotected connection first, or take the link out.";
+      return;
+    }
     busy = true;
     const added: AddUrlResult[] = [];
     const failed: typeof refused = [];
@@ -283,7 +299,7 @@
       const xmlOrUrl = lines.map((line) => line.text).join("\n");
       const dest = destDir.trim() && { destDir: destDir.trim() };
       try {
-        await keep(await api.enqueueMetalink({ xmlOrUrl, ...dest }), lines[0] ? nameOf(lines[0]) : "");
+        await keep(await api.enqueueMetalink({ xmlOrUrl, ...dest, ...own }), lines[0] ? nameOf(lines[0]) : "");
       } catch (err) {
         busy = false;
         error = messageOf(err, "It could not be added.");
@@ -406,6 +422,18 @@
     </div>
   {/if}
 
+  {#if ownTyped}
+    <p class="hint">This address is in your own network, or on this computer.</p>
+  {/if}
+  {#if plainFtp}
+    <label class="check">
+      <input type="checkbox" bind:checked={ftpAllowed} />
+      <span>
+        Load it although ftp:// protects nothing: others on the way can read and change the file, and
+        see the password.
+      </span>
+    </label>
+  {/if}
   {#if canBeMirrors}
     <label class="check">
       <input type="checkbox" bind:checked={asMirrors} />
@@ -417,6 +445,7 @@
     <StreamPicker
       url={stream.text}
       headers={() => sentHeaders}
+      {own}
       bind:variantId
       bind:audioId
       bind:blocked={streamBlocked}
@@ -503,6 +532,10 @@
       {/if}
     </summary>
     <div class="stack">
+      <label class="field">
+        <span>Speed limit in MB/s <span class="optional">(optional)</span></span>
+        <input type="number" min="0" step="any" bind:value={limitMb} placeholder="No limit" />
+      </label>
       {#if plainLinks && lines.length < 2}
         <div class="field">
           <label for="add-checksum">Expected checksum <span class="optional">(optional)</span></label>
@@ -540,6 +573,12 @@
         <p class="hint">There is nothing to set for a magnet link.</p>
       {:else}
         <p class="hint">Headers can be sent when all links go to one website.</p>
+      {/if}
+      {#if !ownTyped}
+        <label class="check">
+          <input type="checkbox" bind:checked={ownAllowed} />
+          <span>Allow a server in my own network, such as a NAS</span>
+        </label>
       {/if}
     </div>
   </details>

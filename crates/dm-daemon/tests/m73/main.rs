@@ -5,6 +5,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 mod folders;
+mod line;
 mod media;
 mod metered;
 mod moving;

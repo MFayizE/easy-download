@@ -21,9 +21,10 @@ use dm_protocol::{PARTIAL_FILE_EXTENSION, Redacted};
 use suppaftp::tokio::{AsyncRustlsConnector, AsyncRustlsFtpStream, ImplAsyncFtpStream};
 use suppaftp::tokio_rustls::TlsConnector;
 use suppaftp::types::FileType;
-use tokio::io::AsyncReadExt as _;
 use tokio_util::sync::CancellationToken;
 use url::Url;
+
+use crate::hooks::Hooks;
 
 const DEFAULT_FTP_PORT: u16 = 21;
 const DEFAULT_FTPS_PORT: u16 = 990;
@@ -73,6 +74,7 @@ pub struct FtpsDownloadConfig {
     pub tls_roots: TlsRootPolicy,
     pub origin_timestamp_secs: u64,
     pub network_binding: NetworkBindingPolicy,
+    pub hooks: Hooks,
 }
 
 impl Default for FtpsDownloadConfig {
@@ -88,6 +90,7 @@ impl Default for FtpsDownloadConfig {
             tls_roots: TlsRootPolicy::PlatformVerifier,
             origin_timestamp_secs: 0,
             network_binding: NetworkBindingPolicy::default(),
+            hooks: Hooks::default(),
         }
     }
 }
@@ -396,10 +399,12 @@ pub async fn download_ftps_with_resolver(
     let mut write_pos = resume_offset;
     let mut buf = vec![0u8; STREAM_BUF_BYTES];
     loop {
-        if cancel.is_cancelled() {
-            return Err(FtpsError::Cancelled);
-        }
-        let n = data_stream.read(&mut buf).await?;
+        cfg.hooks.report(write_pos, remote_size);
+        let n = cfg
+            .hooks
+            .read(&mut data_stream, &mut buf, &cancel)
+            .await
+            .ok_or(FtpsError::Cancelled)??;
         if n == 0 {
             break;
         }

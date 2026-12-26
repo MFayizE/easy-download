@@ -17,10 +17,11 @@ use russh::client::{self, AuthResult, Config, Handler};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key};
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
-use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+use tokio::io::AsyncSeekExt as _;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::hooks::Hooks;
 use crate::sftp::known_hosts::{HostKeyCheck, KnownHostsStore};
 
 const DEFAULT_SFTP_PORT: u16 = 22;
@@ -72,6 +73,7 @@ pub struct SftpDownloadConfig {
     pub connect_timeout: Duration,
     pub origin_timestamp_secs: u64,
     pub network_binding: NetworkBindingPolicy,
+    pub hooks: Hooks,
 }
 
 /// Completion telemetry returned by [`SftpClient::download`].
@@ -433,12 +435,12 @@ impl SftpClient {
         let mut write_pos = resume_offset;
         let mut buf = vec![0u8; STREAM_BUF_BYTES];
         loop {
-            if cancel.is_cancelled() {
-                return Err(SftpError::Cancelled);
-            }
-            let n = remote_file
-                .read(&mut buf)
+            cfg.hooks.report(write_pos, meta.size);
+            let n = cfg
+                .hooks
+                .read(&mut remote_file, &mut buf, &cancel)
                 .await
+                .ok_or(SftpError::Cancelled)?
                 .map_err(|e| SftpError::Protocol(e.to_string()))?;
             if n == 0 {
                 break;

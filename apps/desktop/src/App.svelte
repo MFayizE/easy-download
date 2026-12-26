@@ -14,6 +14,7 @@
   import QueueDialog from "./lib/components/dialogs/QueueDialog.svelte";
   import RefreshDialog from "./lib/components/dialogs/RefreshDialog.svelte";
   import RelinkDialog from "./lib/components/dialogs/RelinkDialog.svelte";
+  import LimitDialog from "./lib/components/dialogs/LimitDialog.svelte";
   import SettingsModal from "./lib/components/settings/SettingsModal.svelte";
   import ShortcutSheetModal from "./lib/components/dialogs/ShortcutSheetModal.svelte";
   import StartScreen from "./lib/components/dialogs/StartScreen.svelte";
@@ -86,6 +87,7 @@
   let extractRows = $state.raw<DownloadRow[]>([]);
   let convertRow = $state.raw<DownloadRow | null>(null);
   let queueRows = $state.raw<DownloadRow[]>([]);
+  let limitRows = $state.raw<DownloadRow[]>([]);
   let deleteIds = $state<string[] | null>(null);
   let paletteOpen = $state(false);
   let shortcutsOpen = $state(false);
@@ -251,6 +253,8 @@
     stopWork: (rows) => void deck.stopWork(rows),
     convert: (row) => (convertRow = row),
     moveToQueue: (rows) => (queueRows = rows),
+    arrange: (ids, place) => void deck.arrange(ids, place),
+    limit: (rows) => (limitRows = rows),
     copyUrls: (rows) =>
       void notices.copy(
         rows.map((r) => r.url).join("\n"),
@@ -511,7 +515,8 @@
                 rowHeight={ROW_PX[prefs.density]}
                 bottomPaddingPx={coveredPx}
                 columns={prefs.columns}
-                sort={prefs.sort}
+                sort={deck.sort}
+                canArrange={deck.canArrange}
                 selection={deck.selection}
                 focusedIndex={deck.focusedIndex}
                 {emptyMessage}
@@ -632,6 +637,14 @@
     queues={deck.queues}
     onMoved={() => void deck.refresh()}
     onClose={() => (queueRows = [])}
+  />
+{/if}
+
+{#if limitRows.length > 0}
+  <LimitDialog
+    rows={limitRows}
+    onSaved={() => void deck.load(true)}
+    onClose={() => (limitRows = [])}
   />
 {/if}
 

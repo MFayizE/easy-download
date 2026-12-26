@@ -137,6 +137,8 @@ pub fn sample_summary() -> DownloadSummary {
         updated_at: 2,
         completed_at: None,
         pause_reason: None,
+        line_place: None,
+        max_bps: None,
         queue: None,
         extract: None,
     }

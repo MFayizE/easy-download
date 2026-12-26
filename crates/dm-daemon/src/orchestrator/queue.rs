@@ -6,15 +6,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dm_core::traits::MetadataStore as _;
+use dm_ipc::ApiError;
 use dm_protocol::ErrorCode;
-use dm_protocol::v1::DownloadState;
+use dm_protocol::v1::{DownloadState, DownloadSummary, LinePlace};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::{DownloadManager, RunningTaskEntry, handoff};
+use super::{DownloadManager, RunningTaskEntry, db_to_api_error, handoff};
 
 /// Settings key of the downloads that a shutdown interrupted (JSON list of ids).
 const INTERRUPTED_KEY: &str = "interrupted_downloads_v1";
+/// Settings key of the order that the user gave the waiting line (JSON list of ids).
+const ORDER_KEY: &str = "line_order_v1";
 
 /// Waits before the first tries again. Later ones wait [`LATER_DELAY`].
 const FIRST_DELAYS: [u64; 6] = [2, 5, 10, 20, 30, 60];
@@ -90,6 +93,14 @@ impl Tries {
     }
 }
 
+/// What was running goes first, then what the user has put in an order, then the rest as it is.
+fn sort_line(waiting: &mut [String], interrupted: &[String], order: &[String]) {
+    waiting.sort_by_cached_key(|id| {
+        let place = order.iter().position(|other| other == id);
+        (!interrupted.contains(id), place.unwrap_or(usize::MAX))
+    });
+}
+
 impl DownloadManager {
     fn max_running(&self) -> usize {
         usize::from(
@@ -118,6 +129,50 @@ impl DownloadManager {
         self.pending_queue
             .lock()
             .is_ok_and(|queue| queue.iter().any(|w| w.id == id))
+    }
+
+    /// Fills in the place of each waiting row.
+    pub(super) fn add_line_places(&self, rows: &mut [DownloadSummary]) {
+        let Ok(line) = self.pending_queue.lock() else {
+            return;
+        };
+        for row in rows {
+            if row.state == DownloadState::Queued {
+                let place = line.iter().position(|w| w.id == row.id);
+                row.line_place = place.and_then(|n| u32::try_from(n + 1).ok());
+            }
+        }
+    }
+
+    /// Moves a waiting download to another place. One that has started in the meantime stays.
+    pub(super) async fn move_in_line(&self, id: &str, place: &LinePlace) -> Result<(), ApiError> {
+        let order: Vec<String> = {
+            let mut line = self
+                .pending_queue
+                .lock()
+                .map_err(|_| ApiError::internal("waiting line lock poisoned"))?;
+            let Some(from) = line.iter().position(|w| w.id == id) else {
+                return Ok(());
+            };
+            let Some(moved) = line.remove(from) else {
+                return Ok(());
+            };
+            let to = match place {
+                LinePlace::First => 0,
+                LinePlace::Last => line.len(),
+                // It may have started. Then the download stays where it was.
+                LinePlace::Before(other) => {
+                    line.iter().position(|w| w.id == *other).unwrap_or(from)
+                }
+            };
+            line.insert(to, moved);
+            line.iter().map(|w| w.id.clone()).collect()
+        };
+        let list = serde_json::to_string(&order).map_err(|e| ApiError::internal(e.to_string()))?;
+        self.store
+            .set_setting(ORDER_KEY, list)
+            .await
+            .map_err(db_to_api_error)
     }
 
     /// A download waits for its next try after a network failure.
@@ -303,7 +358,8 @@ impl DownloadManager {
     }
 
     /// After a start: downloads that a shutdown or a crash interrupted go on, and so do the
-    /// waiting ones, in the order in which they were added. What the user paused stays paused.
+    /// waiting ones, in the order that the user gave them, or else in which they were added. What
+    /// the user paused stays paused.
     pub async fn continue_unfinished(self: &Arc<Self>, crashed: &[String]) {
         let mut interrupted: Vec<String> = match self.store.get_setting(INTERRUPTED_KEY).await {
             Ok(Some(list)) => serde_json::from_str(&list).unwrap_or_default(),
@@ -311,27 +367,27 @@ impl DownloadManager {
         };
         interrupted.extend(crashed.iter().cloned());
         let metered = self.metered.paused();
-        for id in interrupted {
+        for id in &interrupted {
             let paused = self
                 .store
-                .get_download(&id)
+                .get_download(id)
                 .await
                 .is_ok_and(|d| d.summary.state == DownloadState::Paused);
             // One that was handed off belongs to the remote now.
             let handed_off = self
-                .has_mark(handoff::HANDOFF_KEY, &id)
+                .has_mark(handoff::HANDOFF_KEY, id)
                 .await
                 .unwrap_or(true);
-            if paused && !handed_off && !metered.contains(&id) {
+            if paused && !handed_off && !metered.contains(id) {
                 let _ = self
                     .store
-                    .update_state(&id, DownloadState::Queued, false, None, None)
+                    .update_state(id, DownloadState::Queued, false, None, None)
                     .await;
             }
         }
         // Last: after a crash before this point the same downloads go on at the next start.
         let _ = self.store.delete_setting(INTERRUPTED_KEY).await;
-        let waiting = match self.store.list_queued_ids_in_order().await {
+        let mut waiting = match self.store.list_queued_ids_in_order().await {
             Ok(ids) => ids,
             Err(error) => {
                 warn!(%error, "could not read the waiting downloads");
@@ -341,6 +397,11 @@ impl DownloadManager {
         if waiting.is_empty() {
             return;
         }
+        let order: Vec<String> = match self.store.get_setting(ORDER_KEY).await {
+            Ok(Some(list)) => serde_json::from_str(&list).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        sort_line(&mut waiting, &interrupted, &order);
         info!(downloads = waiting.len(), "continuing unfinished downloads");
         let mgr = Arc::clone(self);
         tokio::spawn(async move {
@@ -395,6 +456,14 @@ mod tests {
         assert_eq!(waits, [2, 5, 10, 20, 30, 60, 300, 300]);
         assert_eq!(tries.next_delay(&failure(1)), Some(Duration::from_secs(2)));
         assert_eq!(tries.next_delay(&failure(1)), Some(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn after_a_start_the_order_of_the_user_counts() {
+        let ids = |text: &str| text.chars().map(String::from).collect::<Vec<_>>();
+        let mut waiting = ids("abcdef");
+        sort_line(&mut waiting, &ids("e"), &ids("dxb"));
+        assert_eq!(waiting, ids("edbacf"));
     }
 
     #[test]

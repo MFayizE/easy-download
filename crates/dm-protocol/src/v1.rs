@@ -160,6 +160,23 @@ pub struct EnqueueRequest {
     /// Daemons before `M7.4b` ignore this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    #[serde(flatten, default)]
+    pub scheme: SchemeOptions,
+}
+
+/// What only addresses of one kind need.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemeOptions {
+    /// `ftp://` without encryption, when the server has none: name, password and file can be read
+    /// on the way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_plaintext_ftp: bool,
+    /// HTTPS address of a server that speaks S3, when it is not the one of Amazon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s3_endpoint: Option<String>,
+    /// `us-east-1` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s3_region: Option<String>,
 }
 
 /// Warning emitted on `POST /v1/downloads` when an existing history entry has
@@ -214,6 +231,12 @@ pub struct DownloadSummary {
     /// The id of its named queue; absent in the main queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<String>,
+    /// Its place in the waiting line, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_place: Option<u32>,
+    /// Its own speed limit in bytes per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bps: Option<u64>,
     /// Whether it is extracted when it is complete, if the user chose that for this download. A
     /// complete one with `true` waits for its password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +345,23 @@ pub struct ResumeRequest {
     /// Not for `resume-all`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<String>,
+    /// Puts the download at this place of the waiting line. It starts at once when there is room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<LinePlace>,
+    /// The speed limit of this download in bytes per second, `0` for none. Counts at once, also
+    /// while it runs. A request with nothing else does not start the download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bps: Option<u64>,
+}
+
+/// A place in the waiting line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinePlace {
+    First,
+    Last,
+    /// Right before this download.
+    Before(String),
 }
 
 /// Request payload for `POST /v1/downloads/{id}/cancel`.
@@ -1863,6 +1903,7 @@ mod tests {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: SchemeOptions::default(),
         };
 
         let dbg = format!("{req:?}");

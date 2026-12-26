@@ -79,6 +79,19 @@ export function isOneSite(lines: readonly InputLine[]): boolean {
   return lines.length > 0 && !!hosts[0] && hosts.every((host) => host === hosts[0]);
 }
 
+/** Whether the address itself is one in the network at home, or on this computer. */
+export function isOwnNetwork(text: string): boolean {
+  const host = parse(text)?.hostname.toLowerCase() ?? "";
+  if (/^[\d.]+$/.test(host)) {
+    const [a, b = 0] = host.split(".").map(Number);
+    if (a === 172) return b >= 16 && b < 32;
+    if (a === 100) return b >= 64 && b < 128;
+    return a === 10 || a === 127 || (a === 192 && b === 168);
+  }
+  if (host.startsWith("[")) return /^\[(::1]|f[cd]|fe[89ab])/.test(host);
+  return host !== "" && (!host.includes(".") || /\.(local|lan|home|internal|home\.arpa)$/.test(host));
+}
+
 /** The name at the end of a link, as the server will probably call the file. */
 export function fileNameOf(text: string): string {
   const last = parse(text)?.pathname.split("/").at(-1) ?? "";

@@ -27,7 +27,7 @@ pub use dns::{
     DohDnsResolver, QUAD9_BOOTSTRAP_IPS, QUAD9_DOH_ENDPOINT, SwitchableDnsResolver,
     SystemDnsResolver, resolve_and_validate, validate_doh_config,
 };
-pub use guard::GuardProxy;
+pub use guard::{GuardProxy, GuardRules};
 pub use h1_h2::{
     DEFAULT_IDLE_READ_TIMEOUT, DEFAULT_TTFB_TIMEOUT, HyperH1H2Driver, NetworkTimeouts,
 };

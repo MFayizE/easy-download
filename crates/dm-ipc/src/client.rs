@@ -537,6 +537,8 @@ impl IpcClient {
                 Some(&ResumeRequest {
                     restart_from_zero,
                     queue: None,
+                    place: None,
+                    max_bps: None,
                 }),
             )
             .await?;

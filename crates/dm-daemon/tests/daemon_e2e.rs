@@ -236,6 +236,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             notes: Some("e2e test".to_owned()),
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue 1");
@@ -289,6 +290,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("dup enqueue");
@@ -351,6 +353,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue expiring");
@@ -438,6 +441,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue changing");
@@ -469,6 +473,8 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
                     ResumeRequest {
                         restart_from_zero: false,
                         queue: None,
+                        place: None,
+                        max_bps: None,
                     },
                 )
                 .await
@@ -491,6 +497,8 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
                 ResumeRequest {
                     restart_from_zero: true,
                     queue: None,
+                    place: None,
+                    max_bps: None,
                 },
             )
             .await
@@ -570,6 +578,7 @@ async fn stop_mid_transfer_and_start_again(transfer_ends_first: bool) {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue slow");

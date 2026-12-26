@@ -12,14 +12,14 @@ use dm_core::traits::BoxFuture;
 use dm_db::{NewDownloadRecord, SqliteStore};
 use dm_ipc::ApiError;
 use dm_net::{
-    CLOUDFLARE_BOOTSTRAP_IPS, CLOUDFLARE_DOH_ENDPOINT, DnsMode, QUAD9_BOOTSTRAP_IPS,
-    QUAD9_DOH_ENDPOINT, SecureHttpTransport, validate_doh_config,
+    BandwidthPacer, CLOUDFLARE_BOOTSTRAP_IPS, CLOUDFLARE_DOH_ENDPOINT, DnsMode,
+    QUAD9_BOOTSTRAP_IPS, QUAD9_DOH_ENDPOINT, SecureHttpTransport, validate_doh_config,
 };
 use dm_platform::{AppMode, NetworkBindingPolicy, NetworkInterface, list_network_interfaces};
 use dm_postproc::vault::{SecretKind, SecretVault};
 use dm_protocol::v1::{
     ChecksumAlgo, ChecksumSpec, DnsModeDto, DownloadState, EnqueueRequest, EnqueueResponse,
-    MetalinkEnqueueRequest, NetworkInterfaceDto, NetworkSettingsDto, PriorityMode,
+    MetalinkEnqueueRequest, NetworkInterfaceDto, NetworkSettingsDto, PriorityMode, SchemeOptions,
     SftpApproveHostKeyRequest, SftpApproveHostKeyResponse, TorrentEnqueueRequest,
 };
 use dm_protocol::{ErrorCode, Redacted};
@@ -32,6 +32,7 @@ use dm_protocols::cloud::s3::{
 use dm_protocols::ftps::{
     FtpsDownloadConfig, FtpsError, download_ftps_with_resolver, parse_ftp_url,
 };
+use dm_protocols::hooks::{Hooks, Progress};
 use dm_protocols::metalink::{
     MAX_METALINK_BYTES, MetalinkFile, MultiMirrorSwarm, SwarmConfig, SwarmError, parse_metalink,
 };
@@ -76,24 +77,28 @@ pub struct ProtocolFailure {
 
 pub type ProtocolOutcome = Result<ProtocolSuccess, ProtocolFailure>;
 
-/// A fully-prepared non-HTTP transfer (Metalink, BitTorrent, direct `sftp://`/`ftps://`/`ftp://`).
-///
-/// The daemon owns the lifecycle: the orchestrator mints the [`CancellationToken`], registers the
-/// task in `DownloadManager::running` (so pause / cancel / delete / kill-switch / shutdown reach
-/// it exactly like an HTTP download) and persists the terminal state from the returned
-/// [`ProtocolOutcome`].
-pub struct ProtocolJob {
-    pub id: String,
-    pub run: Box<dyn FnOnce(CancellationToken) -> BoxFuture<'static, ProtocolOutcome> + Send>,
+/// What the daemon gives a transfer: its end from outside, its speed limit and its progress.
+pub struct JobAccess {
+    pub cancel: CancellationToken,
+    pub pacer: Arc<BandwidthPacer>,
+    pub progress: Progress,
 }
 
-impl std::fmt::Debug for ProtocolJob {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProtocolJob")
-            .field("id", &self.id)
-            .finish_non_exhaustive()
+impl JobAccess {
+    fn hooks(&self) -> Hooks {
+        Hooks {
+            pacer: Some(Arc::clone(&self.pacer)),
+            progress: Some(Arc::clone(&self.progress)),
+        }
     }
 }
+
+/// A fully-prepared non-HTTP transfer (Metalink, BitTorrent, direct `sftp://`/`ftps://`/`ftp://`).
+///
+/// The daemon owns the lifecycle: it runs in the slot of an ordinary download (so the waiting
+/// line, pause, cancel, delete, kill-switch and shutdown reach it exactly like an HTTP one), and
+/// the orchestrator persists the terminal state from the returned [`ProtocolOutcome`].
+pub type ProtocolJob = Box<dyn FnOnce(JobAccess) -> BoxFuture<'static, ProtocolOutcome> + Send>;
 
 /// Formats `t` as an AWS SigV4 `x-amz-date` value (`YYYYMMDDTHHMMSSZ`, UTC) without any
 /// date/time crate. Times before the Unix epoch clamp to the epoch.
@@ -402,7 +407,7 @@ impl DaemonProtocols {
         store: &Arc<SqliteStore>,
         req: MetalinkEnqueueRequest,
         fetch_cancel: CancellationToken,
-    ) -> Result<(EnqueueResponse, ProtocolJob), ApiError> {
+    ) -> Result<EnqueueResponse, ApiError> {
         // Bound the payload BEFORE trimming/copying it anywhere.
         if req.xml_or_url.len() > MAX_METALINK_BYTES {
             return Err(ApiError::bad_request(
@@ -474,7 +479,7 @@ impl DaemonProtocols {
         if let Err(e) = store
             .insert_download(NewDownloadRecord {
                 id: Some(id.clone()),
-                state: DownloadState::Running,
+                state: DownloadState::Queued,
                 scheme: "metalink".to_owned(),
                 original_url: origin_label,
                 referrer_url: None,
@@ -496,21 +501,11 @@ impl DaemonProtocols {
             return Err(ApiError::internal(e.to_string()));
         }
 
-        let job = self.metalink_job(
-            id.clone(),
-            doc.files,
-            dest_dir,
-            req.allow_private_network,
-            false,
-        );
-        Ok((
-            EnqueueResponse {
-                id,
-                state: DownloadState::Running,
-                dedup_warning: None,
-            },
-            job,
-        ))
+        Ok(EnqueueResponse {
+            id,
+            state: DownloadState::Queued,
+            dedup_warning: None,
+        })
     }
 
     #[allow(clippy::too_many_lines)]
@@ -519,7 +514,7 @@ impl DaemonProtocols {
         store: &Arc<SqliteStore>,
         req: TorrentEnqueueRequest,
         is_watched: impl Fn(&Path) -> bool + Send,
-    ) -> Result<(EnqueueResponse, ProtocolJob), ApiError> {
+    ) -> Result<EnqueueResponse, ApiError> {
         if !req.seed_ratio.is_finite() || req.seed_ratio < 0.0 {
             return Err(ApiError::bad_request(
                 ErrorCode::InvalidUrl,
@@ -588,7 +583,7 @@ impl DaemonProtocols {
         if let Err(e) = store
             .insert_download(NewDownloadRecord {
                 id: Some(id.clone()),
-                state: DownloadState::Running,
+                state: DownloadState::Queued,
                 scheme: "torrent".to_owned(),
                 original_url: meta.sanitized_origin_uri(),
                 referrer_url: None,
@@ -610,81 +605,74 @@ impl DaemonProtocols {
             return Err(ApiError::internal(e.to_string()));
         }
 
-        let cfg = self.torrent_config(
-            req.selected_files,
-            req.seed_ratio,
-            req.allow_private_network,
-            req.allow_lan_peers,
-            false,
-        );
-        let job = self.torrent_job(id.clone(), meta, dest_dir, cfg);
-        Ok((
-            EnqueueResponse {
-                id,
-                state: DownloadState::Running,
-                dedup_warning: None,
-            },
-            job,
-        ))
+        Ok(EnqueueResponse {
+            id,
+            state: DownloadState::Queued,
+            dedup_warning: None,
+        })
     }
 
     /// Builds the Metalink job. `resume` re-verifies an existing `.ddpart` piece by piece (and
     /// accepts an already-landed, fully verified file) instead of starting over.
     fn metalink_job(
         &self,
-        id: String,
         files: Vec<MetalinkFile>,
         dest_dir: PathBuf,
         allow_private_network: bool,
         resume: bool,
     ) -> ProtocolJob {
-        let coord = MultiMirrorSwarm::new(
-            (*self.transport).clone(),
-            SwarmConfig {
-                allow_private_network,
-                resume,
-                // Paused / kill-switched / crashed transfers keep their `.ddpart` for resume.
-                keep_partial: true,
-                ..SwarmConfig::default()
-            },
-        );
-        ProtocolJob {
-            id,
-            run: Box::new(move |cancel| {
-                Box::pin(async move {
-                    // Multi-file Metalinks are ONE download: aggregate every file, report once.
-                    let mut first_path: Option<String> = None;
-                    let mut first_hash = String::new();
-                    let mut total_bytes = 0u64;
-                    let file_count = files.len();
-                    for file in &files {
-                        let report = coord
-                            .download(file, &dest_dir, cancel.clone())
-                            .await
-                            .map_err(|e| swarm_failure(&e))?;
-                        total_bytes = total_bytes.saturating_add(report.total_bytes);
-                        if first_path.is_none() {
-                            first_path = Some(report.final_path.to_string_lossy().into_owned());
-                            first_hash = report
-                                .verified_full_hash
-                                .as_ref()
-                                .map(|h| h.hex.clone())
-                                .unwrap_or_default();
-                        }
+        let transport = Arc::clone(&self.transport);
+        Box::new(move |access| {
+            Box::pin(async move {
+                let transport = transport.paced_by(Arc::clone(&access.pacer));
+                let all_sizes = files.iter().try_fold(0u64, |sum, f| Some(sum + f.size?));
+                // Multi-file Metalinks are ONE download: aggregate every file, report once.
+                let mut first_path: Option<String> = None;
+                let mut first_hash = String::new();
+                let mut total_bytes = 0u64;
+                let file_count = files.len();
+                for file in &files {
+                    let (progress, before) = (Arc::clone(&access.progress), total_bytes);
+                    let hooks = Hooks {
+                        pacer: None,
+                        progress: Some(Arc::new(move |done, _| {
+                            progress(before.saturating_add(done), all_sizes);
+                        })),
+                    };
+                    let config = SwarmConfig {
+                        allow_private_network,
+                        resume,
+                        // Paused / kill-switched / crashed transfers keep their `.ddpart` for resume.
+                        keep_partial: true,
+                        hooks,
+                        ..SwarmConfig::default()
+                    };
+                    let report = MultiMirrorSwarm::new(transport.clone(), config)
+                        .download(file, &dest_dir, access.cancel.clone())
+                        .await
+                        .map_err(|e| swarm_failure(&e))?;
+                    total_bytes = total_bytes.saturating_add(report.total_bytes);
+                    if first_path.is_none() {
+                        first_path = Some(report.final_path.to_string_lossy().into_owned());
+                        first_hash = report
+                            .verified_full_hash
+                            .as_ref()
+                            .map(|h| h.hex.clone())
+                            .unwrap_or_default();
                     }
-                    Ok(ProtocolSuccess {
-                        final_path: first_path.unwrap_or_default(),
-                        total_bytes,
-                        // A single full-file digest only describes a single-file Metalink.
-                        hash_hex: if file_count == 1 {
-                            first_hash
-                        } else {
-                            String::new()
-                        },
-                    })
+                }
+                Ok(ProtocolSuccess {
+                    final_path: first_path.unwrap_or_default(),
+                    total_bytes,
+                    // A single full-file digest only describes a single-file Metalink.
+                    hash_hex: if file_count == 1 {
+                        first_hash
+                    } else {
+                        String::new()
+                    },
                 })
-            }),
-        }
+            })
+        })
     }
 
     /// Torrent engine configuration from the *current* network settings (so a resume after a
@@ -715,44 +703,42 @@ impl DaemonProtocols {
 
     fn torrent_job(
         &self,
-        id: String,
+        id: &str,
         meta: TorrentMetadata,
         dest_dir: PathBuf,
         mut cfg: TorrentDownloadConfig,
     ) -> ProtocolJob {
-        cfg.snapshot = Some(self.register_peer_snapshot(&id));
-        let engine = TorrentEngine::new((*self.transport).clone());
-        ProtocolJob {
-            id,
-            run: Box::new(move |cancel| {
-                Box::pin(async move {
-                    let report = engine
-                        .download(&meta, &dest_dir, cfg, cancel)
-                        .await
-                        .map_err(|e| torrent_failure(&e))?;
-                    // Landed sizes (not wire counters): a resumed transfer re-uses staged pieces.
-                    let landed_bytes = report
+        cfg.snapshot = Some(self.register_peer_snapshot(id));
+        let transport = Arc::clone(&self.transport);
+        Box::new(move |access| {
+            Box::pin(async move {
+                let engine = TorrentEngine::new(transport.paced_by(Arc::clone(&access.pacer)));
+                let report = engine
+                    .download(&meta, &dest_dir, cfg, access.cancel)
+                    .await
+                    .map_err(|e| torrent_failure(&e))?;
+                // Landed sizes (not wire counters): a resumed transfer re-uses staged pieces.
+                let landed_bytes = report
+                    .landed_files
+                    .iter()
+                    .filter_map(|p| std::fs::metadata(p).ok())
+                    .fold(0u64, |acc, m| acc.saturating_add(m.len()));
+                Ok(ProtocolSuccess {
+                    final_path: report
                         .landed_files
-                        .iter()
-                        .filter_map(|p| std::fs::metadata(p).ok())
-                        .fold(0u64, |acc, m| acc.saturating_add(m.len()));
-                    Ok(ProtocolSuccess {
-                        final_path: report
-                            .landed_files
-                            .first()
-                            .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
-                        total_bytes: if landed_bytes > 0 {
-                            landed_bytes
-                        } else {
-                            report
-                                .bytes_from_webseeds
-                                .saturating_add(report.bytes_from_peers)
-                        },
-                        hash_hex: String::new(),
-                    })
+                        .first()
+                        .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
+                    total_bytes: if landed_bytes > 0 {
+                        landed_bytes
+                    } else {
+                        report
+                            .bytes_from_webseeds
+                            .saturating_add(report.bytes_from_peers)
+                    },
+                    hash_hex: String::new(),
                 })
-            }),
-        }
+            })
+        })
     }
 
     /// Rebuilds the job of a paused / failed / crash-recovered non-HTTP download from its
@@ -782,7 +768,6 @@ impl DaemonProtocols {
                 let bytes = payload.ok_or_else(|| bad("Metalink payload missing"))?;
                 let doc = parse_metalink(bytes).map_err(|e| bad(&e.to_string()))?;
                 Ok(self.metalink_job(
-                    id.to_owned(),
                     doc.files,
                     dest_dir,
                     desc.allow_private_network,
@@ -799,7 +784,7 @@ impl DaemonProtocols {
                     desc.allow_lan_peers,
                     !restart_from_zero,
                 );
-                Ok(self.torrent_job(id.to_owned(), meta, dest_dir, cfg))
+                Ok(self.torrent_job(id, meta, dest_dir, cfg))
             }
             ResumeKind::Sftp | ResumeKind::Ftps | ResumeKind::Ftp => {
                 // `username` is stored exactly as it appeared in the (percent-encoded) URL
@@ -828,7 +813,6 @@ impl DaemonProtocols {
                     let _ = std::fs::remove_file(PathBuf::from(part));
                 }
                 Ok(self.direct_transfer_job(
-                    id.to_owned(),
                     raw_url,
                     dest_dir,
                     vault,
@@ -849,6 +833,7 @@ impl DaemonProtocols {
         raw_url: &str,
         vault: &dyn SecretVault,
         allow_private_network: bool,
+        options: &SchemeOptions,
         cancel: CancellationToken,
     ) -> Result<ResolvedCloudTarget, ApiError> {
         if raw_url.starts_with("hf://") {
@@ -900,7 +885,8 @@ impl DaemonProtocols {
                         "S3 secret key not configured in vault (`s3_secret_key`)",
                     )
                 })?;
-            return resolve_s3_target(raw_url, ak, sk, allow_private_network, SystemTime::now());
+            let now = SystemTime::now();
+            return resolve_s3_target(raw_url, ak, sk, options, allow_private_network, now);
         }
         Err(ApiError::bad_request(
             ErrorCode::InvalidUrl,
@@ -911,9 +897,8 @@ impl DaemonProtocols {
     /// Builds the [`ProtocolJob`] for a direct `sftp://`, `ftps://`, or `ftp://` transfer. The
     /// URL must already have passed [`validate_direct_transfer_url`]; credentials come from the
     /// vault at run time and never touch SQLite.
-    pub fn direct_transfer_job(
+    fn direct_transfer_job(
         self: &Arc<Self>,
-        id: String,
         raw_url: String,
         dest_dir: PathBuf,
         vault: Arc<dyn SecretVault>,
@@ -921,40 +906,39 @@ impl DaemonProtocols {
         allow_plaintext_ftp: bool,
     ) -> ProtocolJob {
         let this = Arc::clone(self);
-        ProtocolJob {
-            id,
-            run: Box::new(move |cancel| {
-                Box::pin(async move {
-                    let (final_path, total_bytes) = this
-                        .run_direct_sftp_or_ftps(
-                            &raw_url,
-                            &dest_dir,
-                            vault.as_ref(),
-                            allow_private_network,
-                            allow_plaintext_ftp,
-                            cancel,
-                        )
-                        .await?;
-                    Ok(ProtocolSuccess {
-                        final_path: final_path.to_string_lossy().into_owned(),
-                        total_bytes,
-                        hash_hex: String::new(),
-                    })
+        Box::new(move |access| {
+            Box::pin(async move {
+                let (final_path, total_bytes) = this
+                    .run_direct_sftp_or_ftps(
+                        &raw_url,
+                        &dest_dir,
+                        vault.as_ref(),
+                        allow_private_network,
+                        allow_plaintext_ftp,
+                        access,
+                    )
+                    .await?;
+                Ok(ProtocolSuccess {
+                    final_path: final_path.to_string_lossy().into_owned(),
+                    total_bytes,
+                    hash_hex: String::new(),
                 })
-            }),
-        }
+            })
+        })
     }
 
     /// Runs a direct `sftp://`, `ftps://`, or `ftp://` transfer pulling credentials from `SecretVault`.
-    pub async fn run_direct_sftp_or_ftps(
+    async fn run_direct_sftp_or_ftps(
         &self,
         raw_url: &str,
         dest_dir: &Path,
         vault: &dyn SecretVault,
         allow_private_network: bool,
         allow_plaintext_ftp: bool,
-        cancel: CancellationToken,
+        access: JobAccess,
     ) -> Result<(PathBuf, u64), ProtocolFailure> {
+        let hooks = access.hooks();
+        let cancel = access.cancel;
         let binding = self.current_binding();
         if raw_url.starts_with("sftp://") {
             let username = url::Url::parse(raw_url)
@@ -995,6 +979,7 @@ impl DaemonProtocols {
                         connect_timeout: Duration::from_secs(10),
                         origin_timestamp_secs: 0,
                         network_binding: binding,
+                        hooks,
                     },
                     cancel,
                 )
@@ -1016,6 +1001,7 @@ impl DaemonProtocols {
                 allow_private_network,
                 allow_plaintext_ftp,
                 network_binding: binding,
+                hooks,
                 ..FtpsDownloadConfig::default()
             },
             self.transport.resolver(),
@@ -1054,18 +1040,32 @@ fn resolve_s3_target(
     raw_url: &str,
     access_key: Redacted<String>,
     secret_key: Redacted<String>,
+    options: &SchemeOptions,
     allow_private_network: bool,
     now: SystemTime,
 ) -> Result<ResolvedCloudTarget, ApiError> {
     let parsed = parse_s3_uri(raw_url)
         .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
-    let url = build_s3_endpoint_url(&parsed, None, "us-east-1", allow_private_network)
+    let region = options.s3_region.as_deref().unwrap_or("us-east-1").trim();
+    // It becomes part of the server name.
+    if region.is_empty()
+        || !region
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            "the S3 region may only have letters, digits and `-`",
+        ));
+    }
+    let endpoint = options.s3_endpoint.as_deref();
+    let url = build_s3_endpoint_url(&parsed, endpoint, region, allow_private_network)
         .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
     let creds = SigV4Credentials {
         access_key_id: access_key,
         secret_access_key: secret_key,
         session_token: None,
-        region: "us-east-1".to_owned(),
+        region: region.to_owned(),
         service: "s3".to_owned(),
     };
     let headers = build_signed_s3_headers(&url, &creds, &format_amz_date_utc(now));
@@ -1382,6 +1382,7 @@ mod tests {
             "s3://bucket/dir/file.bin",
             Redacted::new("AKIDEXAMPLE".to_owned()),
             Redacted::new("secret".to_owned()),
+            &SchemeOptions::default(),
             false,
             now,
         )
@@ -1397,6 +1398,7 @@ mod tests {
             "s3://bucket/dir/file.bin",
             Redacted::new("AKIDEXAMPLE".to_owned()),
             Redacted::new("secret".to_owned()),
+            &SchemeOptions::default(),
             false,
             at(1_797_824_710),
         )
@@ -1437,6 +1439,7 @@ mod tests {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         }
     }
 

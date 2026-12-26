@@ -209,5 +209,6 @@ fn plain_request(url: String) -> EnqueueRequest {
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     }
 }

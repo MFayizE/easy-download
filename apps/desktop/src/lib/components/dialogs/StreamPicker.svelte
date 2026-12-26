@@ -7,6 +7,7 @@
   let {
     url,
     headers,
+    own,
     variantId = $bindable(),
     audioId = $bindable(),
     blocked = $bindable(false),
@@ -14,6 +15,7 @@
     url: string;
     /** Read when the user asks for the qualities. */
     headers: () => HeaderDto[];
+    own: false | { allowPrivateNetwork: boolean };
     variantId?: number | undefined;
     audioId?: number | undefined;
     /** The stream cannot be downloaded. */
@@ -40,7 +42,7 @@
     busy = true;
     problem = null;
     try {
-      const answer = await api.inspectStream({ url: asked, headers: headers() });
+      const answer = await api.inspectStream({ url: asked, headers: headers(), ...own });
       if (asked !== url) return;
       blocked = !answer.supported;
       if (answer.supported) {

@@ -18,6 +18,8 @@ export const mockActions = () =>
     stopWork: vi.fn(),
     convert: vi.fn(),
     moveToQueue: vi.fn(),
+    arrange: vi.fn(),
+    limit: vi.fn(),
     copyUrls: vi.fn(),
     cancel: vi.fn(),
     remove: vi.fn(),

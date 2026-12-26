@@ -333,7 +333,7 @@ pub fn to_discrete_view(evt: DownloadEvent) -> Option<DiscreteEventView> {
             retryable,
         } => Some(DiscreteEventView::DownloadFailed {
             id,
-            code: format!("{code:?}"),
+            code: crate::commands::code_name(code),
             message: message.chars().take(512).collect(),
             retryable,
         }),

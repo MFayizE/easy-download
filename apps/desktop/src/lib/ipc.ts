@@ -25,6 +25,7 @@ import type {
   HandoffResult,
   HeaderDto,
   InspectedSegmentsPayload,
+  LinePlace,
   MediaRecipe,
   NativeHostPlanView,
   NativeHostStatusRowView,
@@ -96,6 +97,9 @@ export const api = {
     invoke<void>("resume_download", {
       args: { id, restartFromZero, ...(queue !== undefined && { queue }) },
     }),
+  /** A new limit does not start the download. A new place does, when there is room. */
+  changeDownload: (id: string, change: { place?: LinePlace; maxBps?: number }) =>
+    invoke<void>("resume_download", { args: { id, ...change } }),
   cancelDownload: (id: string, deletePartial = true) =>
     invoke<void>("cancel_download", { args: { id, deletePartial } }),
   deleteDownload: (id: string, deleteFile = false) =>
@@ -268,7 +272,7 @@ export const api = {
     invoke<EnqueueFileResult>("enqueue_torrent_file", { args: folder ? { folder } : {} }),
   enqueueMetalinkFile: (folder?: FolderChoice) =>
     invoke<EnqueueFileResult>("enqueue_metalink_file", { args: folder ? { folder } : {} }),
-  inspectStream: (args: { url: string; headers?: HeaderDto[] }) =>
+  inspectStream: (args: { url: string; headers?: HeaderDto[]; allowPrivateNetwork?: boolean }) =>
     invoke<StreamInspectView>("inspect_stream", { args }),
   enqueueStream: (args: EnqueueStreamArgs) => invoke<AddUrlResult>("enqueue_stream", { args }),
   verifyReceiptFile: (checkFile = false) =>

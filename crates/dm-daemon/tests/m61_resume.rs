@@ -695,6 +695,7 @@ fn direct_req(url: &str, dl_dir: &Path) -> EnqueueRequest {
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     }
 }
 
@@ -1084,6 +1085,8 @@ async fn restart_from_zero_discards_staged_data_and_still_completes() {
         ResumeRequest {
             restart_from_zero: true,
             queue: None,
+            place: None,
+            max_bps: None,
         },
     )
     .await

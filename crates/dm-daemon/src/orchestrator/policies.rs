@@ -305,10 +305,11 @@ impl DownloadManager {
         }
     }
 
-    /// What is known about these rows outside their table: why the daemon paused them, and their
-    /// queues.
+    /// What is known about these rows outside their table: why the daemon paused them, their
+    /// queues, places in the line and limits.
     pub(super) fn add_reasons(&self, rows: &mut [DownloadSummary]) {
         self.queues.describe(rows);
+        self.add_line_places(rows);
         self.plans.describe(rows);
         let automatic = self.metered.paused();
         for row in rows {
@@ -540,9 +541,21 @@ impl DownloadManager {
             .postproc
             .validate_media_enqueue(&request, &folder)
             .map_err(|e| e.envelope.error.message)?;
-        let guard = self.postproc.guard(request.allow_private_network).await;
+        let pacer = self.pacer_for(id);
+        if cancel
+            .run_until_cancelled(pacer.wait_while_on_hold())
+            .await
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let rules = dm_net::GuardRules {
+            allow_private_network: request.allow_private_network,
+            pacer: Some(pacer),
+        };
+        let guard = self.postproc.guard(rules).await;
         let guard = guard.map_err(|e| e.envelope.error.message)?;
-        options.proxy = guard.as_ref().map(dm_net::GuardProxy::url);
+        options.proxy = Some(guard.url());
         let (lines, output) = tokio::sync::mpsc::channel::<String>(64);
         let follow = tokio::spawn(follow_ytdlp(output, self.reporter(id, 0)));
         run_ytdlp(

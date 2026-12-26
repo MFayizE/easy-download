@@ -26,11 +26,11 @@ use dm_net::{AllowedHosts, SecureHttpTransport, TransferMeter, validate_request_
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, DownloadDetail, DownloadEvent, DownloadProgressItem,
     DownloadState, DownloadStatsResponse, EnqueueRequest, EnqueueResponse, FilePresence,
-    HealthResponse, Http3Mode, ListDownloadsResponse, ListFilter, PriorityMode, ProtocolKind,
-    ProxySpec, RefreshRequest, RefreshResponse, RefreshVerificationMethod, RelinkRequest,
-    RelinkResponse, ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse,
-    ScheduleConfig, SearchResponse, SegmentProgress, SettingsPatch, SettingsView, ShutdownRequest,
-    VerifyRequest, VerifyResponse,
+    HealthResponse, Http3Mode, LinePlace, ListDownloadsResponse, ListFilter, PriorityMode,
+    ProtocolKind, ProxySpec, RefreshRequest, RefreshResponse, RefreshVerificationMethod,
+    RelinkRequest, RelinkResponse, ResumeRequest, RoutingRuleSpec, RuleTestRequest,
+    RuleTestResponse, ScheduleConfig, SearchResponse, SegmentProgress, SettingsPatch, SettingsView,
+    ShutdownRequest, VerifyRequest, VerifyResponse,
 };
 use dm_protocol::{ErrorCode, Redacted};
 use dm_storage::integrity::LocalIntegrityVerifier;
@@ -45,7 +45,7 @@ use crate::governor::BandwidthGovernor;
 use crate::metered::MeteredPolicy;
 use crate::postproc_api::DaemonPostProc;
 use crate::protocols_api::{
-    DaemonProtocols, ProtocolFailure, ProtocolJob, ProtocolOutcome, apply_resolved_cloud_target,
+    DaemonProtocols, JobAccess, ProtocolFailure, ProtocolOutcome, apply_resolved_cloud_target,
     validate_direct_transfer_url,
 };
 use crate::resume::{self, ResumeDescriptor, ResumeKind};
@@ -122,8 +122,6 @@ struct EphemeralJobConfig {
     proxy: Option<ProxySpec>,
     allow_private_network: bool,
     max_conns: Option<u8>,
-    #[allow(dead_code)]
-    max_bps: Option<u64>,
     explicit_dest_dir: Option<PathBuf>,
     explicit_filename: Option<String>,
     /// Also stored under [`HOSTS_KEY`], so that a restart keeps it.
@@ -373,48 +371,6 @@ impl DownloadManager {
         self.remote_insecure.store(insecure, Ordering::SeqCst);
     }
 
-    /// Registers a non-HTTP transfer (Metalink, BitTorrent, direct SFTP/FTPS/FTP) in the same
-    /// `running` registry as HTTP downloads, so `pause`, `pause_all`, `cancel`, `delete`,
-    /// [`Self::pause_active_for_kill_switch`] and [`Self::drain_for_shutdown`] all reach it, and
-    /// persists its terminal state when it ends.
-    fn start_protocol_job(self: &Arc<Self>, job: ProtocolJob) {
-        let ProtocolJob { id, run } = job;
-        let cancel = self.shutdown_token.child_token();
-        let pause_requested = Arc::new(AtomicBool::new(false));
-        let work = run(cancel.clone());
-        self.transfer_starts(&id);
-        let mgr = Arc::clone(self);
-        let id_task = id.clone();
-        let cancel_task = cancel.clone();
-        let pause_task = Arc::clone(&pause_requested);
-
-        // Hold the registry lock across spawn + insert: the task removes its own entry as its
-        // last step and must never do so before the entry exists (stale-entry race).
-        let Ok(mut registry) = self.running.lock() else {
-            cancel.cancel();
-            return;
-        };
-        let handle = tokio::spawn(async move {
-            let outcome = work.await;
-            mgr.finish_protocol_job(&id_task, outcome, &cancel_task, &pause_task)
-                .await;
-            mgr.back_in_line(&id_task).await;
-            mgr.leave_registry(&id_task);
-            mgr.transfer_ended(&id_task);
-            mgr.scrub_ephemeral(&id_task);
-            mgr.drain_queue();
-        });
-        registry.insert(
-            id,
-            RunningTaskEntry {
-                cancel,
-                pause_requested,
-                place_chosen: Arc::default(),
-                handle,
-            },
-        );
-    }
-
     /// The last step of a running download. One that the shutdown has stopped before
     /// [`Self::drain_for_shutdown`] could look is remembered for it.
     fn leave_registry(&self, id: &str) {
@@ -467,6 +423,10 @@ impl DownloadManager {
                 });
             }
             Err(ProtocolFailure { code, message }) => {
+                let here = self.meter(id).position();
+                if here > 0 {
+                    let _ = self.store.record_progress(id, here, None).await;
+                }
                 if cancel.is_cancelled() {
                     // Stopped from outside (pause / kill-switch / shutdown / cancel / delete).
                     // `pause_requested` => this task owns the `Paused` row; otherwise the
@@ -661,7 +621,6 @@ impl DownloadManager {
                 proxy: None,
                 allow_private_network: false,
                 max_conns: None,
-                max_bps: None,
                 explicit_dest_dir: None,
                 explicit_filename: None,
                 allowed_hosts: None,
@@ -814,8 +773,8 @@ impl DownloadManager {
         let cancel_clone = cancel.clone();
         let pause_clone = Arc::clone(&pause_requested);
 
-        // The registry stays locked across spawn + insert, as in `start_protocol_job`: the task
-        // removes its own entry and must not do so before the entry exists.
+        // The registry stays locked across spawn + insert: the task removes its own entry and must
+        // not do so before the entry exists.
         if registry.contains_key(&id) {
             return;
         }
@@ -946,10 +905,41 @@ impl DownloadManager {
             return;
         }
         self.emit_state_change(id, prev_state, DownloadState::Running);
-        let ProtocolJob { run, .. } = job;
-        let outcome = run(cancel.clone()).await;
+        let outcome = job(self.job_access(id, cancel)).await;
         self.finish_protocol_job(id, outcome, cancel, pause_requested)
             .await;
+    }
+
+    /// What a non-HTTP transfer gets: the speed limits that count for it, and a way to say how far
+    /// it is.
+    fn job_access(&self, id: &str, cancel: &CancellationToken) -> JobAccess {
+        let meter = self.meter(id);
+        let reporter = self.reporter(id, 0);
+        let store = Arc::clone(&self.store);
+        let owned = id.to_owned();
+        let seen = Mutex::new(None::<(u64, Option<u64>)>);
+        JobAccess {
+            cancel: cancel.clone(),
+            pacer: self.pacer_for(id),
+            progress: Arc::new(move |done, total| {
+                let before = seen.lock().ok().and_then(|mut s| s.replace((done, total)));
+                meter.set_position(done);
+                let Some((last, known)) = before else {
+                    // What is here already does not count for the speed.
+                    reporter.begin(done);
+                    if total.is_some() {
+                        let (store, id) = (Arc::clone(&store), owned.clone());
+                        tokio::spawn(async move { store.record_progress(&id, done, total).await });
+                    }
+                    return;
+                };
+                meter.record(dm_net::meter::Work {
+                    bytes: done.saturating_sub(last),
+                    ..dm_net::meter::Work::default()
+                });
+                reporter.send(done, total.or(known), 1, false);
+            }),
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2668,7 +2658,6 @@ fn remote_refresh_config(
         explicit_filename: Some(filename),
         allowed_hosts: stored.allowed_hosts.clone(),
         max_conns: stored.max_conns,
-        max_bps: stored.max_bps,
     }
 }
 
@@ -2863,16 +2852,22 @@ impl DaemonService for DaemonServiceAdapter {
                 if let Some(kind) = ResumeKind::from_scheme(direct.scheme) {
                     let mut desc = ResumeDescriptor::new(kind, &dest_dir);
                     desc.allow_private_network = req.allow_private_network;
+                    desc.allow_plaintext_ftp = req.scheme.allow_plaintext_ftp;
                     desc.username.clone_from(&direct.username);
                     mgr.protocols
                         .persist_resume(&mgr.store, &id, desc, None)
                         .await?;
                 }
+                let state = if req.start_paused {
+                    DownloadState::Paused
+                } else {
+                    DownloadState::Queued
+                };
                 let inserted = mgr
                     .store
                     .insert_download(NewDownloadRecord {
                         id: Some(id.clone()),
-                        state: DownloadState::Running,
+                        state,
                         scheme: direct.scheme.to_owned(),
                         original_url: direct.sanitized_origin,
                         referrer_url: req.referrer_url.clone(),
@@ -2893,17 +2888,13 @@ impl DaemonService for DaemonServiceAdapter {
                     mgr.protocols.scrub_resume(&mgr.store, &id).await;
                     return Err(db_to_api_error(err));
                 }
-                mgr.start_protocol_job(mgr.protocols.direct_transfer_job(
-                    id.clone(),
-                    trimmed_url,
-                    dest_dir,
-                    Arc::clone(&mgr.postproc.processor.vault),
-                    req.allow_private_network,
-                    false,
-                ));
+                mgr.set_own_limit(&id, req.max_bps).await?;
+                if !req.start_paused {
+                    mgr.spawn_download_runner(id.clone(), false);
+                }
                 return Ok(EnqueueResponse {
                     id,
-                    state: DownloadState::Running,
+                    state,
                     dedup_warning: None,
                 });
             }
@@ -2918,6 +2909,7 @@ impl DaemonService for DaemonServiceAdapter {
                         &trimmed_url,
                         mgr.postproc.processor.vault.as_ref(),
                         req.allow_private_network,
+                        &req.scheme,
                         mgr.shutdown_token.child_token(),
                     )
                     .await?;
@@ -3050,7 +3042,6 @@ impl DaemonService for DaemonServiceAdapter {
                         proxy: req.proxy,
                         allow_private_network: req.allow_private_network,
                         max_conns: req.max_conns,
-                        max_bps: req.max_bps,
                         explicit_dest_dir: req.dest_dir.map(PathBuf::from),
                         explicit_filename: req.filename,
                         allowed_hosts,
@@ -3090,6 +3081,7 @@ impl DaemonService for DaemonServiceAdapter {
                 return Err(db_to_api_error(err));
             }
 
+            mgr.set_own_limit(&id, req.max_bps).await?;
             if !req.start_paused {
                 mgr.spawn_download_runner(id.clone(), false);
             }
@@ -3330,15 +3322,28 @@ impl DaemonService for DaemonServiceAdapter {
         Box::pin(async move {
             let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
             let state = detail.summary.state;
-            if let Some(queue) = &req.queue
-                && !matches!(state, DownloadState::Completed | DownloadState::Cancelled)
-            {
-                mgr.move_to_queue(&id, queue).await?;
+            if !matches!(state, DownloadState::Completed | DownloadState::Cancelled) {
+                if let Some(bps) = req.max_bps {
+                    mgr.set_own_limit(&id, Some(bps)).await?;
+                    if req.queue.is_none() && req.place.is_none() && !req.restart_from_zero {
+                        return Ok(());
+                    }
+                }
+                if let Some(queue) = &req.queue {
+                    mgr.move_to_queue(&id, queue).await?;
+                }
             }
             match state {
                 DownloadState::Paused | DownloadState::Failed | DownloadState::Queued => {
                     if mgr.running.lock().is_ok_and(|m| m.contains_key(&id)) {
                         return Ok(());
+                    }
+                    if let Some(place) = &req.place
+                        && *place != LinePlace::First
+                        && !req.restart_from_zero
+                        && mgr.is_queued(&id)
+                    {
+                        return mgr.move_in_line(&id, place).await;
                     }
                     // Restarting deletes the partial file.
                     if req.restart_from_zero && mgr.deletable_files(&id).await?.is_none() {
@@ -3352,10 +3357,17 @@ impl DaemonService for DaemonServiceAdapter {
                     mgr.override_metered(&id).await;
                     mgr.forget_tries(&id);
                     mgr.show_waiting(&id, state).await;
-                    mgr.spawn_download_runner(id, req.restart_from_zero);
+                    mgr.spawn_download_runner(id.clone(), req.restart_from_zero);
+                    match &req.place {
+                        Some(place) => mgr.move_in_line(&id, place).await,
+                        None => Ok(()),
+                    }
+                }
+                DownloadState::Running | DownloadState::Probing
+                    if req.queue.is_some() || req.place.is_some() =>
+                {
                     Ok(())
                 }
-                DownloadState::Running | DownloadState::Probing if req.queue.is_some() => Ok(()),
                 other => Err(ApiError::conflict(
                     ErrorCode::Conflict,
                     format!("cannot resume download in state {other:?}"),
@@ -4403,11 +4415,11 @@ impl DaemonService for DaemonServiceAdapter {
             }
             req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
             mgr.refuse_watched(req.dest_dir.as_deref())?;
-            let (resp, job) = mgr
+            let resp = mgr
                 .protocols
                 .enqueue_metalink(&mgr.store, req, mgr.shutdown_token.child_token())
                 .await?;
-            mgr.start_protocol_job(job);
+            mgr.spawn_download_runner(resp.id.clone(), false);
             Ok(resp)
         })
     }
@@ -4424,11 +4436,11 @@ impl DaemonService for DaemonServiceAdapter {
                 req.allow_lan_peers = false;
             }
             req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
-            let (resp, job) = mgr
+            let resp = mgr
                 .protocols
                 .enqueue_torrent(&mgr.store, req, |folder| mgr.is_watched(folder))
                 .await?;
-            mgr.start_protocol_job(job);
+            mgr.spawn_download_runner(resp.id.clone(), false);
             Ok(resp)
         })
     }
@@ -5131,7 +5143,6 @@ mod remote_refresh_tests {
             proxy: None,
             allow_private_network: true,
             max_conns: Some(3),
-            max_bps: None,
             explicit_dest_dir: None,
             explicit_filename: None,
             allowed_hosts: None,
@@ -5159,7 +5170,6 @@ mod remote_refresh_tests {
             proxy: None,
             allow_private_network: false,
             max_conns: None,
-            max_bps: None,
             explicit_dest_dir: None,
             explicit_filename: None,
             allowed_hosts: None,

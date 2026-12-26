@@ -309,6 +309,8 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
             headers: Vec::new(),
             expected_checksum: None,
             allowed_hosts: None,
+            allow_private_network: None,
+            allow_plaintext_ftp: None,
         },
     )
     .await
@@ -338,6 +340,8 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
             id: SAMPLE_ID.into(),
             restart_from_zero: Some(false),
             queue: None,
+            place: None,
+            max_bps: None,
         },
     )
     .await
@@ -388,6 +392,8 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
                 headers: Vec::new(),
                 expected_checksum: None,
                 allowed_hosts: None,
+                allow_private_network: None,
+                allow_plaintext_ftp: None,
             },
         )
         .await

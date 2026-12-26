@@ -176,6 +176,16 @@ const pane = (r: Row, onAct = vi.fn((run: () => Promise<unknown>) => void run())
   return onAct;
 };
 
+it("puts a waiting download at the head of the line, and no other", async () => {
+  const first = vi.spyOn(api, "downloadFirst").mockResolvedValue();
+  pane(row({ state: "Queued" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Download first" }));
+  expect(first).toHaveBeenCalledWith("1");
+  cleanup();
+  pane(row({ state: "Running" }));
+  expect(screen.queryByRole("button", { name: "Download first" })).toBeNull();
+});
+
 describe("why is this slow", () => {
   const found: DownloadDiagnostics = {
     id: "1",

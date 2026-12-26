@@ -377,6 +377,7 @@ async fn add_url(client: &IpcClient, url: String) -> Result<(), IpcError> {
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     };
     client.enqueue(&req).await.map(|_| ())
 }

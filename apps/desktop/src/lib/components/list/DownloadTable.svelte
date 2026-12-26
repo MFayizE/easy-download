@@ -20,12 +20,13 @@
     type ColumnId,
     type ColumnPref,
     type DownloadRow,
+    type LinePlace,
     type SortPref,
   } from "../../types";
   import Icon from "../../brand/Icon.svelte";
   import type { IconName } from "../../brand/icons";
   import { fileIcon, isTorrent } from "../../fileKind";
-  import { queueNote } from "../../queues";
+  import { lineNote, queueNote } from "../../queues";
   import { commandsFor, type RowActions, type Work } from "../../rowActions";
   import { canExtract, canOpen, canPause, canResume, isMissing } from "../../rowState";
   import { rowWindow, scrollTopFor } from "../../rowWindow";
@@ -41,6 +42,7 @@
     bottomPaddingPx = 0,
     columns,
     sort,
+    canArrange = false,
     selection,
     focusedIndex,
     emptyMessage,
@@ -61,6 +63,8 @@
     bottomPaddingPx?: number;
     columns: ColumnPref[];
     sort: SortPref;
+    /** The rows are the waiting line, and the user can move them. */
+    canArrange?: boolean;
     selection: SelectionState;
     focusedIndex: number;
     emptyMessage: string;
@@ -207,7 +211,12 @@
 
   /** Where it comes from, its queue, and what follows. */
   const sourceOf = (row: DownloadRow): string =>
-    [siteOf(row), queueNote(row, work.queues), work.willExtract(row) ? "Extracted when done" : ""]
+    [
+      siteOf(row),
+      ...lineNote(row),
+      queueNote(row, work.queues),
+      work.willExtract(row) ? "Extracted when done" : "",
+    ]
       .filter(Boolean)
       .join(" · ");
 
@@ -237,6 +246,34 @@
 
   const selectedRows = () => selectedIds().flatMap((id) => rowMap.get(id) ?? []);
 
+  /** The row that is being dragged, and the line where it would go: above the row with this index. */
+  let dragged = $state<number | null>(null);
+  let gap = $state<number | null>(null);
+
+  /** Moves a row of the waiting line, together with the others that are selected. */
+  function arrange(from: number, to: number) {
+    const id = rowOrder[from];
+    if (!canArrange || !id || to < 0) return;
+    const ids = isRowSelected(selection, id) ? selectedIds() : [id];
+    const next = rowOrder.slice(to).find((other) => !ids.includes(other));
+    const place: LinePlace = next ? { before: next } : "last";
+    actions.arrange(rowOrder.filter((other) => ids.includes(other)), place);
+  }
+
+  function dragOver(e: DragEvent, index: number) {
+    if (dragged === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    gap = index > dragged ? index + 1 : index;
+  }
+
+  function drop(e: DragEvent) {
+    if (dragged === null || gap === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    arrange(dragged, gap);
+  }
+
   function moveFocus(nextIdx: number, extend: boolean) {
     if (rowOrder.length === 0) return;
     const clamped = Math.max(0, Math.min(rowOrder.length - 1, nextIdx));
@@ -258,7 +295,10 @@
     const mod = e.ctrlKey || e.metaKey;
     const pageRows = Math.max(1, Math.floor(view.viewportPx / rowHeight) - 1);
 
-    if (e.key === "ArrowDown") {
+    if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      arrange(focusedIndex, focusedIndex + (e.key === "ArrowUp" ? -1 : 2));
+    } else if (e.key === "ArrowDown") {
       e.preventDefault();
       moveFocus(focusedIndex + 1, e.shiftKey);
     } else if (e.key === "ArrowUp") {
@@ -462,6 +502,17 @@
             class="row"
             class:selected
             class:focused={index === focusedIndex}
+            class:above={gap === index}
+            class:under={gap === index + 1 && gap === rowOrder.length}
+            draggable={canArrange}
+            ondragstart={(e) => {
+              dragged = index;
+              // A type of its own: the window takes links.
+              e.dataTransfer?.setData("application/x-downdeck-row", row.id);
+            }}
+            ondragover={(e) => dragOver(e, index)}
+            ondrop={drop}
+            ondragend={() => (dragged = gap = null)}
             role="row"
             tabindex="-1"
             aria-rowindex={index + 1}
@@ -665,6 +716,12 @@
   }
   .table-viewport:focus .row.focused {
     box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .row.above {
+    box-shadow: inset 0 2px 0 var(--accent);
+  }
+  .row.under {
+    box-shadow: inset 0 -2px 0 var(--accent);
   }
   .td {
     display: flex;

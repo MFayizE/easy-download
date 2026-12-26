@@ -4,6 +4,7 @@
   import { isTorrent } from "../../fileKind";
   import { formatPostproc, formatSignature } from "../../checkLabels";
   import { formatProtocol } from "../../format";
+  import { lineNote } from "../../queues";
   import { canCancel } from "../../rowState";
   import type { SettingsTarget } from "../../settingsIndex";
   import type {
@@ -68,6 +69,7 @@
       },
       { label: "File", value: PRESENCE[row.filePresence], bad: row.filePresence === "Missing" },
       { label: "Type", value: row.category },
+      lineNote(row).length > 0 && { label: "Speed and order", value: lineNote(row).join(", ") },
       detail &&
         canCancel(row) &&
         !isTorrent(row) && {

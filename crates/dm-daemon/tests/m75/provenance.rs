@@ -78,6 +78,8 @@ async fn a_receipt_is_signed_by_the_installation_and_has_no_secret() {
             dm_protocol::v1::ResumeRequest {
                 restart_from_zero: false,
                 queue: None,
+                place: None,
+                max_bps: None,
             },
         )
         .await

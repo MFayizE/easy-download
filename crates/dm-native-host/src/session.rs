@@ -1471,6 +1471,7 @@ fn build_enqueue_request(
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     }
 }
 
@@ -1846,6 +1847,8 @@ mod tests {
                 updated_at: 1_000,
                 completed_at: None,
                 pause_reason: None,
+                line_place: None,
+                max_bps: None,
                 queue: None,
                 extract: None,
             },

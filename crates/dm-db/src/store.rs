@@ -207,6 +207,12 @@ enum WriteCmd {
         id: String,
         reply: oneshot::Sender<Result<(), DbError>>,
     },
+    RecordProgress {
+        id: String,
+        done: u64,
+        total: Option<u64>,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
     SetSetting {
         key: String,
         value_json: String,
@@ -671,6 +677,27 @@ impl SqliteStore {
         self.writer_tx
             .send(WriteCmd::ResetProgressForRestart {
                 id: id.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Records how far a download without segments is. A `total` of `None` keeps the known one.
+    pub async fn record_progress(
+        &self,
+        id: &str,
+        done: u64,
+        total: Option<u64>,
+    ) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::RecordProgress {
+                id: id.to_owned(),
+                done,
+                total,
                 reply: tx,
             })
             .await
@@ -1774,6 +1801,14 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
         WriteCmd::ResetProgressForRestart { id, reply } => {
             let _ = reply.send(exec_reset_progress_for_restart(conn, &id));
         }
+        WriteCmd::RecordProgress {
+            id,
+            done,
+            total,
+            reply,
+        } => {
+            let _ = reply.send(exec_record_progress(conn, &id, done, total));
+        }
         WriteCmd::SetSetting {
             key,
             value_json,
@@ -2456,6 +2491,27 @@ fn exec_reset_progress_for_restart(conn: &mut Connection, id: &str) -> Result<()
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))
 }
 
+fn exec_record_progress(
+    conn: &Connection,
+    id: &str,
+    done: u64,
+    total: Option<u64>,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE downloads
+         SET downloaded_bytes = ?2, total_bytes = COALESCE(?3, total_bytes), updated_at = ?4
+         WHERE id = ?1",
+        params![
+            id,
+            i64::try_from(done).unwrap_or(i64::MAX),
+            total.and_then(|v| i64::try_from(v).ok()),
+            now_epoch_ms()
+        ],
+    )
+    .map_err(|e| DbError::Backend(e.to_string()))?;
+    Ok(())
+}
+
 /// One stored remote API key (Argon2id PHC verifier only; timestamps are epoch milliseconds).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteKeyRow {
@@ -3085,6 +3141,8 @@ fn map_download_summary(row: &Row<'_>) -> rusqlite::Result<DownloadSummary> {
         completed_at: row.get(15)?,
         error_message: row.get("error_message")?,
         pause_reason: None,
+        line_place: None,
+        max_bps: None,
         queue: None,
         extract: None,
     })

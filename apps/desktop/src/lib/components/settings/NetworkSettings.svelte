@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { api } from "../../ipc";
   import { anchor } from "../../settingsIndex";
+  import { bpsOf, BYTES_PER_MB } from "../../speedLimit";
   import { Task } from "../../task.svelte";
   import type { Http3Mode, ScheduleConfigDto, SettingsViewDto } from "../../types";
   import ConnectionCheck from "./ConnectionCheck.svelte";
@@ -16,7 +17,6 @@
     onChanged,
   }: { settings: SettingsViewDto; onSave: SaveSettings; onChanged: () => void } = $props();
 
-  const BYTES_PER_MB = 1_000_000;
   const saved = untrack(() => settings);
   let limitMb = $state<number | null>(
     saved.globalMaxBps === null ? null : saved.globalMaxBps / BYTES_PER_MB,
@@ -34,9 +34,6 @@
   void loading.run("Could not load the schedule.", async () => {
     schedule = await api.getSchedule();
   });
-
-  /** A number field that is empty or out of range keeps the browser from sending the form. */
-  const limitBps = $derived(limitMb && limitMb > 0 ? Math.round(limitMb * BYTES_PER_MB) : null);
 </script>
 
 <section class="panel">
@@ -44,7 +41,7 @@
   <DaemonForm
     {settings}
     edited={{
-      globalMaxBps: limitBps,
+      globalMaxBps: bpsOf(limitMb),
       maxConcurrentDownloads: maxConcurrent,
       defaultMaxConnsPerDownload: maxConns,
       writeBufferMb,

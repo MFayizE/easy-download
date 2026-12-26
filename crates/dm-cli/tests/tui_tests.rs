@@ -72,6 +72,8 @@ fn summary(id: &str, name: &str, state: DownloadState) -> DownloadSummary {
         updated_at: 2,
         completed_at: None,
         pause_reason: None,
+        line_place: None,
+        max_bps: None,
         queue: None,
         extract: None,
     }

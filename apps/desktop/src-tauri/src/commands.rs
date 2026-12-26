@@ -18,10 +18,10 @@ use dm_protocol::request_headers::{HeaderProblem, check_request_headers};
 use dm_protocol::v1::{
     AdaptiveThrottleConfig, CancelRequest, ChecksumAlgo, ChecksumSpec, DownloadDetail,
     DownloadState, DownloadStatsResponse, DownloadSummary, EnqueueRequest, FilePresence,
-    HealthResponse, Http3Mode, ListFilter, PriorityMode, RefreshRequest, RefreshVerificationMethod,
-    RelinkRequest, ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse,
-    ScheduleConfig, ScheduleSlot, SearchResponse, SegmentState, SettingsPatch, SettingsView,
-    SignatureStatus, ThrottleReason, VerifyRequest,
+    HealthResponse, Http3Mode, LinePlace, ListFilter, PriorityMode, RefreshRequest,
+    RefreshVerificationMethod, RelinkRequest, ResumeRequest, RoutingRuleSpec, RuleTestRequest,
+    RuleTestResponse, ScheduleConfig, ScheduleSlot, SearchResponse, SegmentState, SettingsPatch,
+    SettingsView, SignatureStatus, ThrottleReason, VerifyRequest,
 };
 use dm_protocol::v1::{DownloadDiagnostics, DownloadQueueSpec, MeteredStatus, PauseReason};
 use serde::{Deserialize, Serialize};
@@ -92,7 +92,7 @@ impl CommandError {
                 retryable,
             } => Self::Api {
                 status: *status,
-                code: format!("{code:?}"),
+                code: code_name(*code),
                 message: message.chars().take(512).collect(),
                 retryable: *retryable,
             },
@@ -749,6 +749,19 @@ pub struct DownloadRow {
     pub queue: Option<String>,
     /// Whether it is extracted when it is complete, if the user chose that for this download.
     pub extract: Option<bool>,
+    /// Its number in the waiting line, from 1 on.
+    pub line_place: Option<u32>,
+    /// Its own speed limit in bytes per second.
+    pub max_bps: Option<u64>,
+}
+
+/// The name of an error as the daemon writes it, such as `INSUFFICIENT_DISK_SPACE`. The window
+/// chooses its explanation by it.
+pub fn code_name(code: dm_protocol::error::ErrorCode) -> String {
+    match serde_json::to_value(code) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => String::new(),
+    }
 }
 
 impl From<DownloadSummary> for DownloadRow {
@@ -764,7 +777,7 @@ impl From<DownloadSummary> for DownloadRow {
             category: s.category,
             priority_mode: s.priority_mode,
             file_presence: s.file_presence,
-            error_code: s.error_code.map(|c| format!("{c:?}")),
+            error_code: s.error_code.map(code_name),
             error_message: s.error_message,
             created_at: s.created_at,
             updated_at: s.updated_at,
@@ -772,6 +785,8 @@ impl From<DownloadSummary> for DownloadRow {
             pause_reason: s.pause_reason,
             queue: s.queue,
             extract: s.extract,
+            line_place: s.line_place,
+            max_bps: s.max_bps,
         }
     }
 }
@@ -811,6 +826,10 @@ pub struct AddUrlArgs {
     pub expected_checksum: Option<ExpectedChecksumDto>,
     /// The only hosts that this download may contact. Absent: every host.
     pub allowed_hosts: Option<Vec<String>>,
+    /// The user typed an address in the own network, or allowed it.
+    pub allow_private_network: Option<bool>,
+    /// The user allowed `ftp://`, which protects nothing.
+    pub allow_plaintext_ftp: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -877,6 +896,10 @@ pub struct ResumeArgs {
     pub restart_from_zero: Option<bool>,
     /// Moves the download to this queue. `default` is the main one.
     pub queue: Option<String>,
+    /// Puts it at this place of the waiting line.
+    pub place: Option<LinePlace>,
+    /// Its own speed limit in bytes per second, `0` for none.
+    pub max_bps: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1319,12 +1342,16 @@ pub async fn add_url_impl(
         proxy: None,
         max_conns: None,
         max_bps: None,
-        allow_private_network: false,
+        allow_private_network: args.allow_private_network.unwrap_or(false),
         start_paused: args.start_paused.unwrap_or(false),
         tags: Vec::new(),
         notes: None,
         allowed_hosts,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions {
+            allow_plaintext_ftp: args.allow_plaintext_ftp.unwrap_or(false),
+            ..Default::default()
+        },
     };
     with_client(sup, |c| async move { c.enqueue(&request).await })
         .await
@@ -1428,7 +1455,12 @@ pub async fn resume_impl(sup: &Supervisor, args: ResumeArgs) -> Result<(), Comma
             .queue
             .map(|queue| validate_small_string("queue", &queue))
             .transpose()?,
+        place: args.place,
+        max_bps: args.max_bps,
     };
+    if let Some(LinePlace::Before(other)) = &req.place {
+        validate_download_id(other)?;
+    }
     with_client(sup, |c| async move { c.resume(&id, req).await }).await
 }
 
@@ -2157,6 +2189,7 @@ async fn fetch_update_bytes_via_daemon(
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     };
     let enq = with_client(sup, |c| async move { c.enqueue(&req).await })
         .await
@@ -2387,6 +2420,7 @@ pub async fn download_update(state: State<'_, AppState>) -> Result<AddUrlResult,
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     };
     let resp = with_client(&state.supervisor, |c| async move { c.enqueue(&req).await }).await?;
     if let Ok(mut guard) = state.verified_update.lock()
@@ -4036,6 +4070,7 @@ pub struct InspectStreamArgs {
     pub url: String,
     #[serde(default)]
     pub headers: Vec<HeaderDto>,
+    pub allow_private_network: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -4051,6 +4086,7 @@ pub struct EnqueueStreamArgs {
     pub folder: Option<FolderChoice>,
     pub filename: Option<String>,
     pub start_paused: Option<bool>,
+    pub allow_private_network: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -4346,6 +4382,7 @@ pub async fn inspect_stream_impl(
     let request = dm_protocol::v1::StreamInspectRequest {
         url: validate_url(&args.url)?,
         headers: request_headers(args.headers)?,
+        allow_private_network: args.allow_private_network.unwrap_or(false),
         ..Default::default()
     };
     with_client(sup, |c| async move { c.inspect_stream(&request).await })
@@ -4370,6 +4407,7 @@ pub async fn enqueue_stream_impl(
             .map(validate_filename)
             .transpose()?,
         start_paused: args.start_paused.unwrap_or(false),
+        allow_private_network: args.allow_private_network.unwrap_or(false),
         ..Default::default()
     };
     with_client(sup, |c| async move { c.enqueue_stream(&request).await })

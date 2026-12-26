@@ -8,14 +8,14 @@
 
 ## 2. Speed limit of one download
 
-- [ ] 2.1 Own pacer, stored value, change while it runs. Verify: `cargo test -p dm-daemon max_bps`.
-- [ ] 2.2 Command line and application. Verify: `cargo test -p dm-cli`, `npx vitest run` in `apps/desktop`.
+- [x] 2.1 Own pacer, stored value, change while it runs. Verify: `cargo test -p dm-daemon --test m73 line`.
+- [x] 2.2 Command line and application. Verify: `cargo test -p dm-cli`, `npx vitest run` in `apps/desktop`.
 
 ## 3. FTP and options
 
-- [ ] 3.1 Permission for plain FTP from the request to the job and after a restart. Verify: `cargo test -p dm-daemon ftp`.
-- [ ] 3.2 All options of `downdeck add` are sent. Verify: `cargo test -p dm-cli`.
-- [ ] 3.3 Question in the window for new downloads. Verify: `npx vitest run` in `apps/desktop`.
+- [x] 3.1 Permission for plain FTP from the request to the job and after a restart. Verify: `cargo test -p dm-daemon --test m73 line`.
+- [x] 3.2 All options of `downdeck add` are sent. Verify: `cargo test -p dm-cli`.
+- [x] 3.3 Question in the window for new downloads. Verify: `npx vitest run` in `apps/desktop`.
 
 ## 4. End
 

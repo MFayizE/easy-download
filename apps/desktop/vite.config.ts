@@ -2,11 +2,12 @@
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { svelteTesting } from "@testing-library/svelte/vite";
+import { leanSvelte } from "./scripts/lean-svelte.ts";
 
 // The dev server is bound to loopback only. CVE-2026-140097 (Vite dev-server RCE) is only
 // exploitable when the dev server is network-exposed; `strictPort` + `127.0.0.1` keep it local.
 export default defineConfig({
-  plugins: [svelte(), svelteTesting()],
+  plugins: [leanSvelte(), svelte(), svelteTesting()],
   clearScreen: false,
   server: {
     host: "127.0.0.1",
@@ -23,6 +24,9 @@ export default defineConfig({
     // The CSP blocks `data:` URLs, so no asset may be inlined.
     assetsInlineLimit: 0,
     rollupOptions: {
+      optimization: { inlineConst: true },
+      // One file for all that several windows need: many small ones compress worse.
+      output: { codeSplitting: { groups: [{ name: "shared", minShareCount: 2 }] } },
       input: {
         main: "index.html",
         "drop-basket": "drop-basket.html",

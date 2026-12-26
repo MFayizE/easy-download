@@ -189,6 +189,8 @@ async fn the_choice_does_not_change_later() {
     let resume = ResumeRequest {
         restart_from_zero: true,
         queue: None,
+        place: None,
+        max_bps: None,
     };
     two.bed.client.resume(&id, resume).await.unwrap();
     let paused = two.bed.detail(&id).await;
@@ -286,6 +288,8 @@ async fn a_remote_caller_never_gets_an_overflow_folder_outside_its_root() {
     let resume = ResumeRequest {
         restart_from_zero: false,
         queue: None,
+        place: None,
+        max_bps: None,
     };
     two.bed.client.resume(&id, resume).await.unwrap();
     let done = two.bed.finished(&id).await;

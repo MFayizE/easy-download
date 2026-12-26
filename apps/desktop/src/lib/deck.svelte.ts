@@ -13,6 +13,7 @@ import type {
   DiscreteEventView,
   DownloadRow,
   DownloadState,
+  LinePlace,
   ProgressPayload,
   QueueDto,
   QueueFilter,
@@ -60,6 +61,8 @@ export class Deck {
   /** The first answer of the daemon has arrived. */
   loaded = $state(false);
   filter = $state<QueueFilter>("All");
+  /** "Queued" shows the line as it is, until the user sorts by a column. */
+  #byPlace = $state(false);
   categories = $state.raw<readonly string[]>([]);
   addedSince = $state<AddedSince>("any");
   /** 0: downloads of any size, also of an unknown one. */
@@ -129,6 +132,16 @@ export class Deck {
   constructor(prefs: Preferences, notices: Notices) {
     this.#prefs = prefs;
     this.#notices = notices;
+  }
+
+  get sort(): SortPref {
+    const byPlace = this.#byPlace && !this.searching;
+    return byPlace ? { field: "linePlace", dir: "asc" } : this.#prefs.sort;
+  }
+
+  /** The whole line is on display, so that it can be put in another order. */
+  get canArrange(): boolean {
+    return this.#byPlace && !this.searching && !this.#narrowed && !this.#hasMore;
   }
 
   count(filter: QueueFilter): number {
@@ -280,7 +293,7 @@ export class Deck {
     const focused = this.rowOrder[this.focusedIndex];
     const anchor = this.rowOrder[this.selection.anchorIndex ?? -1];
     const present = items.filter((row) => !this.#removed.has(row.id));
-    this.cache.reset(sortLoadedRows(present, this.#prefs.sort), cursor);
+    this.cache.reset(sortLoadedRows(present, this.sort), cursor);
     // The page that is on its way belongs to the list before.
     this.#loadingMore = false;
     this.#sync();
@@ -327,6 +340,7 @@ export class Deck {
 
   setFilter(filter: QueueFilter): void {
     this.filter = filter;
+    this.#byPlace = filter === "Queued";
     this.query = this.search = "";
     this.selection = createSelection();
     this.focusedIndex = 0;
@@ -364,6 +378,7 @@ export class Deck {
   }
 
   setSort(sort: SortPref): void {
+    this.#byPlace = false;
     this.#prefs.update({ sort });
     const rows = this.cache.order.flatMap((id) => this.cache.rows.get(id) ?? []);
     if (this.cache.order.length <= PAGE_SIZE && rows.length === this.cache.order.length) {
@@ -427,6 +442,14 @@ export class Deck {
   async pause(ids: readonly string[]): Promise<void> {
     for (const id of ids) await api.pauseDownload(id).catch(() => {});
     await this.loadStats();
+  }
+
+  /** Moves downloads in the waiting line. They keep their order among each other. */
+  async arrange(ids: readonly string[], place: LinePlace): Promise<void> {
+    for (const id of place === "first" ? [...ids].reverse() : ids) {
+      await api.changeDownload(id, { place }).catch(() => {});
+    }
+    await Promise.all([this.loadStats(), this.load(true)]);
   }
 
   async cancel(ids: readonly string[]): Promise<void> {
@@ -642,6 +665,8 @@ export class Deck {
         if (evt.to === "Queued" || evt.to === "AwaitingRefresh") void this.#readWaitReason(evt.id);
         this.#log(evt.id, `${evt.from} → ${evt.to}`);
         this.#changed(evt.id, evt.to);
+        // The others in the line have moved up.
+        if (evt.from === "Queued" && this.stats.queued > 1) void this.#showNew();
         break;
       case "completed": {
         const { totalBytes } = evt;
