@@ -35,6 +35,21 @@ The repository SHALL define `.github/workflows/ci.yml` with read-only permission
 - **WHEN** `.github/workflows/ci.yml` is audited
 - **THEN** it MUST NOT reference retired `macos-13`, MUST NOT grant `contents: write` or `id-token: write`, and MUST include `macos-15-intel` and `windows-11-arm` (`clang-cl`)
 
+#### Scenario: Merge needs green jobs
+- **WHEN** a pull request to `main` has a failed or unfinished job of `ci.yml`
+- **THEN** GitHub does not offer the merge, because each job is a required check of the rule "Protect main". A new or renamed job is added to that rule
+
+### Requirement: Reliable CI Results
+A red run MUST mean that something is wrong with the change. `.github/workflows/rerun-without-runner.yml` SHALL start jobs again that GitHub cancelled because no runner was free, at most seven times for one run. It MUST NOT use code or files of the run, and MUST NOT start a run again in which any job failed for another reason. A test of a time limit MUST take the best of several measurements when one stall of the test machine could exceed the limit.
+
+#### Scenario: No runner
+- **WHEN** the only jobs without success carry the message that no runner acquired them
+- **THEN** these jobs start again without a person
+
+#### Scenario: Failed test beside a missing runner
+- **WHEN** one job got no runner and a test failed in another
+- **THEN** nothing starts again, and the run stays red
+
 ### Requirement: Empirical Phase 1 SLO Benchmark Verification
 Phase 1 exit verification SHALL run a reproducible benchmark harness (`benches/`) verifying core SLO targets empirically with zero invented numbers: `BENCH-01` throughput `>= 125 MB/s` (`1 Gbps+`) with write buffer `<= 16 MiB`, `BENCH-04` `10 GiB` finalization latency `< 50 ms`, `BENCH-06` `50,000`-row FTS5 search `< 50 ms` p95, and `BENCH-07` `downdeck-daemon` idle RSS `< 25 MB`.
 

@@ -281,7 +281,7 @@ Changes come in as pull requests to `main`:
 
 1. Fork the repository and make a branch.
 2. Keep a pull request to one thing, and add a test for it.
-3. Run the checks above. GitHub runs the same ones and more, on all three systems.
+3. Run the checks above. GitHub runs the same ones and more, on all three systems, and all of them have to pass before a merge.
 4. Say in the pull request what changes for the people who use Downdeck.
 
 A new dependency needs a good reason. `unsafe` belongs into `dm-platform` only, and `unwrap()` into tests only.

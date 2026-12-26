@@ -21,6 +21,17 @@ Define the tag-triggered, least-privilege, SHA-pinned release pipeline with prov
 - **WHEN** a commit is pushed to `main` or a pull request is opened
 - **THEN** `release.yml` MUST NOT run or publish anything
 
+### Requirement: Release Waits for CI
+A release MUST NOT build or publish anything before the run of `ci.yml` for the push of the same commit to `main` is green. Runs of pull requests do not count, because their workflow file may come from a fork. A dry run publishes nothing and does not wait.
+
+#### Scenario: CI still runs
+- **WHEN** a version tag is pushed while the CI run of its commit is not finished
+- **THEN** the release waits, and starts to build after the run is green
+
+#### Scenario: CI is red or missing
+- **WHEN** the CI run of the tagged commit is red for ten minutes, or there is none on `main`
+- **THEN** the release stops with an error that names the commit, and no installer, image or draft is made
+
 ### Requirement: Checksums and SLSA Build Provenance
 Each release SHALL publish a `SHA256SUMS` file covering every installer and an `actions/attest` SLSA build provenance attestation for the artifacts. Signing material MUST come only from a protected environment, and until certificates exist (pre-v1.0) builds MUST ship unsigned and be labeled pre-release.
 
