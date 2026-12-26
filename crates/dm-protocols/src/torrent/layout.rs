@@ -8,8 +8,9 @@ use std::path::{Component, Path, PathBuf};
 
 use dm_platform::{OriginMetadata, PlatformError, VolumeInfo, apply_motw, probe_volume};
 use dm_protocol::PARTIAL_FILE_EXTENSION;
+use tokio_util::sync::CancellationToken;
 
-use crate::torrent::metadata::{TorrentError, TorrentMetadata};
+use crate::torrent::metadata::{TorrentError, TorrentMetadata, sha1_bytes};
 
 /// Mapping of one torrent file into staging and final paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,28 +173,7 @@ pub fn build_layout(
     }
     let _ = selected_total;
 
-    let mut pieces = Vec::with_capacity(meta.piece_hashes_v1.len());
-    for (i, &sha1) in meta.piece_hashes_v1.iter().enumerate() {
-        let idx = u32::try_from(i).map_err(|_| TorrentError::TooManyPieces)?;
-        let start = u64::from(idx).saturating_mul(meta.piece_length);
-        let end = start
-            .saturating_add(meta.piece_length)
-            .min(meta.total_length);
-        let len = end.saturating_sub(start);
-        let needed = files.iter().any(|f| {
-            f.selected
-                && f.length > 0
-                && ranges_overlap(start, end, f.start_offset, f.start_offset + f.length)
-        });
-        pieces.push(PieceSpan {
-            index: idx,
-            start,
-            length: len,
-            expected_sha1: sha1,
-            needed,
-        });
-    }
-
+    let pieces = piece_spans(meta, &files)?;
     let pad_path = dest_dir.join(format!(
         ".downdeck-bt-pad-{}.{PARTIAL_FILE_EXTENSION}",
         meta.info_hash_hex()
@@ -209,6 +189,42 @@ pub fn build_layout(
     })
 }
 
+/// Every piece of `meta`, with a mark for those that hold bytes of a selected file.
+fn piece_spans(
+    meta: &TorrentMetadata,
+    files: &[LayoutFile],
+) -> Result<Vec<PieceSpan>, TorrentError> {
+    let mut pieces = Vec::with_capacity(meta.piece_hashes_v1.len());
+    for (i, &sha1) in meta.piece_hashes_v1.iter().enumerate() {
+        let idx = u32::try_from(i).map_err(|_| TorrentError::TooManyPieces)?;
+        let start = u64::from(idx).saturating_mul(meta.piece_length);
+        let end = start
+            .saturating_add(meta.piece_length)
+            .min(meta.total_length);
+        pieces.push(PieceSpan {
+            index: idx,
+            start,
+            length: end.saturating_sub(start),
+            expected_sha1: sha1,
+            needed: overlapping(files, start, end).any(|f| f.selected),
+        });
+    }
+    Ok(pieces)
+}
+
+/// The files with bytes in `[start, end)`. `files` is in the order of the offsets.
+fn overlapping(
+    files: &[LayoutFile],
+    start: u64,
+    end: u64,
+) -> impl Iterator<Item = &LayoutFile> + use<'_> {
+    let first = files.partition_point(|f| f.start_offset.saturating_add(f.length) <= start);
+    files[first..]
+        .iter()
+        .take_while(move |f| f.start_offset < end)
+        .filter(|f| f.length > 0)
+}
+
 /// Cheap snapshot of everything needed to re-verify staged pieces off the async runtime.
 #[derive(Debug, Clone)]
 pub struct StagedProbe {
@@ -218,45 +234,101 @@ pub struct StagedProbe {
 }
 
 impl StagedProbe {
+    /// The finished files of a torrent, wherever they are now. `landed` names the path for each
+    /// file index that is there.
+    pub(super) fn of_landed(
+        meta: &TorrentMetadata,
+        landed: &[(usize, PathBuf)],
+    ) -> Result<Self, TorrentError> {
+        let mut files: Vec<LayoutFile> = meta
+            .files
+            .iter()
+            .map(|entry| LayoutFile {
+                index: entry.index,
+                selected: false,
+                relative_path: String::new(),
+                start_offset: entry.offset,
+                length: entry.length,
+                partial_path: PathBuf::new(),
+                final_path: PathBuf::new(),
+            })
+            .collect();
+        for (index, path) in landed {
+            let file = files
+                .get_mut(*index)
+                .ok_or(TorrentError::InvalidSelection(*index))?;
+            file.selected = true;
+            file.partial_path.clone_from(path);
+        }
+        let pieces = piece_spans(meta, &files)?;
+        Ok(Self {
+            files,
+            pad_path: PathBuf::new(),
+            pieces,
+        })
+    }
+
     /// Re-hashes every `needed` piece from the staged `.ddpart` files (and the boundary pad file
     /// when it survived); returns one flag per entry of `pieces`. A missing / short / corrupt
     /// span simply yields `false` so that piece is fetched again — never an error.
     #[must_use]
     pub fn verify(&self) -> Vec<bool> {
+        self.verify_until(&CancellationToken::new())
+    }
+
+    /// [`Self::verify`], which stops early once `cancel` is set.
+    pub(super) fn verify_until(&self, cancel: &CancellationToken) -> Vec<bool> {
         self.pieces
             .iter()
-            .map(|p| p.needed && self.piece_is_valid(p))
+            .map(|p| p.needed && !cancel.is_cancelled() && self.read(p).is_some())
             .collect()
     }
 
-    fn piece_is_valid(&self, piece: &PieceSpan) -> bool {
-        let Ok(len) = usize::try_from(piece.length) else {
-            return false;
-        };
+    /// The bytes of a piece, if all of them are there and their hash is right.
+    pub(super) fn read(&self, piece: &PieceSpan) -> Option<Vec<u8>> {
+        let len = usize::try_from(piece.length).ok()?;
         let mut buf = vec![0u8; len];
         for slice in slices(&self.files, piece.start, len) {
             let path = if slice.is_pad {
-                self.pad_path.clone()
+                &self.pad_path
             } else {
-                self.files[slice.file_index].partial_path.clone()
+                &self.files[slice.file_index].partial_path
             };
-            let Ok(file) = File::open(&path) else {
-                return false;
-            };
+            let file = File::open(path).ok()?;
             let dst = &mut buf[slice.piece_offset..slice.piece_offset + slice.len];
-            let mut read = 0usize;
-            while read < dst.len() {
-                match dm_platform::read_at_offset(
-                    &file,
-                    slice.file_offset + read as u64,
-                    &mut dst[read..],
-                ) {
-                    Ok(0) | Err(_) => return false,
-                    Ok(n) => read += n,
-                }
+            let read = dm_platform::read_at_offset(&file, slice.file_offset, dst).ok()?;
+            if read < slice.len {
+                return None;
             }
         }
-        crate::torrent::metadata::sha1_bytes(&buf) == piece.expected_sha1
+        (sha1_bytes(&buf) == piece.expected_sha1).then_some(buf)
+    }
+
+    /// How many bytes of a piece belong to selected files.
+    pub(super) fn selected_len(&self, piece: &PieceSpan) -> u64 {
+        let end = piece.start + piece.length;
+        overlapping(&self.files, piece.start, end)
+            .filter(|f| f.selected)
+            .map(|f| (f.start_offset + f.length).min(end) - f.start_offset.max(piece.start))
+            .sum()
+    }
+
+    /// The size of all selected files.
+    pub(super) fn selected_size(&self) -> u64 {
+        let selected = self.files.iter().filter(|f| f.selected);
+        selected.map(|f| f.length).sum()
+    }
+
+    /// Whether all bytes of a piece are in selected files, so that others may have it.
+    pub(super) fn may_offer(&self, piece: &PieceSpan) -> bool {
+        self.selected_len(piece) == piece.length
+    }
+
+    /// Whether every selected file is there with its size.
+    pub(super) fn files_are_there(&self) -> bool {
+        self.files.iter().filter(|f| f.selected).all(|f| {
+            fs::metadata(&f.partial_path).is_ok_and(|m| m.is_file() && m.len() == f.length)
+        })
     }
 }
 
@@ -264,15 +336,9 @@ impl StagedProbe {
 fn slices(files: &[LayoutFile], piece_start: u64, piece_len: usize) -> Vec<FileSlice> {
     let piece_end = piece_start.saturating_add(piece_len as u64);
     let mut out = Vec::new();
-    for f in files {
-        if f.length == 0 {
-            continue;
-        }
+    for f in overlapping(files, piece_start, piece_end) {
         let f_start = f.start_offset;
         let f_end = f.start_offset.saturating_add(f.length);
-        if !ranges_overlap(piece_start, piece_end, f_start, f_end) {
-            continue;
-        }
         let overlap_start = piece_start.max(f_start);
         let overlap_end = piece_end.min(f_end);
         let len_u64 = overlap_end.saturating_sub(overlap_start);
@@ -343,6 +409,15 @@ impl TorrentLayout {
                 let lf = &self.files[slice.file_index];
                 ensure_safe_parent_dirs(&self.dest_dir, &canonical_root, &lf.partial_path)?;
                 let fh = open_partial_file(&lf.partial_path)?;
+                // Pieces come in any order. Without this, NTFS fills the gap before each of them
+                // with zeros.
+                if fh.metadata()?.len() == 0 {
+                    dm_platform::prepare_partial_file(&fh, lf.length, self.volume.fs_kind)
+                        .map_err(|e| match e {
+                            PlatformError::Io(e) => e,
+                            e => std::io::Error::other(e),
+                        })?;
+                }
                 dm_platform::write_all_at_offset(&fh, slice.file_offset, chunk)?;
             }
         }
@@ -457,8 +532,4 @@ fn ensure_safe_parent_dirs(
         ));
     }
     Ok(())
-}
-
-const fn ranges_overlap(a_start: u64, a_end: u64, b_start: u64, b_end: u64) -> bool {
-    a_start < b_end && b_start < a_end
 }

@@ -281,23 +281,22 @@ pub async fn fetch_s3_object_bounded(
     )?;
     let headers = build_signed_s3_headers(&url, creds, amz_date);
 
-    let resp = transport
-        .get_bounded(
-            url.as_str(),
-            headers,
-            None,
-            proxy,
-            allow_private_network,
-            None,
-            max_bytes,
-            cancel,
-        )
-        .await
-        .map_err(|e| match e {
-            NetError::SsrfBlocked(msg) => CloudError::SsrfBlocked(msg),
-            NetError::Cancelled => CloudError::Cancelled,
-            other => CloudError::Network(other.to_string()),
-        })?;
+    let resp = crate::get_bounded(
+        transport,
+        url.as_str(),
+        headers,
+        None,
+        proxy,
+        allow_private_network,
+        max_bytes,
+        cancel,
+    )
+    .await
+    .map_err(|e| match e {
+        NetError::SsrfBlocked(msg) => CloudError::SsrfBlocked(msg),
+        NetError::Cancelled => CloudError::Cancelled,
+        other => CloudError::Network(other.to_string()),
+    })?;
     if !(200..300).contains(&resp.status) {
         return Err(CloudError::ApiError {
             status: resp.status,

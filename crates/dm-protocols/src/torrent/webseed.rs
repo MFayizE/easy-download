@@ -4,10 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use dm_core::error::NetError;
 use dm_core::traits::RangeRequest;
-use dm_net::SecureHttpTransport;
+use dm_net::{BandwidthPacer, SecureHttpTransport};
 use dm_protocol::v1::{Http3Mode, ProxySpec};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -94,20 +95,24 @@ pub struct WebSeedClient {
     allow_private_network: bool,
     proxy: Option<ProxySpec>,
     http3_mode: Http3Mode,
+    pacer: Arc<BandwidthPacer>,
 }
 
 impl WebSeedClient {
+    /// Every byte passes `pacer`.
     pub const fn new(
         transport: SecureHttpTransport,
         allow_private_network: bool,
         proxy: Option<ProxySpec>,
         http3_mode: Http3Mode,
+        pacer: Arc<BandwidthPacer>,
     ) -> Self {
         Self {
             transport,
             allow_private_network,
             proxy,
             http3_mode,
+            pacer,
         }
     }
 
@@ -124,6 +129,22 @@ impl WebSeedClient {
         piece_len: usize,
         expected_sha1: [u8; 20],
         cancel: CancellationToken,
+    ) -> Result<Vec<u8>, WebSeedError> {
+        let load = Box::pin(self.load(base_url, meta, piece_start, piece_len));
+        let loaded = cancel.run_until_cancelled(load).await;
+        let buf = loaded.unwrap_or(Err(WebSeedError::Cancelled))?;
+        if sha1_bytes(&buf) != expected_sha1 {
+            return Err(WebSeedError::HashMismatch { piece_index });
+        }
+        Ok(buf)
+    }
+
+    async fn load(
+        &self,
+        base_url: &str,
+        meta: &TorrentMetadata,
+        piece_start: u64,
+        piece_len: usize,
     ) -> Result<Vec<u8>, WebSeedError> {
         let piece_end = piece_start.saturating_add(piece_len as u64);
         let mut buf = vec![0u8; piece_len];
@@ -163,7 +184,7 @@ impl WebSeedClient {
 
             let mut stream = self
                 .transport
-                .open_range_stream_with_cancel(req, cancel.clone())
+                .open_range_stream_with_cancel(req, CancellationToken::new())
                 .await
                 .map_err(|e| match e {
                     NetError::SsrfBlocked(msg) => WebSeedError::SsrfBlocked(msg),
@@ -192,6 +213,7 @@ impl WebSeedClient {
                 buf[dst_offset + written..dst_offset + written + chunk.len()]
                     .copy_from_slice(&chunk);
                 written += chunk.len();
+                self.pacer.take(chunk.len()).await;
             }
             if written != need_len {
                 return Err(WebSeedError::Http(format!(
@@ -199,13 +221,6 @@ impl WebSeedClient {
                 )));
             }
         }
-
-        let actual = sha1_bytes(&buf);
-        if actual != expected_sha1 {
-            drop(buf);
-            return Err(WebSeedError::HashMismatch { piece_index });
-        }
-
         Ok(buf)
     }
 }
