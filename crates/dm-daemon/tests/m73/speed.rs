@@ -32,10 +32,18 @@ async fn the_shared_limit_bounds_segments_and_explains_itself() {
     let bed = Bed::new().await;
     let server = Server::start(4 * MIB, Faults::default()).await;
 
-    let started = Instant::now();
-    let free = bed.add(&server, "free.bin", 4).await;
-    bed.until(&free, DownloadState::Completed, LONG).await;
-    let unlimited = started.elapsed().as_secs_f64();
+    // The best of three: a busy computer can hold up any one of them.
+    let ideal = seconds(8 * MIB, CAP);
+    let mut unlimited = f64::INFINITY;
+    for name in ["free-1.bin", "free-2.bin", "free-3.bin"] {
+        let started = Instant::now();
+        let free = bed.add(&server, name, 4).await;
+        bed.until(&free, DownloadState::Completed, LONG).await;
+        unlimited = unlimited.min(started.elapsed().as_secs_f64());
+        if unlimited < ideal / 4.0 {
+            break;
+        }
+    }
 
     bed.limit(CAP).await;
     let started = Instant::now();
@@ -56,7 +64,6 @@ async fn the_shared_limit_bounds_segments_and_explains_itself() {
     bed.until(&first, DownloadState::Completed, LONG).await;
     bed.until(&second, DownloadState::Completed, LONG).await;
     let limited = started.elapsed().as_secs_f64();
-    let ideal = seconds(8 * MIB, CAP);
     println!(
         "8 MiB at {CAP} B/s: {limited:.2} s, ideal {ideal:.2} s; unlimited 4 MiB {unlimited:.2} s"
     );
