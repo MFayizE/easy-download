@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Downdeck, the open-source download manager</title>
+    <meta
+      name="description"
+      content="Downdeck is a free, open-source download manager for Windows, macOS and Linux. It loads one file over several connections, and each one writes straight into its own place."
+    />
+    <meta name="theme-color" content="#ffffff" />
+    <meta property="og:title" content="Many threads, one file." />
+    <meta property="og:description" content="Downdeck, the modern, open-source download manager." />
+    <meta property="og:image" content="https://mfayize.github.io/downdeck/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="The words “Many threads, one file.” woven in blue thread on white cloth" />
+    <meta property="og:url" content="https://mfayize.github.io/downdeck/" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="canonical" href="https://mfayize.github.io/downdeck/" />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="./favicon.ico" sizes="32x32" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon-180.png" />
+    <link rel="preload" href="./assets/Manrope-Variable-DGDy_dyN.woff2" as="font" type="font/woff2" crossorigin />
+    <script type="module" crossorigin src="./assets/index-BsDBrLO1.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-5WWFc3Qp.css">
+  </head>
+  <body>
+    <svg width="0" height="0" class="defs" aria-hidden="true">
+      <symbol id="mark" viewBox="0 0 120 120">
+        <path d="M22 10L60 30L98 10V25L60 45L22 25z" />
+        <path d="M22 32L60 52L98 32V47L60 67L22 47z" />
+        <path d="M22 54L60 74L98 54V69L60 89L22 69z" />
+        <rect x="10" y="96" width="100" height="15" rx="5.5" />
+      </symbol>
+      <symbol id="lockup" viewBox="8 6 527 109">
+        <use href="#mark" width="120" height="120" fill="#1f5fd1" />
+        <path fill="#0b1220" transform="translate(143.6 82) scale(.795)" d="M7 0V-72H30Q31 -72 34 -72Q36 -72 39 -72Q48 -71 54 -66Q60 -61 63 -53Q66 -45 66 -36Q66 -27 63 -19Q60 -11 54 -6Q48 -1 39 0Q36 0 34 0Q31 0 30 0ZM21 -13H30Q32 -13 34 -13Q36 -13 38 -13Q43 -14 46 -18Q49 -21 50 -26Q52 -31 52 -36Q52 -41 50 -46Q49 -51 46 -54Q43 -58 38 -59Q36 -59 34 -59Q32 -59 30 -59H21ZM99 2Q91 2 85 -2Q79 -6 75 -12Q72 -19 72 -27Q72 -35 75 -42Q79 -48 85 -52Q91 -56 99 -56Q107 -56 113 -52Q120 -48 123 -42Q126 -35 126 -27Q126 -19 123 -12Q120 -6 113 -2Q107 2 99 2ZM99 -11Q106 -11 109 -16Q112 -20 112 -27Q112 -34 109 -38Q106 -43 99 -43Q95 -43 92 -41Q89 -39 88 -35Q86 -32 86 -27Q86 -20 89 -15Q93 -11 99 -11ZM144 0 127 -54 141 -54 150 -22 160 -54H172L182 -22L191 -54H205L188 0H178L166 -35L154 0ZM247 0V-26Q247 -27 247 -30Q247 -33 246 -36Q245 -39 242 -41Q240 -43 236 -43Q234 -43 232 -42Q230 -42 228 -40Q226 -39 225 -36Q224 -32 224 -27L216 -31Q216 -38 219 -43Q222 -49 227 -52Q232 -56 240 -56Q246 -56 250 -53Q254 -51 257 -48Q259 -45 260 -41Q261 -38 261 -35Q261 -32 261 -30V0ZM210 0V-54H222V-36H224V0ZM292 2Q284 2 279 -2Q273 -6 270 -12Q267 -19 267 -27Q267 -35 270 -42Q273 -48 279 -52Q285 -56 292 -56Q300 -56 305 -52Q311 -48 313 -42Q316 -35 316 -27Q316 -19 313 -12Q311 -6 305 -2Q300 2 292 2ZM294 -11Q299 -11 301 -13Q304 -15 305 -18Q306 -22 306 -27Q306 -32 305 -36Q304 -39 301 -41Q299 -43 294 -43Q290 -43 287 -41Q284 -39 283 -35Q281 -32 281 -27Q281 -22 283 -19Q284 -15 287 -13Q290 -11 294 -11ZM306 0V-37H305V-72H318V0ZM354 2Q346 2 340 -2Q333 -6 330 -12Q326 -18 326 -26Q326 -35 330 -42Q333 -48 339 -52Q346 -56 354 -56Q362 -56 368 -52Q374 -48 377 -40Q380 -33 379 -23H365V-28Q365 -36 363 -40Q360 -44 354 -44Q347 -44 344 -39Q341 -35 341 -27Q341 -19 344 -15Q347 -11 354 -11Q358 -11 360 -13Q363 -15 365 -18L378 -14Q375 -7 369 -3Q362 2 354 2ZM336 -23V-33H372V-23ZM411 2Q402 2 396 -2Q390 -6 387 -12Q384 -19 384 -27Q384 -35 387 -42Q390 -48 396 -52Q403 -56 411 -56Q420 -56 427 -51Q433 -46 435 -38L422 -34Q420 -38 417 -40Q414 -43 411 -43Q406 -43 404 -41Q401 -39 400 -35Q398 -32 398 -27Q398 -20 401 -16Q404 -11 411 -11Q415 -11 418 -13Q420 -15 421 -19L435 -16Q433 -8 426 -3Q420 2 411 2ZM442 0 442 -72H456V-28L474 -54H491L471 -27L492 0H474L456 -26V0Z" />
+      </symbol>
+    </svg>
+    <a class="skip" href="#threads">Skip to the content</a>
+
+    <header class="edge" id="edge">
+      <a class="edge__home" href="#top" aria-label="Downdeck, to the top"><svg viewBox="8 6 527 109" aria-hidden="true"><use href="#lockup" /></svg></a>
+      <button class="edge__open" type="button" aria-expanded="false" aria-controls="parts">Menu</button>
+      <nav id="parts" aria-label="Parts of this page">
+        <a href="#threads">Threads</a>
+        <a href="#cut">Cut</a>
+        <a href="#addresses">Addresses</a>
+        <a href="#program">Program</a>
+        <a href="#file">Your file</a>
+        <a href="#numbers">Numbers</a>
+        <a href="#source">Source</a>
+      </nav>
+      <a class="ribbon edge__take" href="#download">Download</a>
+      <svg class="edge__thread" aria-hidden="true"><path class="yarn--shade" /><path class="yarn--body" /><path class="yarn--ply" /></svg>
+    </header>
+
+    <main id="top">
+      <section class="loom" aria-labelledby="title">
+        <div class="loom__stage">
+          <h1 id="title"><span>Many threads,</span> <span>one file.</span></h1>
+          <canvas id="loom" aria-hidden="true"></canvas>
+        </div>
+        <div class="loom__print">
+          <p>
+            Downdeck is a free, open-source download manager for Windows, macOS and Linux. It loads a file over several
+            connections at once, and each one writes straight into its own place.
+          </p>
+          <p class="act">
+            <a class="ribbon" id="hero-take" href="#download">Download</a>
+            <a class="thread" href="#file">Weave your own file</a>
+          </p>
+        </div>
+      </section>
+
+      <section class="threads" id="threads" aria-labelledby="threads-title">
+        <div class="threads__words">
+          <h2 id="threads-title">It adds a thread, then checks if that helped.</h2>
+          <p>
+            Every download starts with two connections. Downdeck adds one at a time and measures. When the last one made
+            less than ten percent of difference, it waits before it tries another. Eight is the limit it comes with, sixteen
+            the most you can allow.
+          </p>
+          <p>A server that says “slow down” gets fewer connections at once, not more.</p>
+          <form class="dials">
+            <label for="line">Your line <output id="line-out" for="line">100 Mbit/s</output></label>
+            <input id="line" type="range" min="0" max="8" step="1" value="3" />
+            <label for="each">What the server gives each connection <output id="each-out" for="each">20 Mbit/s</output></label>
+            <input id="each" type="range" min="0" max="6" step="1" value="3" />
+          </form>
+        </div>
+        <div class="sheets">
+          <figure class="sheet">
+            <canvas id="sheet-one" aria-hidden="true"></canvas>
+            <figcaption>One connection <b id="time-one">26 min 40 s</b></figcaption>
+          </figure>
+          <figure class="sheet sheet--low">
+            <canvas id="sheet-many" aria-hidden="true"></canvas>
+            <figcaption>Downdeck <b id="time-many">5 min 36 s</b></figcaption>
+          </figure>
+          <p class="sheets__note"><span id="verdict" role="status"></span> <span>Calculated for a file of 4 GB with the rule of the program. It is an example, not a measurement.</span></p>
+        </div>
+      </section>
+
+      <section class="cut" id="cut" aria-labelledby="cut-title">
+        <canvas id="cut-cloth" aria-hidden="true"></canvas>
+        <div class="cut__words">
+          <h2 id="cut-title">Cut it. It goes on from there.</h2>
+          <p data-cloth>
+            Draw across the cloth. Each thread is tied on where it was cut, and what is already woven stays woven.
+          </p>
+          <p>
+            In real life the cut is a lost line, a closed laptop or a restart. Downdeck keeps every finished piece and asks
+            only for the rest, as long as the server can send parts of a file. After a crash, up to 16 MB may load again.
+          </p>
+          <p>And if the address has expired, click the download on its page once more. It goes on with the new one.</p>
+          <p class="act" data-cloth><button class="ribbon ribbon--white" id="cut-button" type="button">Cut the cloth</button></p>
+          <p class="cut__state" id="cut-state" data-cloth role="status">Whole.</p>
+        </div>
+      </section>
+
+      <section class="samples" id="addresses" aria-labelledby="addresses-title">
+        <h2 id="addresses-title">Give it almost any address.</h2>
+        <div class="samples__cloth"><canvas id="sample-cloth" aria-hidden="true"></canvas></div>
+        <div class="samples__list">
+          <details name="address" data-sample="web" open>
+            <summary>Files on the web</summary>
+            <p>Any http or https address. It finds out on its own whether the server can send parts.</p>
+            <p><code>https://example.org/image.iso</code></p>
+          </details>
+          <details name="address" data-sample="stream">
+            <summary>Video streams</summary>
+            <p>Unprotected HLS and DASH streams become one MP4. No other program is needed.</p>
+            <p><code>https://example.org/talk/master.m3u8</code></p>
+          </details>
+          <details name="address" data-sample="torrent">
+            <summary>Torrents and magnets</summary>
+            <p>Many people each hold a piece. Downdeck collects them and checks each one.</p>
+            <p><code>magnet:?xt=urn:btih:…</code></p>
+          </details>
+          <details name="address" data-sample="mirrors">
+            <summary>One file, several mirrors</summary>
+            <p>Give it all addresses of the same file. The threads are shared between them.</p>
+            <p><code>image.iso.meta4</code></p>
+          </details>
+          <details name="address" data-sample="pattern">
+            <summary>Numbered files</summary>
+            <p>Write the numbers in brackets and it loads the whole series, up to 500.</p>
+            <p><code>https://example.org/part-[01-24].zip</code></p>
+          </details>
+          <details name="address" data-sample="models">
+            <summary>Hugging Face</summary>
+            <p>Repository and file name are enough.</p>
+            <p><code>hf://org/model/weights.safetensors</code></p>
+          </details>
+          <details name="address" data-sample="releases">
+            <summary>GitHub releases</summary>
+            <p>A file from the releases of a project, by owner and name.</p>
+            <p><code>gh://owner/repo</code></p>
+          </details>
+          <details name="address" data-sample="buckets">
+            <summary>S3 buckets</summary>
+            <p>Also those that need a key.</p>
+            <p><code>s3://bucket/backup.tar</code></p>
+          </details>
+          <details name="address" data-sample="secure">
+            <summary>SFTP and FTPS</summary>
+            <p>Plain FTP only when you allow it.</p>
+            <p><code>sftp://example.org/home/film.mkv</code></p>
+          </details>
+          <details name="address" data-sample="curl">
+            <summary>A copied curl command</summary>
+            <p>It reads the address and the headers. It never runs the command.</p>
+            <p><code>curl 'https://example.org/report.pdf' -H 'Accept: */*'</code></p>
+          </details>
+        </div>
+      </section>
+
+      <section class="curtain" id="program" aria-labelledby="program-title">
+        <div class="curtain__stage">
+          <figure class="hang curtain__window" id="window">
+            <picture>
+              <source media="(max-width: 860px) and (orientation: portrait)" type="image/avif" srcset="./assets/phone-list-780-CpdlRtnc.avif" width="780" height="1688" />
+              <source media="(max-width: 860px) and (orientation: portrait)" type="image/webp" srcset="./assets/phone-list-780-Cvz4Cy0x.webp" width="780" height="1688" />
+              <source type="image/avif" srcset="./assets/light-1600-IeaVSYlo.avif" />
+              <img src="./assets/light-1600-Cy96IX2A.webp" width="1600" height="900" loading="lazy" decoding="async" alt="Downdeck with a list of downloads, their progress, speed and remaining time." />
+            </picture>
+            <canvas aria-hidden="true"></canvas>
+          </figure>
+          <h2 id="program-title"><span>And here is</span> <span>the program.</span></h2>
+          <canvas class="curtain__cloth" id="curtain-cloth" aria-hidden="true"></canvas>
+        </div>
+      </section>
+
+      <section class="room" id="room" data-part="program" aria-label="What the program does">
+        <figure class="hang room__popup" id="popup">
+          <picture>
+            <source type="image/avif" srcset="./assets/popup-1044-InGrHvEN.avif" />
+            <img src="./assets/popup-1044-CHQdVSh-.webp" width="1044" height="1718" loading="lazy" decoding="async" alt="The small window of the browser extension with the videos it found on a page." />
+          </picture>
+          <canvas aria-hidden="true"></canvas>
+        </figure>
+        <div class="room__browser">
+          <h3><span id="thread-from">The browser hands over.</span></h3>
+          <p>
+            An extension for Chrome, Edge, Brave and Firefox passes your clicks to Downdeck and puts a download button on
+            videos. Protected streams stay closed: Downdeck does not break copy protection.
+          </p>
+        </div>
+        <figure class="hang room__phone" id="phone">
+          <picture>
+            <source type="image/avif" srcset="./assets/phone-1170-DkWxUfA5.avif" />
+            <img src="./assets/phone-1170-7yjXLv-M.webp" width="1170" height="2532" loading="lazy" decoding="async" alt="The web page of Downdeck on a phone. One download is open and says why it is slow: the server limits the speed of each connection." />
+          </picture>
+          <canvas aria-hidden="true"></canvas>
+        </figure>
+        <div class="room__close">
+          <h3>Close the window. It keeps loading.</h3>
+          <p>
+            The work is done by a small service in the background. Run it on a home server and the same list opens in the
+            browser of your phone.
+          </p>
+        </div>
+        <div class="room__why">
+          <h3>Ask a slow download <span id="thread-to">why it is slow.</span></h3>
+          <p>
+            It names the cause it can prove: your own limit, the schedule, the line, the server, the disk, a metered
+            connection, too few peers. When it does not know, it says so.
+          </p>
+        </div>
+        <div class="room__shell">
+          <h3>Or type it.</h3>
+          <dl>
+            <dt><code>downdeck add https://example.org/image.iso</code></dt>
+            <dd>loads a file</dd>
+            <dt><code>downdeck why 12</code></dt>
+            <dd>explains why number 12 is slow</dd>
+            <dt><code>downdeck tui</code></dt>
+            <dd>shows the list in the terminal</dd>
+            <dt><code>downdeck mcp</code></dt>
+            <dd>lets an AI assistant read the list, and change it only if you allow that</dd>
+          </dl>
+        </div>
+        <svg class="room__thread" id="thread" aria-hidden="true"><path class="yarn--shade" /><path class="yarn--body" /><path class="yarn--ply" /></svg>
+      </section>
+
+      <section class="take" id="download" aria-labelledby="take-title">
+        <div class="take__words">
+          <h2 id="take-title">Get&nbsp;Downdeck for <span id="take-system">your computer</span>.</h2>
+          <p id="take-fact" role="status">For Windows, macOS and Linux.</p>
+          <p class="act"><a class="ribbon ribbon--white ribbon--large" id="take-button" href="https://github.com/MFayizE/downdeck/releases">Download from GitHub</a></p>
+          <p id="take-others"></p>
+          <p id="take-note"></p>
+        </div>
+        <fieldset class="take__rolls">
+          <legend>Your system</legend>
+          <label class="roll"><input type="radio" name="system" value="windows" /><span>Windows</span><canvas id="roll-windows" aria-hidden="true"></canvas></label>
+          <label class="roll"><input type="radio" name="system" value="macos" /><span>macOS</span><canvas id="roll-macos" aria-hidden="true"></canvas></label>
+          <label class="roll"><input type="radio" name="system" value="linux" /><span>Linux</span><canvas id="roll-linux" aria-hidden="true"></canvas></label>
+        </fieldset>
+      </section>
+
+      <section class="file" id="file" aria-labelledby="file-title">
+        <div class="file__words">
+          <h2 id="file-title">Drop a file and see its cloth.</h2>
+          <p>
+            A checksum is a short number made from every byte of a file. Here it sets up the loom. The same bytes always give
+            the same cloth. One changed byte gives another.
+          </p>
+          <p class="act">
+            <label class="ribbon" for="file-input">Choose a file</label>
+            <input id="file-input" type="file" />
+            <button class="thread" id="flip" type="button">Change one byte</button>
+          </p>
+          <p class="file__name" id="file-name" role="status">Woven from the word “Downdeck”. Your file stays in this browser.</p>
+          <p class="file__sum">
+            <code id="sum">--checksum sha256:</code>
+            <button class="thread" id="copy-sum" type="button">Copy</button>
+            <button class="thread" id="save-cloth" type="button">Save the cloth as a picture</button>
+          </p>
+          <p>
+            <span data-cloth>The rolls above are woven the same way.</span> Drop the installer that you have loaded here: the
+            same cloth is the same file. Downdeck does this for all your downloads when you give it the line with the checksum.
+          </p>
+        </div>
+        <canvas id="file-cloth" aria-hidden="true"></canvas>
+      </section>
+
+      <section class="label" id="numbers" aria-labelledby="numbers-title">
+        <canvas id="label-cloth" aria-hidden="true"></canvas>
+        <div class="label__tag">
+          <h2 id="numbers-title">What it asks of your computer</h2>
+          <dl>
+            <div><dt>Waiting in the tray</dt><dd>9.2 MB of memory</dd></div>
+            <div><dt>Window open, four downloads running</dt><dd>106 MB of memory</dd></div>
+            <div><dt>Completing a file of 10 GiB after its last piece</dt><dd>8.5 ms</dd></div>
+            <div><dt>Searching 50,000 past downloads</dt><dd>22 ms</dd></div>
+            <div><dt>Installer for Windows</dt><dd>under 20 MB</dd></div>
+          </dl>
+          <h3>And of you</h3>
+          <dl>
+            <div><dt>Account</dt><dd>none</dd></div>
+            <div><dt>Adverts</dt><dd>none</dd></div>
+            <div><dt>Usage data</dt><dd>none is sent</dd></div>
+            <div><dt>Open network ports</dt><dd>none, until you start the server</dd></div>
+            <div><dt>Looks for updates</dt><dd>never on its own</dd></div>
+          </dl>
+          <p>
+            Measured in December 2026 on a laptop with an Intel i5-9300H and Windows 11. 95 of 100 searches were faster than the time given here.
+            <a class="thread" href="https://github.com/MFayizE/downdeck/tree/main/docs/benchmarks">All tables</a>
+          </p>
+        </div>
+      </section>
+
+      <section class="source" id="source" aria-labelledby="source-title">
+        <div class="source__words">
+          <h2 id="source-title">The source is open. Take all of it.</h2>
+          <p>
+            Read how it works, change it, or build it yourself with Rust.
+          </p>
+          <p class="act"><a class="thread" href="https://github.com/MFayizE/downdeck">The source on GitHub</a></p>
+        </div>
+        <div class="source__build">
+          <pre id="build"><code>git clone https://github.com/MFayizE/downdeck
+cd downdeck
+cargo build --release -p dm-daemon -p dm-cli</code></pre>
+          <button class="thread" id="copy-build" type="button">Copy</button>
+        </div>
+        <canvas id="fringe" aria-hidden="true"></canvas>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <svg class="foot__lockup" viewBox="8 6 527 109" role="img" aria-label="Downdeck"><use href="#lockup" /></svg>
+      <p>Free to use, change and share under MIT or Apache-2.0.</p>
+      <p><a class="thread" href="./licenses/">Fonts and libraries used here</a></p>
+      <p id="traffic"></p>
+    </footer>
+  </body>
+</html>
