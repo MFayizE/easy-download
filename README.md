@@ -1,136 +1,293 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-banner-dark.svg" />
-  <img src="docs/assets/readme-banner-light.svg" alt="Downdeck: multi-protocol download manager, written in Rust" width="100%" />
-</picture>
+<p align="center">
+  <a href="https://mfayize.github.io/downdeck/"><img src="docs/assets/banner.webp" width="100%" alt="Many threads, one file. Woven in white on blue cloth, with the Downdeck logo sewn on" /></a>
+</p>
 
-# Downdeck (`downdeck` / `downdeck-daemon`)
+<p align="center">
+  <b>Downdeck is a free, open-source download manager for Windows, macOS and Linux.</b><br />
+  It loads a file over several connections at once, goes on after a break, and tells you why a download is slow.
+</p>
 
-A cross-platform, open-source (`MIT OR Apache-2.0`), daemon-first download manager written in Rust — engineered as a modern, high-reliability successor to Internet Download Manager (IDM).
+<p align="center">
+  <a href="https://github.com/MFayizE/downdeck/releases"><img alt="Newest version" src="https://img.shields.io/github/v/release/MFayizE/downdeck?include_prereleases&label=version&color=1f5fd1&labelColor=0b1220" /></a>
+  <a href="https://github.com/MFayizE/downdeck/actions/workflows/ci.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/MFayizE/downdeck/ci.yml?branch=main&label=tests&labelColor=0b1220" /></a>
+  <a href="#licence"><img alt="Licence: MIT or Apache-2.0" src="https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-1f5fd1?labelColor=0b1220" /></a>
+  <a href="#download"><img alt="Runs on Windows, macOS and Linux" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20macOS%20%7C%20Linux-1f5fd1?labelColor=0b1220" /></a>
+</p>
 
-> **Current Status:** ✅ **Phase 1 MVP Complete & Archived** (`phase-1-core-engine-mvp`, [`docs/benchmarks/phase-1-baseline.md`](docs/benchmarks/phase-1-baseline.md)) · ✅ **Phase 2 Desktop App Complete & Archived** (`phase-2-desktop-app`, Tauri v2.13.1 + Svelte 5.61.1; [`docs/benchmarks/phase-2-desktop-baseline.md`](docs/benchmarks/phase-2-desktop-baseline.md)) · ✅ **Phase 3 Browser Integration Complete & Archived** (`phase-3-browser-integration`, [`docs/benchmarks/phase-3-browser-baseline.md`](docs/benchmarks/phase-3-browser-baseline.md)) · ✅ **Phase 4 Media, Safe Auto-Extraction & Automation Complete & Archived** (`phase-4-media-and-automation`, [`docs/benchmarks/phase-4-media-baseline.md`](docs/benchmarks/phase-4-media-baseline.md)) · ✅ **Phase 5 Multi-Protocol, Cloud/AI Resolvers, DoH & VPN Kill-Switch Complete & Archived** (`phase-5-multi-protocol`, Milestones 5.1–5.5: `dm-protocols` Metalink/BitTorrent+WebSeed/SFTP/FTPS/S3/HF/GH, `hickory-resolver` DoH, cross-platform NIC binding & kill-switch, 11-kind write-only `SecretVault`; `21/21` CI GREEN, all 6 Tier-1 native installers `8.00–14.52 MB` — [`docs/benchmarks/phase-5-multi-protocol-baseline.md`](docs/benchmarks/phase-5-multi-protocol-baseline.md)) · ✅ **Phase 6 Remote Daemon, Web UI, TUI, Container Image & WASM Plugins Complete & Archived** (`phase-6-remote-and-plugins`, [`docs/benchmarks/phase-6-remote-baseline.md`](docs/benchmarks/phase-6-remote-baseline.md)) · ✅ **Phase 7 Native Media Engine & v1.1 Pack Complete & Archived** (`phase-7-native-media-and-ux`, [`docs/benchmarks/phase-7-native-media-baseline.md`](docs/benchmarks/phase-7-native-media-baseline.md)) · ✅ **Phase 8 Downdeck Rebrand & UI Overhaul Complete & Archived** (`phase-8-downdeck-rebrand-and-ui`, [`docs/benchmarks/phase-8-downdeck-baseline.md`](docs/benchmarks/phase-8-downdeck-baseline.md)). Phase 0 architecture (`docs/architecture/01..09`, ADRs 001–026) remains locked.
+<p align="center">
+  <a href="https://mfayize.github.io/downdeck/"><b>Website</b></a> &nbsp;&nbsp;
+  <a href="#download"><b>Download</b></a> &nbsp;&nbsp;
+  <a href="#what-it-does"><b>Features</b></a> &nbsp;&nbsp;
+  <a href="#pictures"><b>Pictures</b></a> &nbsp;&nbsp;
+  <a href="#build-it-yourself"><b>Build</b></a> &nbsp;&nbsp;
+  <a href="#take-part"><b>Take part</b></a>
+</p>
 
----
+<img src="docs/assets/screens/window.webp" width="100%" alt="The Downdeck window, cut in two: light mode on the left, dark mode on the right" />
 
-## Key Differentiators
+## Download
 
-- **Adaptive Segmentation (AIMD + Throughput-Delta):** Starts conservatively and scales workers only while aggregate throughput improves (`>= +10%`), backing off cleanly on `429`/`503`/`403` rate limits instead of slamming servers with fixed connection counts. Supports `1 MiB`-aligned dynamic in-half splitting, tail-chunk hedging, and `HeadTailPreview` (`moov`-atom) priority scheduling.
-- **Modern Secure Networking (`dm-net`):** HTTP/1.1 & HTTP/2 (`hyper` + `rustls` + `aws-lc-rs` + `rustls-platform-verifier`, zero `ring`, zero `reqwest`), isolated auto-fallback HTTP/3 (`quinn` + `h3`, `250 ms` Happy Eyeballs + circuit breaker), HTTP `CONNECT` & SOCKS5h proxies (`fast-socks5`), connect-time + proxy-mode SSRF defense, and manual per-hop redirect sanitization (`CVE-2026-64684`).
-- **Reduced-Copy Coalesced Disk I/O & Instant `O(1)` Completion:** Bounded `16 MiB` per-download write-back buffer, single-owner positioned disk writers, filesystem capability probing (NTFS unprivileged `FSCTL_SET_SPARSE`, APFS `F_PREALLOCATE`, ext4 `fallocate`, exFAT lazy growth, FAT32 `4 GiB` fail-fast), `< 1 ms` zero-reread BLAKE3 verification via `blake3::hazmat` Merkle folding, CRLF-safe OS Mark-of-the-Web (MOTW), and TOCTOU-safe non-clobbering atomic rename.
-- **Crash-Safe SQLite WAL Ledger & Portable Mode:** Bundled SQLite `3.55.0` (`rusqlite >= 0.44`, patching `RUSTSEC-2026-0459`), single-writer actor (`BEGIN IMMEDIATE`), sanitized FTS5 permanent history (*Relocated/Missing* tracking — never auto-purged), proven `W1–W6` crash recovery, and true portable mode (`./data/`).
-- **OS-Secured Local IPC & Multi-Client Architecture:** Unix Domain Sockets (`0700`/`0600`) and custom Windows Named Pipes (current-user SID DACL + `reject_remote_clients` + concurrent pipe rotation) layered with constant-time 256-bit bearer auth, serving `downdeck` CLI (Phase 1), Tauri v2 Desktop UI (Phase 2), WXT Browser Extensions (Phase 3), and Remote Web UI (Phase 6).
+The [website](https://mfayize.github.io/downdeck/#download) picks the right file for your computer. All files are on the **[release page](https://github.com/MFayizE/downdeck/releases)**.
 
----
-
-## Remote, Terminal, Container & Plugins (Phase 6)
-
-Everything that listens on a network or runs third-party code is off by default.
-
-- **Remote daemon:** build `downdeck-daemon` with `--features remote,web-ui`, then opt in with `--listen-remote` (TLS, scoped API keys). The default daemon opens no TCP socket.
-- **Clients:** `downdeck --remote https://…` (key from `DOWNDECK_REMOTE_TOKEN`, optional `--pin-sha256`), `downdeck tui`, and the same-origin Web UI.
-- **Container and systemd:** [`docker/`](docker/), [`packaging/systemd/`](packaging/systemd/), [`docs/deployment/docker-and-systemd.md`](docs/deployment/docker-and-systemd.md).
-- **WASM plugins:** source builds only (`--features plugins` plus the `downdeck-plugin-host` binary); the release installers and the container image do not include them. See [`examples/plugins/`](examples/plugins/).
-
----
-
-## Streams, Hand-Off, MCP & Package Managers (Phase 7)
-
-- **HLS and DASH without extra programs:** `downdeck stream inspect <url>` and `downdeck stream add <url>` save a finished, unprotected stream as `.mp4`. Live and DRM-protected streams are refused. Other sites still need the optional `yt-dlp` sidecar.
-- **`curl` import:** paste a copied `curl` command into the desktop app or give it to `downdeck add`. The command is read as text and never run.
-- **Why is it slow?** Each download can explain what limits it, from the numbers the daemon already has.
-- **Metered connections:** an optional setting pauses downloads on a metered connection and resumes only those.
-- **Hand-off:** `downdeck handoff` moves a download to another Downdeck daemon.
-- **`downdeck mcp`:** a local MCP server over standard input and output, read-only unless started with `--allow-write`.
-- **After the download:** checksum files, minisign signatures, antivirus scan, extraction, hooks, webhooks and signed receipts, each only when you ask for it.
-- **Package managers:** each release build makes Winget, Scoop, Homebrew and AUR files ([`packaging/manifests/`](packaging/manifests/README.md)). Nothing is submitted automatically.
-
----
-
-## One Interface Everywhere (Phase 8)
-
-- **Desktop:** one dialog for links, `curl` commands, torrent, Metalink and stream downloads; a searchable settings window; an inspector that explains why a download is slow. `F1` lists every shortcut.
-- **Web UI and extension:** the same colours, icons and wording. The Web UI fits a phone.
-- **Terminal:** `downdeck tui` has the same status colours and respects `NO_COLOR`.
-- **Works offline:** the font (Manrope, OFL-1.1) and the icons (Feather, MIT) are part of the program. Their licences ship with it.
-
-- **First start:** one screen shows which browsers are connected and offers the free helpers (`yt-dlp` with Deno, `FFmpeg`). The Windows installer asks the same with two ticks. Downdeck loads only what you tick, and checks it; no installer contains a helper.
-- **Archives:** extract one now or when it is complete, with a password, from the save window, the list or the details. Each archive gets a folder of its own.
-- **More for power users:** named queues with their own limits and hours, a watch folder for lists of links, MP3, MP4 and cutting with `FFmpeg`, several addresses for one file, and the links of all pages of a list in the browser.
-
----
-
-## Locked SLO Targets
-
-| Metric | Target SLO |
+| System | File to take |
 | :--- | :--- |
-| Headless `downdeck-daemon` idle RAM | `< 25 MB` RSS |
-| Desktop minimized-to-tray idle RAM (Phase 2) | `< 40 MB` combined RSS (`window.destroy()`) |
-| Desktop active window RAM (50k rows + 4 active) | `< 180 MB` combined RSS |
-| Desktop installer size (excl. optional sidecars) | `< 20 MB` |
-| Peak throughput (loopback / LAN) | `>= 1 Gbps` (`>= 125 MB/s`), `<= 16 MiB` write buffer |
-| `10 GiB` 100% completion latency | `< 50 ms` (`O(1)` rename + `< 1 ms` BLAKE3 fold) |
-| Crash recovery integrity | `0` silent byte corruption (`<= 8–16 MiB` rollback window) |
-| Permanent history FTS5 search (`50,000+` rows) | `< 50 ms` p95 |
+| **Windows** | `…_x64-setup.exe`, or `…_arm64-setup.exe` for ARM processors. There is an `.msi` as well |
+| **macOS** | `…_aarch64.dmg` for Apple silicon, `…_x64.dmg` for Intel |
+| **Linux** | `.deb`, `.rpm` or `.AppImage`, for Intel, AMD and ARM processors |
+| **Without installing** | `downdeck-portable-…`. It keeps its data in its own folder and has the `downdeck` command in it |
+| **Home server** | the container image, see [Run it on a home server](#run-it-on-a-home-server) |
 
----
+**This is an early version, and it has no paid signature yet.** Your system says so at the first start:
 
-## Acyclic 13-Crate Rust Workspace (`edition = "2024"`, MSRV `1.95`)
+- **Windows:** choose *More info*, then *Run anyway*.
+- **macOS:** open *System Settings*, *Privacy & Security*, and choose *Open Anyway*.
 
-| Crate | Role |
-| :--- | :--- |
-| `crates/dm-protocol` | Zero-I/O versioned `/v1/...` wire DTOs, events, error envelopes, `Redacted<T>` |
-| `crates/dm-platform` | Isolated OS FFI boundary (paths, lockfiles, FS probe, sparse/pre-alloc, MOTW, non-clobber rename, IPC ACLs, NIC binding, process groups, power actions) |
-| `crates/dm-core` | Pure I/O-free domain core (traits, `SafeDestPath`, `SmartRouter`, state machine, AIMD scheduler, Smart Refresh) |
-| `crates/dm-net` | Secure HTTP/1.1, HTTP/2, isolated auto-fallback HTTP/3, HTTP/SOCKS5h proxies, optional `hickory-resolver` DoH, NIC binding, SSRF & manual redirects |
-| `crates/dm-storage` | Bounded `16 MiB` coalescing positioned disk writer, `blake3::hazmat` Merkle folder, safe finalizer |
-| `crates/dm-db` | SQLite WAL single-writer actor, read pool, sanitized FTS5 permanent history, `W1–W6` crash recovery |
-| `crates/dm-postproc` | Pure-Rust safe archive extractor (`CVE-2026-58052` + MOTW), `SecretVault`, opt-in media/RAR sidecars, AV/VT/hooks/webhooks |
-| `crates/dm-protocols` | Metalink (`.meta4`/`.metalink`), modular BitTorrent + BEP-19 WebSeed, pure-Rust SFTP (`russh` + TOFU), FTPS (`suppaftp`), zero-SDK S3 SigV4 / HF Hub / GitHub Releases & LFS |
-| `crates/dm-ipc` | Feature-gated (`server` / `client`) `axum` UDS/Named Pipe server and `hyper` + `tokio-tungstenite` client |
-| `crates/dm-daemon` | Composition root binary (`downdeck-daemon`) |
-| `crates/dm-cli` | Thin CLI binary (`downdeck`) with zero SQLite or server dependencies |
-| `crates/dm-native-host` | Native Messaging host (`downdeck-native-host`) & explicit opt-in per-user browser registrar (zero TLS/SQLite/GUI deps) |
-| `crates/dm-plugins` | Sandboxed WASM plugins (`wasmi`): the out-of-process `downdeck-plugin-host` and, behind `supervisor`, the daemon-side registry and supervisor |
+To be sure that your file is the one that was built here, compare it with `SHA256SUMS` on the release page, or let GitHub check where it comes from:
 
----
-
-## Build & Verify
-
-```bash
-# Format & strict Clippy (pedantic + unwrap_used = deny + unsafe_code = deny outside dm-platform)
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-
-# Run unit, integration & property-based tests
-cargo test --workspace
-
-# Supply-chain & banned-crate checks (per Tier-1 target)
-cargo tree --target x86_64-pc-windows-msvc -i ring  # MUST return 0 matches
-cargo tree -i reqwest                               # MUST return 0 matches
-cargo deny check
-
-# Desktop frontend & Tauri shell (isolated workspace in apps/desktop)
-cd apps/desktop
-npm ci --ignore-scripts
-npm run check && npm run lint && npm test && npm run build && npm run size && npm run security:tauri
+```sh
+gh attestation verify <file> --repo MFayizE/downdeck
 ```
 
-> **Windows Tier-1 Build Notes:** Non-FIPS `x86_64` builds use MSVC + NASM (or `aws-lc-rs` `prebuilt-nasm`). Windows `aarch64` builds require Visual Studio's C++ Clang Compiler (`clang-cl`) alongside MSVC Build Tools.
+## What it does
 
----
+### Fast, without pushing
 
-## Documentation & Specs
+- **Several connections for one file.** Downdeck starts with two and adds one at a time, up to 8, or 16 if you allow it. It measures after each step, and a server that says "slow down" gets fewer.
+- **No joining at the end.** Each connection writes straight into its place in the file. A file of 10 GiB is complete 8.5 ms after its last piece.
+- **HTTP/1.1, HTTP/2 and HTTP/3**, chosen by itself.
+- **"Why is this slow?"** Every download answers that from its own measurements: your limit, the schedule, the server, the disk, too few peers. When it does not know, it says so.
 
-- **Foundational Architecture & ADRs:** [`docs/architecture/`](docs/architecture/) (`01_PRODUCT_SCOPE_AND_SLOS.md` through `09_PHASED_ROADMAP_AND_OPEN_QUESTIONS.md`)
-- **Executable OpenSpec Specs & Archive:** [`openspec/specs/`](openspec/specs/) and [`openspec/changes/archive/`](openspec/changes/archive/)
-- **Security Policy & Reporting:** [`SECURITY.md`](SECURITY.md)
+### It goes on
 
----
+- A lost connection, a closed laptop or a crash does not start the file over, as long as the server can send parts of it. After a crash, 16 MiB at most load again.
+- **An expired link is no loss.** Click the download on its page once more. Downdeck checks that it is the same file and goes on.
+- Close the window, and a small service in the background keeps loading.
 
-## License
+### Almost any address
 
-Dual-licensed under either of:
+| | |
+| :--- | :--- |
+| **Web** | `http`, `https`, numbered files such as `part-[01-24].zip`, and copied `curl` commands, which are read and never run |
+| **Video streams** | Unprotected HLS and DASH streams as one `.mp4`, without any other program. For sites such as YouTube, Downdeck can load the free helper `yt-dlp` for you |
+| **Torrents** | `.torrent` files, magnet links and web seeds. It does not seed unless you ask for it |
+| **Several mirrors** | Metalink files, or simply all addresses of the same file |
+| **Clouds and code** | S3 and compatible storage (`s3://`), Hugging Face (`hf://`), GitHub releases (`gh://`) |
+| **Servers** | SFTP and FTPS. Plain FTP only when you allow it |
 
-- **MIT License** ([`LICENSE-MIT`](LICENSE-MIT))
-- **Apache License, Version 2.0** ([`LICENSE-APACHE`](LICENSE-APACHE))
+### In your browser
 
-at your option. Optional future external sidecars (`yt-dlp`, `FFmpeg`, `UnRAR`) are strictly isolated across process boundaries and never linked into or distributed with the core binaries.
+The extension hands your downloads over, puts a download button on videos, and collects all links of a page, or of all pages of a list.
+
+- **Chrome, Edge, Brave and other Chromium browsers:** the extension comes with the app. *Settings, Browser and video* shows the three steps to add it.
+- **Firefox:** the extension is finished, but Firefox only keeps extensions from Mozilla's store, and it is not there yet.
+
+### Order in your downloads
+
+- Folders by rules, by type of file or by website
+- Queues with their own limits and hours, and a speed plan for each hour of the week
+- A folder to watch: put in a list of links or a torrent, and it is added
+- A search over everything you have ever loaded
+- A pause on metered connections, and a computer that switches itself off when all is done
+
+### After the download
+
+- Checks with SHA-256, SHA-512, BLAKE3 or MD5, and minisign signatures of publishers you trust
+- Unpacks `zip`, `7z` and `tar`, also with a password, each into a folder of its own. `rar` needs a free helper
+- Turns a video into MP3 or MP4, or cuts out a part, with the free helper `FFmpeg`
+- Scans with your own virus scanner, or asks VirusTotal without sending the file
+- Starts your program or calls your webhook
+
+Unpacking, converting, scanning, programs and webhooks only happen when you ask for them.
+
+## Pictures
+
+Every window exists in light and dark mode, and can follow your system.
+
+<table>
+  <tr><th>Light</th><th>Dark</th></tr>
+  <tr><td colspan="2"><b>All downloads</b><br />One list with state, speed and time left. Click a picture to see it large.</td></tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/assets/screens/list-light.webp" alt="All downloads, light mode" /></td>
+    <td align="center" width="50%"><img src="docs/assets/screens/list-dark.webp" alt="All downloads, dark mode" /></td>
+  </tr>
+  <tr><td colspan="2"><b>Details</b><br />Everything about one download, and the reason why it is slow.</td></tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/assets/screens/details-light.webp" alt="Details, light mode" /></td>
+    <td align="center" width="50%"><img src="docs/assets/screens/details-dark.webp" alt="Details, dark mode" /></td>
+  </tr>
+  <tr><td colspan="2"><b>First start</b><br />Connect your browsers and choose free helpers. Only what you tick is loaded.</td></tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/assets/screens/first-start-light.webp" alt="First start, light mode" /></td>
+    <td align="center" width="50%"><img src="docs/assets/screens/first-start-dark.webp" alt="First start, dark mode" /></td>
+  </tr>
+  <tr><td colspan="2"><b>Speed and network</b><br />Limits, connections and a plan for each hour of the week.</td></tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/assets/screens/settings-light.webp" alt="Speed and network, light mode" /></td>
+    <td align="center" width="50%"><img src="docs/assets/screens/settings-dark.webp" alt="Speed and network, dark mode" /></td>
+  </tr>
+  <tr><td colspan="2"><b>All links of a page</b><br />Collected by the browser extension, sorted and ready to send.</td></tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/assets/screens/links-light.webp" alt="All links of a page, light mode" /></td>
+    <td align="center" width="50%"><img src="docs/assets/screens/links-dark.webp" alt="All links of a page, dark mode" /></td>
+  </tr>
+  <tr><td colspan="2"><b>Browser extension</b><br />Finds the videos of a page and shows what was sent.</td></tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/assets/screens/popup-light.webp" width="300" alt="Browser extension, light mode" /></td>
+    <td align="center" width="50%"><img src="docs/assets/screens/popup-dark.webp" width="300" alt="Browser extension, dark mode" /></td>
+  </tr>
+  <tr><td colspan="2"><b>On your phone</b><br />The list of your home server.</td></tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/assets/screens/phone-light.webp" width="260" alt="On your phone, light mode" /></td>
+    <td align="center" width="50%"><img src="docs/assets/screens/phone-dark.webp" width="260" alt="On your phone, dark mode" /></td>
+  </tr>
+</table>
+
+## What it needs
+
+Measured in December 2026 on a laptop with an Intel i5-9300H and Windows 11.
+
+| | |
+| :--- | ---: |
+| Memory while waiting in the tray | 9.2 MB |
+| Memory with the window open and four downloads | 106 MB |
+| Completing a file of 10 GiB after its last piece | 8.5 ms |
+| Searching 50,000 past downloads, 95 of 100 searches | under 22 ms |
+
+How each number was measured is in [`docs/benchmarks/`](docs/benchmarks).
+
+## Privacy and safety
+
+- No account, no adverts, no usage data. Downdeck never looks for updates on its own.
+- No open network port, unless you start the server yourself.
+- Passwords and keys go into the password store of your system. The portable version forgets them when it closes.
+- Downloads can be tied to your VPN. If the VPN drops, they stop.
+- Archives cannot write outside their folder, and unpacking stops when an archive turns out far too big.
+- Files keep the mark "from the internet", so that your system still warns you.
+
+**What it does not do:** break copy protection, get around paywalls or captchas, or install a helper that you did not choose.
+
+How to report a security problem is in [SECURITY.md](SECURITY.md). Please do not open a public issue for it.
+
+## In the terminal
+
+The `downdeck` command is in the portable version and in the container image.
+
+```sh
+downdeck add https://example.org/image.iso        # load a file
+downdeck add --dir ~/Films --max-bps 5M <address>  # into a folder, not faster than 5 MB/s
+downdeck list                                     # all downloads with their ids
+downdeck why <id>                                 # why is this one slow?
+downdeck stream add https://example.org/talk/master.m3u8
+downdeck tui                                      # the list in the terminal
+downdeck mcp                                      # let an AI assistant read the list
+```
+
+`downdeck mcp` can only read. Started with `--allow-write` it may also add, pause and resume downloads. It can never delete anything. `downdeck help` lists all commands, and `--json` gives output for scripts.
+
+## Run it on a home server
+
+The container image has the service, the `downdeck` command and a web page that fits a phone. It needs about 45 MB on the disk, has no shell inside, and speaks only TLS.
+
+```sh
+docker pull ghcr.io/mfayize/downdeck:0.1.0
+```
+
+The [guide for Docker and systemd](docs/deployment/docker-and-systemd.md) leads you through the certificate, the first key and the start. The desktop app can then hand a download over to that server.
+
+## How it is made
+
+One service in the background does the work. Everything you see only talks to it.
+
+```mermaid
+flowchart LR
+  app["Desktop app<br/>Tauri and Svelte"] --> daemon
+  ext["Browser extension"] --> host["Native host"] --> daemon
+  cli["downdeck<br/>commands, tui, mcp"] --> daemon
+  web["Web page"] -- "TLS, only if you start it" --> daemon
+  daemon["downdeck-daemon<br/>Rust"] --> net["Connections<br/>HTTP, torrents, SFTP, streams"]
+  daemon --> disk["Files<br/>each piece in its place"]
+  daemon --> db[("SQLite<br/>list and history")]
+```
+
+<details>
+<summary><b>The 13 crates</b></summary>
+<br />
+
+| Crate | What it does |
+| :--- | :--- |
+| [`dm-core`](crates/dm-core) | Rules without input or output: states, scheduler, folders, renewed links |
+| [`dm-net`](crates/dm-net) | HTTP/1.1, HTTP/2, HTTP/3, proxies, DNS over HTTPS, protection against requests into private networks |
+| [`dm-storage`](crates/dm-storage) | Writes each piece into its place and hashes on the way |
+| [`dm-db`](crates/dm-db) | SQLite: one writer, search, recovery after a crash |
+| [`dm-protocols`](crates/dm-protocols) | Metalink, BitTorrent, SFTP, FTPS, S3, Hugging Face, GitHub |
+| [`dm-postproc`](crates/dm-postproc) | Archives, helpers, virus scans, hooks, the store for secrets |
+| [`dm-platform`](crates/dm-platform) | Everything that differs between systems. The only crate with `unsafe` |
+| [`dm-protocol`](crates/dm-protocol) | The messages between the service and its clients |
+| [`dm-ipc`](crates/dm-ipc) | The local connection, and the optional one over the network |
+| [`dm-daemon`](crates/dm-daemon) | The service |
+| [`dm-cli`](crates/dm-cli) | The `downdeck` command |
+| [`dm-native-host`](crates/dm-native-host) | Connects the browser extension |
+| [`dm-plugins`](crates/dm-plugins) | Plugins in WebAssembly, only in builds from source. See the [examples](examples/plugins) |
+
+The desktop app, the browser extension and the web page are in [`apps/`](apps).
+
+</details>
+
+The reasons behind the design are in [`docs/architecture/`](docs/architecture). What each part has to do is in [`openspec/specs/`](openspec/specs).
+
+## Build it yourself
+
+You need Rust 1.95 or newer and Node 22. On Windows you also need the C++ build tools of Visual Studio, and NASM (`x64`) or `clang-cl` (ARM).
+
+```sh
+git clone https://github.com/MFayizE/downdeck
+cd downdeck
+
+# The service and the command
+cargo build --release -p dm-daemon
+cargo build --release -p dm-cli
+
+# Tests and checks
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
+
+<details>
+<summary><b>Desktop app and browser extension</b></summary>
+<br />
+
+```sh
+# Desktop app
+cd apps/desktop
+npm ci --ignore-scripts
+npm run check && npm run lint && npm test && npm run build
+
+# Browser extension
+cd ../extension
+npm ci --ignore-scripts
+npm run check && npm run lint && npm test && npm run build:manual
+```
+
+How the installers are put together, step by step, is in [`release.yml`](.github/workflows/release.yml). A service that also listens on the network is built with `--features remote,web-ui`.
+
+</details>
+
+## Take part
+
+Bugs, ideas and questions are welcome as [issues](https://github.com/MFayizE/downdeck/issues).
+
+Changes come in as pull requests to `main`:
+
+1. Fork the repository and make a branch.
+2. Keep a pull request to one thing, and add a test for it.
+3. Run the checks above. GitHub runs the same ones and more, on all three systems.
+4. Say in the pull request what changes for the people who use Downdeck.
+
+A new dependency needs a good reason. `unsafe` belongs into `dm-platform` only, and `unwrap()` into tests only.
+
+## Licence
+
+Free to use, change and share under the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever you prefer.
+
+The font [Manrope](https://github.com/sharanda/manrope) (OFL 1.1) and the [Feather](https://github.com/feathericons/feather) icons (MIT) are part of the program. The helpers `yt-dlp`, `Deno` and `FFmpeg` are separate programs with their own licences, and no installer contains them.
