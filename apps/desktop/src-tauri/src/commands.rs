@@ -2312,7 +2312,7 @@ pub async fn check_for_updates_impl(
                 sha256: None,
                 size_bytes: None,
                 key_status: "unconfigured",
-                message: "Signed release updates are not enabled in this pre-release build."
+                message: "Signed release updates are not enabled in this build."
                     .to_owned(),
             },
             None,
@@ -2421,7 +2421,7 @@ pub async fn check_for_updates<R: Runtime>(
 pub async fn download_update(state: State<'_, AppState>) -> Result<AddUrlResult, CommandError> {
     if crate::updater::release_minisign_pubkey().is_none() {
         return Err(CommandError::Validation {
-            message: "Signed release updates are not enabled in this pre-release build.".to_owned(),
+            message: "Signed release updates are not enabled in this build.".to_owned(),
         });
     }
     let (url, sha256) = state
@@ -2476,7 +2476,7 @@ pub async fn open_downloaded_update<R: Runtime>(
 ) -> Result<(), CommandError> {
     if crate::updater::release_minisign_pubkey().is_none() {
         return Err(CommandError::Validation {
-            message: "Signed release updates are not enabled in this pre-release build.".to_owned(),
+            message: "Signed release updates are not enabled in this build.".to_owned(),
         });
     }
     let (expected_sha, dl_id) = state

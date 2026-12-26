@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "dm-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "dm-protocol",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "dm-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dm-core",
  "dm-platform",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "dm-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "axum",
@@ -860,7 +860,7 @@ dependencies = [
 
 [[package]]
 name = "dm-native-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dm-ipc",
  "dm-platform",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "dm-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "dm-core",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "dm-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "sha2",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "dm-plugins"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -927,9 +927,11 @@ dependencies = [
 
 [[package]]
 name = "dm-postproc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apple-native-keyring-store",
+ "aws-lc-rs",
+ "blake2",
  "bzip2",
  "dm-core",
  "dm-net",
@@ -956,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "dm-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -964,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "dm-protocols"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -999,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "dm-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "bytes",

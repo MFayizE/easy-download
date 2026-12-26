@@ -33,7 +33,7 @@ A release MUST NOT build or publish anything before the run of `ci.yml` for the 
 - **THEN** the release stops with an error that names the commit, and no installer, image or draft is made
 
 ### Requirement: Checksums and SLSA Build Provenance
-Each release SHALL publish a `SHA256SUMS` file covering every installer and an `actions/attest` SLSA build provenance attestation for the artifacts. Signing material MUST come only from a protected environment, and until certificates exist (pre-v1.0) builds MUST ship without the signature of an identity and be labeled pre-release. macOS apps MUST carry an ad-hoc signature that seals the whole bundle, because macOS calls an unsealed download damaged on Apple silicon and offers no way to open it.
+Each release SHALL publish a `SHA256SUMS` file covering every installer and an `actions/attest` SLSA build provenance attestation for the artifacts. Signing material MUST come only from a protected environment, and until certificates exist (pre-v1.0) builds MUST ship without the signature of an identity, and the release notes MUST say so. A version is published as a full release from 0.2.0 on. macOS apps MUST carry an ad-hoc signature that seals the whole bundle, because macOS calls an unsealed download damaged on Apple silicon and offers no way to open it.
 
 #### Scenario: Checksums verify
 - **WHEN** `sha256sum -c SHA256SUMS` runs on the downloaded release assets
@@ -49,7 +49,7 @@ Each release SHALL publish a `SHA256SUMS` file covering every installer and an `
 
 #### Scenario: Missing signing secrets do not leak or fake trust
 - **WHEN** signing secrets are unavailable
-- **THEN** the build MUST complete unsigned, be marked pre-release, and MUST NOT print or substitute any secret
+- **THEN** the build MUST complete unsigned, the release notes MUST name the missing signature, and the build MUST NOT print or substitute any secret
 
 ### Requirement: Compressed Installer Size Gate
 The release pipeline SHALL fail if any compressed installer for any platform is `20 MB` or larger, reporting each installer's exact byte size, and the gate MUST run before any asset is published.

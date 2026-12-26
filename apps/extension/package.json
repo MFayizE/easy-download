@@ -1,7 +1,7 @@
 {
   "name": "downdeck-extension",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Downdeck browser extension (WXT + Svelte 5, Manifest V3). Thin client: all download work happens in the local daemon via the native messaging host.",
   "license": "MIT OR Apache-2.0",

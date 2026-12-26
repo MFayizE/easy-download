@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "dm-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "bytes",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "dm-native-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dm-ipc",
  "dm-platform",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "dm-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "sha2",
@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "dm-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -939,7 +939,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "downdeck-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "dm-ipc",

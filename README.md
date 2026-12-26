@@ -37,7 +37,7 @@ The [website](https://mfayize.github.io/downdeck/#download) picks the right file
 | **Without installing** | `downdeck-portable-…`. It keeps its data in its own folder and has the `downdeck` command in it |
 | **Home server** | the container image, see [Run it on a home server](#run-it-on-a-home-server) |
 
-**This is an early version, and it has no paid signature yet.** Your system says so at the first start:
+**Downdeck has no paid signature yet.** Your system says so at the first start:
 
 - **Windows:** choose *More info*, then *Run anyway*.
 - **macOS:** open *System Settings*, *Privacy & Security*, and choose *Open Anyway*.
@@ -194,7 +194,7 @@ downdeck mcp                                      # let an AI assistant read the
 The container image has the service, the `downdeck` command and a web page that fits a phone. It needs about 45 MB on the disk, has no shell inside, and speaks only TLS.
 
 ```sh
-docker pull ghcr.io/mfayize/downdeck:0.1.0
+docker pull ghcr.io/mfayize/downdeck:0.2.0
 ```
 
 The [guide for Docker and systemd](docs/deployment/docker-and-systemd.md) leads you through the certificate, the first key and the start. The desktop app can then hand a download over to that server.
