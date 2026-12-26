@@ -23,8 +23,50 @@ env:
   INSTALLER_MAX_BYTES: "20000000"
 
 jobs:
+  # A tag runs none of the tests of `ci.yml`. The release therefore waits for the CI run of the same
+  # commit on `main`. It stops when that run is red, or when there is none. A dry run publishes
+  # nothing and does not wait.
+  ci-passed:
+    name: CI passed for this commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Wait for the CI run of this commit on main
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          sha="$(gh api "repos/$REPO/commits/tags/$TAG" --jq .sha)"
+          echo "$TAG is commit $sha"
+          not_green=0
+          while true; do
+            # Runs of pull requests do not count: their workflow file may come from a fork.
+            run="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&branch=main&event=push&per_page=1" \
+              --jq '.workflow_runs[0] // empty | "\(.status) \(.conclusion) \(.html_url)"' || echo "unreadable - -")"
+            read -r status conclusion url <<<"${run:-missing - -}"
+            echo "$(date -u +%H:%M) $status $conclusion $url"
+            case "$status $conclusion" in
+              "completed success") echo "CI passed: $url"; exit 0 ;;
+              completed* | missing* | unreadable*) not_green=$((not_green + 1)) ;;
+              *) not_green=0 ;;
+            esac
+            # Ten minutes in a row, because `rerun-without-runner.yml` may start the run again.
+            if [ "$not_green" -ge 10 ]; then
+              echo "::error::No green CI run on main for $sha ($status $conclusion). Repair it, then run this job again."
+              exit 1
+            fi
+            sleep 60
+          done
+
   security-gate:
     name: Pre-Release Security & Boundary Gate
+    needs: ci-passed
     runs-on: ubuntu-latest
     permissions:
       contents: read

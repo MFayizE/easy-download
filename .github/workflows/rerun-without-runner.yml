@@ -1,0 +1,47 @@
+name: Rerun jobs without a runner
+
+# Often GitHub has no macOS computer with ARM free. After 15 minutes it cancels the waiting job, and
+# the run is red although no test failed. This starts such jobs again, up to seven times. A run with
+# any other failure stays red, because somebody has to look at it.
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Rerun jobs without a runner
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 8
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      # Only asks and calls the API. The run may belong to a fork, so none of its code or files is used.
+      - name: Rerun when a missing runner is the only reason
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          jobs="$(gh api --paginate "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id) \(.name)"')"
+          if [ -z "$jobs" ]; then
+            echo "No job failed."
+            exit 0
+          fi
+          while read -r id name; do
+            if gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then
+              echo "No runner: $name"
+            else
+              echo "Another reason, the run stays red: $name"
+              exit 0
+            fi
+          done <<<"$jobs"
+          gh api -X POST "repos/$REPO/actions/runs/$RUN/rerun-failed-jobs" >/dev/null
+          echo "::notice::Started the jobs without a runner again (attempt $((ATTEMPT + 1)))."
