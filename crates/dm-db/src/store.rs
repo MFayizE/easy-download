@@ -213,6 +213,13 @@ enum WriteCmd {
         total: Option<u64>,
         reply: oneshot::Sender<Result<(), DbError>>,
     },
+    RecordName {
+        id: String,
+        filename: String,
+        title: String,
+        total: u64,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
     SetSetting {
         key: String,
         value_json: String,
@@ -697,6 +704,29 @@ impl SqliteStore {
             .send(WriteCmd::RecordProgress {
                 id: id.to_owned(),
                 done,
+                total,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
+    }
+
+    /// Stores the name and the size of a download that started without them.
+    pub async fn record_name(
+        &self,
+        id: &str,
+        filename: &str,
+        title: &str,
+        total: u64,
+    ) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::RecordName {
+                id: id.to_owned(),
+                filename: filename.to_owned(),
+                title: title.to_owned(),
                 total,
                 reply: tx,
             })
@@ -1809,6 +1839,15 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
         } => {
             let _ = reply.send(exec_record_progress(conn, &id, done, total));
         }
+        WriteCmd::RecordName {
+            id,
+            filename,
+            title,
+            total,
+            reply,
+        } => {
+            let _ = reply.send(exec_record_name(conn, &id, &filename, &title, total));
+        }
         WriteCmd::SetSetting {
             key,
             value_json,
@@ -2512,6 +2551,33 @@ fn exec_record_progress(
     Ok(())
 }
 
+fn exec_record_name(
+    conn: &Connection,
+    id: &str,
+    filename: &str,
+    title: &str,
+    total: u64,
+) -> Result<(), DbError> {
+    let changed = conn
+        .execute(
+            "UPDATE downloads
+             SET filename = ?2, source_title = ?3, total_bytes = ?4, updated_at = ?5
+             WHERE id = ?1",
+            params![
+                id,
+                filename,
+                title,
+                i64::try_from(total).unwrap_or(i64::MAX),
+                now_epoch_ms()
+            ],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(id.to_owned()));
+    }
+    Ok(())
+}
+
 /// One stored remote API key (Argon2id PHC verifier only; timestamps are epoch milliseconds).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteKeyRow {
@@ -3145,6 +3211,7 @@ fn map_download_summary(row: &Row<'_>) -> rusqlite::Result<DownloadSummary> {
         max_bps: None,
         queue: None,
         extract: None,
+        torrent: None,
     })
 }
 

@@ -20,7 +20,7 @@ use dm_core::traits::{
     RangeRequest, RouteInput, SegmentCheckpoint, SmartRouter as _, StorageBackend as _,
 };
 use dm_db::{EnqueueKeyClaim, NewDownloadRecord, ProbeMetadataUpdate, SqliteStore};
-use dm_ipc::{ApiError, BoxFuture, DaemonService, RemoteKeyRecord};
+use dm_ipc::{ApiError, BoxFuture, DaemonService, FileRemoval, RemoteKeyRecord};
 use dm_net::meter::{Connections, Work};
 use dm_net::{AllowedHosts, SecureHttpTransport, TransferMeter, validate_request_url};
 use dm_protocol::v1::{
@@ -44,6 +44,8 @@ use tracing::{debug, info, warn};
 use crate::governor::BandwidthGovernor;
 use crate::metered::MeteredPolicy;
 use crate::postproc_api::DaemonPostProc;
+use dm_protocols::site_login::LoginBook;
+
 use crate::protocols_api::{
     DaemonProtocols, JobAccess, ProtocolFailure, ProtocolOutcome, apply_resolved_cloud_target,
     validate_direct_transfer_url,
@@ -51,6 +53,7 @@ use crate::protocols_api::{
 use crate::resume::{self, ResumeDescriptor, ResumeKind};
 
 mod after_download;
+mod again;
 mod awake;
 mod convert;
 mod handoff;
@@ -59,13 +62,16 @@ mod policies;
 pub use awake::spawn_awake_watcher;
 pub use policies::spawn_speed_governor;
 pub use queues::spawn_queue_clock;
+pub use removal::MoveToTrash;
 pub use watching::spawn_watcher;
 mod queue;
 mod queues;
+mod removal;
 mod restart;
 mod speeds;
 mod streams;
 mod target;
+mod torrents;
 mod unpacking;
 mod watching;
 use speeds::Speeds;
@@ -146,6 +152,8 @@ const DOWNLOAD_KEYS: &[&str] = &[
     NAME_KEY,
     place::PLACE_KEY,
     MEDIA_DB_KEY,
+    again::REQUEST_KEY,
+    removal::FILES_KEY,
     streams::DESCRIPTOR_KEY,
     handoff::VAULT_JOB_KEY,
     handoff::HANDOFF_KEY,
@@ -178,6 +186,8 @@ struct DeletableFiles {
     dest_dir: String,
     filename: String,
     final_path: Option<String>,
+    /// The files beside the one at `final_path`.
+    others: Vec<String>,
     temp_path: Option<String>,
 }
 
@@ -226,6 +236,7 @@ pub struct DownloadManager {
     active_protocols: Arc<Mutex<HashMap<String, ProtocolKind>>>,
     pub postproc: Arc<DaemonPostProc>,
     pub protocols: Arc<DaemonProtocols>,
+    logins: Arc<LoginBook>,
     /// What each running transfer measures about itself.
     meters: Mutex<HashMap<String, Arc<TransferMeter>>>,
     /// Tells the speed governor that a transfer started or a limit changed.
@@ -250,6 +261,9 @@ pub struct DownloadManager {
     action_turns: tokio::sync::Semaphore,
     /// `true` only under `--insecure-allow-plaintext-remote` (reported by `/v1/health`).
     remote_insecure: AtomicBool,
+    /// Takes the place of the recycle bin of the system.
+    trash: std::sync::OnceLock<MoveToTrash>,
+    shares: torrents::Shares,
     /// WASM plugin registry + sandbox supervisor (feature `plugins`; unset = unavailable).
     #[cfg(feature = "plugins")]
     plugins: std::sync::OnceLock<crate::plugins_api::PluginService>,
@@ -294,6 +308,8 @@ impl DownloadManager {
         let postproc = Arc::new(
             DaemonPostProc::new(&store, Arc::clone(&transport), sidecars_dir, portable).await,
         );
+        let logins = Arc::new(LoginBook::new(postproc.find_login()));
+        transport.set_logins(logins.clone());
         let protocols = Arc::new(
             DaemonProtocols::new(
                 &store,
@@ -302,6 +318,8 @@ impl DownloadManager {
                 default_dest_dir,
                 portable,
                 resume_dir,
+                Arc::clone(&postproc.processor.vault),
+                postproc.find_login(),
             )
             .await,
         );
@@ -311,6 +329,7 @@ impl DownloadManager {
         }
         let queues = queues::Queues::load(&store, loaded_settings.queues.clone()).await;
         let plans = unpacking::Plans::load(&store).await;
+        let shares = torrents::Shares::load(&store).await;
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let manager = Self {
             store,
@@ -340,6 +359,7 @@ impl DownloadManager {
             active_protocols: Arc::new(Mutex::new(HashMap::new())),
             postproc,
             protocols,
+            logins,
             meters: Mutex::new(HashMap::new()),
             speed_wake: tokio::sync::Notify::new(),
             metered,
@@ -353,6 +373,8 @@ impl DownloadManager {
             moving_to: Mutex::new(HashMap::new()),
             action_turns: tokio::sync::Semaphore::new(after_download::PARALLEL_ACTIONS),
             remote_insecure: AtomicBool::new(false),
+            trash: std::sync::OnceLock::new(),
+            shares,
             #[cfg(feature = "plugins")]
             plugins: std::sync::OnceLock::new(),
         };
@@ -389,18 +411,27 @@ impl DownloadManager {
         }
     }
 
+    /// What was read from the vault before does not count any more.
+    async fn secrets_changed(&self) -> Result<(), ApiError> {
+        self.logins.forget_all();
+        self.protocols.apply_settings_again()?;
+        self.postproc.save_labels(&self.store).await
+    }
+
     async fn finish_protocol_job(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         outcome: ProtocolOutcome,
         cancel: &CancellationToken,
         pause_requested: &AtomicBool,
     ) {
+        self.count_uploads(id).await;
         match outcome {
             Ok(done) => {
                 if let Err(err) = self.store.mark_finalizing(id, &done.hash_hex).await {
                     warn!(download_id = %id, error = %err, "failed marking protocol download Finalizing");
                 }
+                self.record_other_files(id, &done.other_files).await;
                 let place_lock = self.place_locks.lock(id).await;
                 if let Err(err) = self
                     .store
@@ -412,8 +443,8 @@ impl DownloadManager {
                 }
                 let final_path = self.settle_place(id, done.final_path).await;
                 drop(place_lock);
-                // Terminal: the resume descriptor and manifest/torrent payload are no longer needed.
-                self.protocols.scrub_resume(&self.store, id).await;
+                self.end_protocol(id).await;
+                self.torrent_is_complete(id, done.total_bytes).await;
                 self.emit_state_change(id, DownloadState::Running, DownloadState::Completed);
                 self.emit(DownloadEvent::Completed {
                     id: id.to_owned(),
@@ -421,8 +452,13 @@ impl DownloadManager {
                     total_bytes: done.total_bytes,
                     blake3_hex: done.hash_hex,
                 });
+                self.start_sharing(id);
             }
-            Err(ProtocolFailure { code, message }) => {
+            Err(ProtocolFailure {
+                code,
+                message,
+                retry,
+            }) => {
                 let here = self.meter(id).position();
                 if here > 0 {
                     let _ = self.store.record_progress(id, here, None).await;
@@ -463,6 +499,17 @@ impl DownloadManager {
                             retryable: true,
                         });
                     }
+                } else if retry {
+                    let failure = queue::NetworkFailure {
+                        code,
+                        message,
+                        known_server: here > 0,
+                        from_zero: false,
+                        downloaded_bytes: here,
+                        retry_after: None,
+                    };
+                    self.try_again_later(id, DownloadState::Running, failure, cancel)
+                        .await;
                 } else {
                     self.fail_download(id, DownloadState::Running, code, message, false)
                         .await;
@@ -471,8 +518,20 @@ impl DownloadManager {
         }
     }
 
+    /// After the last run of a non-HTTP download, its descriptor and manifest are not needed. Those
+    /// of a torrent stay with its row, to share it or to load it again.
+    async fn end_protocol(&self, id: &str) {
+        let scheme = self.store.get_download_scheme(id).await.ok().flatten();
+        if scheme.as_deref().and_then(ResumeKind::from_scheme) == Some(ResumeKind::Torrent) {
+            self.protocols.forget_peer_snapshot(id);
+        } else {
+            self.protocols.scrub_resume(&self.store, id).await;
+        }
+    }
+
     /// Cancels/pauses every active download when the VPN kill-switch trips.
     pub fn pause_active_for_kill_switch(&self, reason: &str) {
+        self.interrupt_sharing();
         let entries: Vec<(String, CancellationToken, Arc<AtomicBool>)> = self
             .running
             .lock()
@@ -530,6 +589,9 @@ impl DownloadManager {
             // A download that just completed may have started its actions.
             for actions in self.stop_all_actions() {
                 let _ = actions.await;
+            }
+            for sharing in self.leave_sharing() {
+                let _ = sharing.await;
             }
         })
         .await;
@@ -705,10 +767,16 @@ impl DownloadManager {
         let owned = detail.summary.state == DownloadState::Completed
             || self.failed_after_completion(id).await;
         let final_path = detail.summary.final_path.filter(|_| owned);
+        let others = if owned {
+            self.other_files(id).await
+        } else {
+            Vec::new()
+        };
         let files = DeletableFiles {
             dest_dir: detail.summary.dest_dir,
             filename: detail.summary.filename,
             final_path,
+            others,
             temp_path,
         };
         // Staged partials are removed from the folder even without a final path.
@@ -719,6 +787,7 @@ impl DownloadManager {
         ]
         .into_iter()
         .flatten()
+        .chain(&files.others)
         .all(|p| dm_ipc::caller::jail_stored_path(Path::new(p)).is_ok());
         Ok(allowed.then_some(files))
     }
@@ -750,6 +819,7 @@ impl DownloadManager {
         }
         self.queues.forget(id, &self.store).await;
         self.plans.take(id, &self.store).await;
+        self.forget_share(id).await;
     }
 
     fn start_runner_now(self: &Arc<Self>, id: String, restart_from_zero: bool) {
@@ -881,14 +951,17 @@ impl DownloadManager {
                 return;
             }
         };
-        let job = match self.protocols.job_from_descriptor(
-            id,
-            &desc,
-            payload.as_deref(),
-            original_url,
-            Arc::clone(&self.postproc.processor.vault),
-            restart_from_zero,
-        ) {
+        let job = match payload {
+            Some(link) if desc.is_magnet => Ok(self.magnet_job(id, desc, link, restart_from_zero)),
+            payload => self.protocols.job_from_descriptor(
+                id,
+                &desc,
+                payload.as_deref(),
+                original_url,
+                &self.torrent_run(id, restart_from_zero),
+            ),
+        };
+        let job = match job {
             Ok(job) => job,
             Err(failure) => {
                 self.fail_download(id, prev_state, failure.code, failure.message, false)
@@ -939,6 +1012,17 @@ impl DownloadManager {
                 });
                 reporter.send(done, total.or(known), 1, false);
             }),
+            changed: {
+                let (events, id) = (self.events_tx.clone(), id.to_owned());
+                Arc::new(move || {
+                    let _ = events.send(DownloadEvent::StateChanged {
+                        id: id.clone(),
+                        from: DownloadState::Running,
+                        to: DownloadState::Running,
+                        ts_ms: now_epoch_ms(),
+                    });
+                })
+            },
         }
     }
 
@@ -955,7 +1039,7 @@ impl DownloadManager {
         };
         let scheme = self.store.get_download_scheme(id).await.ok().flatten();
         if scheme.as_deref() == Some(streams::STREAM_SCHEME) {
-            self.run_stream_job(id, eph, restart_from_zero, &cancel, &pause_requested)
+            Box::pin(self.run_stream_job(id, eph, restart_from_zero, &cancel, &pause_requested))
                 .await;
             return;
         }
@@ -2824,6 +2908,7 @@ impl DaemonService for DaemonServiceAdapter {
                 handoff::check_idempotency_key(key, &trimmed_url)?;
             }
             let mut uses_vault = false;
+            let mut typed = None;
             // Direct scheme dispatch for sftp://, ftps://, ftp:// using SecretVault credentials.
             if trimmed_url.starts_with("sftp://")
                 || trimmed_url.starts_with("ftps://")
@@ -2888,6 +2973,7 @@ impl DaemonService for DaemonServiceAdapter {
                     mgr.protocols.scrub_resume(&mgr.store, &id).await;
                     return Err(db_to_api_error(err));
                 }
+                mgr.keep_request(&id, again::storable(&req)).await?;
                 mgr.set_own_limit(&id, req.max_bps).await?;
                 if !req.start_paused {
                     mgr.spawn_download_runner(id.clone(), false);
@@ -2913,6 +2999,7 @@ impl DaemonService for DaemonServiceAdapter {
                         mgr.shutdown_token.child_token(),
                     )
                     .await?;
+                typed = again::storable(&req);
                 apply_resolved_cloud_target(&mut req, resolved);
                 uses_vault = true;
             }
@@ -2995,6 +3082,7 @@ impl DaemonService for DaemonServiceAdapter {
                     .await
                     .map_err(db_to_api_error)?;
             }
+            mgr.keep_request(&id, typed).await?;
             // The chosen folder (no secret) is persisted, so a restart cannot move the file.
             if let Some(ref dir) = req.dest_dir {
                 mgr.store
@@ -3162,6 +3250,8 @@ impl DaemonService for DaemonServiceAdapter {
                     .map(|p| dm_protocol::v1::PeerInfoView {
                         addr: p.addr.to_string(),
                         bytes_downloaded: p.bytes,
+                        bytes_uploaded: p.uploaded,
+                        connected: p.connected,
                         evicted: p.evicted,
                     })
                     .collect(),
@@ -3227,6 +3317,10 @@ impl DaemonService for DaemonServiceAdapter {
     fn pause(&self, id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
+            let row = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
+            if row.summary.state == DownloadState::Completed {
+                return mgr.stop_sharing(&id).await;
+            }
             mgr.remove_from_queue(&id);
             let running = mgr.running.lock().ok().and_then(|mut m| m.remove(&id));
             let was_running = running.is_some();
@@ -3258,6 +3352,7 @@ impl DaemonService for DaemonServiceAdapter {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
             mgr.queues.release_all();
+            mgr.hold_sharing(true);
             let queued_ids: Vec<String> = mgr
                 .pending_queue
                 .lock()
@@ -3323,11 +3418,18 @@ impl DaemonService for DaemonServiceAdapter {
             let detail = mgr.store.get_download(&id).await.map_err(db_to_api_error)?;
             let state = detail.summary.state;
             if !matches!(state, DownloadState::Completed | DownloadState::Cancelled) {
+                if let Some(ratio) = req.seed_ratio {
+                    mgr.set_share_ratio(&id, ratio).await?;
+                }
                 if let Some(bps) = req.max_bps {
                     mgr.set_own_limit(&id, Some(bps)).await?;
-                    if req.queue.is_none() && req.place.is_none() && !req.restart_from_zero {
-                        return Ok(());
-                    }
+                }
+                if (req.max_bps.is_some() || req.seed_ratio.is_some())
+                    && req.queue.is_none()
+                    && req.place.is_none()
+                    && !req.restart_from_zero
+                {
+                    return Ok(());
                 }
                 if let Some(queue) = &req.queue {
                     mgr.move_to_queue(&id, queue).await?;
@@ -3368,6 +3470,16 @@ impl DaemonService for DaemonServiceAdapter {
                 {
                     Ok(())
                 }
+                DownloadState::Completed if req.seed_ratio.is_some() => {
+                    mgr.share(&detail.summary, req.seed_ratio.unwrap_or_default())
+                        .await
+                }
+                // Not for a remote caller: the request has what the user of this computer gave it.
+                DownloadState::Completed | DownloadState::Cancelled
+                    if req.restart_from_zero && !dm_ipc::caller::is_remote() =>
+                {
+                    self.download_again(detail).await
+                }
                 other => Err(ApiError::conflict(
                     ErrorCode::Conflict,
                     format!("cannot resume download in state {other:?}"),
@@ -3384,6 +3496,7 @@ impl DaemonService for DaemonServiceAdapter {
                 .list_paused_ids_in_order(500)
                 .await
                 .map_err(db_to_api_error)?;
+            mgr.hold_sharing(false);
             let mut started = mgr.hurry_retries();
             for id in paused_ids {
                 let already_running = mgr.running.lock().is_ok_and(|m| m.contains_key(&id));
@@ -3433,7 +3546,7 @@ impl DaemonService for DaemonServiceAdapter {
                 mgr.remove_staged_partials(&id, &files.dest_dir, &files.filename)
                     .await;
             }
-            mgr.protocols.scrub_resume(&mgr.store, &id).await;
+            mgr.end_protocol(&id).await;
             if let Some(tp) = partial.and_then(|files| files.temp_path) {
                 let _ = std::fs::remove_file(tp);
             }
@@ -3455,61 +3568,10 @@ impl DaemonService for DaemonServiceAdapter {
     fn delete_download(
         &self,
         id: String,
-        delete_file: bool,
+        removal: FileRemoval,
     ) -> BoxFuture<'_, Result<(), ApiError>> {
         let mgr = Arc::clone(&self.0);
-        Box::pin(async move {
-            if delete_file && matches!(mgr.deletable_files(&id).await, Ok(None)) {
-                let mut err = dm_ipc::caller::outside_root_error();
-                err.status = http::StatusCode::FORBIDDEN;
-                return Err(err);
-            }
-            let busy = mgr.stop_run(&id, Duration::from_secs(2)).await;
-            mgr.forget_tries(&id);
-            mgr.stop_actions(&id).await;
-            // The run that just ended may have moved the download, so the paths are checked again.
-            let files = if delete_file {
-                mgr.deletable_files(&id).await.ok().flatten()
-            } else {
-                None
-            };
-            // First: when another program has the file open, the download stays in the list.
-            if let Some(path) = files.as_ref().and_then(|files| files.final_path.as_ref())
-                && let Err(error) = std::fs::remove_file(path)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(ApiError::conflict(
-                    ErrorCode::Conflict,
-                    format!("the file could not be deleted: {error}"),
-                ));
-            }
-            mgr.scrub_ephemeral(&id);
-            if let Ok(detail) = mgr.store.get_download(&id).await
-                && dm_ipc::caller::jail_stored_path(Path::new(&detail.summary.dest_dir)).is_ok()
-            {
-                mgr.discard_stream(&id, Path::new(&detail.summary.dest_dir), busy)
-                    .await;
-            }
-            if let Some(files) = files {
-                if let Some(path) = files.temp_path {
-                    let _ = std::fs::remove_file(path);
-                }
-                mgr.remove_staged_partials(&id, &files.dest_dir, &files.filename)
-                    .await;
-            }
-            mgr.protocols.scrub_resume(&mgr.store, &id).await;
-            let deleted = mgr
-                .store
-                .delete_download(&id)
-                .await
-                .map_err(db_to_api_error)?;
-            mgr.release_metered([id.as_str()]).await;
-            mgr.delete_download_settings(&id).await;
-            if !deleted {
-                return Err(ApiError::not_found(format!("download `{id}` not found")));
-            }
-            Ok(())
-        })
+        Box::pin(async move { mgr.remove_download(&id, removal).await })
     }
 
     #[allow(clippy::too_many_lines)]
@@ -4210,6 +4272,12 @@ impl DaemonService for DaemonServiceAdapter {
             let scheme = parsed.map_or_else(|| "https".to_owned(), |u| u.scheme().to_owned());
             // Checked now, so that a bad request is refused; the runner builds them again.
             drop(options);
+            let on_hold = std::mem::take(&mut req.start_paused);
+            let state = if on_hold {
+                DownloadState::Paused
+            } else {
+                DownloadState::Running
+            };
             // The runner finds the request here, now and when a paused job is resumed. It holds
             // no header and no credential.
             let id = uuid::Uuid::now_v7().to_string();
@@ -4223,7 +4291,7 @@ impl DaemonService for DaemonServiceAdapter {
             mgr.store
                 .insert_download(NewDownloadRecord {
                     id: Some(id.clone()),
-                    state: DownloadState::Running,
+                    state,
                     scheme,
                     original_url: req.url.clone(),
                     referrer_url: None,
@@ -4243,14 +4311,16 @@ impl DaemonService for DaemonServiceAdapter {
                 })
                 .await
                 .map_err(db_to_api_error)?;
-            // Registered like every other download, so that pause, cancel, delete and shutdown stop
-            // the program and remove its private folder.
-            mgr.start_runner_now(id.clone(), false);
-            // The row starts as running, so nothing else would tell the windows about it.
-            mgr.emit_state_change(&id, DownloadState::Queued, DownloadState::Running);
+            if !on_hold {
+                // Registered like every other download, so that pause, cancel, delete and shutdown
+                // stop the program and remove its private folder.
+                mgr.start_runner_now(id.clone(), false);
+                // The row starts as running, so nothing else would tell the windows about it.
+                mgr.emit_state_change(&id, DownloadState::Queued, DownloadState::Running);
+            }
             Ok(EnqueueResponse {
                 id,
-                state: DownloadState::Running,
+                state,
                 dedup_warning: None,
             })
         })
@@ -4338,7 +4408,7 @@ impl DaemonService for DaemonServiceAdapter {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
             mgr.postproc.vault_set(&kind, &req)?;
-            mgr.postproc.save_archive_labels(&mgr.store).await
+            mgr.secrets_changed().await
         })
     }
 
@@ -4350,7 +4420,7 @@ impl DaemonService for DaemonServiceAdapter {
         let mgr = Arc::clone(&self.0);
         Box::pin(async move {
             mgr.postproc.vault_delete(&kind, label.as_deref())?;
-            mgr.postproc.save_archive_labels(&mgr.store).await
+            mgr.secrets_changed().await
         })
     }
 
@@ -4436,10 +4506,14 @@ impl DaemonService for DaemonServiceAdapter {
                 req.allow_lan_peers = false;
             }
             req.dest_dir = dm_ipc::caller::jail_optional_dir(req.dest_dir.as_deref())?;
+            let ratio = torrents::checked_ratio(req.seed_ratio)?;
             let resp = mgr
                 .protocols
                 .enqueue_torrent(&mgr.store, req, |folder| mgr.is_watched(folder))
                 .await?;
+            if ratio > 0.0 {
+                mgr.set_share_ratio(&resp.id, ratio).await?;
+            }
             mgr.spawn_download_runner(resp.id.clone(), false);
             Ok(resp)
         })
@@ -4465,7 +4539,11 @@ impl DaemonService for DaemonServiceAdapter {
         settings: dm_protocol::v1::NetworkSettingsDto,
     ) -> BoxFuture<'_, Result<dm_protocol::v1::NetworkSettingsDto, ApiError>> {
         let mgr = Arc::clone(&self.0);
-        Box::pin(async move { mgr.protocols.update_settings(&mgr.store, settings).await })
+        Box::pin(async move {
+            let saved = mgr.protocols.update_settings(&mgr.store, settings).await?;
+            mgr.interrupt_sharing();
+            Ok(saved)
+        })
     }
 
     fn list_network_interfaces(
@@ -4733,7 +4811,7 @@ fn net_to_api_error(err: NetError) -> ApiError {
         NetError::SsrfBlocked(_) | NetError::InvalidUrl(_) | NetError::InsecureDowngrade => {
             StatusCode::BAD_REQUEST
         }
-        NetError::AuthExpired { .. } => StatusCode::UNAUTHORIZED,
+        NetError::AuthExpired { .. } | NetError::LoginNeeded { .. } => StatusCode::UNAUTHORIZED,
         _ => StatusCode::BAD_GATEWAY,
     };
     ApiError::new(

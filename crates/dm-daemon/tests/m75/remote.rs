@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dm_ipc::DaemonService as _;
 use dm_ipc::caller::{RemoteCaller, scope};
 use dm_protocol::base64;
-use dm_protocol::v1::TorrentEnqueueRequest;
+use dm_protocol::v1::{NetworkSettingsDto, TorrentEnqueueRequest};
 
 use super::support::Bed;
 
@@ -11,6 +11,12 @@ use super::support::Bed;
 #[tokio::test]
 async fn a_remote_torrent_never_reaches_the_local_network() {
     let bed = Bed::new().await;
+    // No test asks the public network.
+    let settings = NetworkSettingsDto {
+        no_dht: true,
+        ..NetworkSettingsDto::default()
+    };
+    bed.client.update_network_settings(&settings).await.unwrap();
     let service = dm_daemon::orchestrator::DaemonServiceAdapter(Arc::clone(&bed.runtime().manager));
     let request = || TorrentEnqueueRequest {
         magnet_or_torrent_b64: base64::encode(
@@ -44,9 +50,9 @@ async fn a_remote_torrent_never_reaches_the_local_network() {
     let remote = scope(caller, service.enqueue_torrent(request()));
     let remote = remote.await.unwrap().id;
     assert_eq!(saved(&remote), (false, false));
+    // The list takes a torrent only once.
+    bed.client.delete_download(&remote, true).await.unwrap();
     let local = bed.client.enqueue_torrent(&request()).await.unwrap().id;
     assert_eq!(saved(&local), (true, true), "a local user may");
-    for id in [remote, local] {
-        bed.client.delete_download(&id, true).await.unwrap();
-    }
+    bed.client.delete_download(&local, true).await.unwrap();
 }

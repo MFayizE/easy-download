@@ -14,8 +14,8 @@ use dm_ipc::IpcClient;
 use dm_platform::metered::{ConnectionCost, MeteredError};
 use dm_platform::resolve_app_dirs;
 use dm_protocol::v1::{
-    DownloadDetail, DownloadDiagnostics, DownloadState, EnqueueRequest, SettingsPatch,
-    StreamEnqueueRequest,
+    DownloadDetail, DownloadDiagnostics, DownloadState, EnqueueRequest, NetworkSettingsDto,
+    SettingsPatch, StreamEnqueueRequest,
 };
 use dm_storage::CoalescedPositionedStorage;
 use tempfile::TempDir;
@@ -62,6 +62,13 @@ impl Bed {
         let root = TempDir::new().unwrap();
         std::fs::create_dir(root.path().join("files")).unwrap();
         let (runtime, client) = boot(&root, storage, &cost).await;
+        // Tests do not ask the public table of torrent peers.
+        let settings = NetworkSettingsDto {
+            no_dht: true,
+            ..NetworkSettingsDto::default()
+        };
+        let saved = client.update_network_settings(&settings).await;
+        assert!(saved.expect("network settings").no_dht);
         Self {
             root,
             runtime: Some(runtime),

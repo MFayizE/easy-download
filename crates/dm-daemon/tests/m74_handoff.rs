@@ -477,9 +477,7 @@ async fn a_lost_answer_and_a_retry_make_one_remote_download() {
     assert_eq!(detail.summary.state, DownloadState::Paused);
     let resume = ResumeRequest {
         restart_from_zero: false,
-        queue: None,
-        place: None,
-        max_bps: None,
+        ..ResumeRequest::default()
     };
     local.client.resume(&id, resume).await.unwrap();
     let detail = local.client.get_download(&id).await.unwrap();

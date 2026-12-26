@@ -1189,6 +1189,7 @@ impl SessionState {
             } else {
                 vec![self.client_tag().to_owned()]
             },
+            start_paused: false,
         };
         match self.api.enqueue_media(&req).await {
             Ok(resp) => {
@@ -1851,6 +1852,7 @@ mod tests {
                 max_bps: None,
                 queue: None,
                 extract: None,
+                torrent: None,
             },
             final_url: None,
             referrer_url: referrer.map(str::to_owned),

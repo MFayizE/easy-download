@@ -159,6 +159,7 @@ async fn cancelling_a_media_job_ends_its_processes_and_removes_its_folder() {
         allow_private_network: true,
         source_title: None,
         tags: Vec::new(),
+        start_paused: false,
     };
     let id = bed.client.enqueue_media(&request).await.expect("media").id;
     started(&bed, &beat).await;
@@ -233,6 +234,7 @@ async fn a_video_page_is_described_and_its_file_gets_its_own_name() {
         allow_private_network: true,
         source_title: None,
         tags: Vec::new(),
+        start_paused: false,
     };
     let id = bed.client.enqueue_media(&request).await.expect("media").id;
     bed.until(&id, DownloadState::Completed, SOON).await;
@@ -247,6 +249,52 @@ async fn a_video_page_is_described_and_its_file_gets_its_own_name() {
     let refused = bed.client.enqueue_media(&request).await;
     let refused = refused.expect_err("a private address").to_string();
     assert!(refused.contains("private network"), "{refused}");
+}
+
+/// The app adds a video like this while its window still asks where to save it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_video_can_wait_and_a_list_is_deleted_as_a_whole() {
+    let bed = Bed::new().await;
+    let server = Server::start(64, Faults::default()).await;
+    let saved = bed.files().join("Second.mp4");
+    let first = bed.files().join("First.mp4");
+    approve_working_stand_in(&bed, &saved);
+    let write = |name: &str, text: &str| std::fs::write(bed.root.path().join(name), text).unwrap();
+    write("video.bin", "the video");
+    std::fs::write(&first, "another one").unwrap();
+    let path = |path: &Path| serde_json::to_string(path).unwrap();
+    let report = [&first, &saved].map(|file| format!("downdeck-saved:{}\n", path(file)));
+    write("report.txt", &report.concat());
+    let request: MediaEnqueueRequest = serde_json::from_value(serde_json::json!({
+        "url": server.url("watch"),
+        "dest_dir": bed.files().to_string_lossy(),
+        "allow_playlist": true,
+        "start_paused": true,
+    }))
+    .unwrap();
+    let old = bed.client.enqueue_media(&request).await.expect("media");
+    assert_eq!(old.state, DownloadState::Paused);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(bed.state(&old.id).await, DownloadState::Paused);
+    assert!(!saved.exists());
+
+    let go = ResumeRequest::default();
+    bed.client.resume(&old.id, go).await.expect("resume");
+    bed.until(&old.id, DownloadState::Completed, SOON).await;
+    let restart = ResumeRequest {
+        restart_from_zero: true,
+        ..ResumeRequest::default()
+    };
+    bed.client.resume(&old.id, restart).await.expect("again");
+    let filter = dm_protocol::v1::ListFilter::default();
+    let list = bed.client.list_downloads(&filter, Some(9), None).await;
+    let rows = list.unwrap().items;
+    let new = rows.iter().find(|row| row.id != old.id).expect("a new one");
+    assert_ne!(new.state, DownloadState::Paused);
+    bed.until(&new.id, DownloadState::Completed, SOON).await;
+
+    bed.client.delete_download(&new.id, true).await.unwrap();
+    assert!(!first.exists() && !saved.exists());
 }
 
 /// The user chooses the folder and the name while the video loads, when its type is not known yet.
@@ -282,6 +330,7 @@ async fn a_video_goes_where_the_user_says_while_it_loads() {
             allow_private_network: true,
             source_title: Some("Mr. Real title/ 1".to_owned()),
             tags: vec!["browser:chrome".to_owned()],
+            start_paused: false,
         };
         let id = bed.client.enqueue_media(&request).await.expect("media").id;
         let shown = bed.detail(&id).await;

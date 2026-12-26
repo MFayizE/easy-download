@@ -455,6 +455,12 @@ async fn torrent_pause_resume_complete_reuses_staged_pieces() {
     let mirror = spawn_mirror(Arc::clone(&payload), 8).await;
     let daemon = DaemonGuard::start(&dir.path().join("portable")).await;
     let c = &daemon.client;
+    // Only the web server of this test is asked.
+    let settings = NetworkSettingsDto {
+        no_dht: true,
+        ..net_settings(false)
+    };
+    c.update_network_settings(&settings).await.expect("network");
 
     let torrent = make_torrent(
         "t.bin",
@@ -504,8 +510,12 @@ async fn torrent_pause_resume_complete_reuses_staged_pieces() {
         second_phase + (2 * PIECE as u64) < total,
         "torrent resume re-downloaded too much: {second_phase} of {total}"
     );
+    // Needed to share the file or to load it again. It goes with the row.
+    let kept = daemon.resume_dir().join(format!("{id}.torrent"));
+    assert!(kept.is_file());
+    c.delete_download(&id, false).await.expect("delete");
     assert!(daemon.setting(&format!("dl_resume:{id}")).is_none());
-    assert!(!daemon.resume_dir().join(format!("{id}.torrent")).exists());
+    assert!(!kept.exists());
     daemon.shutdown().await;
 }
 
@@ -825,6 +835,7 @@ fn net_settings(kill: bool) -> NetworkSettingsDto {
         doh_bootstrap_ips: Vec::new(),
         bind_interface: kill.then(|| "downdeck-nonexistent-tun99".to_owned()),
         vpn_kill_switch: kill,
+        ..NetworkSettingsDto::default()
     }
 }
 
@@ -1084,9 +1095,7 @@ async fn restart_from_zero_discards_staged_data_and_still_completes() {
         &id,
         ResumeRequest {
             restart_from_zero: true,
-            queue: None,
-            place: None,
-            max_bps: None,
+            ..ResumeRequest::default()
         },
     )
     .await

@@ -111,7 +111,7 @@ impl DaemonService for MockDaemon {
     fn delete_download(
         &self,
         _id: String,
-        _delete_file: bool,
+        _removal: dm_ipc::FileRemoval,
     ) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Ok(()) })
     }

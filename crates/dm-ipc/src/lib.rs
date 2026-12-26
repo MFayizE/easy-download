@@ -40,9 +40,9 @@ pub use remote_tls::{LeafPin, PinParseError, PinnedLeafCertVerifier, TlsPolicy};
 
 #[cfg(feature = "server")]
 pub use server::{
-    ApiError, BearerToken, BoxFuture, DEFAULT_WS_INTERVAL_MS, DaemonService, MAX_IPC_BODY_BYTES,
-    MAX_WS_INTERVAL_MS, MAX_WS_SUBSCRIBERS, MIN_WS_INTERVAL_MS, RemoteKeyRecord, RouteDecl,
-    build_router, local_route_decls, serve_ipc, serve_ipc_router,
+    ApiError, BearerToken, BoxFuture, DEFAULT_WS_INTERVAL_MS, DaemonService, FileRemoval,
+    MAX_IPC_BODY_BYTES, MAX_WS_INTERVAL_MS, MAX_WS_SUBSCRIBERS, MIN_WS_INTERVAL_MS,
+    RemoteKeyRecord, RouteDecl, build_router, local_route_decls, serve_ipc, serve_ipc_router,
 };
 
 #[cfg(feature = "remote")]

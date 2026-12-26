@@ -554,6 +554,24 @@ impl DownloadManager {
         Ok((target, overflow))
     }
 
+    /// The quality and the sound that a stream was started with, and whether it may load from the
+    /// own network.
+    pub(super) async fn stream_choice(
+        &self,
+        id: &str,
+    ) -> Result<(Option<u32>, Option<u32>, bool), ApiError> {
+        let key = format!("{DESCRIPTOR_KEY}:{id}");
+        let descriptor = self
+            .store
+            .get_setting(&key)
+            .await
+            .map_err(db_to_api_error)?
+            .and_then(|json| serde_json::from_str::<StreamDescriptor>(&json).ok());
+        Ok(descriptor.map_or((None, None, false), |d| {
+            (d.variant, d.audio, d.allow_private_network)
+        }))
+    }
+
     /// Plans the stream and, only when it can be saved, creates its download. The caller has
     /// already applied the remote-caller rules to `req`.
     pub(super) async fn enqueue_stream_request(

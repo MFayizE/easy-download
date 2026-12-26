@@ -7,7 +7,10 @@
 //! * a small JSON descriptor in the SQLite `settings` table under `dl_resume:{id}`;
 //! * for Metalink and BitTorrent, the original manifest / `.torrent` bytes in
 //!   `<data>/resume/{id}.meta4` / `{id}.torrent` (owner-only permissions, SHA-256 pinned by the
-//!   descriptor).
+//!   descriptor). For a magnet link whose details are not known yet, the link in `{id}.magnet`.
+//!
+//! The data of a torrent stays as long as its row: it is needed to share the files and to load
+//! them again.
 //!
 //! **Nothing secret is ever stored**: no passwords, private keys, passphrases, cookies or vault
 //! values. Credentials are re-read from the `SecretVault` at resume time. The URL kept for direct
@@ -21,6 +24,8 @@ use dm_db::SqliteStore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// Extensions of all payload files.
+const PAYLOADS: [&str; 3] = ["meta4", "torrent", "magnet"];
 /// Settings-table key prefix of a persisted descriptor.
 pub const RESUME_KEY_PREFIX: &str = "dl_resume:";
 /// Descriptor schema version understood by this build.
@@ -55,9 +60,10 @@ impl ResumeKind {
         }
     }
 
-    fn payload_extension(self) -> Option<&'static str> {
+    fn payload_extension(self, is_magnet: bool) -> Option<&'static str> {
         match self {
             Self::Metalink => Some("meta4"),
+            Self::Torrent if is_magnet => Some("magnet"),
             Self::Torrent => Some("torrent"),
             Self::Sftp | Self::Ftps | Self::Ftp => None,
         }
@@ -73,6 +79,7 @@ impl ResumeKind {
 
 /// Non-secret, versioned description of how to rebuild a non-HTTP job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent facts about the job
 pub struct ResumeDescriptor {
     pub v: u8,
     pub kind: ResumeKind,
@@ -85,6 +92,9 @@ pub struct ResumeDescriptor {
     pub selected_files: Option<Vec<usize>>,
     #[serde(default)]
     pub seed_ratio: f64,
+    /// The payload is a magnet link, and the details behind it are not known yet.
+    #[serde(default)]
+    pub is_magnet: bool,
     /// Non-secret SSH/FTP login name (never a password).
     #[serde(default)]
     pub username: Option<String>,
@@ -107,6 +117,7 @@ impl ResumeDescriptor {
             allow_lan_peers: false,
             selected_files: None,
             seed_ratio: 0.0,
+            is_magnet: false,
             username: None,
             allow_plaintext_ftp: false,
             payload_sha256: None,
@@ -148,11 +159,12 @@ fn safe_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn payload_path(dir: &Path, id: &str, kind: ResumeKind) -> Option<PathBuf> {
+fn payload_path(dir: &Path, id: &str, desc: &ResumeDescriptor) -> Option<PathBuf> {
     if !safe_id(id) {
         return None;
     }
-    kind.payload_extension()
+    desc.kind
+        .payload_extension(desc.is_magnet)
         .map(|ext| dir.join(format!("{id}.{ext}")))
 }
 
@@ -172,7 +184,7 @@ pub async fn persist(
         return Err("download id is not a safe file stem".to_owned());
     }
     if let Some(bytes) = payload {
-        let Some(path) = payload_path(dir, id, desc.kind) else {
+        let Some(path) = payload_path(dir, id, &desc) else {
             return Err("this transfer kind carries no payload file".to_owned());
         };
         if bytes.len() > desc.kind.payload_cap() {
@@ -221,8 +233,8 @@ pub async fn load(
             "resume descriptor has an empty destination".to_owned(),
         ));
     }
-    let Some(path) = payload_path(dir, id, desc.kind) else {
-        if desc.kind.payload_extension().is_some() {
+    let Some(path) = payload_path(dir, id, &desc) else {
+        if desc.kind.payload_extension(desc.is_magnet).is_some() {
             return Err(ResumeLoadError("resume payload path invalid".to_owned()));
         }
         return Ok((desc, None));
@@ -250,14 +262,16 @@ pub async fn load(
     Ok((desc, Some(bytes)))
 }
 
-/// Removes the descriptor and both possible payload files for `id` (best effort, idempotent).
+/// Removes the descriptor and every possible payload file for `id` (best effort, idempotent).
 pub async fn scrub(store: &SqliteStore, dir: &Path, id: &str) {
     let _ = store.delete_setting(&setting_key(id)).await;
-    if !safe_id(id) {
-        return;
-    }
-    for ext in ["meta4", "torrent"] {
-        let _ = std::fs::remove_file(dir.join(format!("{id}.{ext}")));
+    scrub_files(dir, id);
+}
+
+/// The details are stored, so the magnet link is not needed any more.
+pub fn scrub_magnet(dir: &Path, id: &str) {
+    if safe_id(id) {
+        let _ = std::fs::remove_file(dir.join(format!("{id}.magnet")));
     }
 }
 
@@ -266,7 +280,7 @@ pub fn scrub_files(dir: &Path, id: &str) {
     if !safe_id(id) {
         return;
     }
-    for ext in ["meta4", "torrent"] {
+    for ext in PAYLOADS {
         let _ = std::fs::remove_file(dir.join(format!("{id}.{ext}")));
     }
 }
@@ -290,7 +304,12 @@ mod tests {
         assert!(!safe_id("../x"));
         assert!(!safe_id(""));
         assert!(safe_id("0190-abcd_ef"));
-        assert!(payload_path(Path::new("."), "../evil", ResumeKind::Torrent).is_none());
+        let mut desc = ResumeDescriptor::new(ResumeKind::Torrent, Path::new("/dl"));
+        assert!(payload_path(Path::new("."), "../evil", &desc).is_none());
+        let name = |desc: &ResumeDescriptor| payload_path(Path::new(""), "a", desc);
+        assert_eq!(name(&desc), Some(PathBuf::from("a.torrent")));
+        desc.is_magnet = true;
+        assert_eq!(name(&desc), Some(PathBuf::from("a.magnet")));
     }
 
     #[test]

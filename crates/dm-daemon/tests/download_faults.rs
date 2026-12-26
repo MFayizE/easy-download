@@ -242,6 +242,7 @@ const RESUME: ResumeRequest = ResumeRequest {
     queue: None,
     place: None,
     max_bps: None,
+    seed_ratio: None,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

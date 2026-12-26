@@ -170,6 +170,7 @@ async fn save_video(client: &IpcClient, url: &str, name: &str, folder: &Path) ->
             allow_private_network: true,
             source_title: None,
             tags: Vec::new(),
+            start_paused: false,
         })
         .await
         .expect("enqueue");

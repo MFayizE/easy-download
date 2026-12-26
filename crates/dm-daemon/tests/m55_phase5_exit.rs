@@ -3,7 +3,7 @@
 //! Exercises a real `downdeck-daemon` process (`--portable <tmp_dir>`) over OS-secured IPC:
 //! 1. `GET /v1/network/interfaces` returns live OS interfaces; `PUT /v1/network/settings`
 //!    rejects plaintext `http://` DoH, missing bootstrap IPs, and SSRF loopback bootstrap IPs.
-//! 2. All 11 write-only vault secret kinds (`POST` succeeds, `GET /v1/vault/{kind}` -> `405`,
+//! 2. All 13 write-only vault secret kinds (`POST` succeeds, `GET /v1/vault/{kind}` -> `405`,
 //!    `DELETE` succeeds, zero plaintext values in SQLite DB/WAL/SHM bytes).
 //! 3. `POST /v1/sftp/approve-host-key` pins atomically into Portable `known_hosts` (zero host
 //!    `~/.ssh` touched) and rejects overwriting an existing pin with a different key (`409`).
@@ -168,6 +168,7 @@ async fn m55_phase5_network_vault_tofu_metalink_torrent_and_kill_switch_e2e() {
             doh_bootstrap_ips: vec!["1.1.1.1".into()],
             bind_interface: None,
             vpn_kill_switch: false,
+            ..NetworkSettingsDto::default()
         })
         .await
         .is_err(),
@@ -180,13 +181,14 @@ async fn m55_phase5_network_vault_tofu_metalink_torrent_and_kill_switch_e2e() {
             doh_bootstrap_ips: vec!["127.0.0.1".into()],
             bind_interface: None,
             vpn_kill_switch: false,
+            ..NetworkSettingsDto::default()
         })
         .await
         .is_err(),
         "loopback DoH bootstrap IP must be rejected"
     );
 
-    // 2. All 11 write-only vault kinds: POST works, GET -> 405 Method Not Allowed, zero DB leaks.
+    // 2. All 13 write-only vault kinds: POST works, GET -> 405 Method Not Allowed, zero DB leaks.
     let secret_sentinel = "p5_e2e_secret_must_never_hit_sqlite_849201";
     for kind in [
         "virustotal_api_key",
@@ -200,12 +202,21 @@ async fn m55_phase5_network_vault_tofu_metalink_torrent_and_kill_switch_e2e() {
         "ssh_passphrase",
         "sftp_password",
         "ftp_password",
+        "proxy_password",
+        "site_login",
     ] {
-        let label = matches!(kind, "webhook" | "archive_password").then(|| "lbl".to_owned());
+        let label = match kind {
+            "webhook" | "archive_password" => Some("lbl".to_owned()),
+            "site_login" => Some("https://files.example".to_owned()),
+            _ => None,
+        };
         c.vault_set(
             kind,
             &VaultWriteRequest {
-                secret: Redacted::new(secret_sentinel.to_owned()),
+                secret: Redacted::new(match kind {
+                    "site_login" => format!("someone:{secret_sentinel}"),
+                    _ => secret_sentinel.to_owned(),
+                }),
                 label: label.clone(),
             },
         )
@@ -236,6 +247,8 @@ async fn m55_phase5_network_vault_tofu_metalink_torrent_and_kill_switch_e2e() {
     assert!(pp.vault_configured.ssh_passphrase);
     assert!(pp.vault_configured.sftp_password);
     assert!(pp.vault_configured.ftp_password);
+    assert!(pp.vault_configured.proxy_password);
+    assert_eq!(pp.vault_configured.site_logins, ["https://files.example"]);
 
     for kind in [
         "s3_access_key",
@@ -392,6 +405,7 @@ async fn m55_phase5_network_vault_tofu_metalink_torrent_and_kill_switch_e2e() {
         doh_bootstrap_ips: Vec::new(),
         bind_interface: Some("downdeck-nonexistent-tun99".into()),
         vpn_kill_switch: true,
+        ..NetworkSettingsDto::default()
     })
     .await
     .expect("enable kill-switch");
@@ -592,6 +606,7 @@ async fn m55_kill_switch_pauses_active_metalink_task() {
         doh_bootstrap_ips: Vec::new(),
         bind_interface: Some("downdeck-nonexistent-tun99".into()),
         vpn_kill_switch: true,
+        ..NetworkSettingsDto::default()
     })
     .await
     .expect("arm kill-switch");
@@ -745,11 +760,13 @@ async fn m55_direct_transfer_urls_are_validated_before_sqlite_insert() {
         if let Ok(bytes) = std::fs::read(&p) {
             let text = String::from_utf8_lossy(&bytes);
             for needle in ["SUPERSECRET", "alice@"] {
-                assert!(
-                    !text.contains(needle),
-                    "`{needle}` leaked into {}",
-                    p.display()
-                );
+                let found = text.split_once(needle).map(|(before, after)| {
+                    let before: String = before.chars().rev().take(80).collect();
+                    let before: String = before.chars().rev().collect();
+                    let after: String = after.chars().take(40).collect();
+                    format!("{before}{needle}{after}")
+                });
+                assert_eq!(found, None, "leaked into {}", p.display());
             }
         }
     }
@@ -815,6 +832,7 @@ async fn m55_daemon_side_input_validation_for_torrent_metalink_and_network_setti
                 doh_bootstrap_ips: Vec::new(),
                 bind_interface: Some(bad.clone()),
                 vpn_kill_switch: false,
+                ..NetworkSettingsDto::default()
             })
             .await;
         assert!(
@@ -828,6 +846,7 @@ async fn m55_daemon_side_input_validation_for_torrent_metalink_and_network_setti
         doh_bootstrap_ips: Vec::new(),
         bind_interface: Some("10.8.0.2".into()),
         vpn_kill_switch: false,
+        ..NetworkSettingsDto::default()
     })
     .await
     .expect("an IP-literal bind_interface is valid");

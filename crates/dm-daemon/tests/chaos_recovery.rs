@@ -852,9 +852,7 @@ async fn simulated_enospc_and_external_ddpart_corruption_are_handled_safely() {
             &enq_b.id,
             ResumeRequest {
                 restart_from_zero: true,
-                queue: None,
-                place: None,
-                max_bps: None,
+                ..ResumeRequest::default()
             },
         )
         .await

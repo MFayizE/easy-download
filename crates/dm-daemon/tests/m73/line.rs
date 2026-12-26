@@ -19,9 +19,9 @@ const LONG: Duration = Duration::from_secs(60);
 fn change(place: Option<LinePlace>, max_bps: Option<u64>) -> ResumeRequest {
     ResumeRequest {
         restart_from_zero: false,
-        queue: None,
         place,
         max_bps,
+        ..ResumeRequest::default()
     }
 }
 
@@ -136,7 +136,7 @@ async fn a_download_has_its_own_speed_limit() {
 }
 
 /// An FTP server that has no encryption, as in many devices at home.
-async fn ftp_server(size: usize) -> SocketAddr {
+pub async fn ftp_server(size: usize) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {

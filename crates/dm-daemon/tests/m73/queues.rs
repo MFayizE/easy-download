@@ -29,8 +29,7 @@ fn to(queue: &str) -> ResumeRequest {
     ResumeRequest {
         restart_from_zero: false,
         queue: Some(queue.to_owned()),
-        place: None,
-        max_bps: None,
+        ..ResumeRequest::default()
     }
 }
 

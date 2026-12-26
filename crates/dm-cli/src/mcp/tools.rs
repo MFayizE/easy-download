@@ -391,9 +391,7 @@ impl Tools {
                 // Never from zero: that would delete the partial file.
                 let keep = ResumeRequest {
                     restart_from_zero: false,
-                    queue: None,
-                    place: None,
-                    max_bps: None,
+                    ..ResumeRequest::default()
                 };
                 ask(client.resume(id, keep)).await?;
                 Ok(json!({ "id": id, "resumed": true }))

@@ -472,9 +472,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
                     &etag_job.id,
                     ResumeRequest {
                         restart_from_zero: false,
-                        queue: None,
-                        place: None,
-                        max_bps: None,
+                        ..ResumeRequest::default()
                     },
                 )
                 .await
@@ -496,9 +494,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
                 &etag_job.id,
                 ResumeRequest {
                     restart_from_zero: true,
-                    queue: None,
-                    place: None,
-                    max_bps: None,
+                    ..ResumeRequest::default()
                 },
             )
             .await

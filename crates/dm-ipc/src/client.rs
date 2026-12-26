@@ -54,12 +54,12 @@ fn validate_sidecar_name(name: &str) -> Result<&str, IpcError> {
     }
 }
 
-/// Closed allowlist validator for all 11 vault secret kinds before constructing IPC URL paths.
+/// Closed allowlist validator for the vault secret kinds before constructing IPC URL paths.
 fn validate_vault_kind(kind: &str) -> Result<&str, IpcError> {
     match kind {
         "virustotal_api_key" | "webhook" | "archive_password" | "s3_access_key"
         | "s3_secret_key" | "hf_token" | "github_token" | "ssh_private_key" | "ssh_passphrase"
-        | "sftp_password" | "ftp_password" => Ok(kind),
+        | "sftp_password" | "ftp_password" | "proxy_password" | "site_login" => Ok(kind),
         _ => Err(IpcError::Protocol(format!("invalid vault kind `{kind}`"))),
     }
 }
@@ -536,9 +536,7 @@ impl IpcClient {
                 "/v1/downloads/resume-all",
                 Some(&ResumeRequest {
                     restart_from_zero,
-                    queue: None,
-                    place: None,
-                    max_bps: None,
+                    ..ResumeRequest::default()
                 }),
             )
             .await?;
@@ -560,6 +558,14 @@ impl IpcClient {
         } else {
             format!("/v1/downloads/{id}")
         };
+        self.request_empty::<()>(Method::DELETE, &pq, None).await
+    }
+
+    /// Removes a download, and its files go to the recycle bin. Status `422` says that there is
+    /// none that can take them; then nothing has changed.
+    pub async fn trash_download(&self, id: &str) -> Result<(), IpcError> {
+        // Without `delete_file`: a daemon that does not know `trash` must not delete for good.
+        let pq = format!("/v1/downloads/{id}?trash=true");
         self.request_empty::<()>(Method::DELETE, &pq, None).await
     }
 
@@ -716,7 +722,11 @@ impl IpcClient {
         &self,
         name: &str,
     ) -> Result<dm_protocol::v1::SidecarUpdateDto, IpcError> {
-        let name = validate_sidecar_name(name)?;
+        // Downdeck itself can be looked up like its helpers, but not installed or rolled back.
+        let name = match name {
+            "downdeck" => name,
+            _ => validate_sidecar_name(name)?,
+        };
         self.request_json::<(), _>(
             Method::POST,
             &format!("/v1/sidecars/{name}/check-update"),

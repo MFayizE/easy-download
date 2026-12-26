@@ -76,6 +76,7 @@ fn summary(id: &str, name: &str, state: DownloadState) -> DownloadSummary {
         max_bps: None,
         queue: None,
         extract: None,
+        torrent: None,
     }
 }
 
@@ -132,11 +133,15 @@ fn hostile_app(origin: Origin, redacted: bool) -> TuiApp {
                 PeerInfoView {
                     addr: hostile("203.0.113.7:"),
                     bytes_downloaded: 1,
+                    bytes_uploaded: 0,
+                    connected: true,
                     evicted: false,
                 },
                 PeerInfoView {
                     addr: hostile("198.51.100.9:"),
                     bytes_downloaded: 2,
+                    bytes_uploaded: 0,
+                    connected: true,
                     evicted: true,
                 },
             ]

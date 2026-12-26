@@ -218,6 +218,7 @@ impl DaemonRuntime {
         manager
             .continue_unfinished(&rec_report.paused_recovered)
             .await;
+        manager.continue_sharing();
 
         let endpoint = IpcEndpoint::from_app_dirs(&config.dirs)
             .map_err(|e| format!("failed resolving IPC endpoint: {e}"))?;
