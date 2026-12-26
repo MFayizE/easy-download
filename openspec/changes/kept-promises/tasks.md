@@ -19,5 +19,5 @@
 
 ## 4. End
 
-- [ ] 4.1 README tells only what works.
+- [x] 4.1 README tells only what works.
 - [ ] 4.2 Review by the Architect.

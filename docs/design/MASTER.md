@@ -174,7 +174,7 @@ Raw colours stand only in `src/styles/tokens.css`. The desktop app and the web p
 
 ### 5.6 Small windows
 - **Drop basket:** `280 × 184`, always on top, accepts links and text, shows the last five downloads. It exists only while it is switched on.
-- **Save window:** `460 × 330`, asks for the name and folder of a download from the browser while it already loads. For an archive it is `460 × 396` and also has "Extract" with a field for the password. A drive without enough space is refused here, with the needed and the free space. The answer is visible without scrolling.
+- **Save window:** `460 × 330`, asks for the name and folder of a download from the browser while it already loads. For an archive it is `460 × 396` and also has "Extract" with a field for the password. A drive without enough space is refused here, with the needed and the free space. The answer is visible without scrolling. Its close button and `Esc` mean "Cancel download": the file is not wanted, and no row stays in the list.
 - **Progress window:** 460 px wide, as high as its content (140 to 620 px), at the lower right until the user moves it. One window for all new downloads: one of them is open, the others are one line each. It opens when a download starts while the user works in another program, after the save window, and never takes the focus.
   - The bar is the file itself: each connection fills its own part, with a line where it writes. The table of the connections is behind "8 connections". The words under the bar say when a pause would start the download again from 0.
   - The title and the bar in the task bar tell the percent, "Paused", "Stopped" or "Complete", so that the window is useful when it is minimized.
