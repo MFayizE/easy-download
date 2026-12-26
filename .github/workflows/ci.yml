@@ -1399,10 +1399,15 @@ jobs:
         run: |
           set -euo pipefail
           sudo install -d -m 0755 /etc/apt/keyrings
-          curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg | sudo tee /etc/apt/keyrings/packages.mozilla.org.asc > /dev/null
+          curl -fsSL --retry 5 --retry-all-errors https://packages.mozilla.org/apt/repo-signing-key.gpg | sudo tee /etc/apt/keyrings/packages.mozilla.org.asc > /dev/null
           echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main" | sudo tee /etc/apt/sources.list.d/mozilla.list > /dev/null
           printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' | sudo tee /etc/apt/preferences.d/mozilla > /dev/null
-          sudo apt-get update
+          # Now and then Mozilla changes the index while it is read ("Mirror sync in progress").
+          for try in 1 2 3 4 5; do
+            sudo apt-get update && break
+            echo "::notice::The package index could not be read, attempt $try"
+            sleep 30
+          done
           sudo apt-get install -y --no-install-recommends firefox
           which firefox
           firefox --version
