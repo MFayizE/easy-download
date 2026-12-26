@@ -1,21 +1,23 @@
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
 use dm_core::error::StorageError;
+use dm_core::sanitize::SafeDestPath;
 use dm_core::traits::{
     BoxFuture, FileAllocationSpec, FinalizedFile, OriginInfo, PreparedFileHandle, StorageBackend,
     VerifiedBlockCv,
 };
 use dm_platform::{FAT32_MAX_FILE_SIZE, FileSystemKind, PlatformError, VolumeInfo};
 use dm_protocol::v1::ChecksumSpec;
+use tokio::sync::oneshot;
 use tracing::debug;
 
 use crate::finalize::{FinalizeHooks, OsFinalizeHooks, execute_finalize};
-use crate::writer::DownloadWriterHandle;
+use crate::writer::{DownloadWriterHandle, MoveTarget};
 
 /// Default safety free-space headroom required before allocating (`64 MiB`).
 pub const DEFAULT_FREE_SPACE_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
@@ -23,6 +25,11 @@ pub const DEFAULT_FREE_SPACE_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
 /// Injectable filesystem prober enabling deterministic FAT32 / `ENOSPC` testing.
 pub trait VolumeProber: Send + Sync {
     fn probe_volume(&self, dir: &Path) -> Result<VolumeInfo, PlatformError>;
+
+    /// Whether a rename can move a file between two existing folders.
+    fn same_volume(&self, a: &Path, b: &Path) -> Result<bool, PlatformError> {
+        dm_platform::same_volume(a, b)
+    }
 }
 
 /// Production OS volume prober calling [`dm_platform::probe_volume`].
@@ -108,30 +115,52 @@ impl CoalescedPositionedStorage {
 
     /// The volume of `dir`, or of the nearest folder above it that exists.
     pub fn nearest_volume(&self, dir: &Path) -> Result<VolumeInfo, StorageError> {
-        let existing = dir
-            .ancestors()
-            .find(|d| d.is_dir())
-            .unwrap_or_else(|| Path::new("."));
         self.prober
-            .probe_volume(existing)
+            .probe_volume(nearest_folder(dir))
             .map_err(|e| StorageError::Io(e.to_string()))
+    }
+
+    /// Whether files in the two folders need a copy to get from one to the other. `false` when
+    /// that cannot be told.
+    pub fn on_other_volume(&self, a: &Path, b: &Path) -> bool {
+        self.prober
+            .same_volume(nearest_folder(a), nearest_folder(b))
+            .is_ok_and(|same| !same)
+    }
+
+    /// Lets the running download write to `dest` as well and copies what it has so far. The
+    /// receiver says when `dest` holds everything; then [`Self::end_move`] is due.
+    pub async fn begin_move(
+        &self,
+        handle: &PreparedFileHandle,
+        dest: SafeDestPath,
+        total_bytes: Option<u64>,
+    ) -> Result<oneshot::Receiver<Result<(), StorageError>>, StorageError> {
+        let writer = self.get_writer(&handle.download_id)?;
+        let prober = Arc::clone(&self.prober);
+        let margin = self.free_space_margin_bytes;
+        // A drive may have to wake up first.
+        let target = tokio::task::spawn_blocking(move || {
+            open_move_target(prober.as_ref(), margin, &dest, total_bytes)
+        })
+        .await
+        .map_err(|e| StorageError::Io(format!("move task panicked: {e}")))??;
+        writer.begin_move(target).await
+    }
+
+    /// Goes on with the new file (`keep`) or with the first one, and deletes the other. After an
+    /// error the first one is still in use.
+    pub async fn end_move(
+        &self,
+        handle: &PreparedFileHandle,
+        keep: bool,
+    ) -> Result<(), StorageError> {
+        self.get_writer(&handle.download_id)?.end_move(keep).await
     }
 
     /// Whether a file of `total` bytes fits on `volume` with the safety margin.
     pub fn check_volume(&self, volume: &VolumeInfo, total: u64) -> Result<(), StorageError> {
-        let too_large = (volume.fs_kind == FileSystemKind::Fat32 && total > FAT32_MAX_FILE_SIZE)
-            || volume.max_file_size.is_some_and(|max| total > max);
-        if too_large {
-            return Err(StorageError::Fat32SizeLimit { size: total });
-        }
-        let needed = total.saturating_add(self.free_space_margin_bytes);
-        if volume.available_bytes < needed {
-            return Err(StorageError::InsufficientDiskSpace {
-                needed,
-                available: volume.available_bytes,
-            });
-        }
-        Ok(())
+        check_fits(volume, total, 0, self.free_space_margin_bytes)
     }
 
     /// Seeds previously checkpointed `1 MiB` block chaining values into an active
@@ -296,6 +325,75 @@ impl CoalescedPositionedStorage {
     }
 }
 
+fn nearest_folder(dir: &Path) -> &Path {
+    dir.ancestors()
+        .find(|d| d.is_dir())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// `there` is what the file already takes on the volume.
+fn check_fits(
+    volume: &VolumeInfo,
+    total: u64,
+    there: u64,
+    margin: u64,
+) -> Result<(), StorageError> {
+    let too_large = (volume.fs_kind == FileSystemKind::Fat32 && total > FAT32_MAX_FILE_SIZE)
+        || volume.max_file_size.is_some_and(|max| total > max);
+    if too_large {
+        return Err(StorageError::Fat32SizeLimit { size: total });
+    }
+    let needed = total.saturating_sub(there).saturating_add(margin);
+    if volume.available_bytes < needed {
+        return Err(StorageError::InsufficientDiskSpace {
+            needed,
+            available: volume.available_bytes,
+        });
+    }
+    Ok(())
+}
+
+fn open_move_target(
+    prober: &dyn VolumeProber,
+    margin: u64,
+    dest: &SafeDestPath,
+    total_bytes: Option<u64>,
+) -> Result<MoveTarget, StorageError> {
+    let io = |e: std::io::Error| StorageError::Io(e.to_string());
+    fs::create_dir_all(dest.dest_dir()).map_err(io)?;
+    let volume = prober
+        .probe_volume(dest.dest_dir())
+        .map_err(|e| StorageError::Io(e.to_string()))?;
+    if let Some(total) = total_bytes {
+        check_fits(&volume, total, 0, margin)?;
+    }
+    let partial_path: PathBuf = dest.partial_path();
+    // Left by a move that a crash ended. Its bytes must not become part of this file.
+    match fs::remove_file(&partial_path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+        _ => {}
+    }
+    let file = OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&partial_path)
+        .map_err(io)?;
+    if let Some(total) = total_bytes
+        && let Err(e) = dm_platform::prepare_partial_file(&file, total, volume.fs_kind)
+    {
+        drop(file);
+        let _ = fs::remove_file(&partial_path);
+        return Err(StorageError::Io(e.to_string()));
+    }
+    Ok(MoveTarget {
+        file,
+        partial_path,
+        fs_kind: volume.fs_kind,
+        supports_motw: volume.supports_motw,
+    })
+}
+
 impl StorageBackend for CoalescedPositionedStorage {
     fn prepare(
         &self,
@@ -315,11 +413,13 @@ impl StorageBackend for CoalescedPositionedStorage {
                 .probe_volume(&dest_parent)
                 .map_err(|e| StorageError::Io(e.to_string()))?;
 
+            let partial_path = spec.dest.partial_path();
             if let Some(total) = spec.total_bytes {
-                self.check_volume(&vol, total)?;
+                // A download that goes on needs room for the rest only.
+                let there = dm_platform::allocated_size(&partial_path).unwrap_or(0);
+                check_fits(&vol, total, there, self.free_space_margin_bytes)?;
             }
 
-            let partial_path = spec.dest.partial_path();
             let file = OpenOptions::new()
                 .create(true)
                 .read(true)
@@ -927,5 +1027,235 @@ mod tests {
                 "{name}: finalized BLAKE3 must match reference bit-for-bit"
             );
         }
+    }
+
+    /// Bytes that differ everywhere, so that a part in the wrong place is seen.
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| u8::try_from((i ^ (i >> 9) ^ (i >> 17)) & 0xFF).expect("byte"))
+            .collect()
+    }
+
+    async fn write(
+        storage: &CoalescedPositionedStorage,
+        handle: &PreparedFileHandle,
+        source: &[u8],
+        segment: u32,
+        range: std::ops::Range<usize>,
+    ) {
+        for start in range.clone().step_by(100_000) {
+            let end = (start + 100_000).min(range.end);
+            let data = Bytes::copy_from_slice(&source[start..end]);
+            storage
+                .write_chunk(handle, segment, start as u64, data)
+                .await
+                .expect("write");
+        }
+    }
+
+    struct Move {
+        dir: TempDir,
+        storage: CoalescedPositionedStorage,
+        handle: PreparedFileHandle,
+        source: Vec<u8>,
+        other: SafeDestPath,
+    }
+
+    /// A download of `len` bytes with three parts of it on the disk, one of them with a gap.
+    async fn begun(len: usize, delay: Option<Duration>) -> Move {
+        let dir = TempDir::new().expect("tempdir");
+        let storage = CoalescedPositionedStorage::with_test_hooks(
+            Arc::new(OsVolumeProber),
+            Arc::new(OsFinalizeHooks),
+            0,
+            delay,
+        );
+        let handle = storage
+            .prepare(FileAllocationSpec {
+                download_id: "dl-move".to_owned(),
+                dest: resolve_safe_dest(&dir.path().join("first"), "a.bin").expect("dest"),
+                total_bytes: Some(len as u64),
+                write_buffer_bytes: 1024 * 1024,
+                overwrite_existing: false,
+            })
+            .await
+            .expect("prepare");
+        let source = pattern(len);
+        let quarter = len / 4;
+        write(&storage, &handle, &source, 0, 0..quarter / 2).await;
+        write(
+            &storage,
+            &handle,
+            &source,
+            1,
+            quarter..quarter + quarter / 2,
+        )
+        .await;
+        write(
+            &storage,
+            &handle,
+            &source,
+            2,
+            3 * quarter..3 * quarter + 700_000,
+        )
+        .await;
+        let other = resolve_safe_dest(&dir.path().join("second"), "b.bin").expect("dest");
+        Move {
+            dir,
+            storage,
+            handle,
+            source,
+            other,
+        }
+    }
+
+    impl Move {
+        async fn write_rest(&self) {
+            let (len, quarter) = (self.source.len(), self.source.len() / 4);
+            for (segment, range) in [
+                (0, quarter / 2..quarter),
+                (1, quarter + quarter / 2..3 * quarter),
+                (2, 3 * quarter + 700_000..len),
+            ] {
+                write(&self.storage, &self.handle, &self.source, segment, range).await;
+            }
+        }
+
+        async fn begin(&self) -> oneshot::Receiver<Result<(), StorageError>> {
+            let total = Some(self.source.len() as u64);
+            self.storage
+                .begin_move(&self.handle, self.other.clone(), total)
+                .await
+                .expect("begin")
+        }
+
+        fn first(&self) -> PathBuf {
+            self.dir.path().join("first").join("a.bin.ddpart")
+        }
+
+        async fn finish(self, partial: &Path) {
+            let summary = self
+                .storage
+                .finish_writer_for_finalize(self.handle)
+                .await
+                .expect("finish");
+            assert_eq!(summary.partial_path, partial);
+            assert_eq!(
+                summary.blake3_hex,
+                blake3::hash(&self.source).to_hex().as_str()
+            );
+            assert!(fs::read(partial).expect("file") == self.source, "bytes");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_running_download_moves_while_its_writes_go_on() {
+        // Writes that take a while keep the queue full, so the copy gets no idle time.
+        for delay in [None, Some(Duration::from_millis(3))] {
+            let job = begun(24 * MERKLE_BLOCK_SIZE + 12_345, delay).await;
+            let copied = job.begin().await;
+            job.write_rest().await;
+            copied.await.expect("answer").expect("copied");
+            assert!(job.first().exists(), "nothing is decided yet");
+            job.storage.flush_and_sync(&job.handle).await.expect("sync");
+            job.storage
+                .end_move(&job.handle, true)
+                .await
+                .expect("switch");
+            assert!(!job.first().exists());
+            let second = job.other.partial_path();
+            job.finish(&second).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn writes_after_the_switch_go_to_the_new_file_only() {
+        let job = begun(8 * MERKLE_BLOCK_SIZE + 5, None).await;
+        job.begin().await.await.expect("answer").expect("copied");
+        job.storage.end_move(&job.handle, true).await.expect("keep");
+        job.write_rest().await;
+        assert!(!job.first().exists());
+        let second = job.other.partial_path();
+        job.finish(&second).await;
+    }
+
+    #[tokio::test]
+    async fn a_move_that_is_given_up_leaves_the_first_file_whole() {
+        let job = begun(8 * MERKLE_BLOCK_SIZE, None).await;
+        let _copied = job.begin().await;
+        job.write_rest().await;
+        job.storage
+            .end_move(&job.handle, false)
+            .await
+            .expect("give up");
+        assert!(!job.other.partial_path().exists());
+        let again = job.storage.end_move(&job.handle, true).await;
+        assert!(again.is_err(), "there is nothing to keep");
+        let first = job.first();
+        job.finish(&first).await;
+    }
+
+    #[tokio::test]
+    async fn a_pause_in_the_middle_of_a_move_keeps_the_first_file() {
+        let job = begun(8 * MERKLE_BLOCK_SIZE, None).await;
+        let copied = job.begin().await;
+        let first = job.first();
+        job.storage
+            .close_for_pause(job.handle)
+            .await
+            .expect("pause");
+        // It may have been whole already; either way only the first file is left.
+        let _ = copied.await.expect("answer");
+        assert!(first.exists());
+        assert!(!job.other.partial_path().exists());
+    }
+
+    #[tokio::test]
+    async fn a_place_that_cannot_be_used_changes_nothing() {
+        let job = begun(4 * MERKLE_BLOCK_SIZE, None).await;
+        // A file is where the folder should be.
+        fs::write(job.dir.path().join("second"), b"x").expect("file");
+        let refused = job
+            .storage
+            .begin_move(&job.handle, job.other.clone(), Some(1))
+            .await;
+        assert!(refused.is_err());
+        job.write_rest().await;
+        let first = job.first();
+        job.finish(&first).await;
+    }
+
+    #[tokio::test]
+    async fn a_download_that_goes_on_needs_room_for_the_rest_only() {
+        let dir = TempDir::new().expect("tempdir");
+        let total = 8 * MERKLE_BLOCK_SIZE;
+        let tight = |free: usize| {
+            CoalescedPositionedStorage::with_test_hooks(
+                Arc::new(MockVolumeProber(VolumeInfo {
+                    available_bytes: free as u64,
+                    ..dm_platform::probe_volume(dir.path()).expect("probe")
+                })),
+                Arc::new(OsFinalizeHooks),
+                0,
+                None,
+            )
+        };
+        let spec = || FileAllocationSpec {
+            download_id: "dl-tight".to_owned(),
+            dest: resolve_safe_dest(dir.path(), "tight.bin").expect("dest"),
+            total_bytes: Some(total as u64),
+            write_buffer_bytes: 1024 * 1024,
+            overwrite_existing: false,
+        };
+        let storage = tight(total);
+        let handle = storage.prepare(spec()).await.expect("prepare");
+        let source = pattern(total);
+        write(&storage, &handle, &source, 0, 0..6 * MERKLE_BLOCK_SIZE).await;
+        storage.close_for_pause(handle).await.expect("pause");
+
+        // Two of eight are missing, and there is room for three.
+        let storage = tight(3 * MERKLE_BLOCK_SIZE);
+        let handle = storage.prepare(spec()).await.expect("goes on");
+        storage.close_for_pause(handle).await.expect("pause");
     }
 }

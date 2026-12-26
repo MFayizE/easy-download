@@ -214,6 +214,23 @@ it("deletes files without cancelling first, and says when one stays", async () =
   expect(show).toHaveBeenCalledWith(expect.stringContaining("1 file was not deleted"), "err");
 });
 
+it("shows the new name and folder of a running download that has moved", async () => {
+  const summary = { ...row("a"), filename: "film.iso", destDir: "E:/Films", downloadedBytes: 1 };
+  vi.spyOn(api, "getDownloadDetail").mockResolvedValue({ summary } as never);
+  const changed = vi.fn();
+  deck.onChanged = changed;
+  deck.event({ type: "state_changed", id: "a", from: "Running", to: "Running", tsMs: 1 });
+  await settled();
+  expect(deck.rowMap.get("a")).toMatchObject({
+    filename: "film.iso",
+    destDir: "E:/Films",
+    state: "Running",
+    downloadedBytes: 10,
+  });
+  expect(changed).toHaveBeenCalledWith("a");
+  expect(deck.logs.get("a")?.at(-1)).toContain("Moved to the chosen folder");
+});
+
 it("tells a download that tries again from one that waits for its turn", async () => {
   const summary = { ...row("a", "Queued"), errorCode: "INTERNAL_ERROR" };
   vi.spyOn(api, "getDownloadDetail").mockResolvedValue({ summary } as never);

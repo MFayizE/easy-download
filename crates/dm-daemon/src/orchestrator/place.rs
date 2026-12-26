@@ -1,20 +1,31 @@
 //! "Save as" for a download that already runs or is done: `POST /v1/downloads/{id}/relink` with
 //! `move_file`. A running transfer is never interrupted for it, because a one-time link would not
-//! survive that. The file is moved once it is complete.
+//! survive that.
+//!
+//! On the same volume a rename at the end is enough. To another volume a plain web download goes
+//! at once ([`DownloadManager::follow_place`]): the disk writer copies what is there while new data
+//! goes to both files, and then only the new file is left. Everything else, such as a stream or a
+//! torrent, is moved when it is complete.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use dm_core::error::StorageError;
 use dm_core::sanitize::{SafeDestPath, resolve_safe_dest};
-use dm_core::traits::MetadataStore as _;
+use dm_core::traits::{MetadataStore as _, PreparedFileHandle};
+use dm_db::PartialPlace;
 use dm_ipc::ApiError;
 use dm_platform::PlatformError;
 use dm_protocol::ErrorCode;
 use dm_protocol::v1::{DownloadState, FilePresence, RelinkResponse};
 use tokio::sync::{Mutex, MutexGuard};
-use tracing::warn;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
 
-use super::{DownloadManager, MEDIA_DB_KEY, db_to_api_error, watching};
+use super::{
+    DownloadManager, FOLDER_KEY, MEDIA_DB_KEY, db_to_api_error, storage_to_api_error, watching,
+};
 
 /// Settings key prefix of the path that a running download gets when it is complete. With a
 /// separator at its end it is only a folder, and the file keeps its name.
@@ -80,6 +91,10 @@ impl DownloadManager {
                 ));
             }
             _ => {
+                if let Some(total) = detail.summary.total_bytes.filter(|_| !is_media) {
+                    self.has_room(&detail.summary.dest_dir, wanted.dest_dir(), total)
+                        .await?;
+                }
                 let shown = std::ffi::OsStr::new(&detail.summary.filename);
                 let place = if !is_media {
                     wanted.final_path().to_string_lossy().into_owned()
@@ -95,6 +110,9 @@ impl DownloadManager {
                     .set_setting(&format!("{PLACE_KEY}:{id}"), place)
                     .await
                     .map_err(db_to_api_error)?;
+                if let Some(run) = self.running.lock().ok().as_ref().and_then(|m| m.get(id)) {
+                    run.place_chosen.notify_one();
+                }
                 wanted.final_path().to_string_lossy().into_owned()
             }
         };
@@ -103,6 +121,194 @@ impl DownloadManager {
             file_presence: FilePresence::Present,
             final_path,
         })
+    }
+
+    /// Refuses a folder on another volume that the whole file does not fit on.
+    async fn has_room(&self, current: &str, folder: &Path, total: u64) -> Result<(), ApiError> {
+        let storage = Arc::clone(&self.storage);
+        let (current, folder) = (PathBuf::from(current), folder.to_path_buf());
+        let checked = tokio::task::spawn_blocking(move || {
+            if !storage.on_other_volume(&current, &folder) {
+                return Ok(());
+            }
+            // A volume that cannot be asked is left to the write itself.
+            storage
+                .nearest_volume(&folder)
+                .map_or(Ok(()), |volume| storage.check_volume(&volume, total))
+        });
+        checked
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(|refused| {
+                let mut answer = storage_to_api_error(refused.clone());
+                // It is shown in the window that asks for the folder.
+                if let StorageError::InsufficientDiskSpace { needed, available } = refused {
+                    answer.envelope.error.message = format!(
+                        "There is not enough space on this drive. The file needs {}, and {} are free",
+                        in_units(needed),
+                        in_units(available)
+                    );
+                }
+                answer
+            })
+    }
+
+    pub(super) async fn has_chosen_place(&self, id: &str) -> bool {
+        let stored = self.store.get_setting(&format!("{PLACE_KEY}:{id}")).await;
+        matches!(stored, Ok(Some(_)))
+    }
+
+    /// The file that the user chose for a download that is not complete. `None` for a stream that
+    /// has no name yet.
+    pub(super) async fn chosen_place(&self, id: &str) -> Option<SafeDestPath> {
+        let stored = self.store.get_setting(&format!("{PLACE_KEY}:{id}")).await;
+        let place = stored
+            .ok()
+            .flatten()
+            .filter(|place| !place.ends_with(std::path::MAIN_SEPARATOR))?;
+        let place = safe_target(&place).ok()?;
+        (!self.is_watched(place.dest_dir())).then_some(place)
+    }
+
+    /// Runs beside the transfer of a web download and takes its file to another volume when the
+    /// user chooses one. Returns where the file is once `over` says that nothing more is written.
+    /// A copy that has begun then goes on to its end, unless `stop` says otherwise. What did not
+    /// work here is left to [`Self::settle_place`].
+    pub(super) async fn follow_place(
+        &self,
+        id: &str,
+        handle: &PreparedFileHandle,
+        total_bytes: Option<u64>,
+        over: &CancellationToken,
+        stop: &CancellationToken,
+    ) -> SafeDestPath {
+        let mut current = handle.dest.clone();
+        let chosen = self
+            .running
+            .lock()
+            .ok()
+            .and_then(|running| Some(Arc::clone(&running.get(id)?.place_chosen)))
+            .unwrap_or_default();
+        loop {
+            if let Some(wanted) = self.place_on_other_volume(id, &current).await {
+                let move_on = self.carry_over(id, handle, &current, wanted, total_bytes, stop);
+                match move_on.await {
+                    Ok(place) => current = place,
+                    Err(_) if stop.is_cancelled() => {}
+                    Err(error) => {
+                        warn!(download_id = %id, %error, "the file moves when it is complete");
+                    }
+                }
+            }
+            tokio::select! {
+                biased;
+                () = over.cancelled() => return current,
+                () = chosen.notified() => {}
+            }
+        }
+    }
+
+    async fn place_on_other_volume(
+        &self,
+        id: &str,
+        current: &SafeDestPath,
+    ) -> Option<SafeDestPath> {
+        let wanted = self.chosen_place(id).await?;
+        let storage = Arc::clone(&self.storage);
+        let (from, to) = (
+            current.dest_dir().to_path_buf(),
+            wanted.dest_dir().to_path_buf(),
+        );
+        let other = tokio::task::spawn_blocking(move || storage.on_other_volume(&from, &to));
+        other.await.unwrap_or(false).then_some(wanted)
+    }
+
+    /// At every moment the database names a partial file that has everything, so a crash loses
+    /// nothing.
+    async fn carry_over(
+        &self,
+        id: &str,
+        handle: &PreparedFileHandle,
+        current: &SafeDestPath,
+        wanted: SafeDestPath,
+        total_bytes: Option<u64>,
+        stop: &CancellationToken,
+    ) -> Result<SafeDestPath, String> {
+        let choosing = self.target_lock.lock().await;
+        let target = self
+            .free_target(id, wanted)
+            .await
+            .map_err(|(_, message)| message)?;
+        if let Ok(mut moving) = self.moving_to.lock() {
+            moving.insert(id.to_owned(), target.partial_path());
+        }
+        drop(choosing);
+        let moved = self
+            .copy_and_switch(id, handle, current, &target, total_bytes, stop)
+            .await;
+        if let Ok(mut moving) = self.moving_to.lock() {
+            moving.remove(id);
+        }
+        moved?;
+        info!(download_id = %id, "the running download goes on on the chosen drive");
+        // The windows read the row again, which has another name and folder now.
+        self.emit_state_change(id, DownloadState::Running, DownloadState::Running);
+        Ok(target)
+    }
+
+    async fn copy_and_switch(
+        &self,
+        id: &str,
+        handle: &PreparedFileHandle,
+        current: &SafeDestPath,
+        target: &SafeDestPath,
+        total_bytes: Option<u64>,
+        stop: &CancellationToken,
+    ) -> Result<(), String> {
+        let mut copied = self
+            .storage
+            .begin_move(handle, target.clone(), total_bytes)
+            .await
+            .map_err(|e| e.to_string())?;
+        let whole = tokio::select! {
+            biased;
+            () = stop.cancelled() => Err("the transfer has stopped".to_owned()),
+            answer = &mut copied => match answer {
+                Ok(result) => result.map_err(|e| e.to_string()),
+                Err(_) => Err("the disk writer has stopped".to_owned()),
+            },
+        };
+        let switched = match whole {
+            Ok(()) => self.record_partial(id, target).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = switched {
+            let _ = self.storage.end_move(handle, false).await;
+            return Err(error);
+        }
+        if let Err(error) = self.storage.end_move(handle, true).await {
+            // The new file failed in the last moment. The first one has everything.
+            self.record_partial(id, current).await?;
+            return Err(error.to_string());
+        }
+        Ok(())
+    }
+
+    async fn record_partial(&self, id: &str, target: &SafeDestPath) -> Result<(), String> {
+        let final_path = target.final_path();
+        let name = final_path.file_name().unwrap_or_default();
+        let place = PartialPlace {
+            dest_dir: target.dest_dir().to_string_lossy().into_owned(),
+            filename: name.to_string_lossy().into_owned(),
+            temp_path: target.partial_path().to_string_lossy().into_owned(),
+            final_path: final_path.to_string_lossy().into_owned(),
+        };
+        self.store
+            .record_partial_place(id, place, &format!("{FOLDER_KEY}:{id}"))
+            .await
+            .map_err(|e| e.to_string())?;
+        self.remember_folder(id, target.dest_dir());
+        Ok(())
     }
 
     /// Where the file of a download is that has just been marked complete. The caller holds the
@@ -153,6 +359,16 @@ impl DownloadManager {
             .await
             .map_err(|e| e.to_string())?;
         Ok(path)
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn in_units(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_048_576.0;
+    if mb < 1024.0 {
+        format!("{mb:.1} MiB")
+    } else {
+        format!("{:.1} GiB", mb / 1024.0)
     }
 }
 
