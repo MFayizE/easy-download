@@ -68,6 +68,7 @@ import type {
   RecentHandoff,
   StatusSummary,
 } from "../src/lib/types";
+import { SKIP_MESSAGE, SKIP_SCRIPT_FILE, SKIP_SCRIPT_ID, SkipNext } from "../src/lib/skipKey";
 import { readVideoMessage, VIDEO_SCRIPT_FILE, VIDEO_SCRIPT_ID } from "../src/lib/videoOffer";
 import { answerVideo, type InspectResult, type SendResult, type VideoDeps } from "../src/lib/videoRequests";
 
@@ -104,7 +105,8 @@ let cachedStatus: StatusSummary = {
 let cacheWriteChain: Promise<void> = Promise.resolve();
 let pausedChain: Promise<void> = Promise.resolve();
 let autoStarting: Promise<boolean> | null = null;
-let videoButtonChain: Promise<void> = Promise.resolve();
+const skipNext = new SkipNext();
+let pageScriptsChain: Promise<void> = Promise.resolve();
 let settingsChain: Promise<unknown> = Promise.resolve();
 let memoryMethodCache: MethodCacheState = emptyMethodCache();
 let methodCacheReady: Promise<void> = Promise.resolve();
@@ -257,44 +259,44 @@ async function hasOptionalPermissions(): Promise<{ allUrls: boolean; cookies: bo
   }
 }
 
-/** Puts the button script into the pages, or takes it out, as the setting and the site access say. */
-function syncVideoButton(): Promise<void> {
-  videoButtonChain = videoButtonChain
+/** Puts the scripts into the pages, or takes them out, as the settings and the site access say. */
+function syncPageScripts(): Promise<void> {
+  pageScriptsChain = pageScriptsChain
     .then(async () => {
-      const [settings, { allUrls }, registered] = await Promise.all([
-        loadSettings(),
-        hasOptionalPermissions(),
-        browser.scripting.getRegisteredContentScripts({ ids: [VIDEO_SCRIPT_ID] }),
-      ]);
-      const wanted = settings.videoButton && allUrls;
-      if (wanted === registered.length > 0) return;
-      if (!wanted) {
-        // A page that is open keeps the script, but it gets no offer any more.
-        await browser.scripting.unregisterContentScripts({ ids: [VIDEO_SCRIPT_ID] });
-        return;
-      }
-      await browser.scripting.registerContentScripts([
-        {
-          id: VIDEO_SCRIPT_ID,
-          js: [VIDEO_SCRIPT_FILE],
-          matches: ["<all_urls>"],
-          allFrames: true,
-          runAt: "document_idle",
-          persistAcrossSessions: true,
-        },
-      ]);
-      const open = await browser.tabs.query({ url: "<all_urls>", discarded: false });
-      await Promise.all(
-        open.map(({ id }) =>
-          // Some pages, such as those of the extension store, refuse every script.
-          browser.scripting
-            .executeScript({ target: { tabId: id ?? -1, allFrames: true }, files: [`/${VIDEO_SCRIPT_FILE}`] })
-            .catch(() => {}),
-        ),
-      );
+      const [settings, { allUrls }] = await Promise.all([loadSettings(), hasOptionalPermissions()]);
+      await syncPageScript(VIDEO_SCRIPT_ID, VIDEO_SCRIPT_FILE, "document_idle", allUrls && settings.videoButton);
+      // A click can come before the page is complete.
+      await syncPageScript(SKIP_SCRIPT_ID, SKIP_SCRIPT_FILE, "document_start", allUrls && settings.captureEnabled);
     })
     .catch(() => {});
-  return videoButtonChain;
+  return pageScriptsChain;
+}
+
+async function syncPageScript(
+  id: string,
+  file: typeof VIDEO_SCRIPT_FILE | typeof SKIP_SCRIPT_FILE,
+  runAt: "document_start" | "document_idle",
+  wanted: boolean,
+): Promise<void> {
+  const registered = await browser.scripting.getRegisteredContentScripts({ ids: [id] });
+  if (wanted === registered.length > 0) return;
+  if (!wanted) {
+    // A page that is open keeps the script, but its messages do nothing any more.
+    await browser.scripting.unregisterContentScripts({ ids: [id] });
+    return;
+  }
+  await browser.scripting.registerContentScripts([
+    { id, js: [file], matches: ["<all_urls>"], allFrames: true, runAt, persistAcrossSessions: true },
+  ]);
+  const open = await browser.tabs.query({ url: "<all_urls>", discarded: false });
+  await Promise.all(
+    open.map((tab) =>
+      // Some pages, such as those of the extension store, refuse every script.
+      browser.scripting
+        .executeScript({ target: { tabId: tab.id ?? -1, allFrames: true }, files: [`/${file}`] })
+        .catch(() => {}),
+    ),
+  );
 }
 
 /** Shows a capture result, or clears the last one. */
@@ -998,6 +1000,8 @@ async function handleDownload(rawItem: DownloadLike, letGo: () => void): Promise
     return;
   }
 
+  if (skipNext.take()) return;
+
   const [settings, bypassNextUntil] = await Promise.all([
     loadSettings(),
     loadBypassNextUntil(),
@@ -1098,7 +1102,7 @@ export default defineBackground(() => {
     void registerContextMenus();
     void updateBadge();
     // The browser forgets registered scripts when the extension gets a new version.
-    void syncVideoButton();
+    void syncPageScripts();
     if (reason === "install") {
       void startWithBrowser();
       void browser.tabs.create({ url: browser.runtime.getURL("/welcome.html") }).catch(() => {});
@@ -1125,12 +1129,12 @@ export default defineBackground(() => {
 
   browser.permissions.onAdded.addListener(() => {
     listenToRequests();
-    void syncVideoButton();
+    void syncPageScripts();
   });
 
   // Without the permission nothing is detected, so what was found before goes as well.
   browser.permissions.onRemoved.addListener(() => {
-    void syncVideoButton();
+    void syncPageScripts();
     void browser.permissions
       .contains({ origins: ["<all_urls>"] })
       .then((granted) => {
@@ -1199,10 +1203,15 @@ export default defineBackground(() => {
     }
   });
 
-  // The button on videos. Its script runs in pages, so it can ask for this and for nothing else.
+  // The scripts in the pages: Alt and a click, and the button on videos. They can ask for this and for
+  // nothing else.
   browser.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     const tabId = sender.tab?.id;
     if (sender.id !== browser.runtime.id || tabId === undefined || isTrustedSender(sender)) return false;
+    if ((msg as { type?: unknown } | null)?.type === SKIP_MESSAGE) {
+      skipNext.arm();
+      return false;
+    }
     const video = readVideoMessage(msg);
     if (!video) return false;
     const asker = { tabId, frameId: sender.frameId, url: sender.url, tabUrl: sender.tab?.url };
@@ -1228,17 +1237,17 @@ export default defineBackground(() => {
             ...sanitizeSettings(req.settings),
             videoButtonMutedHosts,
           }));
-          await Promise.all([updateBadge(), syncVideoButton()]);
+          await Promise.all([updateBadge(), syncPageScripts()]);
           return next;
         }
         case "toggle_capture": {
           const next = await changeSettings((s) => ({ ...s, captureEnabled: Boolean(req.enabled) }));
-          await updateBadge();
+          await Promise.all([updateBadge(), syncPageScripts()]);
           return next;
         }
         case "toggle_video_button": {
           const next = await changeSettings((s) => ({ ...s, videoButton: Boolean(req.enabled) }));
-          await syncVideoButton();
+          await syncPageScripts();
           return next;
         }
         case "unmute_video_host": {
