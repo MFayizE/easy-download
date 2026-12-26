@@ -63,6 +63,7 @@
       }
     },
     "macOS": {
+      "signingIdentity": "-",
       "dmg": {
         "background": "macos/dmg-background.png",
         "windowSize": { "width": 660, "height": 400 },

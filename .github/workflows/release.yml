@@ -254,6 +254,21 @@ jobs:
           npm ci --ignore-scripts
           npx tauri build --target "${{ matrix.target }}" ${{ matrix.bundles_arg }}
 
+      - name: Check the seal of the macOS app
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          # The app has an ad-hoc signature. Without one, macOS calls a downloaded app "damaged" on
+          # Apple silicon and offers no way to open it.
+          APP="apps/desktop/src-tauri/target/${TARGET}/release/bundle/macos/Downdeck.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign --display --verbose=2 "$APP" 2>&1 | tee /tmp/seal.txt
+          grep -q "^Signature=adhoc" /tmp/seal.txt
+          grep -q "^Sealed Resources version=2" /tmp/seal.txt
+
       - name: Collect release artifacts & enforce < 20 MB installer size gate
         shell: bash
         env:
