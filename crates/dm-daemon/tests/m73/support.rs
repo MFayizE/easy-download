@@ -208,6 +208,8 @@ pub struct Faults {
     pub cut_every: Option<usize>,
     /// Body bytes written so far; only counted.
     pub sent: AtomicU64,
+    /// First and last byte of every answer to a `GET`.
+    pub asked: Mutex<Vec<(u64, u64)>>,
 }
 
 /// Serves `size` bytes under every name, with ranges, and an HLS playlist under `index.m3u8` whose
@@ -312,6 +314,7 @@ async fn answer(
         );
         stream.write_all(answer.as_bytes()).await?;
         if head.starts_with("get ") {
+            faults.asked.lock().unwrap().push((start, end));
             let cut = faults.cut_every.is_some_and(|n| number % n == n - 1);
             let length = if cut { length / 2 } else { length };
             send(&mut stream, length, audio, faults).await?;

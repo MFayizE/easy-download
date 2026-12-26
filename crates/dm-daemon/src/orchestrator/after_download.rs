@@ -30,7 +30,7 @@ use tracing::warn;
 
 use super::handoff::is_deceptive;
 use super::unpacking::Plan;
-use super::{DownloadManager, EphemeralJobConfig, db_to_api_error, now_epoch_ms};
+use super::{DownloadManager, EphemeralJobConfig, FOLDER_KEY, db_to_api_error, now_epoch_ms};
 
 /// Settings key prefix of a download's [`SignatureRecord`].
 pub(super) const SIGNATURE_KEY: &str = "dl_sig";
@@ -811,19 +811,33 @@ impl DownloadManager {
             .unwrap_or_default();
         let dest =
             resolve_safe_dest(folder, &name).map_err(|e| (e.to_error_code(), e.to_string()))?;
+        self.pin_folder(id, folder).await?;
+        Ok(dest)
+    }
+
+    /// Later runs of the job use `folder`, also after a restart of the daemon.
+    pub(super) async fn pin_folder(
+        &self,
+        id: &str,
+        folder: &Path,
+    ) -> Result<(), (ErrorCode, String)> {
         self.store
             .set_setting(
-                &format!("dl_dest:{id}"),
+                &format!("{FOLDER_KEY}:{id}"),
                 folder.to_string_lossy().into_owned(),
             )
             .await
             .map_err(|e| (e.to_error_code(), e.to_string()))?;
+        self.remember_folder(id, folder);
+        Ok(())
+    }
+
+    pub(super) fn remember_folder(&self, id: &str, folder: &Path) {
         if let Ok(mut map) = self.ephemeral.lock()
             && let Some(config) = map.get_mut(id)
         {
             config.explicit_dest_dir = Some(folder.to_path_buf());
         }
-        Ok(dest)
     }
 
     pub(super) fn tell_overflow(&self, id: &str, category: &str, folder: &Path) {

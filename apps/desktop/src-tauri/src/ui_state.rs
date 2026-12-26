@@ -155,6 +155,10 @@ pub struct UiPreferencesView {
     /// The user closed the welcome card of the empty list.
     pub first_run_dismissed: bool,
     pub ask_where_to_save: bool,
+    /// A window shows the progress of new downloads.
+    pub show_progress: bool,
+    /// That window closes by itself after its last download.
+    pub close_progress_when_done: bool,
     /// The user has closed the start screen, which is shown once.
     pub welcome_seen: bool,
     /// Those that the user agreed to and that are not installed yet.
@@ -182,6 +186,8 @@ pub struct UiPreferencesPatch {
     pub metered_offer_seen: Option<bool>,
     pub first_run_dismissed: Option<bool>,
     pub ask_where_to_save: Option<bool>,
+    pub show_progress: Option<bool>,
+    pub close_progress_when_done: Option<bool>,
     pub welcome_seen: Option<bool>,
     pub helpers_wanted: Option<Vec<String>>,
 }
@@ -243,6 +249,10 @@ pub struct UiState {
     pub first_run_dismissed: bool,
     /// Ask for the folder of each download that comes from the browser.
     pub ask_where_to_save: bool,
+    pub show_progress: bool,
+    pub close_progress_when_done: bool,
+    /// Where the user left the progress window.
+    pub progress_pos: Option<(i32, i32)>,
     #[serde(default)]
     pub welcome_seen: bool,
     #[serde(default)]
@@ -274,6 +284,9 @@ impl Default for UiState {
             metered_offer_seen: false,
             first_run_dismissed: false,
             ask_where_to_save: true,
+            show_progress: true,
+            close_progress_when_done: false,
+            progress_pos: None,
             welcome_seen: false,
             helpers_wanted: Vec::new(),
             tray_hint_shown: false,
@@ -377,22 +390,70 @@ pub const EXTRACT_HEIGHT: f64 = 66.0;
 /// Width and height of the Drop Basket in logical pixels: a header, a hint and five downloads.
 pub const BASKET_SIZE: (f64, f64) = (280.0, 184.0);
 
-/// Validates a saved floating Drop Basket position against attached monitors.
+/// First inner size of the progress window, in logical pixels: one download that loads. The window then
+/// follows the height of what it holds.
+pub const PROGRESS_SIZE: (f64, f64) = (460.0, 292.0);
+/// About what the title bar and the edges add. The window gets its exact place when it is there.
+pub const PROGRESS_FRAME: (f64, f64) = (16.0, 39.0);
+/// The heights that the progress window may have.
+pub const PROGRESS_HEIGHTS: (f64, f64) = (140.0, 620.0);
+/// Space between the progress window and the edges of the screen.
+const CORNER_MARGIN: f64 = 12.0;
+
+/// Puts a small window wholly on the monitor where the user left it. `None`: that place is gone. All
+/// values are physical pixels.
 #[must_use]
-pub fn validate_basket_position(
-    saved: Option<(i32, i32)>,
+pub fn place_small(
+    (x, y): (i32, i32),
+    (width, height): (u32, u32),
     monitors: &[MonitorRect],
 ) -> Option<(i32, i32)> {
-    let (x, y) = saved?;
-    let rect = WindowGeometry {
-        x,
-        y,
-        width: BASKET_SIZE.0,
-        height: BASKET_SIZE.1,
-        maximized: false,
-        scale_factor: 1.0,
+    let (left, top) = (i64::from(x), i64::from(y));
+    let (width, height) = (i64::from(width), i64::from(height));
+    let (_, monitor) = monitors
+        .iter()
+        .map(|m| {
+            let w = overlap(left, left + width, i64::from(m.x), m.right());
+            let h = overlap(top, top + height, i64::from(m.y), m.bottom());
+            ((w, h), m)
+        })
+        .filter(|((w, h), _)| *w >= MIN_VISIBLE_PX && *h >= MIN_VISIBLE_PX)
+        .max_by_key(|((w, h), _)| w * h)?;
+    Some((
+        keep_inside(left, width, i64::from(monitor.x), monitor.right()),
+        keep_inside(top, height, i64::from(monitor.y), monitor.bottom()),
+    ))
+}
+
+/// The start of something `size` long that begins at `at` and has to lie between `from` and `to`.
+fn keep_inside(at: i64, size: i64, from: i64, to: i64) -> i32 {
+    let inside = at.min(to - size).max(from);
+    i32::try_from(inside).unwrap_or_default()
+}
+
+/// The lower right corner of a monitor, above the clock.
+#[must_use]
+pub fn corner((width, height): (u32, u32), monitor: &MonitorRect) -> (i32, i32) {
+    #[allow(clippy::cast_possible_truncation)]
+    let margin = (CORNER_MARGIN * monitor.scale_factor).round() as i64;
+    let place = |to: i64, size: u32, from: i32| {
+        let size = i64::from(size);
+        keep_inside(to - margin - size, size, i64::from(from), to)
     };
-    validate_geometry(Some(&rect), monitors).position
+    (
+        place(monitor.right(), width, monitor.x),
+        place(monitor.bottom(), height, monitor.y),
+    )
+}
+
+/// The new top of a window whose height changes: in the lower half of the screen its lower edge stays
+/// where it is, otherwise its upper edge.
+#[must_use]
+pub fn top_after_resize(top: i32, before: u32, after: u32, monitor: &MonitorRect) -> i32 {
+    let (top, before, after) = (i64::from(top), i64::from(before), i64::from(after));
+    let is_low = 2 * top + before > i64::from(monitor.y) + monitor.bottom();
+    let wanted = if is_low { top + before - after } else { top };
+    keep_inside(wanted, after, i64::from(monitor.y), monitor.bottom())
 }
 
 /// Validates saved geometry against the currently attached monitors (`monitors[0]` should be the
@@ -539,6 +600,8 @@ impl From<UiState> for UiPreferencesView {
             metered_offer_seen: state.metered_offer_seen,
             first_run_dismissed: state.first_run_dismissed,
             ask_where_to_save: state.ask_where_to_save,
+            show_progress: state.show_progress,
+            close_progress_when_done: state.close_progress_when_done,
             welcome_seen: state.welcome_seen,
             helpers_wanted: state.helpers_wanted,
         }
@@ -629,6 +692,32 @@ impl UiStore {
     pub fn set_asks_where_to_save(&self, ask: bool) {
         if let Ok(mut g) = self.inner.lock() {
             g.state.ask_where_to_save = ask;
+        }
+    }
+
+    /// Silent mode never opens a window.
+    #[must_use]
+    pub fn shows_progress(&self) -> bool {
+        self.inner
+            .lock()
+            .is_ok_and(|g| g.state.show_progress && !g.state.silent_mode)
+    }
+
+    #[must_use]
+    pub fn closes_progress_when_done(&self) -> bool {
+        self.inner
+            .lock()
+            .is_ok_and(|g| g.state.close_progress_when_done)
+    }
+
+    #[must_use]
+    pub fn progress_pos(&self) -> Option<(i32, i32)> {
+        self.inner.lock().ok().and_then(|g| g.state.progress_pos)
+    }
+
+    pub fn set_progress_pos(&self, pos: (i32, i32)) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.state.progress_pos = Some(pos);
         }
     }
 
@@ -736,6 +825,12 @@ impl UiStore {
             if let Some(ask) = patch.ask_where_to_save {
                 g.state.ask_where_to_save = ask;
             }
+            if let Some(show) = patch.show_progress {
+                g.state.show_progress = show;
+            }
+            if let Some(close) = patch.close_progress_when_done {
+                g.state.close_progress_when_done = close;
+            }
             if let Some(asked) = patch.welcome_seen {
                 g.state.welcome_seen = asked;
             }
@@ -835,11 +930,62 @@ mod tests {
     fn drop_basket_position_uses_its_real_size() {
         assert_eq!(BASKET_SIZE, (280.0, 184.0));
         let monitors = [monitor(0, 0, 1920, 1080, 1.0)];
-        let keep = |x, y| validate_basket_position(Some((x, y)), &monitors).is_some();
-        // At least 64 pixels must stay visible: 184 - 64 above, 280 - 64 to the left.
-        assert!(keep(100, -120) && keep(-216, 100));
-        assert!(!keep(100, -121) && !keep(-217, 100));
-        assert!(validate_basket_position(None, &monitors).is_none());
+        let place = |x, y| place_small((x, y), (280, 184), &monitors);
+        // At least 64 pixels must have been visible: 184 - 64 above, 280 - 64 to the left.
+        assert_eq!(place(100, -120), Some((100, 0)));
+        assert_eq!(place(-216, 100), Some((0, 100)));
+        assert_eq!(place(100, -121), None);
+        assert_eq!(place(-217, 100), None);
+        // At the edge of the screen it stays where the user put it.
+        assert_eq!(place(1640, 896), Some((1640, 896)));
+        assert_eq!(place(1700, 1000), Some((1640, 896)));
+    }
+
+    #[test]
+    fn progress_window_starts_above_the_clock_and_keeps_its_lower_edge() {
+        let work = monitor(0, 0, 1920, 1040, 1.0);
+        let large = monitor(1920, 0, 3840, 2080, 2.0);
+        assert_eq!(corner((476, 331), &work), (1432, 697));
+        assert_eq!(corner((952, 662), &large), (4784, 1394));
+        // The place on a monitor that is gone.
+        assert_eq!(place_small((4784, 1394), (952, 662), &[work]), None);
+
+        // Low on the screen it grows upwards, high on the screen downwards.
+        assert_eq!(top_after_resize(697, 331, 431, &work), 597);
+        assert_eq!(top_after_resize(597, 431, 331, &work), 697);
+        assert_eq!(top_after_resize(100, 331, 431, &work), 100);
+        // It never leaves the screen, and a window that is too high shows its upper edge.
+        assert_eq!(top_after_resize(300, 331, 900, &work), 140);
+        assert_eq!(top_after_resize(300, 331, 2000, &work), 0);
+    }
+
+    #[test]
+    fn progress_is_shown_unless_switched_off_or_silent() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join(FILE_NAME);
+        // The file of an older version.
+        let mut older = serde_json::to_value(UiState::default()).expect("state");
+        let fields = older.as_object_mut().expect("object");
+        for new in ["show_progress", "close_progress_when_done", "progress_pos"] {
+            assert!(fields.remove(new).is_some(), "{new}");
+        }
+        fs::write(&path, older.to_string()).expect("write");
+        let store = UiStore::load(path.clone());
+        assert!(store.shows_progress());
+        assert!(!store.closes_progress_when_done());
+        store.set_silent_mode(true);
+        assert!(!store.shows_progress());
+        store.set_silent_mode(false);
+
+        store.set_progress_pos((12, 34));
+        let change = r#"{"showProgress":false,"closeProgressWhenDone":true}"#;
+        let view = store
+            .apply_preferences_patch(serde_json::from_str(change).expect("change"))
+            .expect("saved");
+        assert!(!view.show_progress && view.close_progress_when_done);
+        let again = UiStore::load(path);
+        assert!(!again.shows_progress() && again.closes_progress_when_done());
+        assert_eq!(again.progress_pos(), Some((12, 34)));
     }
 
     #[test]

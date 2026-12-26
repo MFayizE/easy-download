@@ -625,6 +625,13 @@ export class Deck {
     const notices = this.#notices;
     switch (evt.type) {
       case "state_changed":
+        if (evt.from === evt.to) {
+          // The user chose another drive, and the running download goes on there.
+          this.#log(evt.id, "Moved to the chosen folder");
+          void this.#readPlace(evt.id);
+          this.onChanged(evt.id);
+          break;
+        }
         this.#patch(evt.id, {
           state: evt.to,
           pauseReason: null,
@@ -684,7 +691,7 @@ export class Deck {
           notices.announce(text);
           notices.notify(text);
         }
-        void this.#readFolder(evt.id);
+        void this.#readPlace(evt.id);
         break;
     }
   }
@@ -754,11 +761,11 @@ export class Deck {
     }
   }
 
-  /** Events carry no path, so a new folder is read from the download. */
-  async #readFolder(id: string): Promise<void> {
+  /** Events carry no path, so a new folder and name are read from the download. */
+  async #readPlace(id: string): Promise<void> {
     try {
       const { summary } = await api.getDownloadDetail(id);
-      this.#patch(id, { destDir: summary.destDir });
+      this.#patch(id, { destDir: summary.destDir, filename: summary.filename });
     } catch {
       // The next resync brings the folder.
     }

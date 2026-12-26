@@ -379,6 +379,7 @@
       }),
       api.onSilentModeChanged((silent) => (prefs.silentMode = silent)),
       api.onAskWhereToSaveChanged((ask) => (prefs.askWhereToSave = ask)),
+      api.onShowProgressChanged((show) => (prefs.showProgress = show)),
       api.onExternalUrls((urls) => {
         if (urls[0]) openAdd(urls[0]);
       }),

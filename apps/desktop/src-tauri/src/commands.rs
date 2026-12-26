@@ -30,7 +30,9 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::daemon::{ConnectionState, Supervisor, public_reason};
+use crate::progress_window::{self, ArrangeProgressArgs, ProgressOptionsArgs, ProgressWindowView};
 use crate::save_prompt::{self, FinishSaveArgs, SavePromptView};
+use crate::startup::{self, StartupView};
 use crate::state::{AppState, BasketItemView, PortableInfo};
 use crate::ui_state::{ThemePref, UiPreferencesPatch, UiPreferencesView};
 use crate::validate::{
@@ -1726,7 +1728,8 @@ pub async fn update_schedule(
 }
 
 #[tauri::command]
-pub fn set_inspected_download(
+pub fn set_inspected_download<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
     state: State<'_, AppState>,
     args: SetInspectedArgs,
 ) -> Result<(), CommandError> {
@@ -1736,9 +1739,7 @@ pub fn set_inspected_download(
         .map(validate_download_id)
         .transpose()?
         .map(str::to_owned);
-    if let Ok(mut guard) = state.inspected_id.lock() {
-        *guard = validated;
-    }
+    state.inspect(window.label(), validated);
     Ok(())
 }
 
@@ -1805,7 +1806,12 @@ pub async fn finish_save_prompt<R: Runtime>(
     args: FinishSaveArgs,
 ) -> Result<(), CommandError> {
     let stop_asking = args.stop_asking;
-    save_prompt::finish(&state, args).await?;
+    let asked = state.save_prompt.open_ids();
+    let finished = save_prompt::finish(&state, args).await;
+    let open = state.save_prompt.open_ids();
+    let answered = asked.into_iter().filter(|id| !open.contains(id)).collect();
+    progress_window::follow(&app, answered);
+    finished?;
     if stop_asking {
         let _ = app.emit("ask-where-to-save-changed", false);
     }
@@ -1821,6 +1827,90 @@ pub async fn discard_save_prompt<R: Runtime>(
     save_prompt::discard(&state).await?;
     save_prompt::close_if_done(&app);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn get_progress_window(
+    state: State<'_, AppState>,
+) -> Result<ProgressWindowView, CommandError> {
+    progress_window::view(&state).await
+}
+
+/// The window follows its content: height, title and the bar in the task bar.
+#[tauri::command(async)]
+pub fn arrange_progress_window<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    args: ArrangeProgressArgs,
+) {
+    let _ = window.set_title(&progress_window::clean_title(&args.title));
+    let _ = window.set_progress_bar(progress_window::task_bar(args.percent, args.standing));
+    let _ = crate::window::fit_progress_window(&window, args.height);
+}
+
+#[tauri::command]
+pub fn set_progress_options<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    args: ProgressOptionsArgs,
+) -> Result<(), CommandError> {
+    let patch = UiPreferencesPatch {
+        close_progress_when_done: args.close_when_done,
+        show_progress: args.show,
+        ..UiPreferencesPatch::default()
+    };
+    state
+        .ui
+        .apply_preferences_patch(patch)
+        .map_err(|_| CommandError::Internal {
+            message: "This choice could not be saved.".to_owned(),
+        })?;
+    if let Some(show) = args.show {
+        let _ = app.emit("show-progress-changed", show);
+    }
+    Ok(())
+}
+
+/// Takes a download out of the progress window, or closes the window. The downloads go on.
+#[tauri::command]
+pub fn dismiss_progress<R: Runtime>(
+    app: AppHandle<R>,
+    args: SetInspectedArgs,
+) -> Result<(), CommandError> {
+    match args.id.as_deref().map(validate_download_id).transpose()? {
+        Some(id) => progress_window::forget(&app, id),
+        None => crate::window::destroy_progress_window(&app),
+    }
+    Ok(())
+}
+
+/// Runs off the main thread, see [`toggle_drop_basket`].
+#[tauri::command(async)]
+pub fn open_downdeck<R: Runtime>(app: AppHandle<R>) -> Result<(), CommandError> {
+    crate::window::show_main_window(&app).map_err(|_| CommandError::Internal {
+        message: "The window of Downdeck could not be opened.".to_owned(),
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SpeedLimitArgs {
+    /// `None`: no limit.
+    pub max_bps: Option<u64>,
+}
+
+/// The one setting that the progress window can change.
+#[tauri::command]
+pub async fn set_speed_limit(
+    state: State<'_, AppState>,
+    args: SpeedLimitArgs,
+) -> Result<(), CommandError> {
+    let patch = SettingsPatchDto {
+        global_max_bps: Some(args.max_bps),
+        ..SettingsPatchDto::default()
+    };
+    update_settings_impl(&state.supervisor, patch)
+        .await
+        .map(|_| ())
 }
 
 #[tauri::command]
@@ -1865,6 +1955,7 @@ pub fn update_ui_preferences<R: Runtime>(
 ) -> Result<UiPreferencesView, CommandError> {
     let silent_changed = patch.silent_mode;
     let theme_changed = patch.theme;
+    let shows_progress = patch.show_progress;
     let updated = state
         .ui
         .apply_preferences_patch(patch)
@@ -1876,6 +1967,9 @@ pub fn update_ui_preferences<R: Runtime>(
     }
     if let Some(theme) = theme_changed {
         let _ = app.emit("theme-changed", theme);
+    }
+    if shows_progress == Some(false) {
+        crate::window::destroy_progress_window(&app);
     }
     Ok(updated)
 }
@@ -3293,6 +3387,26 @@ pub fn set_clipboard_monitor<R: Runtime>(
         })?;
     state.clipboard.set_enabled(&app, args.enabled);
     Ok(args.enabled)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StartWithComputerArgs {
+    pub enabled: bool,
+}
+
+#[tauri::command]
+pub fn get_start_with_computer(state: State<'_, AppState>) -> StartupView {
+    startup::view(state.portable.portable)
+}
+
+#[tauri::command]
+pub fn set_start_with_computer(
+    state: State<'_, AppState>,
+    args: StartWithComputerArgs,
+) -> Result<StartupView, CommandError> {
+    startup::set(state.portable.portable, args.enabled)
+        .map_err(|message| CommandError::Internal { message })
 }
 
 const MAX_OPENSSH_PUBKEY_BYTES: usize = 4096;

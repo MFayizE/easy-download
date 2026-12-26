@@ -36,6 +36,13 @@ export function formatPostproc(status: string, message?: string | null): string 
   return [label, message].filter(Boolean).join(": ");
 }
 
+const WENT_WELL = ["running", "ok", "extracted", "converted"];
+
+/** The work on a complete file ended with something that the user has to know. */
+export function needsAttention(status: string | null): boolean {
+  return status !== null && !WENT_WELL.includes(status);
+}
+
 /** What is done with a file now, short enough for the list. */
 export function shortWork(doing: string): string {
   const percent = /(\d+) %$/.exec(doing)?.[1];

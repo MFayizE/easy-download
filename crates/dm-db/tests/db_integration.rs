@@ -6,8 +6,8 @@ use std::time::Instant;
 use dm_core::scheduler::BLOCK_SIZE;
 use dm_core::traits::{MetadataStore, SegmentCheckpoint, VerifiedBlockCv};
 use dm_db::{
-    DbConfig, MIN_SAFE_SQLITE_VERSION_NUMBER, NewDownloadRecord, PartialAuditResult, RecoveryHooks,
-    SqliteStore, sqlite_version_number, sqlite_version_string,
+    DbConfig, MIN_SAFE_SQLITE_VERSION_NUMBER, NewDownloadRecord, PartialAuditResult, PartialPlace,
+    RecoveryHooks, SqliteStore, sqlite_version_number, sqlite_version_string,
 };
 use dm_platform::resolve_app_dirs;
 use dm_protocol::v1::{DownloadState, FilePresence, ListFilter, PriorityMode};
@@ -876,4 +876,46 @@ async fn an_interrupted_stream_assembly_is_resumable_not_corrupted() {
         store.stream_segments("stream-1").await.expect("none").len(),
         0
     );
+}
+
+#[tokio::test]
+async fn the_place_of_a_partial_file_and_its_folder_change_together() {
+    let dir = TempDir::new().expect("tempdir");
+    let (store, _) = SqliteStore::open(DbConfig::new(dir.path().join("place.db"))).expect("open");
+    let row = sample_record(
+        Some("moved"),
+        "https://e.test/film",
+        "film.mkv",
+        "/downloads",
+    );
+    store.insert_download(row).await.expect("insert");
+    let place = || PartialPlace {
+        dest_dir: "/other".to_owned(),
+        filename: "holiday.mkv".to_owned(),
+        temp_path: "/other/holiday.mkv.ddpart".to_owned(),
+        final_path: "/other/holiday.mkv".to_owned(),
+    };
+    store
+        .record_partial_place("moved", place(), "folder:moved")
+        .await
+        .expect("record");
+    let now = store.get_download("moved").await.expect("row").summary;
+    assert_eq!(
+        (now.dest_dir.as_str(), now.filename.as_str()),
+        ("/other", "holiday.mkv")
+    );
+    assert_eq!(now.final_path.as_deref(), Some("/other/holiday.mkv"));
+    assert_eq!(now.state, DownloadState::Queued);
+    let folder = async |key: &str| store.get_setting(key).await.expect("setting");
+    assert_eq!(folder("folder:moved").await.as_deref(), Some("/other"));
+
+    // Nothing is left of a change that did not find its row.
+    let gone = store
+        .record_partial_place("gone", place(), "folder:gone")
+        .await;
+    assert!(
+        matches!(gone, Err(dm_core::error::DbError::NotFound(_))),
+        "{gone:?}"
+    );
+    assert_eq!(folder("folder:gone").await, None);
 }

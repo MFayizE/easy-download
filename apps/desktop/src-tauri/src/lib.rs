@@ -9,6 +9,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod arrival;
 pub mod bench_ui;
 pub mod bridge;
 pub mod clipboard;
@@ -19,7 +20,9 @@ mod helper_choice;
 pub mod lifecycle;
 pub mod notifications;
 pub mod portable;
+pub mod progress_window;
 pub mod save_prompt;
+pub mod startup;
 pub mod state;
 pub mod tray;
 pub mod ui_state;
@@ -164,6 +167,12 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::pick_save_folder,
             commands::finish_save_prompt,
             commands::discard_save_prompt,
+            commands::get_progress_window,
+            commands::arrange_progress_window,
+            commands::set_progress_options,
+            commands::dismiss_progress,
+            commands::open_downdeck,
+            commands::set_speed_limit,
             commands::take_pending_urls,
             commands::check_for_updates,
             commands::download_update,
@@ -190,6 +199,8 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::trigger_power_action_now,
             commands::get_clipboard_monitor,
             commands::set_clipboard_monitor,
+            commands::get_start_with_computer,
+            commands::set_start_with_computer,
             commands::get_network_settings,
             commands::update_network_settings,
             commands::list_network_interfaces,
@@ -267,7 +278,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
                 sup_for_connect.connect().await;
                 let bridge = bridge::EventBridge::start(bridge_app, sup_for_bridge);
                 if app_handle.get_webview_window(window::MAIN_LABEL).is_none() {
-                    bridge.set_window_visible(false);
+                    bridge.set_main_visible(false);
                 }
                 if let Some(state) = app_handle.try_state::<AppState>()
                     && let Ok(mut guard) = state.bridge.lock()
@@ -303,6 +314,9 @@ fn update_browser_files(app_mode: &dm_platform::AppMode) {
     };
     let mode = commands::registration_mode_from_app(app_mode);
     let _ = extension_files::update(&extension_files::folder(&mode, &home));
+    if mode == register::RegistrationMode::Standard {
+        startup::keep_current();
+    }
     if mode == register::RegistrationMode::Standard
         && let Ok(exe) = std::env::current_exe()
         && let Some(app_dir) = exe.parent()

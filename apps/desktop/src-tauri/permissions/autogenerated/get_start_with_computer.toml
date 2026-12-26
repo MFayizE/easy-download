@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-start-with-computer"
+description = "Enables the get_start_with_computer command without any pre-configured scope."
+commands.allow = ["get_start_with_computer"]
+
+[[permission]]
+identifier = "deny-get-start-with-computer"
+description = "Denies the get_start_with_computer command without any pre-configured scope."
+commands.deny = ["get_start_with_computer"]

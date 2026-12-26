@@ -96,6 +96,15 @@ pub struct ProbeMetadataUpdate {
     pub priority_mode: PriorityMode,
 }
 
+/// Where an unfinished download goes on after its partial file was moved.
+#[derive(Debug, Clone)]
+pub struct PartialPlace {
+    pub dest_dir: String,
+    pub filename: String,
+    pub final_path: String,
+    pub temp_path: String,
+}
+
 /// Report returned by [`SqliteStore::open`] capturing any corruption quarantine.
 #[derive(Debug, Clone, Default)]
 pub struct StoreOpenReport {
@@ -151,6 +160,12 @@ enum WriteCmd {
     UpdatePresence {
         id: String,
         presence: FilePresence,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    MovePartial {
+        id: String,
+        place: Box<PartialPlace>,
+        folder_key: String,
         reply: oneshot::Sender<Result<(), DbError>>,
     },
     RelinkFile {
@@ -512,6 +527,29 @@ impl SqliteStore {
     /// Records where the daemon has moved the file of a complete download.
     pub async fn record_place(&self, id: &str, new_path: &str) -> Result<(), DbError> {
         self.set_file_path(id, new_path, true).await
+    }
+
+    /// Records that the partial file of an unfinished download was moved, together with its folder
+    /// under the setting `folder_key`: a row and a setting that name two folders would make the
+    /// download begin again.
+    pub async fn record_partial_place(
+        &self,
+        id: &str,
+        place: PartialPlace,
+        folder_key: &str,
+    ) -> Result<(), DbError> {
+        let (tx, rx) = oneshot::channel();
+        self.writer_tx
+            .send(WriteCmd::MovePartial {
+                id: id.to_owned(),
+                place: Box::new(place),
+                folder_key: folder_key.to_owned(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| DbError::Backend("db writer channel closed".to_owned()))?;
+        rx.await
+            .map_err(|_| DbError::Backend("db writer dropped reply".to_owned()))?
     }
 
     async fn set_file_path(&self, id: &str, new_path: &str, moved: bool) -> Result<(), DbError> {
@@ -1689,6 +1727,14 @@ fn dispatch_write_cmd(conn: &mut Connection, cmd: WriteCmd) {
         } => {
             let _ = reply.send(exec_update_presence(conn, &id, presence));
         }
+        WriteCmd::MovePartial {
+            id,
+            place,
+            folder_key,
+            reply,
+        } => {
+            let _ = reply.send(exec_move_partial(conn, &id, &place, &folder_key));
+        }
         WriteCmd::RelinkFile {
             id,
             new_path,
@@ -2149,6 +2195,37 @@ fn exec_update_presence(
     tx.commit().map_err(|e| DbError::Backend(e.to_string()))
 }
 
+fn exec_move_partial(
+    conn: &mut Connection,
+    id: &str,
+    place: &PartialPlace,
+    folder_key: &str,
+) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    let changed = tx
+        .execute(
+            "UPDATE downloads
+             SET dest_dir = ?2, filename = ?3, final_path = ?4, temp_path = ?5, updated_at = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                place.dest_dir,
+                place.filename,
+                place.final_path,
+                place.temp_path,
+                now_epoch_ms()
+            ],
+        )
+        .map_err(|e| DbError::Backend(e.to_string()))?;
+    if changed == 0 {
+        return Err(DbError::NotFound(id.to_owned()));
+    }
+    put_setting(&tx, folder_key, &place.dest_dir)?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
 fn exec_relink_file(
     conn: &mut Connection,
     id: &str,
@@ -2554,7 +2631,12 @@ fn exec_set_setting(conn: &mut Connection, key: &str, value_json: &str) -> Resul
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| DbError::Backend(e.to_string()))?;
-    tx.execute(
+    put_setting(&tx, key, value_json)?;
+    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+}
+
+fn put_setting(conn: &Connection, key: &str, value_json: &str) -> Result<(), DbError> {
+    conn.execute(
         "INSERT INTO settings (key, value_json, updated_at)
          VALUES (?1, ?2, ?3)
          ON CONFLICT(key) DO UPDATE SET
@@ -2562,8 +2644,8 @@ fn exec_set_setting(conn: &mut Connection, key: &str, value_json: &str) -> Resul
              updated_at = excluded.updated_at",
         params![key, value_json, now_epoch_ms()],
     )
-    .map_err(|e| DbError::Backend(e.to_string()))?;
-    tx.commit().map_err(|e| DbError::Backend(e.to_string()))
+    .map(|_| ())
+    .map_err(|e| DbError::Backend(e.to_string()))
 }
 
 fn exec_update_postproc_result(

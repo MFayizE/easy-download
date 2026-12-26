@@ -3,7 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use dm_core::error::NetError;
+use dm_core::error::{DbError, NetError};
 use dm_core::sanitize::SafeDestPath;
 use dm_core::traits::{ProbeRequest, ProbeResponse};
 use dm_db::PartialInUse;
@@ -115,23 +115,42 @@ pub(super) async fn look_for_files(rows: &mut [DownloadSummary]) {
 impl DownloadManager {
     /// `true` when another unfinished download writes to the partial file of `target`.
     pub(super) async fn is_taken(&self, id: &str, target: &SafeDestPath) -> bool {
-        let others = self.store.partial_files_in_use(id).await;
+        let others = self.others_partials(id).await;
         in_use(&others.unwrap_or_default(), target)
     }
 
-    /// `wanted`, with a number when another unfinished download has that name. The caller holds
-    /// `target_lock` until the choice is stored.
+    async fn others_partials(&self, id: &str) -> Result<Vec<PartialInUse>, DbError> {
+        let mut others = self.store.partial_files_in_use(id).await?;
+        if let Ok(moving) = self.moving_to.lock() {
+            others.extend(
+                moving
+                    .iter()
+                    .filter(|(other, _)| *other != id)
+                    .map(|(_, path)| PartialInUse {
+                        path: path.clone(),
+                        active: true,
+                    }),
+            );
+        }
+        Ok(others)
+    }
+
+    /// `wanted`, with a number when another unfinished download has that name, and with `chosen`,
+    /// a place of the user, also when a file has it: the windows then show the name that stays.
+    /// Otherwise the end of the download looks for that, because the setting can say "overwrite".
+    /// The caller holds `target_lock` until the choice is stored.
     pub(super) async fn free_target(
         &self,
         id: &str,
         wanted: SafeDestPath,
+        chosen: bool,
     ) -> Result<SafeDestPath, (ErrorCode, String)> {
         let others = self
-            .store
-            .partial_files_in_use(id)
+            .others_partials(id)
             .await
             .map_err(|e| (e.to_error_code(), e.to_string()))?;
-        if !in_use(&others, &wanted) {
+        let taken = in_use(&others, &wanted) || (chosen && wanted.final_path().exists());
+        if !taken {
             return Ok(wanted);
         }
         (1..=999)

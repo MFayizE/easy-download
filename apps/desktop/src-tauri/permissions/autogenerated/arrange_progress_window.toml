@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-arrange-progress-window"
+description = "Enables the arrange_progress_window command without any pre-configured scope."
+commands.allow = ["arrange_progress_window"]
+
+[[permission]]
+identifier = "deny-arrange-progress-window"
+description = "Denies the arrange_progress_window command without any pre-configured scope."
+commands.deny = ["arrange_progress_window"]

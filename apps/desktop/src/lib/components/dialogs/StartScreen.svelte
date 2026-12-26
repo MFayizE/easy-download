@@ -6,6 +6,7 @@
   import { HELPERS_NOTE, HelperPick, type Helpers } from "../../helpers.svelte";
   import HelperChoice from "../HelperChoice.svelte";
   import BrowserRegistration from "../settings/BrowserRegistration.svelte";
+  import StartWithComputer from "../settings/StartWithComputer.svelte";
 
   /** What Downdeck can use on this computer, once, when it is opened for the first time. */
   let {
@@ -103,7 +104,10 @@
     </div>
 
     <footer>
-      <span class="hint">Both are also in Settings, Browser and video, and in the bar at the bottom.</span>
+      <div>
+        <StartWithComputer tick />
+        <span class="hint">You can change all of this later in Settings.</span>
+      </div>
       <button type="button" class="btn primary" data-autofocus onclick={onClose}>
         <span>Start using Downdeck</span>
         <Icon name="chevron-right" size={16} />

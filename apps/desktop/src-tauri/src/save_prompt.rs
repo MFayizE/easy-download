@@ -1,9 +1,7 @@
 //! Asks where to save the downloads that come from the browser. They already load meanwhile, and
 //! the daemon moves each file to the chosen place at its end.
 
-use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
@@ -20,34 +18,17 @@ use crate::validate::{validate_display_path, validate_download_id, validate_file
 
 /// Tells the window that its list has changed.
 pub const CHANGED_EVENT: &str = "save-prompt-changed";
-/// The browser may still take a download back that has just started.
-const LOOK_INTERVAL: Duration = Duration::from_millis(500);
-/// Without data until then, the download is slow but stays.
-const LAST_LOOK: u32 = 16;
-/// Older downloads than the app itself are not asked about, apart from the one it was started for.
-const BEFORE_START_MS: i64 = 60_000;
-const MAX_REMEMBERED: usize = 512;
 
 #[derive(Default)]
 struct Lists {
-    asked: VecDeque<String>,
     open: Vec<String>,
     picked: Option<String>,
     recent: Vec<String>,
 }
 
+#[derive(Default)]
 pub struct SavePrompt {
     lists: Mutex<Lists>,
-    since: i64,
-}
-
-impl Default for SavePrompt {
-    fn default() -> Self {
-        Self {
-            lists: Mutex::default(),
-            since: now_ms() - BEFORE_START_MS,
-        }
-    }
 }
 
 impl SavePrompt {
@@ -58,21 +39,7 @@ impl SavePrompt {
             .unwrap_or_default()
     }
 
-    /// `true` once for each download.
-    fn first_time(&self, id: &str) -> bool {
-        self.with(|lists| {
-            if lists.asked.iter().any(|known| known == id) {
-                return false;
-            }
-            if lists.asked.len() == MAX_REMEMBERED {
-                lists.asked.pop_front();
-            }
-            lists.asked.push_back(id.to_owned());
-            true
-        })
-    }
-
-    fn open_ids(&self) -> Vec<String> {
+    pub fn open_ids(&self) -> Vec<String> {
         self.with(|lists| lists.open.clone())
     }
 
@@ -89,16 +56,12 @@ impl SavePrompt {
         })
     }
 
-    pub fn clear(&self) {
+    /// Empties the list and returns what was in it.
+    pub fn clear(&self) -> Vec<String> {
         self.with(|lists| {
-            lists.open.clear();
             lists.picked = None;
-        });
-    }
-
-    fn concerns(&self, download: &DownloadDetail) -> bool {
-        download.summary.created_at >= self.since
-            && download.tags.iter().any(|tag| tag.starts_with("browser:"))
+            std::mem::take(&mut lists.open)
+        })
     }
 
     fn folder(&self, choice: FolderChoice) -> Result<String, CommandError> {
@@ -111,88 +74,23 @@ impl SavePrompt {
     }
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|age| i64::try_from(age.as_millis()).ok())
-        .unwrap_or_default()
-}
-
 fn invalid(message: &str) -> CommandError {
     CommandError::Validation {
         message: message.to_owned(),
     }
 }
 
-/// Follows the state changes of all downloads.
-pub fn on_state<R: Runtime>(app: &AppHandle<R>, id: &str, to: DownloadState) {
+/// Asks about this download.
+pub fn open<R: Runtime>(app: &AppHandle<R>, download: &DownloadDetail) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    match to {
-        DownloadState::Running | DownloadState::Completed => {
-            if state.ui.asks_where_to_save() && state.save_prompt.first_time(id) {
-                let (app, id) = (app.clone(), id.to_owned());
-                tauri::async_runtime::spawn(async move { offer(&app, &id).await });
-            }
-        }
-        DownloadState::Cancelled => forget(app, id),
-        _ => {}
-    }
-}
-
-/// The app may have been started for a download that is already running by now.
-pub fn on_resync<R: Runtime>(app: &AppHandle<R>, rows: &[crate::commands::DownloadRow]) {
-    let Some(state) = app.try_state::<AppState>() else {
-        return;
-    };
-    for row in rows {
-        if row.created_at >= state.save_prompt.since
-            && matches!(row.state, DownloadState::Running | DownloadState::Completed)
-        {
-            on_state(app, &row.id, row.state);
-        }
-    }
-}
-
-async fn offer<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    let Some(state) = app.try_state::<AppState>() else {
-        return;
-    };
-    let mut archive = false;
-    for look in 1..=LAST_LOOK {
-        tokio::time::sleep(LOOK_INTERVAL).await;
-        let Some(client) = state.supervisor.client() else {
-            return;
-        };
-        let Ok(download) = client.get_download(id).await else {
-            return;
-        };
-        if !state.save_prompt.concerns(&download) {
-            return;
-        }
-        archive = is_archive(&download.summary.filename);
-        match download.summary.state {
-            DownloadState::Completed => break,
-            // The browser cannot take a video back, and yt-dlp needs a while to read the page.
-            DownloadState::Running if is_video(&download) => break,
-            DownloadState::Running if download.summary.downloaded_bytes > 0 => break,
-            DownloadState::Running if look == LAST_LOOK => break,
-            DownloadState::Running | DownloadState::Finalizing => {}
-            _ => return,
-        }
-    }
-    state.save_prompt.add(id);
+    state.save_prompt.add(&download.summary.id);
     let _ = app.emit(CHANGED_EVENT, ());
+    let archive = is_archive(&download.summary.filename);
     if crate::window::create_save_window(app, archive).is_err() {
-        state.save_prompt.clear();
+        crate::progress_window::follow(app, state.save_prompt.clear());
     }
-}
-
-/// A stream, or the video of a page. Someone chose it from a list.
-fn is_video(download: &DownloadDetail) -> bool {
-    download.tags.iter().any(|t| t == "media" || t == "stream")
 }
 
 /// Whether the window offers to extract this file (`isArchive` in the web part).
@@ -205,7 +103,7 @@ fn is_archive(name: &str) -> bool {
     ENDS.iter().any(|end| name.ends_with(end)) || name.contains(".7z.")
 }
 
-fn forget<R: Runtime>(app: &AppHandle<R>, id: &str) {
+pub fn forget<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
@@ -421,21 +319,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_download_is_offered_once_and_the_last_one_closes_the_window() {
+    fn the_last_download_closes_the_window() {
         let prompt = SavePrompt::default();
-        assert!(prompt.first_time("a"));
-        assert!(!prompt.first_time("a"));
-        for n in 0..=MAX_REMEMBERED {
-            assert!(prompt.first_time(&n.to_string()));
-        }
-        assert_eq!(prompt.with(|l| l.asked.len()), MAX_REMEMBERED);
-
         assert!(!prompt.remove("x"), "it was not open");
         prompt.add("a");
         prompt.add("b");
         assert!(!prompt.remove("a"));
         assert!(prompt.remove("b"));
         assert!(!prompt.remove("b"));
+
+        prompt.add("c");
+        assert_eq!(prompt.clear(), ["c"], "the progress window goes on with it");
+        assert_eq!(prompt.open_ids(), [""; 0]);
     }
 
     #[test]

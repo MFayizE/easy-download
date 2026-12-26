@@ -60,10 +60,18 @@ async fn quick_moves_end_in_the_last_queue() {
             tokio::time::sleep(Duration::from_millis(round % 8)).await;
         }
         bed.client.resume(&id, to("closed")).await.unwrap();
-        bed.until(&id, DownloadState::Queued, Duration::from_secs(5))
-            .await;
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        assert_eq!(bed.state(&id).await, DownloadState::Queued, "round {round}");
+        // A run that is about to end can still say "Queued" for a moment, and then "Paused".
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            bed.until(&id, DownloadState::Queued, Duration::from_secs(5))
+                .await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let now = bed.state(&id).await;
+            if now == DownloadState::Queued {
+                break;
+            }
+            assert!(Instant::now() < deadline, "round {round}: {now:?}");
+        }
         bed.client.resume(&id, to("default")).await.unwrap();
     }
 }

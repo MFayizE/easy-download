@@ -27,6 +27,7 @@ export default defineConfig({
         main: "index.html",
         "drop-basket": "drop-basket.html",
         save: "save.html",
+        progress: "progress.html",
       },
     },
   },

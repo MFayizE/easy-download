@@ -143,6 +143,36 @@ describe("capability negative fixtures", () => {
       failsWith((i) => { basketCap(i).permissions.push(own); }, "not on the allow-list");
     }
   });
+  it("gives the progress window its own commands and those for one download, and no more", () => {
+    const progressCap = (i) => i.capabilities["progress.json"];
+    const saveCap = (i) => i.capabilities["save.json"];
+    failsWith((i) => { progressCap(i).windows = ["main", "progress"]; }, 'windows must be exactly ["progress"]');
+    for (const other of [
+      "allow-delete-download",
+      "allow-relink-download",
+      "allow-add-url",
+      "allow-update-settings",
+      "allow-update-ui-preferences",
+      "allow-finish-save-prompt",
+      "core:window:allow-set-size",
+      "core:window:allow-close",
+    ])
+      failsWith((i) => { progressCap(i).permissions.push(other); }, "not on the allow-list");
+    failsWith((i) => { progressCap(i).permissions.pop(); }, "missing required minimal permission");
+    failsWith((i) => { delete i.capabilities["progress.json"]; }, "progress.json is missing");
+    for (const own of [
+      "allow-get-progress-window",
+      "allow-arrange-progress-window",
+      "allow-set-progress-options",
+      "allow-dismiss-progress",
+      "allow-open-downdeck",
+      "allow-set-speed-limit",
+    ])
+      for (const window of [cap, basketCap, saveCap])
+        failsWith((i) => { window(i).permissions.push(own); }, "not on the allow-list");
+    // The main window needs the commands that both use.
+    failsWith((i) => { cap(i).permissions = cap(i).permissions.filter((p) => p !== "allow-pause-download"); }, "no capability grants allow-pause-download");
+  });
   it("lets the drop basket start a drag and use no other window permission", () => {
     expect(basketCap(base()).permissions.filter((p) => p.startsWith("core:window:"))).toEqual([
       "core:window:allow-start-dragging",

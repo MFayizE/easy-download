@@ -75,6 +75,8 @@
     "allow-trigger-power-action-now",
     "allow-get-clipboard-monitor",
     "allow-set-clipboard-monitor",
+    "allow-get-start-with-computer",
+    "allow-set-start-with-computer",
     "allow-get-network-settings",
     "allow-update-network-settings",
     "allow-list-network-interfaces",

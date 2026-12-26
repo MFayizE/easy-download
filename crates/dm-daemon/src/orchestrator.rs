@@ -129,13 +129,15 @@ struct EphemeralJobConfig {
 
 /// Settings key prefix of a job's host list (JSON).
 const HOSTS_KEY: &str = "dl_hosts";
+/// Settings key prefix of the folder that a download stays in.
+const FOLDER_KEY: &str = "dl_dest";
 /// Settings key prefix of the name that the user gave a download.
 const NAME_KEY: &str = "dl_name";
 
 /// Every settings-table key prefix that holds data of one download (`prefix:id`). The rows go with
 /// the download; the resume descriptor has its own cleanup in [`crate::resume`].
 const DOWNLOAD_KEYS: &[&str] = &[
-    "dl_dest",
+    FOLDER_KEY,
     "dl_private",
     "dl_motw",
     "dl_proto",
@@ -162,6 +164,8 @@ struct DeletableFiles {
 struct RunningTaskEntry {
     cancel: CancellationToken,
     pause_requested: Arc<std::sync::atomic::AtomicBool>,
+    /// The user has chosen a place for the file. Only [`DownloadManager::follow_place`] listens.
+    place_chosen: Arc<tokio::sync::Notify>,
     handle: JoinHandle<()>,
 }
 
@@ -218,6 +222,9 @@ pub struct DownloadManager {
     /// Checks and actions after a download, by download.
     actions: Mutex<HashMap<String, after_download::ActionTask>>,
     place_locks: place::PlaceLocks,
+    /// Partial files that running downloads are being moved to. The database does not name them
+    /// yet, and no other download may take them.
+    moving_to: Mutex<HashMap<String, PathBuf>>,
     action_turns: tokio::sync::Semaphore,
     /// `true` only under `--insecure-allow-plaintext-remote` (reported by `/v1/health`).
     remote_insecure: AtomicBool,
@@ -332,6 +339,7 @@ impl DownloadManager {
             receipt_key_lock: tokio::sync::Mutex::new(()),
             actions: Mutex::new(HashMap::new()),
             place_locks: place::PlaceLocks::default(),
+            moving_to: Mutex::new(HashMap::new()),
             action_turns: tokio::sync::Semaphore::new(after_download::PARALLEL_ACTIONS),
             remote_insecure: AtomicBool::new(false),
             #[cfg(feature = "plugins")]
@@ -383,6 +391,7 @@ impl DownloadManager {
             RunningTaskEntry {
                 cancel,
                 pause_requested,
+                place_chosen: Arc::default(),
                 handle,
             },
         );
@@ -822,6 +831,7 @@ impl DownloadManager {
             RunningTaskEntry {
                 cancel,
                 pause_requested,
+                place_chosen: Arc::default(),
                 handle,
             },
         );
@@ -1175,7 +1185,7 @@ impl DownloadManager {
             Some(dir) => Some(dir),
             None => self
                 .store
-                .get_setting(&format!("dl_dest:{id}"))
+                .get_setting(&format!("{FOLDER_KEY}:{id}"))
                 .await
                 .ok()
                 .flatten()
@@ -1273,6 +1283,16 @@ impl DownloadManager {
                 dest_dir: safe_dest.dest_dir().to_string_lossy().into_owned(),
             });
         }
+        // The user can choose before the first byte is there.
+        let mut chosen = false;
+        if !preserve_existing_dest && let Some(place) = self.chosen_place(id).await {
+            if let Err((code, message)) = self.pin_folder(id, place.dest_dir()).await {
+                self.fail_download(id, DownloadState::Probing, code, message, true)
+                    .await;
+                return;
+            }
+            (safe_dest, chosen) = (place, true);
+        }
         // Decided once, before anything is written: a job with data stays in its folder.
         if let (false, Some(size)) = (preserve_existing_dest, probe.total_bytes) {
             let folder = match self.overflow_for_job(id, safe_dest.dest_dir(), size).await {
@@ -1312,7 +1332,7 @@ impl DownloadManager {
         }
         let choosing = self.target_lock.lock().await;
         if !preserve_existing_dest {
-            safe_dest = match self.free_target(id, safe_dest).await {
+            safe_dest = match self.free_target(id, safe_dest, chosen).await {
                 Ok(target) => target,
                 Err((code, message)) => {
                     self.fail_download(id, DownloadState::Probing, code, message, false)
@@ -1465,19 +1485,29 @@ impl DownloadManager {
         self.emit_state_change(id, DownloadState::Probing, DownloadState::Running);
 
         // 5. Execute adaptive multi-segment or sequential transfer loop.
-        let run_result = self
-            .execute_transfer(
-                id,
-                &detail,
-                &probe,
-                &handle,
-                &eph,
-                &settings,
-                effective_restart,
-                &cancel,
-                &pause_requested,
-            )
-            .await;
+        let (transfer_over, stop_move) = (CancellationToken::new(), cancel.child_token());
+        let transfer = async {
+            let result = self
+                .execute_transfer(
+                    id,
+                    &detail,
+                    &probe,
+                    &handle,
+                    &eph,
+                    &settings,
+                    effective_restart,
+                    &cancel,
+                    &pause_requested,
+                )
+                .await;
+            transfer_over.cancel();
+            if !matches!(result, TransferOutcome::Completed { .. }) {
+                stop_move.cancel();
+            }
+            result
+        };
+        let follow = self.follow_place(id, &handle, probe.total_bytes, &transfer_over, &stop_move);
+        let (run_result, safe_dest) = tokio::join!(Box::pin(transfer), follow);
 
         match run_result {
             TransferOutcome::Completed { total_bytes } => {
@@ -1533,7 +1563,12 @@ impl DownloadManager {
                 // `Finalizing` transaction BEFORE atomic rename executes!
                 if let Err(err) = self
                     .store
-                    .mark_finalizing_full(id, &summary.blake3_hex, None, Some(&final_path_str))
+                    .mark_finalizing_full(
+                        id,
+                        &summary.blake3_hex,
+                        None,
+                        Some(&safe_dest.final_path().to_string_lossy()),
+                    )
                     .await
                 {
                     self.fail_download(
@@ -1553,6 +1588,8 @@ impl DownloadManager {
                     referrer_url: detail.referrer_url.clone(),
                     timestamp_secs: now_epoch_secs(),
                 };
+                // The setting is about files that go where they always go.
+                let overwrite = settings.overwrite_existing && !self.has_chosen_place(id).await;
                 let finalized = match self
                     .storage
                     .commit_finalize(
@@ -1560,7 +1597,7 @@ impl DownloadManager {
                         safe_dest,
                         origin,
                         detail.expected_checksum.clone(),
-                        settings.overwrite_existing,
+                        overwrite,
                     )
                     .await
                 {
@@ -2054,8 +2091,6 @@ impl DownloadManager {
                                         id,
                                         handle,
                                         &shared_plan,
-                                        detail.summary.dest_dir.as_str(),
-                                        detail.summary.filename.as_str(),
                                     )
                                     .await;
                                 }
@@ -2094,8 +2129,6 @@ impl DownloadManager {
                             id,
                             handle,
                             &shared_plan,
-                            detail.summary.dest_dir.as_str(),
-                            detail.summary.filename.as_str(),
                         )
                         .await;
                     }
@@ -2374,8 +2407,6 @@ impl DownloadManager {
         id: &str,
         handle: &dm_core::traits::PreparedFileHandle,
         shared_plan: &Arc<Mutex<SegmentPlan>>,
-        dest_dir: &str,
-        filename: &str,
     ) {
         if let Ok(cvs) = self.storage.flush_and_sync(handle).await {
             let snapshot = shared_plan
@@ -2390,8 +2421,12 @@ impl DownloadManager {
                 .store
                 .commit_checkpoint(id, dl_bytes, &snapshot, &cvs)
                 .await;
-            let temp_path = Path::new(dest_dir)
-                .join(format!("{filename}.ddpart"))
+            // Read now: the run can have chosen another name, or have moved to another drive.
+            let Ok(now) = self.store.get_download(id).await else {
+                return;
+            };
+            let temp_path = Path::new(&now.summary.dest_dir)
+                .join(format!("{}.ddpart", now.summary.filename))
                 .to_string_lossy()
                 .into_owned();
             info!(download_id = %id, temp_path = %temp_path, "HeadTailPreview zones verified; emitting MediaPreviewReady");
@@ -2960,7 +2995,7 @@ impl DaemonService for DaemonServiceAdapter {
             // The chosen folder (no secret) is persisted, so a restart cannot move the file.
             if let Some(ref dir) = req.dest_dir {
                 mgr.store
-                    .set_setting(&format!("dl_dest:{id}"), dir.clone())
+                    .set_setting(&format!("{FOLDER_KEY}:{id}"), dir.clone())
                     .await
                     .map_err(db_to_api_error)?;
             }
@@ -3580,7 +3615,10 @@ impl DaemonService for DaemonServiceAdapter {
             if remote_caller {
                 persisted.push((format!("dl_private:{id}"), "false".to_owned()));
                 if let Some(dir) = &eph.explicit_dest_dir {
-                    persisted.push((format!("dl_dest:{id}"), dir.to_string_lossy().into_owned()));
+                    persisted.push((
+                        format!("{FOLDER_KEY}:{id}"),
+                        dir.to_string_lossy().into_owned(),
+                    ));
                 }
                 // The new address decides the size, so the folder is the remote caller's choice.
                 persisted.push((

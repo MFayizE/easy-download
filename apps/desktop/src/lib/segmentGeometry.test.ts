@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildSegmentLayout,
   computePreviewZones,
+  drawFileMap,
   MAX_PREVIEW_ZONE_BYTES,
   MIB,
   shouldUseCanvas,
@@ -42,5 +43,21 @@ describe("segmentGeometry", () => {
     const huge = computePreviewZones(10 * 1024 * MIB, true);
     expect(huge[0]?.end).toBe(MAX_PREVIEW_ZONE_BYTES);
     expect((huge[1]?.end ?? 0) - (huge[1]?.start ?? 0)).toBe(MAX_PREVIEW_ZONE_BYTES);
+  });
+
+  it("draws each connection in its own part of the file, with a head only where it writes", () => {
+    const layout = buildSegmentLayout(
+      [
+        { id: 0, start: 0, end: 50 * MIB, cursor: 25 * MIB, bps: 1000 },
+        { id: 1, start: 50 * MIB, end: 100 * MIB, cursor: 100 * MIB, bps: 0 },
+      ],
+      100 * MIB,
+    );
+    expect(drawFileMap(layout, 1000, 20)).toEqual({
+      loaded: "M0 0H250V20H0zM500 0H1000V20H500z",
+      seams: "M500 0V20",
+      heads: "M250 0V20",
+    });
+    expect(drawFileMap([], 1000, 20)).toEqual({ loaded: "", seams: "", heads: "" });
   });
 });

@@ -3,7 +3,7 @@
  * `window.__calls`. It runs inside the page, so it must not use anything from outside.
  *
  * @param {{ empty?: boolean, browserWorks?: boolean, theme?: string, prefs?: object,
- *   saveArchive?: boolean, queues?: object[], autoExtract?: boolean, archivePasswords?: string[] }} options
+ *   saveArchive?: boolean, progress?: string[], canContinue?: boolean, queues?: object[], autoExtract?: boolean, archivePasswords?: string[] }} options
  */
 export function mockTauri(options) {
   const now = Date.now();
@@ -25,6 +25,7 @@ export function mockTauri(options) {
     ...over,
   });
   const HOUR = 3_600_000;
+  let startup = { available: true, on: false };
   const browser = (id, over = {}) => ({
     browser: id,
     state: "absent",
@@ -326,6 +327,8 @@ export function mockTauri(options) {
       portable: false,
     }),
     get_clipboard_monitor: () => false,
+    get_start_with_computer: () => startup,
+    set_start_with_computer: ({ args }) => (startup = { ...startup, on: args.enabled }),
     verify_receipt_file: () => ({
       cancelled: false,
       valid: true,
@@ -354,6 +357,32 @@ export function mockTauri(options) {
       theme: prefs.theme,
     }),
     pick_save_folder: () => ({ path: "E:\\Archive" }),
+    get_progress_window: () => ({
+      items: (options.progress ?? []).map((id) => {
+        // Like in the real answer, the speed comes only with the progress.
+        const summary = { ...rows.find((r) => r.id === id), speedBps: undefined, etaSecs: undefined };
+        const part = (summary.totalBytes ?? 0) / 8;
+        const share = [0.62, 0.55, 0.48, 0.44, 0.41, 0.36, 0.31, 0.25];
+        return {
+          row: summary,
+          acceptRanges: options.canContinue ?? true,
+          postprocStatus: null,
+          postprocMessage: null,
+          segments: share.map((s, i) => ({
+            segmentId: i,
+            startOffset: i * part,
+            endOffset: (i + 1) * part - 1,
+            verifiedCursor: Math.floor((i + (summary.state === "Completed" ? 1 : s)) * part),
+            state: "Active",
+            speedBps: summary.state === "Running" ? 1_550_000 : 0,
+          })),
+        };
+      }),
+      stats: answers.get_stats(),
+      closeWhenDone: false,
+      shows: true,
+      theme: prefs.theme,
+    }),
     get_basket_recent: () => ({
       items: rows.slice(0, 5).map((r) => ({ id: r.id, label: r.filename, state: r.state })),
       globalBps: 24_800_000,

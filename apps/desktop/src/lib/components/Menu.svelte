@@ -135,6 +135,8 @@
     box-shadow: var(--shadow-popover);
     color: var(--text-primary);
     overflow-y: auto;
+    /* Also when it belongs to the dark deck. */
+    --focus-ring: var(--accent);
   }
   button {
     display: flex;

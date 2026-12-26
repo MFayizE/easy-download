@@ -168,13 +168,17 @@ Raw colours stand only in `src/styles/tokens.css`. The desktop app and the web p
 - **Empty:** a list without any download shows the base plate of the mark, one sentence and one button, and below it the first steps that are still open (browser, folder, video sites). A filter without a result shows one sentence.
 
 ### 5.5 Silent mode and messages
-- In silent mode no window is raised or focused, and none asks for a folder. Results come only as notifications of the system, at most one in 2 seconds, with "12 downloads completed" for many.
+- In silent mode no window is raised or focused, none asks for a folder, and none shows the progress. Results come only as notifications of the system, at most one in 2 seconds, with "12 downloads completed" for many.
 - In the window, messages stand above the deck: at most three, 5 seconds, `Esc` closes them. "Undo" stays 8 seconds.
 - The sound at the end of a download is off by default and keeps to the quiet hours.
 
 ### 5.6 Small windows
 - **Drop basket:** `280 × 184`, always on top, accepts links and text, shows the last five downloads. It exists only while it is switched on.
-- **Save window:** `460 × 330`, asks for the name and folder of a download from the browser while it already loads. For an archive it is `460 × 396` and also has "Extract" with a field for the password. The answer is visible without scrolling.
+- **Save window:** `460 × 330`, asks for the name and folder of a download from the browser while it already loads. For an archive it is `460 × 396` and also has "Extract" with a field for the password. A drive without enough space is refused here, with the needed and the free space. The answer is visible without scrolling.
+- **Progress window:** 460 px wide, as high as its content (140 to 620 px), at the lower right until the user moves it. One window for all new downloads: one of them is open, the others are one line each. It opens when a download starts while the user works in another program, after the save window, and never takes the focus.
+  - The bar is the file itself: each connection fills its own part, with a line where it writes. The table of the connections is behind "8 connections". The words under the bar say when a pause would start the download again from 0.
+  - The title and the bar in the task bar tell the percent, "Paused", "Stopped" or "Complete", so that the window is useful when it is minimized.
+  - "Close when done" and "Do not show again" stand above the deck. The second one has "Undo", and Settings has the same switch. Closing the window never stops a download.
 
 ### 5.7 Details
 - Beside the list from 1180 px on, below it under 960 px, and between the two where the user puts them. `Ctrl+I`, `Enter` or the button in the view bar.
@@ -215,7 +219,7 @@ Raw colours stand only in `src/styles/tokens.css`. The desktop app and the web p
 - **Button on videos:** lives in a closed shadow root and needs no file from the page. It is small, it stays away from the controls of the player, and "Hide on this site" is in its menu.
 
 ### 5.14 Start screen and installers
-- **Start screen,** once, over the whole window: the ink panel with the mark and two counts on the left, the browsers and the helpers on the right. The counts change while the user works on them. "Start using Downdeck" is always there and has the focus.
+- **Start screen,** once, over the whole window: the ink panel with the mark and two counts on the left, the browsers and the helpers on the right. The counts change while the user works on them. "Start using Downdeck" is always there and has the focus, and the box "Start with the computer" is always there beside it.
 - **Windows installer:** ink panel with the mark and the plate lines on the first and the last page, the mark in the head of the others, `--bg-app` as the ground, cobalt for the progress, Manrope for the titles, Segoe UI for the text. With a contrast theme the installer keeps the colours of Windows.
 - **MSI and disk image:** the same pictures, as far as the format allows them. All pictures come from `scripts/installer-art.mjs`.
 - A question about programs of others names purpose, publisher, licence and size. The installer has no tick in advance; the start screen has a button that names the size.
@@ -248,7 +252,7 @@ All of it is CSS. With `prefers-reduced-motion` every time is 0. There is no bou
 
 | Budget | Limit | Check |
 | :--- | :--- | :--- |
-| Desktop and web, JS / CSS gzip | 120 KB / 20 KB each | `npm run size` |
+| Desktop, each window with all that it loads, and web, JS / CSS gzip | 120 KB / 20 KB each | `npm run size` |
 | Web, all files | 400 KB | `npm run size` |
 | Extension zip / popup JS gzip | 250 KB / 40 KB | `npm run security` |
 | Font file | 40,000 B | `npm run size` |

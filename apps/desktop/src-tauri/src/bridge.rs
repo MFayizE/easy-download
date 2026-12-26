@@ -10,12 +10,14 @@
 //! * Reconnects with exponential backoff `250 ms -> 5 s`; marks the supervisor `Disconnected`
 //!   immediately on drop (well within the `2 s` requirement).
 //! * Drops subscription interval to `1000 ms` when the main window is destroyed to tray and
-//!   restores `100 ms` + full resync when the window is recreated.
+//!   restores `100 ms` + full resync when the window is recreated. The progress window alone gets
+//!   `250 ms`.
 
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use dm_ipc::{EventStream, IpcClient, IpcError};
@@ -34,6 +36,8 @@ use crate::state::AppState;
 
 /// Active-window WebSocket progress subscription interval (`100 ms` = `10 Hz`).
 pub const ACTIVE_INTERVAL_MS: u64 = 100;
+/// Interval while only the progress window is open: smooth enough, and the user works elsewhere.
+pub const PROGRESS_INTERVAL_MS: u64 = 250;
 /// Tray-destroyed WebSocket progress subscription interval (`1000 ms` = `1 Hz`).
 pub const TRAY_INTERVAL_MS: u64 = 1_000;
 /// Hard cap on each emitted `"progress"` JSON payload (`64 KiB`).
@@ -67,7 +71,7 @@ pub struct ProgressItemView {
     pub protocol: String,
 }
 
-/// Live segment progress snapshot for the currently inspected download ONLY (`"segments"` event).
+/// Live segment progress snapshot for a download that a window inspects (`"segments"` event).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SegmentProgressView {
@@ -180,23 +184,20 @@ pub struct ProgressCoalescer {
     ts_ms: i64,
     global_bps: u64,
     by_id: BTreeMap<String, ProgressItemView>,
-    inspected_segments: Option<InspectedSegmentsPayload>,
+    inspected_segments: BTreeMap<String, InspectedSegmentsPayload>,
 }
 
 impl ProgressCoalescer {
     pub fn push(&mut self, batch: ProgressBatch) {
-        self.push_with_inspected(batch, None);
+        self.push_with_inspected(batch, &[]);
     }
 
-    pub fn push_with_inspected(&mut self, batch: ProgressBatch, inspected_id: Option<&str>) {
+    pub fn push_with_inspected(&mut self, batch: ProgressBatch, inspected: &[String]) {
         self.seq = batch.seq;
         self.ts_ms = batch.ts_ms;
         self.global_bps = batch.global_bps;
         for item in batch.items {
-            if let Some(target_id) = inspected_id
-                && item.id == target_id
-                && !item.segments.is_empty()
-            {
+            if inspected.contains(&item.id) && !item.segments.is_empty() {
                 let mut segs: Vec<SegmentProgressView> = item
                     .segments
                     .iter()
@@ -220,20 +221,22 @@ impl ProgressCoalescer {
                     segs.truncate(half.max(1));
                     payload.segments = segs;
                 }
-                self.inspected_segments = Some(payload);
+                self.inspected_segments.insert(item.id.clone(), payload);
             }
             self.by_id
                 .insert(item.id.clone(), ProgressItemView::from(item));
         }
     }
 
-    pub fn take_inspected_segments(&mut self) -> Option<InspectedSegmentsPayload> {
-        self.inspected_segments.take()
+    pub fn take_inspected_segments(&mut self) -> Vec<InspectedSegmentsPayload> {
+        std::mem::take(&mut self.inspected_segments)
+            .into_values()
+            .collect()
     }
 
     pub fn clear(&mut self) {
         self.by_id.clear();
-        self.inspected_segments = None;
+        self.inspected_segments.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -379,8 +382,8 @@ pub trait BridgeSink: Send + Sync + 'static {
     fn emit_discrete(&self, event: &DiscreteEventView);
     fn emit_resync(&self, payload: &ResyncPayload);
     fn on_disconnected(&self, reason: String);
-    fn inspected_id(&self) -> Option<String> {
-        None
+    fn inspected_ids(&self) -> Vec<String> {
+        Vec::new()
     }
     fn tick_notifications(&self) {}
 }
@@ -588,8 +591,11 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
                 }
                 _ => None,
             };
-            if let Some((id, to)) = state_update {
-                crate::save_prompt::on_state(&self.app, id, to);
+            // From running to running: it only goes on in another folder.
+            let moved =
+                matches!(event, DiscreteEventView::StateChanged { from, to, .. } if from == to);
+            if let Some((id, to)) = state_update.filter(|_| !moved) {
+                crate::arrival::on_state(&self.app, id, to);
             }
             let mut basket_label: Option<String> = None;
             if let Some((target_id, new_state)) = state_update
@@ -612,6 +618,12 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
             // The window shows its own messages while the user works in it. In every other case,
             // and always in silent mode, Windows says it. No window is raised or focused.
             if !state.ui.silent_mode() && crate::window::user_works_in_main_window(&state) {
+                return;
+            }
+            // The progress window says it, too, while the user looks at it.
+            if state_update.is_some_and(|(id, _)| state.progress_window.holds(id))
+                && crate::window::user_looks_at_progress(&self.app, &state)
+            {
                 return;
             }
             match event {
@@ -649,7 +661,7 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
                 state.remember_filename(&row.id, &row.filename);
             }
         }
-        crate::save_prompt::on_resync(&self.app, &payload.items);
+        crate::arrival::on_resync(&self.app, &payload.items);
         let _ = self.app.emit("resync", payload);
     }
 
@@ -657,10 +669,11 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
         self.supervisor.mark_disconnected(reason);
     }
 
-    fn inspected_id(&self) -> Option<String> {
+    fn inspected_ids(&self) -> Vec<String> {
         self.app
             .try_state::<AppState>()
-            .and_then(|s| s.inspected_id.lock().ok().and_then(|g| g.clone()))
+            .map(|state| state.inspected_ids())
+            .unwrap_or_default()
     }
 
     fn tick_notifications(&self) {
@@ -681,6 +694,8 @@ impl<R: Runtime> BridgeSink for TauriBridgeSink<R> {
 pub struct EventBridge {
     interval_tx: watch::Sender<u64>,
     resync_notify: Arc<Notify>,
+    main_visible: AtomicBool,
+    progress_visible: AtomicBool,
 }
 
 impl EventBridge {
@@ -706,26 +721,49 @@ impl EventBridge {
         Self {
             interval_tx,
             resync_notify,
+            main_visible: AtomicBool::new(true),
+            progress_visible: AtomicBool::new(false),
         }
     }
 
     /// Adjusts subscription rate when the main window is destroyed to tray (`1000 ms`) or restored
     /// (`100 ms` + immediate single resync).
-    pub fn set_window_visible(&self, visible: bool) {
-        let target = if visible {
-            ACTIVE_INTERVAL_MS
-        } else {
-            TRAY_INTERVAL_MS
-        };
-        let _ = self.interval_tx.send(target);
+    pub fn set_main_visible(&self, visible: bool) {
+        self.main_visible.store(visible, Ordering::SeqCst);
+        self.adjust_interval();
         if visible {
             self.resync_notify.notify_one();
         }
     }
 
+    pub fn set_progress_visible(&self, visible: bool) {
+        self.progress_visible.store(visible, Ordering::SeqCst);
+        self.adjust_interval();
+    }
+
+    fn adjust_interval(&self) {
+        let target = interval_for(
+            self.main_visible.load(Ordering::SeqCst),
+            self.progress_visible.load(Ordering::SeqCst),
+        );
+        // Another interval means another connection.
+        self.interval_tx
+            .send_if_modified(|now| std::mem::replace(now, target) != target);
+    }
+
     /// Requests an immediate single resync (e.g., after manual Retry).
     pub fn request_resync(&self) {
         self.resync_notify.notify_one();
+    }
+}
+
+/// How often the windows that the user can see need the progress.
+#[must_use]
+pub const fn interval_for(main_visible: bool, progress_visible: bool) -> u64 {
+    match (main_visible, progress_visible) {
+        (true, _) => ACTIVE_INTERVAL_MS,
+        (false, true) => PROGRESS_INTERVAL_MS,
+        (false, false) => TRAY_INTERVAL_MS,
     }
 }
 
@@ -798,7 +836,7 @@ pub async fn run_bridge_loop<S, K>(
                     for chunk in coalescer.drain_chunked(MAX_PROGRESS_PAYLOAD_BYTES) {
                         sink.emit_progress(&chunk);
                     }
-                    if let Some(seg_payload) = coalescer.take_inspected_segments() {
+                    for seg_payload in coalescer.take_inspected_segments() {
                         sink.emit_segments(&seg_payload);
                     }
                     sink.tick_notifications();
@@ -806,8 +844,7 @@ pub async fn run_bridge_loop<S, K>(
                 res = stream.next_evt() => {
                     match res {
                         Ok(Some(DownloadEvent::ProgressBatch(batch))) => {
-                            let inspected = sink.inspected_id();
-                            coalescer.push_with_inspected(batch, inspected.as_deref());
+                            coalescer.push_with_inspected(batch, &sink.inspected_ids());
                         }
                         Ok(Some(DownloadEvent::Lagged { .. })) => {
                             coalescer.clear();
@@ -1157,12 +1194,18 @@ mod tests {
         };
 
         // Non-matching inspected ID emits nothing.
-        c.push_with_inspected(batch.clone(), Some("missing"));
-        assert!(c.take_inspected_segments().is_none());
+        c.push_with_inspected(batch.clone(), &["missing".to_owned()]);
+        assert_eq!(c.take_inspected_segments().len(), 0);
+
+        // Two windows can each show another download.
+        c.push_with_inspected(batch.clone(), &["inspected".to_owned(), "other".to_owned()]);
+        assert_eq!(c.take_inspected_segments().len(), 2);
 
         // Matching inspected ID emits strictly for that ID and caps JSON <= 64 KiB.
-        c.push_with_inspected(batch, Some("inspected"));
-        let segs = c.take_inspected_segments().expect("segments emitted");
+        c.push_with_inspected(batch, &["inspected".to_owned()]);
+        let mut all = c.take_inspected_segments();
+        assert_eq!(all.len(), 1);
+        let segs = all.remove(0);
         assert_eq!(segs.id, "inspected");
         assert_eq!(segs.protocol, "h3");
         assert_ne!(segs.segments.len(), 0);
@@ -1171,6 +1214,14 @@ mod tests {
             json_len <= MAX_PROGRESS_PAYLOAD_BYTES,
             "segment payload {json_len} > 64 KiB"
         );
+    }
+
+    #[test]
+    fn the_visible_windows_decide_how_often_progress_comes() {
+        assert_eq!(interval_for(true, true), ACTIVE_INTERVAL_MS);
+        assert_eq!(interval_for(true, false), ACTIVE_INTERVAL_MS);
+        assert_eq!(interval_for(false, true), PROGRESS_INTERVAL_MS);
+        assert_eq!(interval_for(false, false), TRAY_INTERVAL_MS);
     }
 
     #[test]

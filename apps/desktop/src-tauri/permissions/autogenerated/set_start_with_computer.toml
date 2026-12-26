@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-start-with-computer"
+description = "Enables the set_start_with_computer command without any pre-configured scope."
+commands.allow = ["set_start_with_computer"]
+
+[[permission]]
+identifier = "deny-set-start-with-computer"
+description = "Denies the set_start_with_computer command without any pre-configured scope."
+commands.deny = ["set_start_with_computer"]

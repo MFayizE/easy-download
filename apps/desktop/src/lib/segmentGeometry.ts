@@ -127,3 +127,33 @@ export function computePreviewZones(
   }
   return zones;
 }
+
+/** Three paths that draw a file as one bar, `width` units wide and `height` high. */
+export interface FileMap {
+  /** What is here. */
+  loaded: string;
+  /** Where the part of one connection ends and the next one begins. */
+  seams: string;
+  /** Where the connections write now. */
+  heads: string;
+}
+
+export function drawFileMap(
+  bars: readonly NormalizedSegment[],
+  width: number,
+  height: number,
+): FileMap {
+  const at = (pct: number) => +((pct / 100) * width).toFixed(1);
+  const line = (x: number) => `M${x} 0V${height}`;
+  const map: FileMap = { loaded: "", seams: "", heads: "" };
+  for (const bar of bars) {
+    const from = at(bar.leftPct);
+    const to = at(bar.leftPct + (bar.widthPct * bar.verifiedPct) / 100);
+    if (to > from) map.loaded += `M${from} 0H${to}V${height}H${from}z`;
+    // A second connection for the same part has no place of its own.
+    if (bar.isHedge) continue;
+    if (from > 0) map.seams += line(from);
+    if (bar.bps > 0 && bar.cursor < bar.end) map.heads += line(to);
+  }
+  return map;
+}

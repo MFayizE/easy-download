@@ -41,6 +41,14 @@ pub struct CompletedWriterSummary {
     pub peak_inflight_bytes: usize,
 }
 
+/// The second file of a move, open and with its final size.
+pub struct MoveTarget {
+    pub file: File,
+    pub partial_path: PathBuf,
+    pub fs_kind: FileSystemKind,
+    pub supports_motw: bool,
+}
+
 enum WriterCmd {
     Write {
         segment_id: u32,
@@ -59,6 +67,14 @@ enum WriterCmd {
     },
     SeedCompletedBlocks {
         blocks: Vec<(u64, [u8; 32])>,
+    },
+    BeginMove {
+        to: MoveTarget,
+        copied: oneshot::Sender<Result<(), StorageError>>,
+    },
+    EndMove {
+        keep: bool,
+        reply: oneshot::Sender<Result<(), StorageError>>,
     },
     PauseAndClose {
         reply: oneshot::Sender<Result<Vec<VerifiedBlockCv>, StorageError>>,
@@ -260,6 +276,34 @@ impl DownloadWriterHandle {
             .map_err(|_| StorageError::Io("disk writer channel closed".to_owned()))
     }
 
+    /// Copies what is written so far to a second file. Later writes go to both files, so the
+    /// connections stay open and neither file ever misses anything. The receiver says when the
+    /// second file is whole; after that, [`Self::end_move`] decides which one stays.
+    pub async fn begin_move(
+        &self,
+        to: MoveTarget,
+    ) -> Result<oneshot::Receiver<Result<(), StorageError>>, StorageError> {
+        let (copied, answer) = oneshot::channel();
+        self.tx
+            .send(WriterCmd::BeginMove { to, copied })
+            .await
+            .map_err(|_| StorageError::Io("disk writer channel closed".to_owned()))?;
+        Ok(answer)
+    }
+
+    /// Goes on with the second file alone (`keep`) or with the first one, and deletes the other.
+    /// An error with `keep` means that the second file is gone and the first one is still used.
+    pub async fn end_move(&self, keep: bool) -> Result<(), StorageError> {
+        let (reply, answer) = oneshot::channel();
+        self.tx
+            .send(WriterCmd::EndMove { keep, reply })
+            .await
+            .map_err(|_| StorageError::Io("disk writer channel closed".to_owned()))?;
+        answer
+            .await
+            .map_err(|_| StorageError::Io("disk writer dropped EndMove reply".to_owned()))?
+    }
+
     /// Flushes and `sync_data()`s all buffered writes, returns newly completed
     /// `1 MiB`-aligned block CVs, and closes the OS file handle cleanly for pause/cancel.
     pub async fn pause_and_close(mut self) -> Result<Vec<VerifiedBlockCv>, StorageError> {
@@ -337,6 +381,17 @@ enum InRamBlockState {
     DiskFallback { coverage: Vec<(u32, u32)> },
 }
 
+/// While it exists, every write goes to both files.
+struct Moving {
+    to: MoveTarget,
+    /// Parts of the first file that the second one still lacks, the next one at the end.
+    left: Vec<(u64, u64)>,
+    /// Who waits for the copy. `None`: the copy is whole and was reported.
+    copied: Option<oneshot::Sender<Result<(), StorageError>>>,
+    /// Bytes received since the last part was copied.
+    received: usize,
+}
+
 struct WriterThreadState {
     file: Option<File>,
     partial_path: PathBuf,
@@ -353,6 +408,7 @@ struct WriterThreadState {
     completed_cvs: BTreeMap<u64, [u8; 32]>,
     unemitted_cvs: Vec<VerifiedBlockCv>,
     fatal_err: Option<StorageError>,
+    moving: Option<Moving>,
 }
 
 impl WriterThreadState {
@@ -383,11 +439,24 @@ impl WriterThreadState {
             completed_cvs: BTreeMap::new(),
             unemitted_cvs: Vec::new(),
             fatal_err: None,
+            moving: None,
         }
     }
 
+    /// The next command. While there is none, a move goes on.
+    fn next_command(&mut self, rx: &mut mpsc::Receiver<WriterCmd>) -> Option<WriterCmd> {
+        while self.moving.as_ref().is_some_and(|m| m.copied.is_some()) {
+            match rx.try_recv() {
+                Ok(cmd) => return Some(cmd),
+                Err(mpsc::error::TryRecvError::Disconnected) => return None,
+                Err(mpsc::error::TryRecvError::Empty) => self.copy_part(),
+            }
+        }
+        rx.blocking_recv()
+    }
+
     fn run(&mut self, mut rx: mpsc::Receiver<WriterCmd>) {
-        while let Some(cmd) = rx.blocking_recv() {
+        while let Some(cmd) = self.next_command(&mut rx) {
             match cmd {
                 WriterCmd::Write {
                     segment_id,
@@ -406,6 +475,11 @@ impl WriterThreadState {
                     {
                         self.fatal_err = Some(err);
                     }
+                    self.copy_after_write(byte_charge);
+                }
+                WriterCmd::BeginMove { to, copied } => self.handle_begin_move(to, copied),
+                WriterCmd::EndMove { keep, reply } => {
+                    let _ = reply.send(self.handle_end_move(keep));
                 }
                 WriterCmd::FlushAndSync { reply } => {
                     let res = self.handle_flush_and_sync();
@@ -433,17 +507,147 @@ impl WriterThreadState {
                     }
                 }
                 WriterCmd::PauseAndClose { reply } => {
+                    self.give_up_move(&closed_during_move());
                     let res = self.handle_flush_and_sync();
                     let _ = self.file.take();
                     let _ = reply.send(res);
                     break;
                 }
                 WriterCmd::FinishAndClose { reply } => {
+                    self.give_up_move(&closed_during_move());
                     let res = self.handle_finish_and_close();
                     let _ = reply.send(res);
                     break;
                 }
             }
+        }
+        // The daemon ends in the middle of a move: the first file is the one it knows.
+        self.give_up_move(&closed_during_move());
+    }
+
+    /// What the first file holds, in the order of the file.
+    fn written_parts(&self) -> Vec<(u64, u64)> {
+        let whole = self.completed_cvs.keys().filter_map(|&index| {
+            let len = self.expected_block_len(index, true)?;
+            Some((index, vec![(0, u32::try_from(len).ok()?)]))
+        });
+        let begun = self.block_states.iter().map(|(&index, state)| {
+            let parts = match state {
+                InRamBlockState::Streaming { next_rel, .. } => vec![(0, *next_rel)],
+                InRamBlockState::Sparse { coverage, .. }
+                | InRamBlockState::DiskFallback { coverage } => coverage.clone(),
+            };
+            (index, parts)
+        });
+        let mut all: Vec<(u64, u64)> = whole
+            .chain(begun)
+            .flat_map(|(index, parts)| {
+                let base = index * MERKLE_BLOCK_SIZE_U64;
+                parts
+                    .into_iter()
+                    .map(move |(start, end)| (base + u64::from(start), base + u64::from(end)))
+            })
+            .filter(|(start, end)| start < end)
+            .collect();
+        all.sort_unstable();
+        all
+    }
+
+    fn handle_begin_move(
+        &mut self,
+        to: MoveTarget,
+        copied: oneshot::Sender<Result<(), StorageError>>,
+    ) {
+        self.give_up_move(&StorageError::Io("another move has begun".to_owned()));
+        let mut left = self.written_parts();
+        left.reverse();
+        self.moving = Some(Moving {
+            to,
+            left,
+            copied: Some(copied),
+            received: 0,
+        });
+    }
+
+    /// Under a steady stream of writes there is no idle time. Copying twice as much as arrives
+    /// makes sure that the move ends.
+    fn copy_after_write(&mut self, received: usize) {
+        let Some(moving) = &mut self.moving else {
+            return;
+        };
+        moving.received += received;
+        if moving.copied.is_some() && moving.received >= MERKLE_BLOCK_SIZE / 2 {
+            moving.received = 0;
+            self.copy_part();
+        }
+    }
+
+    /// Copies up to 1 MiB, and reports the end of the copy.
+    fn copy_part(&mut self) {
+        let (Some(moving), Some(file)) = (&mut self.moving, &self.file) else {
+            return;
+        };
+        let copy = |moving: &mut Moving| -> std::io::Result<()> {
+            if let Some((start, end)) = moving.left.pop() {
+                let part = (end - start).min(MERKLE_BLOCK_SIZE_U64);
+                let mut buf = vec![0u8; usize::try_from(part).unwrap_or(MERKLE_BLOCK_SIZE)];
+                if read_at_offset(file, start, &mut buf)? != buf.len() {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                write_all_at_offset(&moving.to.file, start, &buf)?;
+                if start + part < end {
+                    moving.left.push((start + part, end));
+                }
+            }
+            if moving.left.is_empty() {
+                moving.to.file.sync_data()?;
+                if let Some(copied) = moving.copied.take() {
+                    let _ = copied.send(Ok(()));
+                }
+            }
+            Ok(())
+        };
+        if let Err(error) = copy(moving) {
+            self.give_up_move(&StorageError::Io(error.to_string()));
+        }
+    }
+
+    fn handle_end_move(&mut self, keep: bool) -> Result<(), StorageError> {
+        if !keep {
+            self.give_up_move(&closed_during_move());
+            return Ok(());
+        }
+        if let Some(error) = &self.fatal_err {
+            let error = error.clone();
+            self.give_up_move(&error);
+            return Err(error);
+        }
+        let Some(moving) = self.moving.take_if(|moving| moving.copied.is_none()) else {
+            self.give_up_move(&closed_during_move());
+            return Err(StorageError::Io("the copy is not whole".to_owned()));
+        };
+        self.fs_kind = moving.to.fs_kind;
+        self.supports_motw = moving.to.supports_motw;
+        drop(self.file.replace(moving.to.file));
+        let first = std::mem::replace(&mut self.partial_path, moving.to.partial_path);
+        if let Err(error) = std::fs::remove_file(&first) {
+            tracing::warn!(%error, "the first copy of a moved download could not be removed");
+        }
+        Ok(())
+    }
+
+    /// Back to the first file alone, which has everything.
+    fn give_up_move(&mut self, why: &StorageError) {
+        let Some(moving) = self.moving.take() else {
+            return;
+        };
+        let MoveTarget {
+            file, partial_path, ..
+        } = moving.to;
+        drop(file);
+        let _ = std::fs::remove_file(partial_path);
+        if let Some(copied) = moving.copied {
+            let _ = copied.send(Err(why.clone()));
         }
     }
 
@@ -535,6 +739,12 @@ impl WriterThreadState {
                     StorageError::Io(e.to_string())
                 }
             })?;
+            let second = self.moving.as_ref().map(|moving| {
+                write_all_at_offset(&moving.to.file, coalescer.start_offset, &coalescer.buf)
+            });
+            if let Some(Err(error)) = second {
+                self.give_up_move(&StorageError::Io(error.to_string()));
+            }
 
             let write_end = coalescer
                 .start_offset
@@ -768,6 +978,12 @@ impl WriterThreadState {
             file.sync_data()
                 .map_err(|e| StorageError::Io(e.to_string()))?;
         }
+        // From here on the database may already name the second file.
+        if let Some(moving) = self.moving.as_ref().filter(|m| m.copied.is_none())
+            && let Err(error) = moving.to.file.sync_data()
+        {
+            self.give_up_move(&StorageError::Io(error.to_string()));
+        }
         Ok(std::mem::take(&mut self.unemitted_cvs))
     }
 
@@ -917,6 +1133,10 @@ impl WriterThreadState {
             peak_inflight_bytes: 0,
         })
     }
+}
+
+fn closed_during_move() -> StorageError {
+    StorageError::Io("the move was stopped".to_owned())
 }
 
 fn insert_merged_interval(intervals: &mut Vec<(u32, u32)>, new_iv: (u32, u32)) {

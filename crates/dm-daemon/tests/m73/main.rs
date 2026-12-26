@@ -7,6 +7,7 @@
 mod folders;
 mod media;
 mod metered;
+mod moving;
 mod queues;
 mod speed;
 mod support;
