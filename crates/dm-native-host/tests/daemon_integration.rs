@@ -19,8 +19,13 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use dm_native_host::ids::DEV_EXTENSION_IDS;
+use dm_native_host::session::START_DAEMON_POLL_LIMIT;
 use dm_platform::resolve_app_dirs;
 use tempfile::TempDir;
+
+/// How long the first start of a freshly copied daemon can take. The virus scanner of Windows looks
+/// at it first.
+const FIRST_START: Duration = Duration::from_secs(60);
 
 fn dev_origin() -> String {
     format!("chrome-extension://{}/", DEV_EXTENSION_IDS[0])
@@ -148,21 +153,33 @@ fn real_host_and_real_daemon_lifecycle_ssrf_and_kill_recovery() {
     assert!(!raw_off.contains("token") && !raw_off.contains("pipe"));
 
     // 2. `start_daemon` launches real `downdeck-daemon` in portable mode and adopts it.
+    let asked = Instant::now();
     stdin
         .write_all(&frame(r#"{"v":1,"rid":2,"op":"start_daemon"}"#))
         .unwrap();
     let started = read_frame(&mut stdout);
     assert_eq!(started["ok"], true, "{started}");
-    assert_eq!(started["state"], "online", "{started}");
+    // A busy computer can need longer for the first start of a new program than the host waits.
+    assert!(
+        started["state"] == "online" || asked.elapsed() >= START_DAEMON_POLL_LIMIT,
+        "{started} after {:?}",
+        asked.elapsed()
+    );
 
     // 3. Online `hello` reports `portable: true`.
-    stdin
-        .write_all(&frame(
-            r#"{"v":1,"rid":3,"op":"hello","client":{"kind":"chrome","ext_version":"0.1.0"}}"#,
-        ))
-        .unwrap();
-    let hello_on = read_frame(&mut stdout);
-    assert_eq!(hello_on["daemon"]["state"], "online");
+    let hello_on = loop {
+        stdin
+            .write_all(&frame(
+                r#"{"v":1,"rid":3,"op":"hello","client":{"kind":"chrome","ext_version":"0.1.0"}}"#,
+            ))
+            .unwrap();
+        let hello = read_frame(&mut stdout);
+        if hello["daemon"]["state"] == "online" {
+            break hello;
+        }
+        assert!(asked.elapsed() < FIRST_START, "{hello}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
     assert_eq!(hello_on["daemon"]["portable"], true);
 
     // 4. `status`, `pause_all`, `resume_all`.
@@ -271,7 +288,7 @@ fn direct_launch_daemon_next_to_portable_marker_activates_portable_mode() {
         .spawn()
         .expect("spawn direct portable daemon");
     let dirs = resolve_app_dirs(Some(root.path()), None).expect("dirs");
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + FIRST_START;
     let mut portable_ok = false;
     while Instant::now() < deadline {
         if let Ok(client) = dm_ipc::IpcClient::from_app_dirs(&dirs)

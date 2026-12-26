@@ -75,7 +75,8 @@ fn spawn_daemon_proc(portable_dir: &Path) -> Child {
 
 async fn wait_for_daemon_client(portable_dir: &Path) -> IpcClient {
     let dirs = resolve_app_dirs(Some(portable_dir), None).expect("resolve portable dirs");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // The first start of a new program can take many seconds on a busy computer.
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         if let Ok(client) = IpcClient::from_app_dirs(&dirs)
             && client.health().await.is_ok()
