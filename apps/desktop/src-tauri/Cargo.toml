@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "downdeck-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "Downdeck desktop client (Tauri v2 thin IPC client of downdeck-daemon)"
 edition = "2024"
 rust-version = "1.95"
@@ -34,12 +34,12 @@ minisign-verify = "0.3.2"
 # Rust-only opt-in desktop clipboard monitor (ZERO WebView clipboard-manager plugin!).
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 # Local daemon IPC client only (hyper + tokio-tungstenite over UDS / Named Pipe; no TLS stack).
-dm-ipc = { path = "../../../crates/dm-ipc", version = "0.1.0", default-features = false, features = ["client"] }
-dm-protocol = { path = "../../../crates/dm-protocol", version = "0.1.0" }
+dm-ipc = { path = "../../../crates/dm-ipc", version = "0.2.0", default-features = false, features = ["client"] }
+dm-protocol = { path = "../../../crates/dm-protocol", version = "0.2.0" }
 # Shared portable-mode / runtime-dir resolution (already a dependency of dm-ipc: zero new crates).
-dm-platform = { path = "../../../crates/dm-platform", version = "0.1.0" }
+dm-platform = { path = "../../../crates/dm-platform", version = "0.2.0" }
 # Explicit opt-in Native Messaging host registrar (ADR-012 M3.4; zero new third-party crates).
-dm-native-host = { path = "../../../crates/dm-native-host", version = "0.1.0", default-features = false }
+dm-native-host = { path = "../../../crates/dm-native-host", version = "0.2.0", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Already in the tree via tauri/dm-ipc; features limited to what the supervisor needs.
@@ -48,7 +48,7 @@ url = "2.5.9"
 
 [dev-dependencies]
 # Test-only: real dm-ipc server used as a mock daemon (never part of the shipped binary graph).
-dm-ipc = { path = "../../../crates/dm-ipc", version = "0.1.0", default-features = false, features = ["client", "server"] }
+dm-ipc = { path = "../../../crates/dm-ipc", version = "0.2.0", default-features = false, features = ["client", "server"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "time", "sync"] }
 tokio-util = "0.7.20"

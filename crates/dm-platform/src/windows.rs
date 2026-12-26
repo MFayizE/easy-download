@@ -1252,6 +1252,152 @@ fn to_wide_null(s: &OsStr) -> Result<Vec<u16>, PlatformError> {
     Ok(wide)
 }
 
+/// A request to the system not to go to sleep by itself. It ends when the handle is closed.
+pub fn keep_system_awake(reason: &str) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle as _;
+    use windows_sys::Win32::System::Power::{
+        PowerCreateRequest, PowerRequestSystemRequired, PowerSetRequest,
+    };
+    use windows_sys::Win32::System::Threading::{
+        POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+    };
+
+    let mut text = to_wide_null(OsStr::new(reason)).ok()?;
+    let context = REASON_CONTEXT {
+        Version: 0, // POWER_REQUEST_CONTEXT_VERSION
+        Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+        Reason: REASON_CONTEXT_0 {
+            SimpleReasonString: text.as_mut_ptr(),
+        },
+    };
+    // SAFETY: `context` and its NUL-terminated `text` live until after the call, which copies them.
+    let handle = unsafe { PowerCreateRequest(&raw const context) };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: a new and valid handle that nobody else owns.
+    let request = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) };
+    // SAFETY: `handle` is open, because `request` lives.
+    let set = unsafe { PowerSetRequest(handle, PowerRequestSystemRequired) };
+    (set != 0).then_some(request)
+}
+
+/// Moves a file or a folder to the recycle bin. Without one that can take it, nothing happens.
+pub fn move_to_trash(path: &Path) -> Result<(), PlatformError> {
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
+        SHFileOperationW,
+    };
+
+    // Fits: the largest one is 0x400.
+    #[allow(clippy::cast_possible_truncation)]
+    const FLAGS: u16 = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+
+    let mut from = to_wide_null(path.as_os_str())?;
+    // The call knows neither longer paths nor the `\\?\` form, and it would take wildcards.
+    let plain = path.is_absolute()
+        && from.len() <= 260
+        && !from.starts_with(&[u16::from(b'\\'), u16::from(b'\\'), u16::from(b'?')])
+        && !from
+            .iter()
+            .any(|&unit| unit == u16::from(b'*') || unit == u16::from(b'?'));
+    if !plain || !fits_in_recycle_bin(path)? {
+        return Err(PlatformError::Unsupported("recycle bin".to_owned()));
+    }
+    // The list of paths ends with an empty one.
+    from.push(0);
+    // The shell wants a thread that it can use as it likes.
+    let code = thread::spawn(move || {
+        // SAFETY: no reserved pointer; matched by `CoUninitialize` when it succeeds.
+        let com = unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+        let mut operation = SHFILEOPSTRUCTW {
+            wFunc: FO_DELETE,
+            pFrom: from.as_ptr(),
+            fFlags: FLAGS,
+            ..SHFILEOPSTRUCTW::default()
+        };
+        // SAFETY: `operation` is valid, and `from` ends with two NUL and lives until the end.
+        let code = unsafe { SHFileOperationW(&raw mut operation) };
+        if com >= 0 {
+            // SAFETY: `CoInitializeEx` has succeeded on this thread.
+            unsafe { CoUninitialize() };
+        }
+        if operation.fAnyOperationsAborted == 0 {
+            code
+        } else {
+            1223 // ERROR_CANCELLED
+        }
+    })
+    .join()
+    .unwrap_or(1);
+    match u32::try_from(code) {
+        Ok(0) if !path.exists() => Ok(()),
+        code => Err(PlatformError::Win32 {
+            code: code.unwrap_or(1),
+            context: "SHFileOperationW",
+        }),
+    }
+}
+
+/// The shell deletes for good, without a word, what is too large for the bin or lies on a drive
+/// without one.
+fn fits_in_recycle_bin(path: &Path) -> Result<bool, PlatformError> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeNameForVolumeMountPointW,
+    };
+    const DRIVE_FIXED: u32 = 3;
+    const BINS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume";
+
+    let root = volume_root(path.parent().unwrap_or(path))?;
+    // SAFETY: `root` is NUL-terminated.
+    if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
+        return Ok(false);
+    }
+    let mut name = [0u16; 64];
+    // SAFETY: `root` is NUL-terminated and ends with a backslash; `name` has 64 units.
+    let named = unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), 64) };
+    let name = String::from_utf16_lossy(&name);
+    let volume = name.find('{').zip(name.find('}'));
+    let key = volume
+        .filter(|_| named != 0)
+        .map(|(from, to)| format!(r"{BINS}\{}", &name[from..=to]));
+    let number = |value: &str| -> Option<u64> {
+        let bytes = hkcu_get_value(
+            key.as_deref()?,
+            value,
+            windows_sys::Win32::System::Registry::RRF_RT_REG_DWORD,
+        );
+        let bytes: [u8; 4] = bytes.ok()??.try_into().ok()?;
+        Some(u64::from(u32::from_le_bytes(bytes)))
+    };
+    if number("NukeOnDelete") == Some(1) {
+        return Ok(false);
+    }
+    let limit = if let Some(megabytes) = number("MaxCapacity") {
+        megabytes << 20
+    } else {
+        let mut total = 0u64;
+        // SAFETY: `root` is NUL-terminated, and `total` can be written.
+        let known = unsafe {
+            GetDiskFreeSpaceExW(
+                root.as_ptr(),
+                ptr::null_mut(),
+                &raw mut total,
+                ptr::null_mut(),
+            )
+        };
+        if known == 0 {
+            return Ok(false);
+        }
+        // What Windows takes until the user changes it: 10 % of the first 40 GB, 5 % of the rest.
+        total / 20 + total.min(40 << 30) / 20
+    };
+    Ok(crate::trash::size_of(path)? <= limit)
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;

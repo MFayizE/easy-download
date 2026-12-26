@@ -50,6 +50,8 @@ impl DaemonService for MockDaemon {
                 active_downloads: 0,
                 insecure: false,
                 supports_allowed_hosts: true,
+                replaced: false,
+                can_restart: Some(true),
             })
         })
     }
@@ -103,7 +105,7 @@ impl DaemonService for MockDaemon {
     fn delete_download(
         &self,
         _id: String,
-        _delete_file: bool,
+        _removal: dm_ipc::FileRemoval,
     ) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Ok(()) })
     }
@@ -242,11 +244,15 @@ impl DaemonService for MockDaemon {
                     PeerInfoView {
                         addr: "203.0.113.7:6881".to_owned(),
                         bytes_downloaded: 4096,
+                        bytes_uploaded: 0,
+                        connected: true,
                         evicted: false,
                     },
                     PeerInfoView {
                         addr: "198.51.100.9:51413".to_owned(),
                         bytes_downloaded: 0,
+                        bytes_uploaded: 0,
+                        connected: true,
                         evicted: true,
                     },
                 ],

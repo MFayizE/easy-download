@@ -5,6 +5,7 @@
 
 pub mod diagnostics;
 pub mod governor;
+pub mod log_file;
 pub mod metered;
 pub mod orchestrator;
 #[cfg(feature = "plugins")]
@@ -48,6 +49,8 @@ pub struct DaemonConfig {
     pub default_dest_dir: PathBuf,
     pub transport_config: TransportConfig,
     pub sqlite_synchronous_full: bool,
+    /// Started with options that only the starter knows, so nobody else may start it again.
+    pub started_by_hand: bool,
     /// Opt-in authenticated remote listener (feature `remote`; `None` = local IPC only).
     #[cfg(feature = "remote")]
     pub remote: Option<dm_ipc::remote::RemoteArgs>,
@@ -80,6 +83,7 @@ impl DaemonConfig {
             default_dest_dir,
             transport_config: TransportConfig::default(),
             sqlite_synchronous_full: false,
+            started_by_hand: false,
             #[cfg(feature = "remote")]
             remote: None,
         }
@@ -183,6 +187,9 @@ impl DaemonRuntime {
             )
             .await,
         );
+        if config.started_by_hand {
+            manager.set_started_by_hand();
+        }
         #[cfg(feature = "plugins")]
         match plugins_api::PluginService::new(&config.dirs.root_dir, &transport) {
             Ok(service) => manager.set_plugins(service),
@@ -200,6 +207,7 @@ impl DaemonRuntime {
         orchestrator::spawn_speed_governor(Arc::clone(&manager), shutdown.clone());
         orchestrator::spawn_queue_clock(Arc::clone(&manager), shutdown.clone());
         orchestrator::spawn_watcher(Arc::clone(&manager), shutdown.clone());
+        orchestrator::spawn_awake_watcher(Arc::clone(&manager), shutdown.clone());
         metered::spawn_metered_watcher(
             Arc::clone(&manager),
             metered_source,
@@ -210,6 +218,7 @@ impl DaemonRuntime {
         manager
             .continue_unfinished(&rec_report.paused_recovered)
             .await;
+        manager.continue_sharing();
 
         let endpoint = IpcEndpoint::from_app_dirs(&config.dirs)
             .map_err(|e| format!("failed resolving IPC endpoint: {e}"))?;

@@ -182,6 +182,7 @@ impl Fixture {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         };
         client.enqueue(&request).await.expect("enqueue").id
     }
@@ -239,6 +240,9 @@ fn assert_whole(detail: &DownloadDetail, path: &str) {
 const RESUME: ResumeRequest = ResumeRequest {
     restart_from_zero: false,
     queue: None,
+    place: None,
+    max_bps: None,
+    seed_ratio: None,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

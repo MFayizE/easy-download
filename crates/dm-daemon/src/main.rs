@@ -1,12 +1,16 @@
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::Parser;
+use dm_daemon::log_file::LogFile;
 use dm_daemon::{DaemonConfig, DaemonRuntime};
 use dm_platform::resolve_app_dirs;
+use dm_protocol::v1::ShutdownRequest;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::writer::MakeWriterExt as _;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -23,6 +27,10 @@ struct DaemonCli {
     /// Run in foreground (for systemd, Docker, or debugging).
     #[arg(long)]
     foreground: bool,
+
+    /// Ask the running daemon of the same data folder to end, wait for it, and exit.
+    #[arg(long)]
+    stop: bool,
 
     /// Override default download destination directory.
     #[arg(long, value_name = "DIR")]
@@ -168,21 +176,27 @@ fn main() {
 }
 
 async fn async_main(args: DaemonCli) {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .init();
-
     // `resolve_app_dirs` expects the full executable path (it calls `.parent()` internally).
     let exe_path = std::env::current_exe().ok();
     let app_dirs = match resolve_app_dirs(args.portable.as_deref(), exe_path.as_deref()) {
         Ok(d) => d,
         Err(err) => {
-            error!(error = %err, "failed resolving application directories");
+            eprintln!("error: failed resolving application directories: {err}");
             std::process::exit(1);
         }
     };
+    if args.stop {
+        std::process::exit(i32::from(!stop_running(&app_dirs).await));
+    }
+
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let log = LogFile::in_folder(&app_dirs.logs_dir);
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_ansi(false)
+        .with_writer(std::io::stdout.and(move || log.clone()))
+        .init();
 
     #[cfg(feature = "remote")]
     if let Some(DaemonCommand::RemoteKey { action }) = &args.command {
@@ -199,11 +213,16 @@ async fn async_main(args: DaemonCli) {
         }
     }
 
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        "downdeck-daemon starts"
+    );
     let mut cfg = DaemonConfig::from_app_dirs(app_dirs);
     #[cfg(feature = "remote")]
     let shared = args.listen_remote.is_some();
     #[cfg(not(feature = "remote"))]
     let shared = false;
+    cfg.started_by_hand = args.foreground || shared || args.dest_dir.is_some();
     cfg.choose_dest_dir(args.dest_dir, shared);
     #[cfg(feature = "remote")]
     if let Some(listen) = args.listen_remote {
@@ -260,6 +279,38 @@ async fn async_main(args: DaemonCli) {
         error!(error = %err, "daemon shutdown error");
         std::process::exit(1);
     }
+}
+
+/// `true` when no daemon of this data folder runs any more.
+async fn stop_running(dirs: &dm_platform::AppDirs) -> bool {
+    const LIMIT: Duration = Duration::from_secs(15);
+    let is_over = || {
+        !dirs.lock_path().exists()
+            || dm_platform::SingleInstanceLock::try_acquire(&dirs.lock_path()).is_ok()
+    };
+    if is_over() {
+        return true;
+    }
+    let asked = async {
+        let client = dm_ipc::IpcClient::from_app_dirs(dirs)?;
+        let timeout_ms = u64::try_from(LIMIT.as_millis()).unwrap_or(u64::MAX);
+        client.shutdown(ShutdownRequest { timeout_ms }).await
+    };
+    if let Err(error) = asked.await {
+        eprintln!("error: the running daemon does not answer: {error}");
+        return false;
+    }
+    let deadline = tokio::time::Instant::now() + LIMIT;
+    while tokio::time::Instant::now() < deadline {
+        if is_over() {
+            // The process ends a moment after it gave the lock back.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!("error: the running daemon did not end in time");
+    false
 }
 
 #[cfg(feature = "remote")]

@@ -101,6 +101,26 @@ fn validate_ipv6(ip: Ipv6Addr, allow_private_network: bool) -> Result<(), NetErr
     Ok(())
 }
 
+/// Whether a server is in the own network, as its address or its name says. The proxy from the
+/// settings leads to the internet and not there.
+#[must_use]
+pub fn is_own_network(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return validate_ip(ip, false).is_err();
+    }
+    let local = [
+        ".localhost",
+        ".local",
+        ".lan",
+        ".home",
+        ".internal",
+        ".home.arpa",
+    ];
+    !host.contains('.') || local.iter().any(|end| host.ends_with(end))
+}
+
 /// Validates a target hostname before routing through a proxy (or before connect).
 ///
 /// In proxy mode, the user's configured proxy endpoint may legally live on

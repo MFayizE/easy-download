@@ -117,6 +117,17 @@ describe("what can be done with a download", () => {
     expect(labels([{ ...film, ...loading }]).join()).not.toContain("Convert");
   });
 
+  it("offers to load again what is complete or cancelled and has an address", () => {
+    expect(labels([row()])).toContain("Download again");
+    expect(labels([row({ state: "Cancelled" })])).toContain("Download again");
+    expect(labels([row(), row({ id: "b" })])).toContain("Download 2 again");
+    expect(labels([row(loading)])).not.toContain("Download again");
+    expect(labels([row({ state: "Failed" })])).not.toContain("Download again");
+    const torrent = { category: "torrent", url: "https://torrent.local/ab" };
+    expect(labels([row(torrent)])).toContain("Download again");
+    expect(labels([row({ url: "metalink://film.mkv" })])).not.toContain("Download again");
+  });
+
   it("offers the queues only when there are some", () => {
     expect(labels([row(loading)]).join()).not.toContain("queue");
     expect(labels([row(loading)], noWork({ queues: [night] }))).toContain("Move to queue…");

@@ -50,6 +50,18 @@ use tokio_util::sync::CancellationToken;
 use crate::endpoint::IpcEndpoint;
 use crate::error::IpcError;
 
+/// What happens to the files of a download that leaves the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileRemoval {
+    /// Complete files stay.
+    Keep,
+    /// Complete files go to the recycle bin. `422` when there is none that can take them, and then
+    /// nothing has changed.
+    Trash,
+    /// Complete files are deleted for good.
+    Delete,
+}
+
 /// Hard HTTP JSON request body limit (`2 MiB`).
 pub const MAX_IPC_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum concurrent `/v1/events` WebSocket subscribers.
@@ -235,8 +247,11 @@ pub trait DaemonService: Send + Sync + 'static {
     fn resume(&self, id: String, req: ResumeRequest) -> BoxFuture<'_, Result<(), ApiError>>;
     fn resume_all(&self, restart_from_zero: bool) -> BoxFuture<'_, Result<u32, ApiError>>;
     fn cancel(&self, id: String, req: CancelRequest) -> BoxFuture<'_, Result<(), ApiError>>;
-    fn delete_download(&self, id: String, delete_file: bool)
-    -> BoxFuture<'_, Result<(), ApiError>>;
+    fn delete_download(
+        &self,
+        id: String,
+        removal: FileRemoval,
+    ) -> BoxFuture<'_, Result<(), ApiError>>;
     fn refresh(
         &self,
         id: String,
@@ -1216,6 +1231,9 @@ async fn handle_cancel(
 struct DeleteQuery {
     #[serde(default)]
     delete_file: bool,
+    /// Goes before `delete_file`.
+    #[serde(default)]
+    trash: bool,
 }
 
 async fn handle_delete_download(
@@ -1223,7 +1241,12 @@ async fn handle_delete_download(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<DeleteQuery>,
 ) -> Result<StatusCode, ApiError> {
-    state.service.delete_download(id, q.delete_file).await?;
+    let removal = match (q.trash, q.delete_file) {
+        (true, _) => FileRemoval::Trash,
+        (false, true) => FileRemoval::Delete,
+        (false, false) => FileRemoval::Keep,
+    };
+    state.service.delete_download(id, removal).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

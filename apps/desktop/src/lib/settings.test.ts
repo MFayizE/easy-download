@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsModal from "./components/settings/SettingsModal.svelte";
 import { BrowserLinks } from "./browserLinks.svelte";
 import { Helpers } from "./helpers.svelte";
+import { NewVersion } from "./newVersion.svelte";
 import { api } from "./ipc";
 import { Preferences } from "./preferences.svelte";
 import { anchor, SECTIONS, searchSettings, sectionOf, type SettingsTarget } from "./settingsIndex";
@@ -19,6 +20,7 @@ const settings: SettingsViewDto = {
   overwriteExisting: false,
   sqliteSynchronousFull: false,
   pauseOnMetered: false,
+  keepAwake: true,
 };
 
 const postproc = (): PostProcSettingsView => ({
@@ -43,6 +45,8 @@ const postproc = (): PostProcSettingsView => ({
     ssh_passphrase: false,
     sftp_password: false,
     ftp_password: false,
+    proxy_password: false,
+    site_logins: ["https://files.example"],
     memory_only: false,
   },
 });
@@ -107,6 +111,7 @@ async function open(target: SettingsTarget) {
     prefs,
     links: new BrowserLinks(),
     helpers: new Helpers(prefs),
+    newVersion: new NewVersion(),
     portable: null,
     powerAction: "none" as const,
     onPowerAction: vi.fn(),
@@ -215,11 +220,13 @@ describe("settings", () => {
     expect(box.checked).toBe(false);
     expect(screen.queryByRole("button", { name: "Save settings" })).toBeNull();
     await fireEvent.click(box);
+    await fireEvent.click(screen.getByRole("checkbox", { name: /computer awake/ }));
     await fireEvent.input(screen.getByLabelText(/^Speed limit/), { target: { value: "2.5" } });
     await fireEvent.click(button("Save settings"));
     await screen.findByText("Settings saved.");
     expect(api.updateSettings).toHaveBeenCalledWith({
       pauseOnMetered: true,
+      keepAwake: false,
       globalMaxBps: 2_500_000,
     });
     expect(props.onChanged).toHaveBeenCalled();
@@ -444,16 +451,28 @@ describe("settings", () => {
   };
 
   it("offers the installer only after the update was downloaded", async () => {
-    const check = vi.spyOn(api, "checkForUpdates").mockRejectedValueOnce({ message: "offline" });
+    const none = { installed: "0.1.0", latest: "0.1.0", update_available: false, download_bytes: 0 };
+    const look = vi.spyOn(api, "checkSidecarUpdate").mockRejectedValueOnce({ message: "offline" });
+    const check = vi.spyOn(api, "checkForUpdates");
+    const page = vi.spyOn(api, "openReleasePage").mockResolvedValue(undefined);
     vi.spyOn(api, "downloadUpdate").mockResolvedValue(undefined as never);
     const run = vi.spyOn(api, "openDownloadedUpdate").mockResolvedValue(undefined as never);
     await open("updates");
     await fireEvent.click(button("Check for updates"));
     expect((await screen.findByRole("alert")).textContent).toBe("offline");
 
+    look.mockResolvedValueOnce(none);
+    await fireEvent.click(button("Check for updates"));
+    await screen.findByText("This is the newest version.");
+    expect(check).not.toHaveBeenCalled();
+
+    // Without the key in the build there is only the page.
+    look.mockResolvedValue({ ...none, latest: "0.2.0", update_available: true });
     check.mockResolvedValueOnce({ ...update, updateAvailable: false, keyStatus: "unconfigured" } as never);
     await fireEvent.click(button("Check for updates"));
-    await screen.findByText(/key: unconfigured/);
+    await fireEvent.click(await screen.findByRole("button", { name: "What is new" }));
+    expect(page).toHaveBeenCalledWith("0.2.0");
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("button", { name: "Download update" })).toBeNull();
 
     check.mockResolvedValueOnce(update as never);

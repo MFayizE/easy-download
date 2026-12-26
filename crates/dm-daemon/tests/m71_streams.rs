@@ -746,6 +746,7 @@ async fn stream_routes_start_no_program() {
             allow_private_network: true,
             source_title: None,
             tags: Vec::new(),
+            start_paused: false,
         })
         .await
         .expect("media job");

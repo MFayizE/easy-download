@@ -370,6 +370,7 @@ async fn real_hard_kill_crash_loop_recovers_bit_exact_across_multiple_kills() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue");
@@ -518,6 +519,7 @@ async fn rate_limit_429_retry_after_halves_concurrency_persists_host_policy_and_
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue");
@@ -609,6 +611,7 @@ async fn slow_tail_straggler_triggers_hedging_and_writes_bit_exact_output() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue");
@@ -713,6 +716,7 @@ async fn simulated_enospc_and_external_ddpart_corruption_are_handled_safely() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue enospc");
@@ -766,6 +770,7 @@ async fn simulated_enospc_and_external_ddpart_corruption_are_handled_safely() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue corrupt");
@@ -847,7 +852,7 @@ async fn simulated_enospc_and_external_ddpart_corruption_are_handled_safely() {
             &enq_b.id,
             ResumeRequest {
                 restart_from_zero: true,
-                queue: None,
+                ..ResumeRequest::default()
             },
         )
         .await
@@ -1062,6 +1067,7 @@ async fn adaptive_dynamic_split_ramps_above_n2_on_per_stream_throttled_server() 
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue ramp");
@@ -1196,6 +1202,7 @@ async fn head_tail_preview_emits_media_preview_ready_before_middle_finishes() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue preview");
@@ -1280,6 +1287,7 @@ async fn max_concurrent_downloads_keeps_excess_downloads_queued() {
             overflow_dir: None,
             queues: None,
             watch_dir: None,
+            keep_awake: Some(false),
         })
         .await
         .expect("set max_concurrent_downloads=1");
@@ -1305,6 +1313,7 @@ async fn max_concurrent_downloads_keeps_excess_downloads_queued() {
                 notes: None,
                 allowed_hosts: None,
                 idempotency_key: None,
+                scheme: dm_protocol::v1::SchemeOptions::default(),
             })
             .await
             .expect("enqueue queue item");

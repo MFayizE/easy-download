@@ -160,6 +160,23 @@ pub struct EnqueueRequest {
     /// Daemons before `M7.4b` ignore this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    #[serde(flatten, default)]
+    pub scheme: SchemeOptions,
+}
+
+/// What only addresses of one kind need.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemeOptions {
+    /// `ftp://` without encryption, when the server has none: name, password and file can be read
+    /// on the way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_plaintext_ftp: bool,
+    /// HTTPS address of a server that speaks S3, when it is not the one of Amazon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s3_endpoint: Option<String>,
+    /// `us-east-1` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s3_region: Option<String>,
 }
 
 /// Warning emitted on `POST /v1/downloads` when an existing history entry has
@@ -214,10 +231,45 @@ pub struct DownloadSummary {
     /// The id of its named queue; absent in the main queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<String>,
+    /// Its place in the waiting line, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_place: Option<u32>,
+    /// Its own speed limit in bytes per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bps: Option<u64>,
     /// Whether it is extracted when it is complete, if the user chose that for this download. A
     /// complete one with `true` waits for its password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extract: Option<bool>,
+    /// Only for torrents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub torrent: Option<TorrentStatus>,
+}
+
+/// What a torrent does beside loading its bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TorrentStatus {
+    pub activity: TorrentActivity,
+    /// Peers with an open connection.
+    pub connected: u32,
+    /// What others got from this computer, over all runs.
+    pub uploaded_bytes: u64,
+    /// The sharing ends at this many uploaded bytes. `0`: nothing is shared.
+    pub share_goal_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TorrentActivity {
+    /// It is stopped, waits, or is complete and not shared.
+    #[default]
+    Idle,
+    LookingForPeers,
+    /// The name, the size and the files behind a magnet link are not known yet.
+    FetchingDetails,
+    Downloading,
+    /// Complete, and others can load it from here.
+    Sharing,
 }
 
 /// A pause the daemon decided on and ends by itself.
@@ -314,14 +366,38 @@ pub struct ListDownloadsResponse {
 }
 
 /// Request payload for `POST /v1/downloads/{id}/resume`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ResumeRequest {
+    /// Throws away what is there. A complete or cancelled download starts again as a new one: a
+    /// complete file stays, and a cancelled row is replaced.
     #[serde(default)]
     pub restart_from_zero: bool,
     /// Moves the download to this queue first, also while it runs. `default` is the main queue.
     /// Not for `resume-all`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<String>,
+    /// Puts the download at this place of the waiting line. It starts at once when there is room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<LinePlace>,
+    /// The speed limit of this download in bytes per second, `0` for none. Counts at once, also
+    /// while it runs. A request with nothing else does not start the download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bps: Option<u64>,
+    /// Only for torrents: how many times its size is uploaded, over all runs. Shares a complete
+    /// torrent until then, and `pause` ends that. A request with nothing else does not start an
+    /// unfinished one, and one that runs takes it when it is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_ratio: Option<f64>,
+}
+
+/// A place in the waiting line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinePlace {
+    First,
+    Last,
+    /// Right before this download.
+    Before(String),
 }
 
 /// Request payload for `POST /v1/downloads/{id}/cancel`.
@@ -613,6 +689,7 @@ pub struct RecentFoldersResponse {
 
 /// Response payload for `GET /v1/health`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent facts
 pub struct HealthResponse {
     pub api_version: u32,
     pub daemon_version: String,
@@ -629,6 +706,15 @@ pub struct HealthResponse {
     /// caller that depends on them must check this first.
     #[serde(default)]
     pub supports_allowed_hosts: bool,
+    /// The program file is not the one any more that this daemon was started from: an update has
+    /// replaced it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replaced: bool,
+    /// Another program may end this daemon and start it again, and nothing is lost: no running
+    /// download would begin again, and it was started without options of its own. An older daemon
+    /// omits it, and then nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_restart: Option<bool>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -651,6 +737,7 @@ impl Default for ShutdownRequest {
 
 /// Global daemon settings view returned by `GET /v1/settings`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent facts
 pub struct SettingsView {
     pub default_dest_dir: String,
     pub max_concurrent_downloads: u8,
@@ -673,6 +760,9 @@ pub struct SettingsView {
     /// Lists of links, torrent and metalink files that appear in this folder are loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_dir: Option<String>,
+    /// Keep the computer from going to sleep by itself while something is loaded.
+    #[serde(default = "default_true")]
+    pub keep_awake: bool,
 }
 
 /// Partial update payload for `PUT /v1/settings`.
@@ -701,6 +791,8 @@ pub struct SettingsPatch {
     pub sqlite_synchronous_full: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_on_metered: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_awake: Option<bool>,
     /// An existing folder with an absolute path; `null` removes it, an absent field keeps it.
     #[serde(
         default,
@@ -1014,7 +1106,8 @@ pub struct SidecarProgressDto {
     pub total_bytes: u64,
 }
 
-/// `POST /v1/sidecars/{name}/check-update`. Checking installs nothing.
+/// `POST /v1/sidecars/{name}/check-update`, also with the name `downdeck`. Checking installs
+/// nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidecarUpdateDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1137,6 +1230,9 @@ pub struct MediaEnqueueRequest {
     pub source_title: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Create the download `Paused`; `yt-dlp` starts when it is resumed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_paused: bool,
 }
 
 /// `POST /v1/streams/inspect`: what a stream offers to the native engine.
@@ -1403,6 +1499,11 @@ pub struct VaultConfiguredView {
     pub sftp_password: bool,
     #[serde(default)]
     pub ftp_password: bool,
+    #[serde(default)]
+    pub proxy_password: bool,
+    /// The sites with a stored login, such as `https://example.com`.
+    #[serde(default)]
+    pub site_logins: Vec<String>,
     pub memory_only: bool,
 }
 
@@ -1456,6 +1557,24 @@ pub struct NetworkSettingsDto {
     pub bind_interface: Option<String>,
     #[serde(default)]
     pub vpn_kill_switch: bool,
+    /// For everything outside the own network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<ProxySettingsDto>,
+    /// Torrents do not ask the public table of peers (DHT). Off also with a proxy, with an armed
+    /// kill switch and for private torrents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_dht: bool,
+}
+
+/// The proxy of [`NetworkSettingsDto`]. Its password is in the vault, as `proxy_password`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxySettingsDto {
+    pub scheme: ProxyScheme,
+    pub host: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
 }
 
 /// Discovered OS network interface returned by `GET /v1/network/interfaces`.
@@ -1485,11 +1604,13 @@ pub struct MetalinkEnqueueRequest {
 /// Request payload for `POST /v1/protocols/torrent`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TorrentEnqueueRequest {
+    /// A `magnet:` link, or a `.torrent` file in Base64.
     pub magnet_or_torrent_b64: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dest_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_files: Option<Vec<usize>>,
+    /// How many times its size is uploaded, during the download and after it. `0`: nothing.
     #[serde(default)]
     pub seed_ratio: f64,
     #[serde(default)]
@@ -1847,6 +1968,7 @@ mod tests {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: SchemeOptions::default(),
         };
 
         let dbg = format!("{req:?}");
@@ -1986,6 +2108,11 @@ pub struct PeerInfoView {
     pub addr: String,
     /// Verified payload bytes received from this peer.
     pub bytes_downloaded: u64,
+    /// What this peer got from us.
+    #[serde(default)]
+    pub bytes_uploaded: u64,
+    #[serde(default)]
+    pub connected: bool,
     /// `true` once the peer was evicted (poisoned piece or SSRF-blocked address).
     pub evicted: bool,
 }
@@ -2061,11 +2188,15 @@ mod peers_tests {
                 PeerInfoView {
                     addr: "203.0.113.7:6881".into(),
                     bytes_downloaded: 10,
+                    bytes_uploaded: 0,
+                    connected: true,
                     evicted: false,
                 },
                 PeerInfoView {
                     addr: "198.51.100.9:51413".into(),
                     bytes_downloaded: 0,
+                    bytes_uploaded: 0,
+                    connected: true,
                     evicted: true,
                 },
             ],

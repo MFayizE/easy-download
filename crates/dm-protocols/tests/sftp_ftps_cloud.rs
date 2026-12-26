@@ -579,6 +579,8 @@ async fn sftp_enforces_tofu_rejects_mitm_and_isolates_portable_known_hosts() {
         connect_timeout: Duration::from_secs(5),
         origin_timestamp_secs: 1_700_000_000,
         network_binding: dm_platform::NetworkBindingPolicy::default(),
+        proxy: None,
+        hooks: dm_protocols::hooks::Hooks::default(),
     };
 
     // 1. Unknown host MUST fail closed BEFORE transmitting credentials!
@@ -1130,6 +1132,8 @@ async fn sftp_resumes_from_ddpart_offset_and_truncates_when_resume_disabled() {
         connect_timeout: Duration::from_secs(5),
         origin_timestamp_secs: 1_700_000_000,
         network_binding: dm_platform::NetworkBindingPolicy::default(),
+        proxy: None,
+        hooks: dm_protocols::hooks::Hooks::default(),
     };
 
     let dl1 = dir.path().join("dl1");

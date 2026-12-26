@@ -81,21 +81,24 @@ impl BandwidthPacer {
 
     /// Waits until transfers may run at all, however slowly.
     pub async fn wait_while_on_hold(&self) {
-        // The sender lives in `self`, so this cannot fail.
-        let _ = self.limit.subscribe().wait_for(|bps| *bps != 0).await;
-        if let Some(outer) = &self.outer {
-            Box::pin(outer.wait_while_on_hold()).await;
+        let mut next = Some(self);
+        while let Some(pacer) = next {
+            // The sender lives in `pacer`, so this cannot fail.
+            let _ = pacer.limit.subscribe().wait_for(|bps| *bps != 0).await;
+            next = pacer.outer.as_deref();
         }
     }
 
     /// Accounts for `bytes` just received and waits until they fit the limit. Returns the time
     /// waited. Dropping the future gives up the place in the queue without accounting anything.
     pub async fn take(&self, bytes: usize) -> Duration {
-        let own = self.take_here(bytes).await;
-        match &self.outer {
-            Some(outer) => own + outer.take_here(bytes).await,
-            None => own,
+        let mut waited = Duration::ZERO;
+        let mut next = Some(self);
+        while let Some(pacer) = next {
+            waited += pacer.take_here(bytes).await;
+            next = pacer.outer.as_deref();
         }
+        waited
     }
 
     async fn take_here(&self, bytes: usize) -> Duration {

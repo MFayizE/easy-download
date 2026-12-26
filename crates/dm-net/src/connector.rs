@@ -1,5 +1,5 @@
 use std::io;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
@@ -17,7 +17,7 @@ use rustls_pki_types::{CertificateDer, ServerName};
 use rustls_platform_verifier::BuilderVerifierExt as _;
 use socket2::{Domain, Protocol, Socket, TcpKeepalive, Type};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpSocket, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tower_service::Service;
@@ -311,12 +311,43 @@ impl SecureRawConnector {
         }
     }
 
+    /// For [`Self::dial`] with fixed rules.
+    pub fn with_rules(
+        resolver: Arc<dyn DnsResolver>,
+        proxy: Option<ProxySpec>,
+        allow_private_network: bool,
+        connect_timeout: Duration,
+        binding: NetworkBindingPolicy,
+        roots: &TlsRootPolicy,
+    ) -> Result<Self, NetError> {
+        Ok(Self::new(
+            resolver,
+            proxy,
+            allow_private_network,
+            connect_timeout,
+            DEFAULT_TLS_TIMEOUT,
+            Arc::new(RwLock::new(binding)),
+            Arc::new(build_rustls_client_config(roots, &[b"http/1.1"])?),
+        ))
+    }
+
     fn current_nic_checked(&self) -> Result<Option<NetworkInterface>, NetError> {
         let policy = self
             .binding_policy
             .read()
             .map_or_else(|_| NetworkBindingPolicy::default(), |g| g.clone());
         enforce_binding_policy(&policy)
+    }
+
+    /// Connects to a server for something that is not HTTP: by the same rules, and through the
+    /// same proxy. Everything goes through the tunnel as it is.
+    pub async fn dial(&self, host: &str, port: u16) -> Result<TcpStream, NetError> {
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let io = self.open(host, port, true).await.map_err(|err| err.0)?;
+        match io.inner.into_inner() {
+            RawTransportStream::Plain(tcp) => Ok(tcp),
+            RawTransportStream::HttpsProxy(tls) => bridge(*tls).await,
+        }
     }
 
     async fn connect_uri(self, uri: Uri) -> Result<SecureIo, ConnectorError> {
@@ -326,7 +357,11 @@ impl SecureRawConnector {
             .host()
             .ok_or_else(|| ConnectorError(NetError::InvalidUrl("URI missing host".to_owned())))?;
         let port = uri.port_u16().unwrap_or(if is_https { 443 } else { 80 });
+        self.open(host, port, is_https).await
+    }
 
+    /// `tunnel` is `false` for plain HTTP only: an HTTP proxy takes such requests as they are.
+    async fn open(&self, host: &str, port: u16, tunnel: bool) -> Result<SecureIo, ConnectorError> {
         validate_target_host(host, self.allow_private_network).map_err(ConnectorError)?;
         let active_nic = self.current_nic_checked().map_err(ConnectorError)?;
 
@@ -351,7 +386,7 @@ impl SecureRawConnector {
                 })
             }
             Some(ref proxy) => {
-                self.connect_via_proxy(proxy, host, port, is_https, active_nic.as_ref())
+                self.connect_via_proxy(proxy, host, port, tunnel, active_nic.as_ref())
                     .await
             }
         }
@@ -362,15 +397,26 @@ impl SecureRawConnector {
         proxy: &ProxySpec,
         target_host: &str,
         target_port: u16,
-        target_is_https: bool,
+        tunnel: bool,
         active_nic: Option<&NetworkInterface>,
     ) -> Result<SecureIo, ConnectorError> {
+        let late = |step: &str| ConnectorError(NetError::Timeout(step.to_owned()));
+        // Says that it is the proxy that is missing, and not the server.
+        let missing = |err: NetError| {
+            ConnectorError(match err {
+                NetError::Dns(_) | NetError::Timeout(_) | NetError::Transport(_) => {
+                    let ProxySpec { host, port, .. } = proxy;
+                    NetError::Transport(format!("the proxy {host}:{port} does not answer"))
+                }
+                other => other,
+            })
+        };
         let proxy_addrs = resolve_proxy_endpoint(self.resolver.as_ref(), &proxy.host, proxy.port)
             .await
-            .map_err(ConnectorError)?;
+            .map_err(missing)?;
         let tcp = dial_first_available(&proxy_addrs, active_nic, self.connect_timeout)
             .await
-            .map_err(ConnectorError)?;
+            .map_err(missing)?;
 
         match proxy.scheme {
             ProxyScheme::Socks5 | ProxyScheme::Socks5h => {
@@ -386,9 +432,7 @@ impl SecureRawConnector {
                     ),
                 )
                 .await
-                .map_err(|_| {
-                    ConnectorError(NetError::Timeout("SOCKS5 connect timeout".to_owned()))
-                })?
+                .map_err(|_| late("SOCKS5 connect timeout"))?
                 .map_err(ConnectorError)?;
                 Ok(SecureIo {
                     inner: TokioIo::new(RawTransportStream::Plain(tunneled)),
@@ -396,15 +440,13 @@ impl SecureRawConnector {
                 })
             }
             ProxyScheme::Http => {
-                if target_is_https {
+                if tunnel {
                     let tunneled = tokio::time::timeout(
                         self.connect_timeout,
                         establish_http_connect_tunnel(tcp, target_host, target_port, proxy),
                     )
                     .await
-                    .map_err(|_| {
-                        ConnectorError(NetError::Timeout("HTTP CONNECT timeout".to_owned()))
-                    })?
+                    .map_err(|_| late("HTTP CONNECT timeout"))?
                     .map_err(ConnectorError)?;
                     Ok(SecureIo {
                         inner: TokioIo::new(RawTransportStream::Plain(tunneled)),
@@ -429,24 +471,20 @@ impl SecureRawConnector {
                 let proxy_tls =
                     tokio::time::timeout(self.tls_timeout, tls.connect(server_name, tcp))
                         .await
-                        .map_err(|_| {
-                            ConnectorError(NetError::Timeout("HTTPS proxy TLS timeout".to_owned()))
-                        })?
+                        .map_err(|_| late("HTTPS proxy TLS timeout"))?
                         .map_err(|err| {
                             ConnectorError(NetError::Tls(format!(
                                 "HTTPS proxy TLS handshake failed: {err}"
                             )))
                         })?;
 
-                if target_is_https {
+                if tunnel {
                     let tunneled = tokio::time::timeout(
                         self.connect_timeout,
                         establish_http_connect_tunnel(proxy_tls, target_host, target_port, proxy),
                     )
                     .await
-                    .map_err(|_| {
-                        ConnectorError(NetError::Timeout("HTTPS proxy CONNECT timeout".to_owned()))
-                    })?
+                    .map_err(|_| late("HTTPS proxy CONNECT timeout"))?
                     .map_err(ConnectorError)?;
                     Ok(SecureIo {
                         inner: TokioIo::new(RawTransportStream::HttpsProxy(Box::new(tunneled))),
@@ -461,6 +499,31 @@ impl SecureRawConnector {
             }
         }
     }
+}
+
+/// Some libraries take nothing but a TCP connection. This is one on this computer that leads into
+/// the encrypted connection to a proxy.
+async fn bridge(mut proxy: TlsStream<TcpStream>) -> Result<TcpStream, NetError> {
+    let pair = async {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let near = TcpStream::connect(listener.local_addr()?).await?;
+        loop {
+            let (far, from) = listener.accept().await?;
+            // Another program could have been faster.
+            if from == near.local_addr()? {
+                return Ok((near, far));
+            }
+        }
+    };
+    let (near, mut far) = pair
+        .await
+        .map_err(|err: io::Error| NetError::Transport(format!("local connection failed: {err}")))?;
+    let _ = near.set_nodelay(true);
+    let _ = far.set_nodelay(true);
+    tokio::spawn(async move {
+        let _ = tokio::io::copy_bidirectional(&mut far, &mut proxy).await;
+    });
+    Ok(near)
 }
 
 impl Service<Uri> for SecureRawConnector {

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use dm_core::QueueRegistry;
@@ -24,6 +24,8 @@ use crate::governor::EffectiveLimit;
 const MAIN: &str = "default";
 /// Settings key: which download is in which queue (JSON object).
 const MEMBERS_KEY: &str = "queue_members_v1";
+/// Settings key: the own speed limits of downloads (JSON object).
+const LIMITS_KEY: &str = "own_limits_v1";
 /// How often the clock is looked at while a queue has hours.
 const TICK: Duration = Duration::from_secs(20);
 
@@ -33,6 +35,10 @@ struct State {
     members: BTreeMap<String, String>,
     /// The speed limit of each queue, shared by its running downloads.
     pacers: HashMap<String, Arc<BandwidthPacer>>,
+    /// Bytes per second for single downloads.
+    limits: BTreeMap<String, u64>,
+    /// The limit of each running download, inside the one of its queue.
+    own: HashMap<String, Weak<BandwidthPacer>>,
     /// Downloads whose run ends because of their queue. They go back in the line and not to
     /// `Paused`, unless the user decides otherwise in the meantime.
     returning: HashSet<String>,
@@ -81,10 +87,14 @@ pub(super) fn named(registry: &QueueRegistry) -> Vec<DownloadQueueSpec> {
 impl Queues {
     pub(super) async fn load(store: &SqliteStore, specs: Vec<DownloadQueueSpec>) -> Self {
         let members = store.get_setting(MEMBERS_KEY).await.ok().flatten();
+        let limits = store.get_setting(LIMITS_KEY).await.ok().flatten();
         Self {
             state: Mutex::new(State {
                 registry: checked(specs).unwrap_or_default(),
                 members: members
+                    .and_then(|json| serde_json::from_str(&json).ok())
+                    .unwrap_or_default(),
+                limits: limits
                     .and_then(|json| serde_json::from_str(&json).ok())
                     .unwrap_or_default(),
                 ..State::default()
@@ -137,17 +147,21 @@ impl Queues {
         self.lock().returning.clear();
     }
 
-    /// Fills in the queue of each row.
+    /// Fills in the queue and the limit of each row.
     pub(super) fn describe(&self, rows: &mut [DownloadSummary]) {
         let state = self.lock();
         for row in rows {
+            row.max_bps = state.limits.get(&row.id).copied();
             row.queue = state.queue_of(&row.id).map(|queue| queue.id.clone());
         }
     }
 
-    /// The limit for one download: the lower one of its queue and of all together.
+    /// The limit for one download: the lowest one of its own, its queue and all together.
     pub(super) fn limit_of(&self, id: &str, shared: EffectiveLimit) -> EffectiveLimit {
-        let own = self.lock().queue_of(id).and_then(|queue| queue.max_bps);
+        let state = self.lock();
+        let queue = state.queue_of(id).and_then(|queue| queue.max_bps);
+        let own = state.limits.get(id).copied().into_iter().chain(queue).min();
+        drop(state);
         match own {
             Some(bps) if shared.max_bps.is_none_or(|all| bps < all) => EffectiveLimit {
                 max_bps: Some(bps),
@@ -160,17 +174,30 @@ impl Queues {
 
     async fn save(&self, store: &SqliteStore) -> Result<(), ApiError> {
         let _order = self.saving.lock().await;
-        let json = serde_json::to_string(&self.lock().members)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        store
-            .set_setting(MEMBERS_KEY, json)
-            .await
-            .map_err(db_to_api_error)
+        let (members, limits) = {
+            let state = self.lock();
+            (
+                serde_json::to_string(&state.members),
+                serde_json::to_string(&state.limits),
+            )
+        };
+        for (key, json) in [(MEMBERS_KEY, members), (LIMITS_KEY, limits)] {
+            let json = json.map_err(|e| ApiError::internal(e.to_string()))?;
+            store
+                .set_setting(key, json)
+                .await
+                .map_err(db_to_api_error)?;
+        }
+        Ok(())
     }
 
     /// Forgets a removed download.
     pub(super) async fn forget(&self, id: &str, store: &SqliteStore) {
-        let known = self.lock().members.remove(id).is_some();
+        let known = {
+            let mut state = self.lock();
+            let limited = state.limits.remove(id).is_some();
+            state.members.remove(id).is_some() || limited
+        };
         if known && let Err(error) = self.save(store).await {
             warn!(error = %error.envelope.error.message, "could not save the queues");
         }
@@ -195,23 +222,55 @@ pub fn spawn_queue_clock(
 }
 
 impl DownloadManager {
-    /// The transport for the bytes of a download, with the speed limit of its queue.
+    /// The transport for the bytes of a download, with the speed limits that count for it.
     pub(super) fn paced_transport(
         &self,
         id: &str,
         config: &EphemeralJobConfig,
     ) -> Arc<SecureHttpTransport> {
         let transport = self.job_transport(config);
+        Arc::new(transport.paced_by(self.pacer_for(id)))
+    }
+
+    /// The own speed limit of a run, inside the one of its queue, inside the one for all.
+    pub(super) fn pacer_for(&self, id: &str) -> Arc<BandwidthPacer> {
         let mut state = self.queues.lock();
-        let Some(queue) = state.queue_of(id).cloned() else {
-            return transport;
+        let outer = match state.queue_of(id).cloned() {
+            None => self.transport.shared_pacer(),
+            Some(queue) => {
+                let pacer = state.pacers.entry(queue.id).or_insert_with(|| {
+                    let pacer = BandwidthPacer::within(self.transport.shared_pacer());
+                    pacer.set_limit(queue.max_bps);
+                    Arc::new(pacer)
+                });
+                Arc::clone(pacer)
+            }
         };
-        let pacer = state.pacers.entry(queue.id).or_insert_with(|| {
-            let own = BandwidthPacer::within(self.transport.shared_pacer());
-            own.set_limit(queue.max_bps);
-            Arc::new(own)
-        });
-        Arc::new(transport.paced_by(Arc::clone(pacer)))
+        let own = Arc::new(BandwidthPacer::within(outer));
+        own.set_limit(state.limits.get(id).copied());
+        state.own.retain(|_, pacer| pacer.strong_count() > 0);
+        state.own.insert(id.to_owned(), Arc::downgrade(&own));
+        own
+    }
+
+    /// Sets the speed limit of one download, also while it runs. `Some(0)` removes it, `None`
+    /// changes nothing.
+    pub(super) async fn set_own_limit(&self, id: &str, bps: Option<u64>) -> Result<(), ApiError> {
+        let Some(bps) = bps else {
+            return Ok(());
+        };
+        let limit = Some(bps).filter(|bps| *bps > 0);
+        {
+            let mut state = self.queues.lock();
+            match limit {
+                Some(bps) => state.limits.insert(id.to_owned(), bps),
+                None => state.limits.remove(id),
+            };
+            if let Some(pacer) = state.own.get(id).and_then(Weak::upgrade) {
+                pacer.set_limit(limit);
+            }
+        }
+        self.queues.save(&self.store).await
     }
 
     /// Ends the runs that `ends` names. They go back in the line.

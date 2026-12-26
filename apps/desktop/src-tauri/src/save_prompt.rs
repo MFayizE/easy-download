@@ -5,12 +5,13 @@ use std::sync::Mutex;
 
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
-    CancelRequest, DownloadDetail, DownloadState, DownloadSummary, ExtractDownloadRequest,
-    MediaRecipe, RelinkRequest,
+    DownloadDetail, DownloadState, DownloadSummary, ExtractDownloadRequest, MediaRecipe,
+    RelinkRequest,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
+use crate::bridge::DiscreteEventView;
 use crate::commands::{CommandError, FolderChoice, with_client};
 use crate::state::AppState;
 use crate::ui_state::ThemePref;
@@ -289,23 +290,62 @@ pub async fn finish(state: &AppState, args: FinishSaveArgs) -> Result<(), Comman
     Ok(())
 }
 
-/// Stops the downloads that still load, and removes the files that the user does not want to keep.
-pub async fn discard(state: &AppState) -> Result<(), CommandError> {
-    for id in state.save_prompt.open_ids() {
-        let id = id.as_str();
-        let done = look_up(state, id).await?.state == DownloadState::Completed;
-        with_client(&state.supervisor, |c| async move {
-            if done {
-                c.delete_download(id, true).await
-            } else {
-                let delete_partial = true;
-                c.cancel(id, CancelRequest { delete_partial }).await
-            }
-        })
-        .await?;
+/// Removes the downloads and what they have loaded. The user never took them, so nothing of them
+/// stays in the list either. A file that is complete already goes to the recycle bin; where there
+/// is none, it is deleted only `for_good`.
+pub async fn discard<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    ids: &[String],
+    for_good: bool,
+) -> Result<(), CommandError> {
+    for id in ids {
+        match remove_untaken(state, id, for_good).await {
+            // Gone already: the browser took it back.
+            Ok(()) | Err(CommandError::Api { status: 404, .. }) => {}
+            Err(error) => return Err(error),
+        }
         state.save_prompt.remove(id);
+        let gone = DiscreteEventView::Removed { id: id.clone() };
+        let _ = app.emit("download-event", gone);
     }
     Ok(())
+}
+
+async fn remove_untaken(state: &AppState, id: &str, for_good: bool) -> Result<(), CommandError> {
+    if look_up(state, id).await?.state == DownloadState::Completed {
+        let trashed = with_client(
+            &state.supervisor,
+            |c| async move { c.trash_download(id).await },
+        );
+        match trashed.await {
+            Err(CommandError::Api { status: 422, .. }) if for_good => {}
+            other => return other,
+        }
+    }
+    with_client(&state.supervisor, |c| async move {
+        c.delete_download(id, true).await
+    })
+    .await
+}
+
+/// The close button of the window means the same as "Cancel download". If the daemon does not do
+/// it, the window for the progress shows that the downloads go on.
+pub fn refuse<R: Runtime>(app: &AppHandle<R>) {
+    // At once: when the window is gone, what is still in the list goes on.
+    let ids = app
+        .try_state::<AppState>()
+        .map(|state| state.save_prompt.clear());
+    let ids = ids.unwrap_or_default();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        if discard(&app, &state, &ids, false).await.is_err() {
+            crate::progress_window::follow(&app, ids);
+        }
+    });
 }
 
 /// Not `Path::join`: a name like `D:x` would replace the folder.

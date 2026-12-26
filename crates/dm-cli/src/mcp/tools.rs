@@ -391,7 +391,7 @@ impl Tools {
                 // Never from zero: that would delete the partial file.
                 let keep = ResumeRequest {
                     restart_from_zero: false,
-                    queue: None,
+                    ..ResumeRequest::default()
                 };
                 ask(client.resume(id, keep)).await?;
                 Ok(json!({ "id": id, "resumed": true }))
@@ -465,6 +465,7 @@ fn enqueue_request(
         notes: None,
         allowed_hosts,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     }
 }
 

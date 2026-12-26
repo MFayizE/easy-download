@@ -256,6 +256,7 @@ async fn check_https_and_wss(pki: &Pki, server: Server) {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue over HTTPS");

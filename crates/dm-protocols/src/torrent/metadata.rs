@@ -2,15 +2,18 @@
 //! `info` dict hash verification (`ADR-022`, `T24`).
 
 use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::path::Path;
 
 use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest as aws_digest};
 use librqbit_bencode::{ByteBuf, WithRawBytes, from_bytes};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
 use super::numbers::numbers_fit;
+use super::wire::{self, Value};
 use crate::metalink::validate_metalink_filename;
 
 /// Hard maximum `.torrent` file or BEP-9 `ut_metadata` payload size (`16 MiB`).
@@ -27,6 +30,8 @@ pub const MAX_TORRENT_PIECES: usize = 250_000;
 pub const MAX_TRACKERS: usize = 64;
 /// Maximum BEP-19 WebSeeds retained per `.torrent` or `magnet:?`.
 pub const MAX_WEBSEEDS: usize = 32;
+/// Maximum DHT nodes and peer addresses retained per `.torrent` or `magnet:?`.
+const MAX_ADDRESSES: usize = 32;
 /// Maximum tracker / WebSeed URL byte length (`8 KiB`).
 const MAX_URL_BYTES: usize = 8 * 1024;
 
@@ -119,6 +124,8 @@ pub struct TorrentMetadata {
     pub files: Vec<TorrentFileEntry>,
     pub trackers: Vec<String>,
     pub webseeds: Vec<String>,
+    /// `host:port` of DHT nodes near the swarm (BEP 5).
+    pub dht_nodes: Vec<String>,
 }
 
 impl TorrentMetadata {
@@ -145,6 +152,8 @@ pub struct MagnetLink {
     pub trackers: Vec<String>,
     pub webseeds: Vec<String>,
     pub exact_sources: Vec<String>,
+    /// Peers that the link names (`x.pe`), as far as they are plain addresses.
+    pub peers: Vec<SocketAddr>,
 }
 
 impl MagnetLink {
@@ -164,6 +173,9 @@ struct RawTorrent<'a> {
     announce_list: Option<Vec<Vec<ByteBuf<'a>>>>,
     #[serde(borrow, rename = "url-list", default)]
     url_list: Option<RawUrlList<'a>>,
+    /// Read later, because a mistake here must not make the torrent unusable.
+    #[serde(borrow, default)]
+    nodes: Option<WithRawBytes<IgnoredAny, ByteBuf<'a>>>,
     #[serde(borrow)]
     info: WithRawBytes<RawInfo<'a>, ByteBuf<'a>>,
 }
@@ -271,12 +283,33 @@ pub fn parse_torrent_bytes(raw: &[u8]) -> Result<TorrentMetadata, TorrentError> 
         }
     }
 
-    parse_info_struct(
+    let mut meta = parse_info_struct(
         &parsed.info.data,
         parsed.info.raw_bytes.as_ref(),
         trackers,
         webseeds,
-    )
+    )?;
+    let nodes = parsed.nodes.and_then(|raw| wire::decode(raw.raw_bytes.0));
+    if let Some((Value::List(nodes), _)) = nodes {
+        meta.dht_nodes = nodes
+            .iter()
+            .filter_map(node_address)
+            .take(MAX_ADDRESSES)
+            .collect();
+    }
+    Ok(meta)
+}
+
+/// `[host, port]` as `host:port`.
+fn node_address(node: &Value) -> Option<String> {
+    let Value::List(node) = node else {
+        return None;
+    };
+    let host = std::str::from_utf8(wire::bytes(node.first())).ok()?;
+    let port: u16 = wire::whole_number(node.get(1)).filter(|port| *port > 0)?;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+    (!host.is_empty() && host.len() <= 253 && host.bytes().all(plain))
+        .then(|| format!("{host}:{port}"))
 }
 
 /// Verifies raw BEP-9 `ut_metadata` `info` dictionary bytes strictly against the
@@ -346,6 +379,7 @@ pub fn parse_magnet_uri(raw: &str) -> Result<MagnetLink, TorrentError> {
     let mut seen_trackers = HashSet::new();
     let mut seen_webseeds = HashSet::new();
     let mut seen_exact_sources = HashSet::new();
+    let mut peers = Vec::new();
 
     for (k, v) in parsed.query_pairs() {
         match k.as_ref() {
@@ -394,6 +428,13 @@ pub fn parse_magnet_uri(raw: &str) -> Result<MagnetLink, TorrentError> {
                     exact_sources.push(clean);
                 }
             }
+            "x.pe" => {
+                if peers.len() < MAX_ADDRESSES
+                    && let Ok(peer) = v.parse()
+                {
+                    peers.push(peer);
+                }
+            }
             _ => {}
         }
     }
@@ -409,6 +450,7 @@ pub fn parse_magnet_uri(raw: &str) -> Result<MagnetLink, TorrentError> {
         trackers,
         webseeds,
         exact_sources,
+        peers,
     })
 }
 
@@ -556,6 +598,7 @@ fn parse_info_struct(
         files,
         trackers,
         webseeds,
+        dht_nodes: Vec::new(),
     })
 }
 

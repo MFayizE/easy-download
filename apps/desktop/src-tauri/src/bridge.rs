@@ -30,7 +30,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::{Notify, watch};
 
 use crate::commands::{DownloadRow, StatsView};
-use crate::daemon::{Supervisor, public_reason};
+use crate::daemon::{Supervisor, follow_updates, public_reason};
 use crate::notifications::{NotifyKind, send_os_notification};
 use crate::state::AppState;
 
@@ -165,6 +165,10 @@ pub enum DiscreteEventView {
         id: String,
         status: String,
         message: Option<String>,
+    },
+    /// Another window has deleted it. The daemon has no event for this.
+    Removed {
+        id: String,
     },
 }
 
@@ -333,7 +337,7 @@ pub fn to_discrete_view(evt: DownloadEvent) -> Option<DiscreteEventView> {
             retryable,
         } => Some(DiscreteEventView::DownloadFailed {
             id,
-            code: format!("{code:?}"),
+            code: crate::commands::code_name(code),
             message: message.chars().take(512).collect(),
             retryable,
         }),
@@ -706,6 +710,7 @@ impl EventBridge {
         let source = Arc::new(IpcBridgeSource {
             supervisor: Arc::clone(&supervisor),
         });
+        tauri::async_runtime::spawn(follow_updates(Arc::clone(&supervisor)));
         let sink = Arc::new(TauriBridgeSink { app, supervisor });
         let notify_bg = Arc::clone(&resync_notify);
         tauri::async_runtime::spawn(async move {

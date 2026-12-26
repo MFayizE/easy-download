@@ -410,8 +410,8 @@ pub fn destroy_drop_basket_window<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Shows the window that asks where to save browser downloads, above the browser. Closing it keeps
-/// the files where they are.
+/// Shows the window that asks where to save browser downloads, above the browser. Its close button
+/// cancels them.
 pub fn create_save_window<R: Runtime>(app: &AppHandle<R>, archive: bool) -> tauri::Result<()> {
     let height = SAVE_SIZE.1 + if archive { EXTRACT_HEIGHT } else { 0.0 };
     let _one = CREATING.lock();
@@ -435,12 +435,15 @@ pub fn create_save_window<R: Runtime>(app: &AppHandle<R>, archive: bool) -> taur
         .on_new_window(|_url, _features| NewWindowResponse::Deny)
         .build()?;
     let handle = app.clone();
-    window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed)
-            && let Some(state) = handle.try_state::<AppState>()
-        {
-            crate::progress_window::follow(&handle, state.save_prompt.clear());
+    window.on_window_event(move |event| match event {
+        // Only the user sends this. The end of the application keeps the downloads.
+        WindowEvent::CloseRequested { .. } => crate::save_prompt::refuse(&handle),
+        WindowEvent::Destroyed => {
+            if let Some(state) = handle.try_state::<AppState>() {
+                crate::progress_window::follow(&handle, state.save_prompt.clear());
+            }
         }
+        _ => {}
     });
     window.show()?;
     let _ = window.set_focus();

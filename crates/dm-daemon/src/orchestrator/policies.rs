@@ -141,6 +141,7 @@ impl DownloadManager {
             meters.insert(id.to_owned(), Arc::default());
         }
         self.speed_wake.notify_one();
+        self.awake_wake.notify_one();
         if self.current_settings().pause_on_metered {
             self.metered.wake();
         }
@@ -151,6 +152,7 @@ impl DownloadManager {
             meters.remove(id);
         }
         self.speeds.forget(id);
+        self.awake_wake.notify_one();
     }
 
     /// The meter of a running transfer.
@@ -303,11 +305,13 @@ impl DownloadManager {
         }
     }
 
-    /// What is known about these rows outside their table: why the daemon paused them, and their
-    /// queues.
+    /// What is known about these rows outside their table: why the daemon paused them, their
+    /// queues, places in the line and limits.
     pub(super) fn add_reasons(&self, rows: &mut [DownloadSummary]) {
         self.queues.describe(rows);
+        self.add_line_places(rows);
         self.plans.describe(rows);
+        self.add_torrents(rows);
         let automatic = self.metered.paused();
         for row in rows {
             if row.state == DownloadState::Paused && automatic.contains(&row.id) {
@@ -328,6 +332,7 @@ impl DownloadManager {
     }
 
     async fn pause_for_metered(&self) {
+        self.interrupt_sharing();
         let mut taken: Vec<(String, RunningTaskEntry)> = Vec::new();
         let mut waiting: Vec<String> = Vec::new();
         {
@@ -451,7 +456,7 @@ impl DownloadManager {
     /// Runs `yt-dlp` for a stored request. Cancelling ends the whole process tree and removes the
     /// private folder it ran in before this returns.
     pub(super) async fn run_media_job(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         previous: DownloadState,
         request: &str,
@@ -538,9 +543,21 @@ impl DownloadManager {
             .postproc
             .validate_media_enqueue(&request, &folder)
             .map_err(|e| e.envelope.error.message)?;
-        let guard = self.postproc.guard(request.allow_private_network).await;
+        let pacer = self.pacer_for(id);
+        if cancel
+            .run_until_cancelled(pacer.wait_while_on_hold())
+            .await
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let rules = dm_net::GuardRules {
+            allow_private_network: request.allow_private_network,
+            pacer: Some(pacer),
+        };
+        let guard = self.postproc.guard(rules).await;
         let guard = guard.map_err(|e| e.envelope.error.message)?;
-        options.proxy = guard.as_ref().map(dm_net::GuardProxy::url);
+        options.proxy = Some(guard.url());
         let (lines, output) = tokio::sync::mpsc::channel::<String>(64);
         let follow = tokio::spawn(follow_ytdlp(output, self.reporter(id, 0)));
         run_ytdlp(
@@ -551,7 +568,8 @@ impl DownloadManager {
         )
         .await
         .map_err(|e| e.to_string())?;
-        let Some(path) = follow.await.ok().flatten() else {
+        let mut saved = follow.await.unwrap_or_default();
+        let Some(path) = saved.pop() else {
             return Ok(None);
         };
         let digest = self.verifier.compute_digest(&path, ChecksumAlgo::Blake3);
@@ -563,20 +581,26 @@ impl DownloadManager {
         let Ok(Ok(total_bytes)) = size.await else {
             return Ok(None);
         };
+        // Those of a list, for example.
+        let other_files = saved
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
         Ok(Some(ProtocolSuccess {
             final_path,
+            other_files,
             total_bytes,
             hash_hex,
         }))
     }
 }
 
-/// Reports the progress and returns the path of the last file that was saved.
+/// Reports the progress and returns the paths of the files that were saved.
 async fn follow_ytdlp(
     mut output: tokio::sync::mpsc::Receiver<String>,
     report: Reporter,
-) -> Option<PathBuf> {
-    let mut saved = None;
+) -> Vec<PathBuf> {
+    let mut saved = Vec::new();
     // What the files before the current one had.
     let mut before = 0_u64;
     let mut current = 0_u64;
@@ -590,7 +614,7 @@ async fn follow_ytdlp(
                 let total = total.map(|total| before.saturating_add(total.max(done)));
                 report.send(before.saturating_add(done), total, 1, false);
             }
-            Some(YtDlpReport::Saved(path)) => saved = Some(path),
+            Some(YtDlpReport::Saved(path)) => saved.push(path),
             None => {}
         }
     }

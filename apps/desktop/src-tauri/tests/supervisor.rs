@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dm_ipc::FileRemoval;
 use dm_platform::AppDirs;
 use downdeck_desktop_lib::commands::{
     AddUrlArgs, CommandError, DeleteArgs, IdArgs, ListDownloadsArgs, RefreshArgs, RelinkArgs,
@@ -79,7 +80,7 @@ async fn existing_daemon_is_adopted_and_never_duplicated() {
     assert_eq!(
         state,
         ConnectionState::Connected {
-            daemon_version: "0.1.0-mock".into(),
+            daemon_version: env!("CARGO_PKG_VERSION").into(),
             portable: true
         }
     );
@@ -121,6 +122,46 @@ async fn absent_daemon_triggers_exactly_one_sidecar_spawn_then_connects() {
     // A second connect() adopts the now-running daemon; still exactly one spawn.
     let again = sup.connect().await;
     assert!(matches!(again, ConnectionState::Connected { .. }));
+    assert_eq!(spawner.calls.load(Ordering::SeqCst), 1);
+    if let Some(cancel) = spawner.started.lock().unwrap().as_ref() {
+        cancel.cancel();
+    }
+}
+
+#[tokio::test]
+async fn a_daemon_from_before_an_update_is_replaced_when_nothing_is_lost() {
+    let old = start_mock(true, 1).await;
+    let spawner = Arc::new(StartsMockSpawner {
+        calls: AtomicU32::new(0),
+        started: Mutex::new(None),
+        portable_seen: Mutex::new(None),
+    });
+    let (sup, _) = supervisor(old.dirs.clone(), spawner.clone(), Duration::from_secs(5));
+    let version = |state: ConnectionState| match state {
+        ConnectionState::Connected { daemon_version, .. } => daemon_version,
+        other => panic!("not connected: {other:?}"),
+    };
+
+    // A newer one, and one that is busy: with a word about it, and without one as in 0.1.0.
+    for (has, can_restart) in [
+        ("99.0.0", Some(true)),
+        ("0.0.9", Some(false)),
+        ("0.0.9", None),
+    ] {
+        *old.daemon.version.lock().unwrap() = has.to_owned();
+        *old.daemon.can_restart.lock().unwrap() = can_restart;
+        assert_eq!(version(sup.connect().await), has);
+        sup.replace_outdated().await;
+        assert_eq!(version(sup.state()), has);
+    }
+    assert_eq!(old.daemon.shutdown_calls.load(Ordering::SeqCst), 0);
+
+    // The download has ended.
+    *old.daemon.ends.lock().unwrap() = Some(old.shutdown.clone());
+    old.daemon.active_downloads.store(0, Ordering::SeqCst);
+    sup.replace_outdated().await;
+    assert_eq!(version(sup.state()), env!("CARGO_PKG_VERSION"));
+    assert_eq!(old.daemon.shutdown_calls.load(Ordering::SeqCst), 1);
     assert_eq!(spawner.calls.load(Ordering::SeqCst), 1);
     if let Some(cancel) = spawner.started.lock().unwrap().as_ref() {
         cancel.cancel();
@@ -269,6 +310,8 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
             headers: Vec::new(),
             expected_checksum: None,
             allowed_hosts: None,
+            allow_private_network: None,
+            allow_plaintext_ftp: None,
         },
     )
     .await
@@ -298,6 +341,9 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
             id: SAMPLE_ID.into(),
             restart_from_zero: Some(false),
             queue: None,
+            place: None,
+            max_bps: None,
+            seed_ratio: None,
         },
     )
     .await
@@ -305,12 +351,13 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
     assert_eq!(pause_all_impl(&sup).await.unwrap().affected, 3);
     assert_eq!(resume_all_impl(&sup).await.unwrap().affected, 2);
 
-    // Delete-file forwarding: plain delete keeps file (false), Shift+Delete removes file (true).
+    // A plain delete keeps the file; the others delete it for good or move it to the bin.
     delete_impl(
         &sup,
         DeleteArgs {
             id: SAMPLE_ID.into(),
             delete_file: None,
+            trash: None,
         },
     )
     .await
@@ -320,13 +367,25 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
         DeleteArgs {
             id: SAMPLE_ID.into(),
             delete_file: Some(true),
+            trash: None,
+        },
+    )
+    .await
+    .unwrap();
+    delete_impl(
+        &sup,
+        DeleteArgs {
+            id: SAMPLE_ID.into(),
+            delete_file: None,
+            trash: Some(true),
         },
     )
     .await
     .unwrap();
     assert_eq!(
         *mock.daemon.delete_calls.lock().unwrap(),
-        vec![(SAMPLE_ID.to_owned(), false), (SAMPLE_ID.to_owned(), true)]
+        [FileRemoval::Keep, FileRemoval::Delete, FileRemoval::Trash]
+            .map(|removal| (SAMPLE_ID.to_owned(), removal))
     );
 
     // Rejected inputs never reach the daemon.
@@ -348,6 +407,8 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
                 headers: Vec::new(),
                 expected_checksum: None,
                 allowed_hosts: None,
+                allow_private_network: None,
+                allow_plaintext_ftp: None,
             },
         )
         .await

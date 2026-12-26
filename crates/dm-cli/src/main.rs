@@ -24,12 +24,12 @@ use dm_platform::{AppDirs, AppMode, resolve_app_dirs};
 use dm_protocol::Redacted;
 use dm_protocol::v1::{
     CancelRequest, ChecksumAlgo, ChecksumSpec, DnsModeDto, DownloadEvent, DownloadState,
-    EnqueueRequest, FilePresence, ListFilter, MetalinkEnqueueRequest, PluginInstallRequest,
-    PluginInstallResponse, PriorityMode, ProxyScheme, ProxySpec, RefreshRequest, RelinkRequest,
-    RemoteKeyCreateRequest, RemoteScope, ResumeRequest, SftpApproveHostKeyRequest, ShutdownRequest,
-    SidecarInstallRequest, SidecarUpdateDto, SignatureStatus, StreamEnqueueRequest,
-    StreamInspectRequest, StreamInspectResponse, StreamKind, TorrentEnqueueRequest,
-    VaultWriteRequest, VerifyRequest,
+    EnqueueRequest, FilePresence, LinePlace, ListFilter, MetalinkEnqueueRequest,
+    PluginInstallRequest, PluginInstallResponse, PriorityMode, ProxyScheme, ProxySettingsDto,
+    ProxySpec, RefreshRequest, RelinkRequest, RemoteKeyCreateRequest, RemoteScope, ResumeRequest,
+    SchemeOptions, SftpApproveHostKeyRequest, ShutdownRequest, SidecarInstallRequest,
+    SidecarUpdateDto, SignatureStatus, StreamEnqueueRequest, StreamInspectRequest,
+    StreamInspectResponse, StreamKind, TorrentEnqueueRequest, VaultWriteRequest, VerifyRequest,
 };
 
 #[derive(Debug, Parser)]
@@ -117,7 +117,7 @@ impl From<CliPresence> for FilePresence {
 enum Commands {
     /// Enqueue one or more download URLs (use `-` to read newline-separated URLs from stdin).
     Add {
-        /// One or more URLs (or `-` for stdin).
+        /// One or more URLs or `magnet:` links (or `-` for stdin).
         urls: Vec<String>,
 
         /// Read a `curl` command, as browsers copy it, from standard input. Only `-` is accepted.
@@ -140,6 +140,11 @@ enum Commands {
         /// Comma-separated file indices for multi-file torrents (e.g. `0,2,5`).
         #[arg(long, value_name = "INDICES")]
         files: Option<String>,
+
+        /// Share the torrent until this many times its size is uploaded, e.g. `1.5`. Without it,
+        /// nothing is uploaded.
+        #[arg(long, value_name = "RATIO", default_value_t = 0.0)]
+        seed_ratio: f64,
 
         /// Explicitly allow plaintext unencrypted `ftp://` (off by default).
         #[arg(long)]
@@ -202,7 +207,8 @@ enum Commands {
         wait: bool,
     },
 
-    /// Pause one download or all active downloads cleanly (`dirty = 0`).
+    /// Pause one download or all active downloads cleanly (`dirty = 0`). A complete torrent is not
+    /// shared any more.
     Pause {
         /// Download ID (omit with `--all`).
         id: Option<String>,
@@ -218,9 +224,36 @@ enum Commands {
         /// Resume all paused downloads.
         #[arg(long)]
         all: bool,
-        /// Discard partial progress and restart cleanly from byte 0.
+        /// Discard partial progress and restart cleanly from byte 0. A complete or cancelled
+        /// download is downloaded again.
         #[arg(long)]
         restart: bool,
+        /// Share a complete torrent until this many times its size is uploaded, over all runs.
+        #[arg(long, value_name = "RATIO", conflicts_with_all = ["all", "restart"])]
+        seed_ratio: Option<f64>,
+    },
+
+    /// Put a download at another place of the waiting line.
+    Move {
+        /// Download ID.
+        id: String,
+        /// Next in the line. A paused download goes on.
+        #[arg(long, conflicts_with_all = ["last", "before"])]
+        first: bool,
+        /// At the end of the line.
+        #[arg(long, conflicts_with = "before")]
+        last: bool,
+        /// Right before this download.
+        #[arg(long, value_name = "ID", required_unless_present_any = ["first", "last"])]
+        before: Option<String>,
+    },
+
+    /// Limit the speed of one download, also while it runs.
+    Limit {
+        /// Download ID.
+        id: String,
+        /// Bytes per second (or with a suffix, such as `10M`, `500K`); `0` removes the limit.
+        rate: String,
     },
 
     /// Cancel a download and remove its `.ddpart` file.
@@ -230,6 +263,19 @@ enum Commands {
         /// Preserve the `.ddpart` file on disk.
         #[arg(long)]
         keep_partial: bool,
+    },
+
+    /// Take downloads out of the list. Complete files stay, unless you say otherwise.
+    Remove {
+        /// Download IDs.
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Move the files to the recycle bin.
+        #[arg(long)]
+        trash: bool,
+        /// Delete the files for good.
+        #[arg(long, conflicts_with = "trash")]
+        delete_files: bool,
     },
 
     /// 1-Click Expired Signed-URL Smart Refresh.
@@ -620,6 +666,21 @@ enum NetAction {
         /// Interface name, local IP, or `clear`.
         interface: String,
     },
+    /// Send everything outside the own network through a proxy (`clear` to stop).
+    ///
+    /// Its password goes in the vault: `downdeck vault set proxy_password --stdin`.
+    SetProxy {
+        /// `http://`, `https://`, `socks5://`, or `socks5h://` (names are looked up by the proxy),
+        /// then `[user@]host:port`. Or `clear`.
+        address: String,
+    },
+    /// Let torrents ask the public table of peers, DHT (`on` | `off`).
+    ///
+    /// It is off anyway with a proxy, with an armed kill switch, and for private torrents.
+    Dht {
+        /// `on` or `off`.
+        state: String,
+    },
     /// Enable or disable the fail-closed VPN kill-switch (`on` | `off`).
     KillSwitch {
         /// `on` or `off`.
@@ -631,9 +692,10 @@ enum NetAction {
 enum VaultAction {
     /// Store a secret in the write-only vault from `--stdin` or `--env <VAR>`.
     Set {
-        /// Secret kind (`virustotal_api_key`, `webhook`, `archive_password`, `s3_access_key`, `s3_secret_key`, `hf_token`, `github_token`, `ssh_private_key`, `ssh_passphrase`, `sftp_password`, `ftp_password`).
+        /// Secret kind (`virustotal_api_key`, `webhook`, `archive_password`, `s3_access_key`, `s3_secret_key`, `hf_token`, `github_token`, `ssh_private_key`, `ssh_passphrase`, `sftp_password`, `ftp_password`, `proxy_password`, `site_login`).
         kind: String,
-        /// Optional label (required for `webhook` and `archive_password`).
+        /// Optional label (required for `webhook` and `archive_password`; for `site_login` the
+        /// address of the site, and the secret is `name:password`).
         #[arg(long)]
         label: Option<String>,
         /// Read secret value from stdin.
@@ -647,7 +709,7 @@ enum VaultAction {
     Delete {
         /// Secret kind.
         kind: String,
-        /// Optional label (for `webhook` or `archive_password`).
+        /// Optional label (for `webhook`, `archive_password` or `site_login`).
         #[arg(long)]
         label: Option<String>,
     },
@@ -715,8 +777,26 @@ enum DaemonAction {
     Status,
 }
 
+/// Windows gives the first thread 1 MiB, which is not enough for `run` without optimisation.
+const STACK_BYTES: usize = 8 * 1024 * 1024;
+
+fn main() -> ExitCode {
+    let work = std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(start);
+    match work.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        // The thread has said what was wrong.
+        Ok(Err(_)) => ExitCode::from(101),
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn start() -> ExitCode {
     let cli = Cli::parse();
     // `downdeck tui` must not touch the daemon, spawn anything or write an escape sequence unless both
     // stdin and stdout are terminals.
@@ -818,9 +898,10 @@ fn print_peers(p: &dm_protocol::v1::DownloadPeersResponse) {
         return;
     }
     println!(
-        "{}  peers={}  from peers {} B  from web seeds {} B",
+        "{}  peers={} ({} connected)  from peers {} B  from web seeds {} B",
         clean(&p.id),
         p.peer_count,
+        p.peers.iter().filter(|peer| peer.connected).count(),
         p.bytes_from_peers,
         p.bytes_from_webseeds
     );
@@ -834,9 +915,10 @@ fn print_peers(p: &dm_protocol::v1::DownloadPeersResponse) {
     }
     for peer in &p.peers {
         println!(
-            "  peer      {:<40}  {:>12} B{}",
+            "  peer      {:<40}  {:>12} B  up {:>12} B{}",
             clean(&peer.addr),
             peer.bytes_downloaded,
+            peer.bytes_uploaded,
             if peer.evicted { "  evicted" } else { "" }
         );
     }
@@ -1077,14 +1159,15 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
             Ok(())
         }
         Commands::Add {
-            mut urls,
+            urls,
             curl: _,
             metalink,
             torrent,
+            seed_ratio,
             files,
-            allow_plaintext_ftp: _,
-            s3_endpoint: _,
-            s3_region: _,
+            allow_plaintext_ftp,
+            s3_endpoint,
+            s3_region,
             dir,
             mut filename,
             headers,
@@ -1099,6 +1182,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
             wait,
         } => {
             let dest_dir = dir.map(|p| p.to_string_lossy().into_owned());
+            let parsed_bps = max_bps.as_deref().map(parse_rate_bps).transpose()?;
             if let Some(ml) = metalink {
                 let xml_or_url = if ml.starts_with("http://") || ml.starts_with("https://") {
                     ml
@@ -1114,6 +1198,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                     })
                     .await
                     .map_err(|e| e.to_string())?;
+                adjust_added(&client, &resp.id, parsed_bps, paused).await?;
                 if cli.json {
                     print_json(&resp)?;
                 } else {
@@ -1121,7 +1206,10 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                 }
                 return Ok(());
             }
-            if let Some(tor) = torrent {
+            let (magnets, mut urls): (Vec<_>, Vec<_>) =
+                urls.into_iter().partition(|url| is_magnet(url));
+            let torrents: Vec<String> = torrent.into_iter().chain(magnets).collect();
+            if !torrents.is_empty() {
                 let selected_files = files
                     .as_deref()
                     .map(|raw| {
@@ -1134,30 +1222,35 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                             .collect::<Result<Vec<_>, _>>()
                     })
                     .transpose()?;
-                let magnet_or_torrent_b64 = if tor.starts_with("magnet:") {
-                    tor
-                } else {
-                    let bytes = std::fs::read(&tor)
-                        .map_err(|e| format!("failed reading torrent `{tor}`: {e}"))?;
-                    encode_base64_std(&bytes)
-                };
-                let resp = client
-                    .enqueue_torrent(&TorrentEnqueueRequest {
-                        magnet_or_torrent_b64,
-                        dest_dir,
-                        selected_files,
-                        seed_ratio: 0.0,
-                        allow_lan_peers: false,
-                        allow_private_network,
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if cli.json {
-                    print_json(&resp)?;
-                } else {
-                    println!("{}", resp.id);
+                for tor in torrents {
+                    let magnet_or_torrent_b64 = if is_magnet(&tor) {
+                        tor
+                    } else {
+                        let bytes = std::fs::read(&tor)
+                            .map_err(|e| format!("failed reading torrent `{tor}`: {e}"))?;
+                        encode_base64_std(&bytes)
+                    };
+                    let resp = client
+                        .enqueue_torrent(&TorrentEnqueueRequest {
+                            magnet_or_torrent_b64,
+                            dest_dir: dest_dir.clone(),
+                            selected_files: selected_files.clone(),
+                            seed_ratio,
+                            allow_lan_peers: false,
+                            allow_private_network,
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    adjust_added(&client, &resp.id, parsed_bps, paused).await?;
+                    if cli.json {
+                        print_json(&resp)?;
+                    } else {
+                        println!("{}", resp.id);
+                    }
                 }
-                return Ok(());
+                if urls.is_empty() {
+                    return Ok(());
+                }
             }
             let mut parsed_headers = parse_headers(&headers)?;
             if let Some(request) = curl {
@@ -1173,7 +1266,11 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
             let expanded_urls = expand_urls(urls)?;
             let parsed_proxy = proxy.as_deref().map(parse_proxy_spec).transpose()?;
             let parsed_checksum = checksum.as_deref().map(parse_checksum_spec).transpose()?;
-            let parsed_bps = max_bps.as_deref().map(parse_rate_bps).transpose()?;
+            let scheme = SchemeOptions {
+                allow_plaintext_ftp,
+                s3_endpoint,
+                s3_region,
+            };
 
             let mut enqueued = Vec::new();
             for url in expanded_urls {
@@ -1195,6 +1292,7 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                     notes: None,
                     allowed_hosts: None,
                     idempotency_key: None,
+                    scheme: scheme.clone(),
                 };
                 let resp = client.enqueue(&req).await.map_err(|e| e.to_string())?;
                 enqueued.push(resp);
@@ -1280,7 +1378,12 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                 Err("specify `<ID>` or `--all`".to_owned())
             }
         }
-        Commands::Resume { id, all, restart } => {
+        Commands::Resume {
+            id,
+            all,
+            restart,
+            seed_ratio,
+        } => {
             if all {
                 let n = client
                     .resume_all(restart)
@@ -1298,7 +1401,8 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                         &dl_id,
                         ResumeRequest {
                             restart_from_zero: restart,
-                            queue: None,
+                            seed_ratio,
+                            ..ResumeRequest::default()
                         },
                     )
                     .await
@@ -1312,6 +1416,77 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
             } else {
                 Err("specify `<ID>` or `--all`".to_owned())
             }
+        }
+        Commands::Move {
+            id,
+            first,
+            last: _,
+            before,
+        } => {
+            let place = match before {
+                Some(other) => LinePlace::Before(other),
+                None if first => LinePlace::First,
+                None => LinePlace::Last,
+            };
+            let request = ResumeRequest {
+                place: Some(place),
+                ..ResumeRequest::default()
+            };
+            client
+                .resume(&id, request)
+                .await
+                .map_err(|e| e.to_string())?;
+            if cli.json {
+                let summary = client.get_download(&id).await.map_err(|e| e.to_string())?;
+                print_json(&summary.summary)?;
+            } else if !cli.quiet {
+                println!("moved {id}");
+            }
+            Ok(())
+        }
+        Commands::Limit { id, rate } => {
+            let bps = if rate.trim() == "0" {
+                0
+            } else {
+                parse_rate_bps(&rate)?
+            };
+            let request = ResumeRequest {
+                max_bps: Some(bps),
+                ..ResumeRequest::default()
+            };
+            client
+                .resume(&id, request)
+                .await
+                .map_err(|e| e.to_string())?;
+            if cli.json {
+                print_json(&serde_json::json!({ "id": id, "max_bps": (bps > 0).then_some(bps) }))?;
+            } else if !cli.quiet && bps == 0 {
+                println!("{id} has no limit of its own");
+            } else if !cli.quiet {
+                println!("{id} is limited to {bps} bytes per second");
+            }
+            Ok(())
+        }
+        Commands::Remove {
+            ids,
+            trash,
+            delete_files,
+        } => {
+            for id in &ids {
+                let removed = if trash {
+                    client.trash_download(id).await
+                } else {
+                    client.delete_download(id, delete_files).await
+                };
+                removed.map_err(|e| format!("{id}: {e}"))?;
+                if !cli.json && !cli.quiet {
+                    println!("removed {id}");
+                }
+            }
+            if cli.json {
+                print_json(&serde_json::json!({ "removed": ids }))?;
+            }
+            Ok(())
         }
         Commands::Cancel { id, keep_partial } => {
             client
@@ -1742,10 +1917,15 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                     print_json(&s)?;
                 } else {
                     println!(
-                        "dns_mode={:?} bind_interface={} vpn_kill_switch={}",
+                        "dns_mode={:?} bind_interface={} vpn_kill_switch={} dht={} proxy={}",
                         s.dns_mode,
                         s.bind_interface.as_deref().unwrap_or("(default)"),
-                        s.vpn_kill_switch
+                        s.vpn_kill_switch,
+                        if s.no_dht { "off" } else { "on" },
+                        s.proxy.map_or_else(
+                            || "(none)".to_owned(),
+                            |p| format!("{}:{}", p.host, p.port)
+                        )
                     );
                 }
                 Ok(())
@@ -1794,20 +1974,52 @@ async fn run(cli: Cli, dirs: AppDirs, remote_client: Option<IpcClient>) -> Resul
                     .map_err(|e| e.to_string())?;
                 print_json(&updated)
             }
+            NetAction::SetProxy { address } => {
+                let mut cur = client
+                    .get_network_settings()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                cur.proxy = if address.eq_ignore_ascii_case("clear") {
+                    None
+                } else {
+                    let proxy = parse_proxy_spec(&address)?;
+                    if proxy.password.is_some() {
+                        return Err(
+                            "leave the password out and store it with `downdeck vault set proxy_password --stdin`"
+                                .to_owned(),
+                        );
+                    }
+                    Some(ProxySettingsDto {
+                        scheme: proxy.scheme,
+                        host: proxy.host,
+                        port: proxy.port,
+                        username: proxy.username,
+                    })
+                };
+                let updated = client
+                    .update_network_settings(&cur)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                print_json(&updated)
+            }
+            NetAction::Dht { state } => {
+                let mut cur = client
+                    .get_network_settings()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                cur.no_dht = !parse_on_off("DHT", &state)?;
+                let updated = client
+                    .update_network_settings(&cur)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                print_json(&updated)
+            }
             NetAction::KillSwitch { state } => {
                 let mut cur = client
                     .get_network_settings()
                     .await
                     .map_err(|e| e.to_string())?;
-                cur.vpn_kill_switch = match state.to_ascii_lowercase().as_str() {
-                    "on" | "true" | "1" => true,
-                    "off" | "false" | "0" => false,
-                    other => {
-                        return Err(format!(
-                            "invalid kill-switch state `{other}` (expected on|off)"
-                        ));
-                    }
-                };
+                cur.vpn_kill_switch = parse_on_off("kill-switch", &state)?;
                 let updated = client
                     .update_network_settings(&cur)
                     .await
@@ -2353,6 +2565,42 @@ fn parse_checksum_spec(raw: &str) -> Result<ChecksumSpec, String> {
         algo,
         hex: hex_clean.to_ascii_lowercase(),
     })
+}
+
+fn parse_on_off(what: &str, state: &str) -> Result<bool, String> {
+    match state.to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" => Ok(true),
+        "off" | "false" | "0" => Ok(false),
+        other => Err(format!("invalid {what} state `{other}` (expected on|off)")),
+    }
+}
+
+fn is_magnet(link: &str) -> bool {
+    link.get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:"))
+}
+
+/// What the requests for torrents and Metalink files cannot say themselves.
+async fn adjust_added(
+    client: &IpcClient,
+    id: &str,
+    max_bps: Option<u64>,
+    paused: bool,
+) -> Result<(), String> {
+    if paused {
+        client.pause(id).await.map_err(|e| e.to_string())?;
+    }
+    if max_bps.is_some() {
+        let request = ResumeRequest {
+            max_bps,
+            ..ResumeRequest::default()
+        };
+        client
+            .resume(id, request)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn parse_rate_bps(raw: &str) -> Result<u64, String> {

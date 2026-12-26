@@ -1,6 +1,16 @@
 import { formatHour, formatSpeed } from "./format";
 import type { DownloadRow, QueueDto } from "./types";
 
+/** The place of a waiting download, and its own speed limit. */
+export function lineNote({ state, linePlace, maxBps }: DownloadRow): string[] {
+  const notes: string[] = [];
+  if (state === "Queued" && linePlace) {
+    notes.push(linePlace === 1 ? "Next in line" : `Number ${linePlace} in line`);
+  }
+  if (maxBps && state !== "Completed") notes.push(`At most ${formatSpeed(maxBps)}`);
+  return notes;
+}
+
 /** The queue that is always there. It follows the general settings only. */
 export const MAIN_QUEUE = "default";
 /** As many as the daemon takes, beside the main one. */

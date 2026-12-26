@@ -103,17 +103,7 @@
         }),
       "The file could not be saved there.",
     );
-  /** Like the close button of the window: every file stays where it is. */
-  const leave = () =>
-    answer(
-      () =>
-        api.finishSavePrompt({
-          items: items.map(({ id, filename }) => ({ id, filename })),
-          folder: null,
-          stopAsking: false,
-        }),
-      "The window could not be closed.",
-    );
+  /** The close button of the window does the same. */
   const discard = () => answer(api.discardSavePrompt, "The download could not be cancelled.");
 
   onMount(async () => {
@@ -147,7 +137,7 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === "Escape") void leave();
+    if (e.key === "Escape") void discard();
   }}
 />
 

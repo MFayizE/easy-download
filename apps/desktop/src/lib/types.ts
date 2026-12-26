@@ -226,6 +226,8 @@ export interface AddUrlArgs {
   expectedChecksum?: { algo: ChecksumAlgo; hex: string };
   /** The only hosts that the download may contact. Absent: every host. */
   allowedHosts?: string[];
+  allowPrivateNetwork?: boolean;
+  allowPlaintextFtp?: boolean;
 }
 
 /** A folder that Rust offered before. A path is never sent with a file or a stream. */
@@ -244,6 +246,10 @@ export interface StreamVariantView {
   bandwidth: number | null;
   codecs: string | null;
   supported: boolean;
+  /** Of the video of a page: what to ask for, what it is, and its size. */
+  format?: string;
+  label?: string;
+  bytes?: number;
 }
 
 export interface StreamAudioView {
@@ -262,6 +268,16 @@ export interface StreamInspectView {
   audio: StreamAudioView[];
   durationMs: number | null;
   estimatedBytes: number | null;
+  title?: string;
+  /** There are better qualities, but they need FFmpeg. */
+  needsFfmpeg?: boolean;
+}
+
+/** The video of a page, which yt-dlp loads. `all`: every video of the list that the address names. */
+export interface PageVideo {
+  format?: string | undefined;
+  title?: string | undefined;
+  all?: boolean;
 }
 
 export interface EnqueueStreamArgs {
@@ -273,6 +289,8 @@ export interface EnqueueStreamArgs {
   folder?: FolderChoice;
   filename?: string;
   startPaused?: boolean;
+  allowPrivateNetwork?: boolean;
+  page?: PageVideo;
 }
 
 /** `valid`: unchanged, signed by this installation, and the file matches if one was chosen. */
@@ -368,6 +386,17 @@ export interface ScheduleConfigDto {
   adaptive: AdaptiveThrottleDto;
 }
 
+/** A place in the waiting line. */
+export type LinePlace = "first" | "last" | { before: string };
+
+/** What a torrent does beside loading its bytes. */
+export interface TorrentView {
+  activity: "idle" | "looking_for_peers" | "fetching_details" | "downloading" | "sharing";
+  uploadedBytes: number;
+  /** The sharing ends there. `0`: nothing is shared. */
+  shareGoalBytes: number;
+}
+
 export interface DownloadRow {
   id: string;
   state: DownloadState;
@@ -390,6 +419,12 @@ export interface DownloadRow {
   queue?: string | null;
   /** Whether it is extracted when it is complete, if the user chose that for this download. */
   extract?: boolean | null;
+  /** Its number in the waiting line, from 1 on. */
+  linePlace?: number | null;
+  /** Its own speed limit in bytes per second. */
+  maxBps?: number | null;
+  /** Nothing: it is no torrent. */
+  torrent?: TorrentView | null;
   // Live telemetry overlays patched from ProgressBatch (never written to DB)
   speedBps?: number;
   etaSecs?: number | null;
@@ -408,6 +443,8 @@ export interface SegmentViewDto {
 export interface PeerView {
   addr: string;
   bytesDownloaded: number;
+  bytesUploaded: number;
+  connected: boolean;
   evicted: boolean;
 }
 
@@ -543,6 +580,7 @@ export interface SettingsViewDto {
   overwriteExisting: boolean;
   sqliteSynchronousFull: boolean;
   pauseOnMetered: boolean;
+  keepAwake: boolean;
   /** Used when a new download does not fit in its normal folder. */
   overflowDir?: string | null;
   /** Beside the main queue. */
@@ -572,6 +610,7 @@ export interface SettingsPatchDto {
   overwriteExisting?: boolean;
   sqliteSynchronousFull?: boolean;
   pauseOnMetered?: boolean;
+  keepAwake?: boolean;
   overflowDir?: string | null;
   queues?: QueueDto[];
   watchDir?: string | null;
@@ -684,6 +723,8 @@ export type DiscreteEventView =
   | { type: "completed"; id: string; totalBytes: number; blake3Hex: string }
   /** Checks, an extraction or a conversion: how it goes. */
   | { type: "actions_changed"; id: string; status: string; message: string | null }
+  /** Another window has deleted it. */
+  | { type: "removed"; id: string }
   | { type: "download_failed"; id: string; code: string; message: string; retryable: boolean }
   | {
       type: "rule_applied";
@@ -822,6 +863,9 @@ export interface VaultConfiguredView {
   ssh_passphrase: boolean;
   sftp_password: boolean;
   ftp_password: boolean;
+  proxy_password: boolean;
+  /** The sites with a stored login, such as `https://files.example`. */
+  site_logins: string[];
   memory_only: boolean;
 }
 
@@ -831,6 +875,14 @@ export interface VaultConfiguredView {
 
 export type DnsModeDto = "system" | "cloudflare" | "quad9" | "custom";
 
+/** Without its password, which is in the vault. */
+export interface ProxySettingsDto {
+  scheme: "http" | "https" | "socks5" | "socks5h";
+  host: string;
+  port: number;
+  username?: string | null;
+}
+
 export interface NetworkSettingsDto {
   dns_mode: DnsModeDto;
   doh_endpoint?: string | null;
@@ -838,6 +890,9 @@ export interface NetworkSettingsDto {
   doh_bootstrap_ips?: string[];
   bind_interface?: string | null;
   vpn_kill_switch: boolean;
+  proxy?: ProxySettingsDto | null;
+  /** Torrents do not ask the public table of peers. */
+  no_dht?: boolean;
 }
 
 export interface NetworkInterfaceDto {

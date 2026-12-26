@@ -112,6 +112,11 @@
             {row.state === "Failed" ? "Try again" : "Resume"}
           </button>
         {/if}
+        {#if row.state === "Queued"}
+          <button class="btn small" type="button" onclick={() => onAct(() => api.downloadFirst(row.id), "Next in line.")}>
+            <Icon name="chevron-up" size={16} /> Download first
+          </button>
+        {/if}
         {#if canCancel}
           <button class="btn small" type="button" onclick={() => onAct(() => api.cancel(row.id))}>
             <Icon name="ban" size={16} /> Cancel

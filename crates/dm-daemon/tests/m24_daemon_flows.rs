@@ -186,6 +186,7 @@ async fn m24_refresh_verify_relink_delete_file_and_g5_fields() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue artifact");
@@ -266,6 +267,7 @@ async fn m24_refresh_verify_relink_delete_file_and_g5_fields() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue remove-me");
@@ -302,6 +304,7 @@ async fn m24_refresh_verify_relink_delete_file_and_g5_fields() {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue expired");

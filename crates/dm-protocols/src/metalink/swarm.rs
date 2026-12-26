@@ -18,6 +18,7 @@ use dm_protocol::v1::{Http3Mode, ProxySpec};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use crate::hooks::Hooks;
 use crate::metalink::parser::{
     MetalinkFile, MetalinkHash, MetalinkHashAlgo, MetalinkPieces, validate_metalink_filename,
 };
@@ -55,6 +56,8 @@ pub struct SwarmConfig {
     /// Keep the `.ddpart` when a transfer is cancelled / paused / fails (so a later `resume: true`
     /// run can re-verify it) without changing how an existing destination file is treated.
     pub keep_partial: bool,
+    /// Gets the progress. The speed limit is the one of the transport.
+    pub hooks: Hooks,
 }
 
 impl Default for SwarmConfig {
@@ -70,6 +73,7 @@ impl Default for SwarmConfig {
             origin_timestamp_secs: 0,
             resume: false,
             keep_partial: false,
+            hooks: Hooks::default(),
         }
     }
 }
@@ -494,6 +498,9 @@ impl MultiMirrorSwarm {
 
         let total_pieces = pieces.hashes.len() as u64;
         let mut completed_pieces = already_verified.iter().filter(|v| **v).count() as u64;
+        let missing: u64 = queue.iter().map(|p| p.end_inclusive - p.start + 1).sum();
+        let mut done = total_bytes.saturating_sub(missing);
+        self.config.hooks.report(done, Some(total_bytes));
         let mut rr_cursor = 0usize;
         let mut first_healthy_mirror: Option<String> = None;
         let mut last_error = String::from("no healthy mirrors available");
@@ -595,6 +602,8 @@ impl MultiMirrorSwarm {
                     let entry = bytes_per_mirror.entry(url.clone()).or_insert(0);
                     *entry = entry.saturating_add(bytes.len() as u64);
                     completed_pieces = completed_pieces.saturating_add(1);
+                    done = done.saturating_add(bytes.len() as u64);
+                    self.config.hooks.report(done, Some(total_bytes));
                 }
                 PieceOutcome::HashMismatch { piece, mirror_idx } => {
                     let bad_url = mirrors[mirror_idx].url.clone();
@@ -726,6 +735,11 @@ impl MultiMirrorSwarm {
                         }
                         out.write_all(&chunk)?;
                         written = written.saturating_add(chunk.len() as u64);
+                        self.config.hooks.report(written, file.size);
+                        let turn = self.transport.pacer().take(chunk.len());
+                        if cancel.run_until_cancelled(turn).await.is_none() {
+                            return Err(SwarmError::Cancelled);
+                        }
                     }
                     Err(NetError::Cancelled) => return Err(SwarmError::Cancelled),
                     Err(err) => {
@@ -810,7 +824,8 @@ fn spawn_piece_worker(
             if_range: None,
         };
 
-        let mut stream = match transport.open_range_stream_with_cancel(req, cancel).await {
+        let opened = transport.open_range_stream_with_cancel(req, cancel.clone());
+        let mut stream = match opened.await {
             Ok(s) => s,
             Err(NetError::SsrfBlocked(reason)) => {
                 return PieceOutcome::SsrfBlocked {
@@ -860,6 +875,10 @@ fn spawn_piece_worker(
                         };
                     }
                     buf.extend_from_slice(&chunk);
+                    let turn = transport.pacer().take(chunk.len());
+                    if cancel.run_until_cancelled(turn).await.is_none() {
+                        return PieceOutcome::Cancelled;
+                    }
                 }
                 Err(NetError::Cancelled) => return PieceOutcome::Cancelled,
                 Err(err) => {

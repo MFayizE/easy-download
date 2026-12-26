@@ -13,7 +13,12 @@ The desktop application SHALL ask in a window of its own (`save`) where to save 
 - **AND** no window opens for a whole playlist, whose files have no single name
 
 #### Scenario: Window is closed without an answer
-- **WHEN** the user closes the window or presses Escape
+- **WHEN** the user closes the window with its close button, presses Escape or chooses "Cancel download"
+- **THEN** the download is cancelled, the part already loaded is deleted and no row of it stays in the list
+- **AND** a file that was complete already goes to the recycle bin
+
+#### Scenario: Application ends while the window is open
+- **WHEN** the application ends without an answer in the window
 - **THEN** the download continues and keeps the name and folder it already had
 
 #### Scenario: Hand-off is taken back

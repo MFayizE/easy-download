@@ -46,6 +46,8 @@ impl DaemonService for MockDaemon {
                 active_downloads: 0,
                 insecure: false,
                 supports_allowed_hosts: true,
+                replaced: false,
+                can_restart: Some(true),
             })
         })
     }
@@ -109,7 +111,7 @@ impl DaemonService for MockDaemon {
     fn delete_download(
         &self,
         _id: String,
-        _delete_file: bool,
+        _removal: dm_ipc::FileRemoval,
     ) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async { Ok(()) })
     }

@@ -31,6 +31,7 @@ use dm_protocol::v1::{
     SidecarInstallRequest, SidecarProgressDto, SidecarStatusDto, SidecarUpdateDto,
     VaultConfiguredView, VaultWriteRequest, WebhookConfigDto,
 };
+use dm_protocols::site_login::{FindLogin, Login};
 use tokio_util::sync::CancellationToken;
 
 mod media;
@@ -38,6 +39,8 @@ mod media;
 pub const POSTPROC_SETTINGS_DB_KEY: &str = "postproc_settings";
 /// Labels of the archive passwords in the vault (JSON list).
 const ARCHIVE_PASSWORDS_DB_KEY: &str = "archive_password_labels";
+/// The sites that have a login in the vault (JSON list).
+const SITE_LOGINS_DB_KEY: &str = "site_logins";
 const MAX_TRIED_PASSWORDS: usize = 32;
 
 /// Allowed safe media extensions for `POST /v1/downloads/{id}/preview`.
@@ -66,6 +69,8 @@ struct VaultLabelIndex {
     ssh_passphrase: bool,
     sftp_password: bool,
     ftp_password: bool,
+    proxy_password: bool,
+    site_logins: BTreeSet<String>,
 }
 
 /// Daemon-owned Phase 4 post-processing state.
@@ -142,9 +147,16 @@ impl DaemonPostProc {
         if let Ok(true) = processor.vault.has(&SecretKind::FtpPassword) {
             labels.ftp_password = true;
         }
-        let saved = store.get_setting(ARCHIVE_PASSWORDS_DB_KEY).await;
-        let saved = saved.ok().flatten().unwrap_or_default();
-        labels.archive_passwords = serde_json::from_str(&saved).unwrap_or_default();
+        if let Ok(true) = processor.vault.has(&SecretKind::ProxyPassword) {
+            labels.proxy_password = true;
+        }
+        for (key, list) in [
+            (ARCHIVE_PASSWORDS_DB_KEY, &mut labels.archive_passwords),
+            (SITE_LOGINS_DB_KEY, &mut labels.site_logins),
+        ] {
+            let saved = store.get_setting(key).await.ok().flatten();
+            *list = serde_json::from_str(&saved.unwrap_or_default()).unwrap_or_default();
+        }
         for wh in &loaded_settings.webhooks {
             if !wh.name.is_empty()
                 && let Ok(true) = processor
@@ -202,6 +214,8 @@ impl DaemonPostProc {
             ssh_passphrase: guard.ssh_passphrase,
             sftp_password: guard.sftp_password,
             ftp_password: guard.ftp_password,
+            proxy_password: guard.proxy_password,
+            site_logins: guard.site_logins.iter().cloned().collect(),
             memory_only: self.processor.vault.is_memory_only(),
         }
     }
@@ -374,6 +388,9 @@ impl DaemonPostProc {
         name: &str,
         cancel: CancellationToken,
     ) -> Result<SidecarUpdateDto, ApiError> {
+        if name == "downdeck" {
+            return self.check_own_update(cancel).await;
+        }
         let kind = parse_sidecar_kind(name)?;
         let found = self
             .processor
@@ -392,6 +409,25 @@ impl DaemonPostProc {
             minimum: kind.minimum_version().map(str::to_owned),
             update_available: found.update_available,
             download_bytes: found.download_bytes,
+        })
+    }
+
+    /// Only looks: the app shows where the new version is, and the user installs it.
+    async fn check_own_update(
+        &self,
+        cancel: CancellationToken,
+    ) -> Result<SidecarUpdateDto, ApiError> {
+        let latest = ReleaseSource::github()
+            .newest_downdeck(&self.processor.transport, cancel)
+            .await
+            .map_err(|e| sidecar_error(&e))?;
+        let installed = env!("CARGO_PKG_VERSION");
+        Ok(SidecarUpdateDto {
+            update_available: ToolVersion::parse(installed).is_some_and(|here| here < latest),
+            installed: Some(installed.to_owned()),
+            latest: latest.to_string(),
+            minimum: None,
+            download_bytes: 0,
         })
     }
 
@@ -547,6 +583,14 @@ impl DaemonPostProc {
                 "vault secret must not be empty",
             ));
         }
+        if matches!(sk, SecretKind::SiteLogin(_))
+            && Login::parse(req.secret.expose_secret()).is_none()
+        {
+            return Err(ApiError::bad_request(
+                ErrorCode::InvalidUrl,
+                "a login is `name:password`, and the name may have no colon",
+            ));
+        }
         self.processor
             .vault
             .set(&sk, &req.secret)
@@ -571,20 +615,59 @@ impl DaemonPostProc {
             SecretKind::SshPassphrase => labels.ssh_passphrase = true,
             SecretKind::SftpPassword => labels.sftp_password = true,
             SecretKind::FtpPassword => labels.ftp_password = true,
+            SecretKind::ProxyPassword => labels.proxy_password = true,
+            SecretKind::SiteLogin(site) => {
+                labels.site_logins.insert(site);
+            }
             // Saved remotes keep their own list; the vault routes never name this kind.
             SecretKind::RemoteApiKey(_) => {}
         }
         Ok(())
     }
 
-    /// Writes down which archive passwords there are. The vault cannot list them.
-    pub async fn save_archive_labels(&self, store: &SqliteStore) -> Result<(), ApiError> {
-        let json = serde_json::to_string(&self.labels().archive_passwords)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        store
-            .set_setting(ARCHIVE_PASSWORDS_DB_KEY, json)
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))
+    /// Writes down which archive passwords and logins there are. The vault cannot list them.
+    pub async fn save_labels(&self, store: &SqliteStore) -> Result<(), ApiError> {
+        let lists = {
+            let labels = self.labels();
+            [
+                (
+                    ARCHIVE_PASSWORDS_DB_KEY,
+                    serde_json::to_string(&labels.archive_passwords),
+                ),
+                (
+                    SITE_LOGINS_DB_KEY,
+                    serde_json::to_string(&labels.site_logins),
+                ),
+            ]
+        };
+        for (key, json) in lists {
+            let json = json.map_err(|e| ApiError::internal(e.to_string()))?;
+            let saved = store.set_setting(key, json).await;
+            saved.map_err(|e| ApiError::internal(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::site_login`] for the transport and for file servers.
+    pub fn find_login(self: &Arc<Self>) -> FindLogin {
+        let this = Arc::downgrade(self);
+        Arc::new(move |site| {
+            let this = this.clone();
+            Box::pin(async move {
+                let find = move || this.upgrade()?.site_login(&site);
+                tokio::task::spawn_blocking(find).await.ok().flatten()
+            })
+        })
+    }
+
+    /// The login for a site. Blocking: some systems ask the user first.
+    pub fn site_login(&self, site: &str) -> Option<Login> {
+        if !self.labels().site_logins.contains(site) {
+            return None;
+        }
+        let kind = SecretKind::SiteLogin(site.to_owned());
+        let secret = self.processor.vault.get(&kind).ok().flatten()?;
+        Login::parse(secret.expose_secret())
     }
 
     fn labels(&self) -> std::sync::MutexGuard<'_, VaultLabelIndex> {
@@ -634,6 +717,10 @@ impl DaemonPostProc {
             SecretKind::SshPassphrase => labels.ssh_passphrase = false,
             SecretKind::SftpPassword => labels.sftp_password = false,
             SecretKind::FtpPassword => labels.ftp_password = false,
+            SecretKind::ProxyPassword => labels.proxy_password = false,
+            SecretKind::SiteLogin(site) => {
+                labels.site_logins.remove(&site);
+            }
             // Saved remotes keep their own list; the vault routes never name this kind.
             SecretKind::RemoteApiKey(_) => {}
         }
@@ -798,6 +885,17 @@ fn parse_secret_kind(kind: &str, label: Option<&str>) -> Result<SecretKind, ApiE
         "ssh_passphrase" => Ok(SecretKind::SshPassphrase),
         "sftp_password" => Ok(SecretKind::SftpPassword),
         "ftp_password" => Ok(SecretKind::FtpPassword),
+        "proxy_password" => Ok(SecretKind::ProxyPassword),
+        "site_login" => {
+            let site = label.and_then(|l| url::Url::parse(l.trim()).ok());
+            let site = site.and_then(|url| dm_net::login::site_of(&url));
+            site.map(SecretKind::SiteLogin).ok_or_else(|| {
+                ApiError::bad_request(
+                    ErrorCode::InvalidUrl,
+                    "site_login vault entry requires the address of the site as `label`",
+                )
+            })
+        }
         _ => Err(ApiError::bad_request(
             ErrorCode::Conflict,
             format!("unknown vault secret kind `{kind}`"),

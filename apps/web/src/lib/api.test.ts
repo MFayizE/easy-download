@@ -46,6 +46,7 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
     calls = [];
     await api.pause("id1");
     await api.resume("id1");
+    await api.downloadFirst("id1");
     await api.cancel("id1");
     await api.remove("id1", false);
     await api.pauseAll();
@@ -57,7 +58,7 @@ describe("api: cookie session + CSRF discipline (rule W-9)", () => {
       expect(c.init.credentials).toBe("same-origin");
       expect(c.url.startsWith("v1/")).toBe(true);
     }
-    expect(calls.length).toBe(8);
+    expect(calls.length).toBe(9);
     calls = [];
     mockFetch(() => json({ items: [] }));
     await api.list(10);

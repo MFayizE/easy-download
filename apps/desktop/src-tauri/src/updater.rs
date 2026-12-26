@@ -10,7 +10,8 @@
 //!    pinned release URL prefix.
 //! 4. Each platform artifact MUST carry a 64-character hexadecimal `sha256` digest that is passed
 //!    to `downdeck-daemon` enqueue + verified before user-confirmed `open_path`.
-//! 5. Zero background auto-checks on startup; updates are checked only when explicitly clicked.
+//! 5. This manifest is fetched only when explicitly clicked. The daily note about a new version reads
+//!    the list of releases on GitHub, through the daemon, and neither loads nor installs anything.
 
 use std::collections::BTreeMap;
 
@@ -213,7 +214,7 @@ fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn is_strictly_newer(current: &str, offered: &str) -> Result<bool, UpdaterError> {
+pub(crate) fn is_strictly_newer(current: &str, offered: &str) -> Result<bool, UpdaterError> {
     let cur = parse_semver(current)?;
     let off = parse_semver(offered)?;
     match (off.major, off.minor, off.patch).cmp(&(cur.major, cur.minor, cur.patch)) {

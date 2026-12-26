@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use dm_ipc::{ApiError, BearerToken, BoxFuture, DaemonService, IpcClient, IpcEndpoint, serve_ipc};
+use dm_ipc::{
+    ApiError, BearerToken, BoxFuture, DaemonService, FileRemoval, IpcClient, IpcEndpoint, serve_ipc,
+};
 use dm_platform::{AppDirs, resolve_app_dirs_with_env};
 use dm_protocol::receipt::{RECEIPT_SCHEMA, Receipt};
 use dm_protocol::v1::{
@@ -31,8 +33,12 @@ pub struct MockDaemon {
     pub portable: bool,
     pub active_downloads: AtomicU32,
     pub shutdown_calls: AtomicU32,
+    pub version: std::sync::Mutex<String>,
+    pub can_restart: std::sync::Mutex<Option<bool>>,
+    /// Cancelled by a request to shut down.
+    pub ends: std::sync::Mutex<Option<CancellationToken>>,
     pub enqueue_calls: AtomicU32,
-    pub delete_calls: std::sync::Mutex<Vec<(String, bool)>>,
+    pub delete_calls: std::sync::Mutex<Vec<(String, FileRemoval)>>,
     pub last_enqueued_url: std::sync::Mutex<Option<String>>,
     pub last_enqueued: std::sync::Mutex<Option<EnqueueRequest>>,
     pub last_remote: std::sync::Mutex<Option<SavedRemoteCreateRequest>>,
@@ -51,6 +57,9 @@ impl MockDaemon {
             portable,
             active_downloads: AtomicU32::new(active),
             shutdown_calls: AtomicU32::new(0),
+            version: std::sync::Mutex::new(env!("CARGO_PKG_VERSION").to_owned()),
+            can_restart: std::sync::Mutex::new(Some(true)),
+            ends: std::sync::Mutex::new(None),
             enqueue_calls: AtomicU32::new(0),
             delete_calls: std::sync::Mutex::new(Vec::new()),
             last_enqueued_url: std::sync::Mutex::new(None),
@@ -130,8 +139,11 @@ pub fn sample_summary() -> DownloadSummary {
         updated_at: 2,
         completed_at: None,
         pause_reason: None,
+        line_place: None,
+        max_bps: None,
         queue: None,
         extract: None,
+        torrent: None,
     }
 }
 
@@ -139,16 +151,20 @@ impl DaemonService for MockDaemon {
     fn health(&self) -> BoxFuture<'_, Result<HealthResponse, ApiError>> {
         let portable = self.portable;
         let active = self.active_downloads.load(Ordering::SeqCst);
+        let daemon_version = self.version.lock().unwrap().clone();
+        let can_restart = *self.can_restart.lock().unwrap();
         Box::pin(async move {
             Ok(HealthResponse {
                 api_version: 1,
-                daemon_version: "0.1.0-mock".to_owned(),
+                daemon_version,
                 pid: std::process::id(),
                 portable,
                 uptime_ms: 42,
                 active_downloads: active,
                 insecure: false,
                 supports_allowed_hosts: true,
+                replaced: false,
+                can_restart,
             })
         })
     }
@@ -172,6 +188,9 @@ impl DaemonService for MockDaemon {
     }
     fn request_shutdown(&self, _req: ShutdownRequest) -> BoxFuture<'_, Result<(), ApiError>> {
         self.shutdown_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(server) = self.ends.lock().unwrap().take() {
+            server.cancel();
+        }
         Box::pin(async { Ok(()) })
     }
     fn enqueue(&self, req: EnqueueRequest) -> BoxFuture<'_, Result<EnqueueResponse, ApiError>> {
@@ -297,9 +316,9 @@ impl DaemonService for MockDaemon {
     fn delete_download(
         &self,
         id: String,
-        delete_file: bool,
+        removal: FileRemoval,
     ) -> BoxFuture<'_, Result<(), ApiError>> {
-        self.delete_calls.lock().unwrap().push((id, delete_file));
+        self.delete_calls.lock().unwrap().push((id, removal));
         Box::pin(async { Ok(()) })
     }
     fn refresh(
@@ -401,6 +420,7 @@ impl DaemonService for MockDaemon {
                 overflow_dir: None,
                 queues: Vec::new(),
                 watch_dir: None,
+                keep_awake: true,
             })
         })
     }
@@ -421,6 +441,7 @@ impl DaemonService for MockDaemon {
                 overwrite_existing: patch.overwrite_existing.unwrap_or(false),
                 sqlite_synchronous_full: patch.sqlite_synchronous_full.unwrap_or(false),
                 pause_on_metered: patch.pause_on_metered.unwrap_or(false),
+                keep_awake: patch.keep_awake.unwrap_or(true),
                 overflow_dir: patch.overflow_dir.flatten(),
                 queues: patch.queues.unwrap_or_default(),
                 watch_dir: patch.watch_dir.flatten(),

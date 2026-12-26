@@ -89,6 +89,7 @@ fn enqueue_req(url: String, dest_dir: String) -> EnqueueRequest {
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     }
 }
 

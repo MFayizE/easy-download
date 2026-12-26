@@ -173,7 +173,22 @@ describe("DetailsPanel Peers tab (Phase 6 M6.3)", () => {
       id,
       isTorrent: true,
       peerCount: 2,
-      peers: [{ addr: "203.0.113.7:6881", bytesDownloaded: 2048, evicted: false }],
+      peers: [
+        {
+          addr: "203.0.113.7:6881",
+          bytesDownloaded: 2048,
+          bytesUploaded: 4096,
+          connected: true,
+          evicted: false,
+        },
+        {
+          addr: "203.0.113.8:6881",
+          bytesDownloaded: 0,
+          bytesUploaded: 0,
+          connected: false,
+          evicted: false,
+        },
+      ],
       peersRedacted: false,
       bytesFromPeers: 2048,
       bytesFromWebseeds: 1024,
@@ -186,6 +201,10 @@ describe("DetailsPanel Peers tab (Phase 6 M6.3)", () => {
     expect(loadPeers).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole("tab", { name: "Peers" }));
     expect(await screen.findByText(/203\.0\.113\.7:6881/)).toBeTruthy();
+    expect(screen.getByText(/^1 of 2 peers connected/)).toBeTruthy();
+    const peer = (name: string) => screen.getByText(name).closest("tr")?.textContent;
+    expect(peer("203.0.113.7:6881")).toMatch(/Peer\s*2\.0 KiB\s*4\.0 KiB$/);
+    expect(peer("203.0.113.8:6881")).toContain("Peer (left)");
     expect(screen.getByText("mirror.example.org").closest("tr")?.textContent).toContain("Web server");
     expect(loadPeers).toHaveBeenCalledWith(baseRow.id);
 

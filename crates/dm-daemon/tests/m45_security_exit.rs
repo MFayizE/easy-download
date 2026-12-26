@@ -303,6 +303,7 @@ fn enqueue_req(url: String, dest_dir: &Path, expected: Option<ChecksumSpec>) -> 
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     }
 }
 

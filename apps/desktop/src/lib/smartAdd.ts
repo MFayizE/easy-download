@@ -47,6 +47,21 @@ function readLine(text: string): InputLine {
   return { text, kind: isStream ? "stream" : "link" };
 }
 
+/** Sites whose links lead to a page with a video and not to a file. yt-dlp knows many more. */
+const VIDEO_SITES =
+  /(^|\.)(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|dai\.ly|twitch\.tv|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|twitter\.com|x\.com|reddit\.com|soundcloud\.com|bilibili\.com|streamable\.com|rumble\.com|odysee\.com)$/;
+
+/** Whether a web link can lead to a page, and whether that page is one of a site for videos. */
+export function pageKind({ text, kind, problem }: InputLine): "video" | "page" | null {
+  const url = kind === "link" && !problem && /^https?:/i.test(text) ? parse(text) : null;
+  if (!url) return null;
+  if (VIDEO_SITES.test(url.hostname)) return "video";
+  return /\/[^/]+\.(?!(html?|php|aspx?|jsp)$)[a-z\d]{1,8}$/i.test(url.pathname) ? null : "page";
+}
+
+/** Whether the address names a list of videos. */
+export const isVideoList = (text: string): boolean => /[?&]list=|\/playlist\b/i.test(text);
+
 /** One entry for each line (expanding batch wildcards like `[01-10]`). Empty and repeated lines do not count. */
 export function readInput(text: string): InputLine[] {
   const rawLines = text
@@ -77,6 +92,19 @@ export function readInput(text: string): InputLine[] {
 export function isOneSite(lines: readonly InputLine[]): boolean {
   const hosts = lines.map(({ text }) => (/^https?:/i.test(text) ? parse(text)?.host : null));
   return lines.length > 0 && !!hosts[0] && hosts.every((host) => host === hosts[0]);
+}
+
+/** Whether the address itself is one in the network at home, or on this computer. */
+export function isOwnNetwork(text: string): boolean {
+  const host = parse(text)?.hostname.toLowerCase() ?? "";
+  if (/^[\d.]+$/.test(host)) {
+    const [a, b = 0] = host.split(".").map(Number);
+    if (a === 172) return b >= 16 && b < 32;
+    if (a === 100) return b >= 64 && b < 128;
+    return a === 10 || a === 127 || (a === 192 && b === 168);
+  }
+  if (host.startsWith("[")) return /^\[(::1]|f[cd]|fe[89ab])/.test(host);
+  return host !== "" && (!host.includes(".") || /\.(local|lan|home|internal|home\.arpa)$/.test(host));
 }
 
 /** The name at the end of a link, as the server will probably call the file. */

@@ -248,6 +248,27 @@ fn download(local: &Local, body: &'static str) -> (String, PathBuf) {
     (id, folder.join("setup.bin"))
 }
 
+#[test]
+fn a_download_leaves_the_list_with_or_without_its_file() {
+    let Some(local) = Local::start() else { return };
+    let (id, file) = download(&local, "content");
+    let (out, all) = run(local.downdeck(&["remove", &id]));
+    assert!(out.status.success(), "{all}");
+    assert!(file.exists());
+    std::fs::remove_file(&file).unwrap();
+
+    let (id, file) = download(&local, "content");
+    let (out, all) = run(local.downdeck(&["resume", &id, "--restart"]));
+    assert!(out.status.success(), "{all}");
+    let (out, all) = run(local.downdeck(&["remove", &id, "--trash", "--delete-files"]));
+    assert_eq!(code(&out), 2, "one or the other: {all}");
+    let (out, all) = run(local.downdeck(&["remove", &id, "--delete-files"]));
+    assert!(out.status.success(), "{all}");
+    assert!(!file.exists());
+    let (out, all) = run(local.downdeck(&["remove", &id]));
+    assert_eq!(code(&out), 1, "it is gone: {all}");
+}
+
 /// Task 5.1: `signing-key list|add|remove` and `verify --signature`.
 #[test]
 fn a_signature_counts_only_after_its_key_was_approved() {

@@ -202,6 +202,7 @@ async fn rules_crud_dry_run_parity_hostile_rejection_and_schedule_persistence() 
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue iso");

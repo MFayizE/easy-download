@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { api } from "../../ipc";
   import { anchor } from "../../settingsIndex";
+  import { bpsOf, BYTES_PER_MB } from "../../speedLimit";
   import { Task } from "../../task.svelte";
   import type { Http3Mode, ScheduleConfigDto, SettingsViewDto } from "../../types";
   import ConnectionCheck from "./ConnectionCheck.svelte";
@@ -16,7 +17,6 @@
     onChanged,
   }: { settings: SettingsViewDto; onSave: SaveSettings; onChanged: () => void } = $props();
 
-  const BYTES_PER_MB = 1_000_000;
   const saved = untrack(() => settings);
   let limitMb = $state<number | null>(
     saved.globalMaxBps === null ? null : saved.globalMaxBps / BYTES_PER_MB,
@@ -27,15 +27,13 @@
   let http3Mode = $state<Http3Mode>(saved.http3Mode);
   let sqliteFull = $state(saved.sqliteSynchronousFull);
   let pauseOnMetered = $state(saved.pauseOnMetered);
+  let keepAwake = $state(saved.keepAwake);
 
   let schedule = $state.raw<ScheduleConfigDto | null>(null);
   const loading = new Task();
   void loading.run("Could not load the schedule.", async () => {
     schedule = await api.getSchedule();
   });
-
-  /** A number field that is empty or out of range keeps the browser from sending the form. */
-  const limitBps = $derived(limitMb && limitMb > 0 ? Math.round(limitMb * BYTES_PER_MB) : null);
 </script>
 
 <section class="panel">
@@ -43,13 +41,14 @@
   <DaemonForm
     {settings}
     edited={{
-      globalMaxBps: limitBps,
+      globalMaxBps: bpsOf(limitMb),
       maxConcurrentDownloads: maxConcurrent,
       defaultMaxConnsPerDownload: maxConns,
       writeBufferMb,
       http3Mode,
       sqliteSynchronousFull: sqliteFull,
       pauseOnMetered,
+      keepAwake,
     }}
     {onSave}
   >
@@ -78,6 +77,10 @@
     <label class="check" id={anchor("metered")}>
       <input type="checkbox" bind:checked={pauseOnMetered} />
       <span>Pause on metered connections, such as a mobile hotspot, and go on afterwards</span>
+    </label>
+    <label class="check" id={anchor("awake")}>
+      <input type="checkbox" bind:checked={keepAwake} />
+      <span>Keep the computer awake while something downloads. The screen may still turn off.</span>
     </label>
     <details class="advanced">
       <summary>Advanced</summary>

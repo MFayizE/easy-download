@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { isAddable, isCurlCommand, isOneSite, readInput, splitHosts } from "./smartAdd";
+import {
+  isAddable,
+  isCurlCommand,
+  isOneSite,
+  isVideoList,
+  pageKind,
+  readInput,
+  splitHosts,
+} from "./smartAdd";
 import { expandWildcardUrl, MAX_BATCH_EXPANSION } from "./wildcards";
 
 const kinds = (text: string) => readInput(text).map((l) => (l.problem ? "refused" : l.kind));
@@ -53,6 +61,21 @@ describe("smart add input (M8.2)", () => {
     expect(isAddable("magnet:?xt=1")).toBe(true);
     expect(isAddable("hello world")).toBe(false);
     expect(isAddable("")).toBe(false);
+  });
+
+  it("knows pages, those with a video, and lists of videos", () => {
+    const kind = (text: string) => pageKind(readInput(text)[0]!);
+    for (const text of ["https://www.youtube.com/watch?v=a.mp4", "https://youtu.be/abc", "https://x.com/a/status/1"]) {
+      expect(kind(text), text).toBe("video");
+    }
+    for (const text of ["https://notyoutube.com/watch", "https://a.example/film.html", "https://a.example/v1.2/film"]) {
+      expect(kind(text), text).toBe("page");
+    }
+    for (const text of ["https://a.example/film.mp4", "https://a.example/a.tar.gz?x=1", "https://a.example/m.m3u8", "sftp://a.example/film", "magnet:?xt=1", "nothing"]) {
+      expect(kind(text), text).toBeNull();
+    }
+    expect(isVideoList("https://www.youtube.com/watch?v=a&list=b")).toBe(true);
+    expect(isVideoList("https://www.youtube.com/watch?v=playlist")).toBe(false);
   });
 
   it("splits host names", () => {

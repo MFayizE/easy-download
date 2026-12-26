@@ -124,6 +124,7 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
                     DeleteArgs {
                         id: SAMPLE_ID.into(),
                         delete_file: Some(false),
+                        trash: None,
                     },
                 )
                 .await
@@ -393,6 +394,8 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
                         headers: Vec::new(),
                         expected_checksum: None,
                         allowed_hosts: None,
+                        allow_private_network: None,
+                        allow_plaintext_ftp: None,
                     },
                 )
                 .await
@@ -591,6 +594,8 @@ fn m44_args_redact_secrets_and_responses_stay_clean() {
             ssh_passphrase: false,
             sftp_password: true,
             ftp_password: false,
+            proxy_password: true,
+            site_logins: vec!["https://example.com".to_owned()],
             memory_only: false,
         },
     };
@@ -1393,7 +1398,7 @@ async fn app_info_holds_versions_and_no_location() {
         info,
         serde_json::json!({
             "desktopVersion": env!("CARGO_PKG_VERSION"),
-            "daemonVersion": "0.1.0-mock",
+            "daemonVersion": env!("CARGO_PKG_VERSION"),
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "portable": true,

@@ -157,6 +157,16 @@ describe("downloads that another program adds", () => {
   });
 });
 
+it("drops what the save window has deleted, also when a late event tells of it", async () => {
+  deck.selection = { ...deck.selection, ids: new Set(["a"]) };
+  daemon = [row("b", "Running", 2)];
+  deck.event({ type: "removed", id: "a" });
+  deck.event({ type: "state_changed", id: "a", from: "Running", to: "Cancelled", tsMs: 1 });
+  await settled();
+  expect(deck.rowOrder).toEqual(["b"]);
+  expect(deck.selection.ids.size).toBe(0);
+});
+
 it("reads the list only when there is something new", async () => {
   const list = vi.mocked(api.listDownloads);
   list.mockClear();
@@ -200,18 +210,23 @@ it("ignores the answer to an older request", async () => {
 
 it("deletes files without cancelling first, and says when one stays", async () => {
   const cancel = vi.spyOn(api, "cancelDownload").mockResolvedValue(undefined);
-  const remove = vi
-    .spyOn(api, "deleteDownload")
+  const trash = vi
+    .spyOn(api, "trashDownload")
     .mockResolvedValueOnce(undefined)
-    .mockRejectedValueOnce(new Error("in use"));
+    .mockRejectedValueOnce(new Error("in use"))
+    .mockRejectedValueOnce({ kind: "api", status: 422, message: "no recycle bin" });
+  const remove = vi.spyOn(api, "deleteDownload").mockResolvedValue(undefined);
   const show = vi.spyOn(Notices.prototype, "show");
-  await deck.deleteFiles(["a", "b"]);
+  expect(await deck.deleteFiles(["a", "b", "c"], false)).toEqual(["c"]);
   expect(cancel).not.toHaveBeenCalled();
-  expect(remove.mock.calls).toEqual([
-    ["a", true],
-    ["b", true],
-  ]);
-  expect(show).toHaveBeenCalledWith(expect.stringContaining("1 file was not deleted"), "err");
+  expect(trash.mock.calls).toEqual([["a"], ["b"], ["c"]]);
+  expect(remove).not.toHaveBeenCalled();
+  expect(show).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("1 file was not deleted"),
+    "err",
+  );
+  expect(await deck.deleteFiles(["c"], true)).toEqual([]);
+  expect(remove.mock.calls).toEqual([["c", true]]);
 });
 
 it("shows the new name and folder of a running download that has moved", async () => {

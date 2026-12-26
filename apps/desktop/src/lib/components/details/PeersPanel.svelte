@@ -37,8 +37,12 @@
   const sources = $derived(
     view?.id === id
       ? [
-          ...view.webseeds.map((w) => ({ ...w, name: w.host, kind: "Web server" })),
-          ...view.peers.map((p) => ({ ...p, name: p.addr, kind: "Peer" })),
+          ...view.webseeds.map((w) => ({ ...w, name: w.host, kind: "Web server", bytesUploaded: 0 })),
+          ...view.peers.map((p) => ({
+            ...p,
+            name: p.addr,
+            kind: p.connected || p.evicted ? "Peer" : "Peer (left)",
+          })),
         ]
       : null,
   );
@@ -50,13 +54,14 @@
   <p class="hint">Loading peers…</p>
 {:else}
   <p class="hint">
-    {view.peerCount} peers · {formatBytes(view.bytesFromPeers)} from peers ·
+    {view.peers.filter((p) => p.connected).length} of {view.peerCount} peers connected ·
+    {formatBytes(view.bytesFromPeers)} from peers ·
     {formatBytes(view.bytesFromWebseeds)} from web servers
   </p>
   {#if sources.length > 0}
     <table aria-label="Peers">
       <thead>
-        <tr><th>Address</th><th>Kind</th><th class="num">Received</th></tr>
+        <tr><th>Address</th><th>Kind</th><th class="num">Received</th><th class="num">Sent</th></tr>
       </thead>
       <tbody>
         {#each sources as source (source.kind + source.name)}
@@ -64,6 +69,7 @@
             <td class="mono">{source.name}</td>
             <td>{source.kind}{source.evicted ? " (dropped)" : ""}</td>
             <td class="num">{formatBytes(source.bytesDownloaded)}</td>
+            <td class="num">{formatBytes(source.bytesUploaded)}</td>
           </tr>
         {/each}
       </tbody>

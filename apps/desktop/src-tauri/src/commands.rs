@@ -18,12 +18,14 @@ use dm_protocol::request_headers::{HeaderProblem, check_request_headers};
 use dm_protocol::v1::{
     AdaptiveThrottleConfig, CancelRequest, ChecksumAlgo, ChecksumSpec, DownloadDetail,
     DownloadState, DownloadStatsResponse, DownloadSummary, EnqueueRequest, FilePresence,
-    HealthResponse, Http3Mode, ListFilter, PriorityMode, RefreshRequest, RefreshVerificationMethod,
-    RelinkRequest, ResumeRequest, RoutingRuleSpec, RuleTestRequest, RuleTestResponse,
-    ScheduleConfig, ScheduleSlot, SearchResponse, SegmentState, SettingsPatch, SettingsView,
-    SignatureStatus, ThrottleReason, VerifyRequest,
+    HealthResponse, Http3Mode, LinePlace, ListFilter, PriorityMode, RefreshRequest,
+    RefreshVerificationMethod, RelinkRequest, ResumeRequest, RoutingRuleSpec, RuleTestRequest,
+    RuleTestResponse, ScheduleConfig, ScheduleSlot, SearchResponse, SegmentState, SettingsPatch,
+    SettingsView, SignatureStatus, ThrottleReason, VerifyRequest,
 };
-use dm_protocol::v1::{DownloadDiagnostics, DownloadQueueSpec, MeteredStatus, PauseReason};
+use dm_protocol::v1::{
+    DownloadDiagnostics, DownloadQueueSpec, MeteredStatus, PauseReason, TorrentActivity,
+};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -92,7 +94,7 @@ impl CommandError {
                 retryable,
             } => Self::Api {
                 status: *status,
-                code: format!("{code:?}"),
+                code: code_name(*code),
                 message: message.chars().take(512).collect(),
                 retryable: *retryable,
             },
@@ -223,7 +225,10 @@ pub struct CancelArgs {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DeleteArgs {
     pub id: String,
+    /// For good.
     pub delete_file: Option<bool>,
+    /// To the recycle bin.
+    pub trash: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -293,6 +298,8 @@ impl From<dm_protocol::v1::HandoffView> for HandoffDto {
 pub struct PeerView {
     pub addr: String,
     pub bytes_downloaded: u64,
+    pub bytes_uploaded: u64,
+    pub connected: bool,
     pub evicted: bool,
 }
 
@@ -329,6 +336,8 @@ impl From<dm_protocol::v1::DownloadPeersResponse> for DownloadPeersView {
                 .map(|x| PeerView {
                     addr: x.addr,
                     bytes_downloaded: x.bytes_downloaded,
+                    bytes_uploaded: x.bytes_uploaded,
+                    connected: x.connected,
                     evicted: x.evicted,
                 })
                 .collect(),
@@ -450,6 +459,7 @@ pub struct RelinkView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // independent switches, as the daemon sends them
 pub struct SettingsViewDto {
     pub default_dest_dir: String,
     pub max_concurrent_downloads: u8,
@@ -460,6 +470,7 @@ pub struct SettingsViewDto {
     pub overwrite_existing: bool,
     pub sqlite_synchronous_full: bool,
     pub pause_on_metered: bool,
+    pub keep_awake: bool,
     pub overflow_dir: Option<String>,
     pub queues: Vec<QueueDto>,
     pub watch_dir: Option<String>,
@@ -519,6 +530,7 @@ impl From<SettingsView> for SettingsViewDto {
             overwrite_existing: s.overwrite_existing,
             sqlite_synchronous_full: s.sqlite_synchronous_full,
             pause_on_metered: s.pause_on_metered,
+            keep_awake: s.keep_awake,
             overflow_dir: s.overflow_dir,
             queues: s.queues.into_iter().map(QueueDto::from).collect(),
             watch_dir: s.watch_dir,
@@ -540,6 +552,7 @@ pub struct SettingsPatchDto {
     pub overwrite_existing: Option<bool>,
     pub sqlite_synchronous_full: Option<bool>,
     pub pause_on_metered: Option<bool>,
+    pub keep_awake: Option<bool>,
     /// `null` removes the folder.
     #[serde(default, deserialize_with = "dm_protocol::v1::present")]
     pub overflow_dir: Option<Option<String>>,
@@ -745,6 +758,31 @@ pub struct DownloadRow {
     pub queue: Option<String>,
     /// Whether it is extracted when it is complete, if the user chose that for this download.
     pub extract: Option<bool>,
+    /// Its number in the waiting line, from 1 on.
+    pub line_place: Option<u32>,
+    /// Its own speed limit in bytes per second.
+    pub max_bps: Option<u64>,
+    /// Absent: it is no torrent.
+    pub torrent: Option<TorrentView>,
+}
+
+/// What a torrent does beside loading its bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentView {
+    pub activity: TorrentActivity,
+    pub uploaded_bytes: u64,
+    /// The sharing ends there. `0`: nothing is shared.
+    pub share_goal_bytes: u64,
+}
+
+/// The name of an error as the daemon writes it, such as `INSUFFICIENT_DISK_SPACE`. The window
+/// chooses its explanation by it.
+pub fn code_name(code: dm_protocol::error::ErrorCode) -> String {
+    match serde_json::to_value(code) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => String::new(),
+    }
 }
 
 impl From<DownloadSummary> for DownloadRow {
@@ -760,7 +798,7 @@ impl From<DownloadSummary> for DownloadRow {
             category: s.category,
             priority_mode: s.priority_mode,
             file_presence: s.file_presence,
-            error_code: s.error_code.map(|c| format!("{c:?}")),
+            error_code: s.error_code.map(code_name),
             error_message: s.error_message,
             created_at: s.created_at,
             updated_at: s.updated_at,
@@ -768,6 +806,13 @@ impl From<DownloadSummary> for DownloadRow {
             pause_reason: s.pause_reason,
             queue: s.queue,
             extract: s.extract,
+            line_place: s.line_place,
+            max_bps: s.max_bps,
+            torrent: s.torrent.map(|torrent| TorrentView {
+                activity: torrent.activity,
+                uploaded_bytes: torrent.uploaded_bytes,
+                share_goal_bytes: torrent.share_goal_bytes,
+            }),
         }
     }
 }
@@ -807,6 +852,10 @@ pub struct AddUrlArgs {
     pub expected_checksum: Option<ExpectedChecksumDto>,
     /// The only hosts that this download may contact. Absent: every host.
     pub allowed_hosts: Option<Vec<String>>,
+    /// The user typed an address in the own network, or allowed it.
+    pub allow_private_network: Option<bool>,
+    /// The user allowed `ftp://`, which protects nothing.
+    pub allow_plaintext_ftp: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -873,6 +922,12 @@ pub struct ResumeArgs {
     pub restart_from_zero: Option<bool>,
     /// Moves the download to this queue. `default` is the main one.
     pub queue: Option<String>,
+    /// Puts it at this place of the waiting line.
+    pub place: Option<LinePlace>,
+    /// Its own speed limit in bytes per second, `0` for none.
+    pub max_bps: Option<u64>,
+    /// How many times the size of a torrent goes to others, `0` for nothing.
+    pub seed_ratio: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -976,10 +1031,14 @@ pub async fn cancel_impl(sup: &Supervisor, args: CancelArgs) -> Result<(), Comma
 pub async fn delete_impl(sup: &Supervisor, args: DeleteArgs) -> Result<(), CommandError> {
     let id = validate_download_id(&args.id)?.to_owned();
     let delete_file = args.delete_file.unwrap_or(false);
-    with_client(
-        sup,
-        |c| async move { c.delete_download(&id, delete_file).await },
-    )
+    let trash = args.trash.unwrap_or(false);
+    with_client(sup, |c| async move {
+        if trash {
+            c.trash_download(&id).await
+        } else {
+            c.delete_download(&id, delete_file).await
+        }
+    })
     .await
 }
 
@@ -1119,6 +1178,7 @@ pub async fn update_settings_impl(
         overwrite_existing: patch.overwrite_existing,
         sqlite_synchronous_full: patch.sqlite_synchronous_full,
         pause_on_metered: patch.pause_on_metered,
+        keep_awake: patch.keep_awake,
         overflow_dir,
         queues: patch
             .queues
@@ -1314,12 +1374,16 @@ pub async fn add_url_impl(
         proxy: None,
         max_conns: None,
         max_bps: None,
-        allow_private_network: false,
+        allow_private_network: args.allow_private_network.unwrap_or(false),
         start_paused: args.start_paused.unwrap_or(false),
         tags: Vec::new(),
         notes: None,
         allowed_hosts,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions {
+            allow_plaintext_ftp: args.allow_plaintext_ftp.unwrap_or(false),
+            ..Default::default()
+        },
     };
     with_client(sup, |c| async move { c.enqueue(&request).await })
         .await
@@ -1423,7 +1487,13 @@ pub async fn resume_impl(sup: &Supervisor, args: ResumeArgs) -> Result<(), Comma
             .queue
             .map(|queue| validate_small_string("queue", &queue))
             .transpose()?,
+        place: args.place,
+        max_bps: args.max_bps,
+        seed_ratio: args.seed_ratio.map(validate_seed_ratio).transpose()?,
     };
+    if let Some(LinePlace::Before(other)) = &req.place {
+        validate_download_id(other)?;
+    }
     with_client(sup, |c| async move { c.resume(&id, req).await }).await
 }
 
@@ -1824,7 +1894,8 @@ pub async fn discard_save_prompt<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<(), CommandError> {
-    save_prompt::discard(&state).await?;
+    let ids = state.save_prompt.open_ids();
+    save_prompt::discard(&app, &state, &ids, true).await?;
     save_prompt::close_if_done(&app);
     Ok(())
 }
@@ -2152,6 +2223,7 @@ async fn fetch_update_bytes_via_daemon(
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     };
     let enq = with_client(sup, |c| async move { c.enqueue(&req).await })
         .await
@@ -2240,7 +2312,7 @@ pub async fn check_for_updates_impl(
                 sha256: None,
                 size_bytes: None,
                 key_status: "unconfigured",
-                message: "Signed release updates are not enabled in this pre-release build."
+                message: "Signed release updates are not enabled in this build."
                     .to_owned(),
             },
             None,
@@ -2349,7 +2421,7 @@ pub async fn check_for_updates<R: Runtime>(
 pub async fn download_update(state: State<'_, AppState>) -> Result<AddUrlResult, CommandError> {
     if crate::updater::release_minisign_pubkey().is_none() {
         return Err(CommandError::Validation {
-            message: "Signed release updates are not enabled in this pre-release build.".to_owned(),
+            message: "Signed release updates are not enabled in this build.".to_owned(),
         });
     }
     let (url, sha256) = state
@@ -2382,6 +2454,7 @@ pub async fn download_update(state: State<'_, AppState>) -> Result<AddUrlResult,
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     };
     let resp = with_client(&state.supervisor, |c| async move { c.enqueue(&req).await }).await?;
     if let Ok(mut guard) = state.verified_update.lock()
@@ -2403,7 +2476,7 @@ pub async fn open_downloaded_update<R: Runtime>(
 ) -> Result<(), CommandError> {
     if crate::updater::release_minisign_pubkey().is_none() {
         return Err(CommandError::Validation {
-            message: "Signed release updates are not enabled in this pre-release build.".to_owned(),
+            message: "Signed release updates are not enabled in this build.".to_owned(),
         });
     }
     let (expected_sha, dl_id) = state
@@ -2799,6 +2872,22 @@ pub struct ExtensionFolderView {
     pub path: String,
 }
 
+/// Shows the log of the download service in the file manager. Takes nothing from the web view.
+#[tauri::command]
+pub async fn open_log_folder<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    let folder = state.supervisor.logs_dir();
+    let file = folder.join("downdeck.log");
+    let shown = if file.is_file() { file } else { folder };
+    app.opener()
+        .reveal_item_in_dir(&shown)
+        .map_err(|_| CommandError::Internal {
+            message: "The folder with the log could not be opened.".to_owned(),
+        })
+}
+
 /// Writes the extension that the application carries into its folder and shows the folder in the file
 /// manager. Takes nothing from the web view.
 #[tauri::command]
@@ -2850,6 +2939,35 @@ pub async fn open_extension_store<R: Runtime>(
         .open_url(page, None::<&str>)
         .map_err(|_| CommandError::Internal {
             message: "The page of the store could not be opened.".to_owned(),
+        })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReleasePageArgs {
+    pub version: String,
+}
+
+/// The page of a version of Downdeck. The version comes from the web view, so it has to be one.
+fn release_page(version: &str) -> Result<String, CommandError> {
+    crate::updater::is_strictly_newer(version, version).map_err(|_| CommandError::Validation {
+        message: "This is not a version of Downdeck.".to_owned(),
+    })?;
+    Ok(format!(
+        "{}tag/v{version}",
+        crate::updater::PINNED_RELEASE_PREFIX
+    ))
+}
+
+#[tauri::command]
+pub async fn open_release_page<R: Runtime>(
+    app: AppHandle<R>,
+    args: ReleasePageArgs,
+) -> Result<(), CommandError> {
+    app.opener()
+        .open_url(release_page(&args.version)?, None::<&str>)
+        .map_err(|_| CommandError::Internal {
+            message: "The page could not be opened.".to_owned(),
         })
 }
 
@@ -2995,7 +3113,7 @@ fn validate_vault_kind(raw: &str) -> Result<String, CommandError> {
     match raw {
         "virustotal_api_key" | "webhook" | "archive_password" | "s3_access_key"
         | "s3_secret_key" | "hf_token" | "github_token" | "ssh_private_key" | "ssh_passphrase"
-        | "sftp_password" | "ftp_password" => Ok(raw.to_owned()),
+        | "sftp_password" | "ftp_password" | "proxy_password" | "site_login" => Ok(raw.to_owned()),
         _ => Err(CommandError::Validation {
             message: "Invalid vault secret kind.".to_owned(),
         }),
@@ -3121,7 +3239,11 @@ pub async fn check_sidecar_update(
     state: State<'_, AppState>,
     args: SidecarNameArgs,
 ) -> Result<dm_protocol::v1::SidecarUpdateDto, CommandError> {
-    let name = validate_managed_sidecar_name(&args.name)?;
+    // Downdeck itself is only looked up. Nothing installs it.
+    let name = match args.name.as_str() {
+        "downdeck" => args.name,
+        name => validate_managed_sidecar_name(name)?,
+    };
     with_client(&state.supervisor, move |c| async move {
         c.check_sidecar_update(&name).await
     })
@@ -3541,6 +3663,15 @@ pub fn validate_metalink_args(
     })
 }
 
+fn validate_seed_ratio(ratio: f64) -> Result<f64, CommandError> {
+    if ratio.is_finite() && ratio >= 0.0 {
+        return Ok(ratio);
+    }
+    Err(CommandError::Validation {
+        message: "Torrent seedRatio must be a finite non-negative number.".to_owned(),
+    })
+}
+
 pub fn validate_torrent_args(
     args: EnqueueTorrentArgs,
 ) -> Result<dm_protocol::v1::TorrentEnqueueRequest, CommandError> {
@@ -3557,12 +3688,7 @@ pub fn validate_torrent_args(
             message: "Torrent selectedFiles exceeds 50000-file limit.".to_owned(),
         });
     }
-    let seed_ratio = args.seed_ratio.unwrap_or(0.0);
-    if !seed_ratio.is_finite() || seed_ratio < 0.0 {
-        return Err(CommandError::Validation {
-            message: "Torrent seedRatio must be a finite non-negative number.".to_owned(),
-        });
-    }
+    let seed_ratio = validate_seed_ratio(args.seed_ratio.unwrap_or(0.0))?;
     let dest_dir = args
         .dest_dir
         .as_deref()
@@ -4015,6 +4141,22 @@ pub struct InspectStreamArgs {
     pub url: String,
     #[serde(default)]
     pub headers: Vec<HeaderDto>,
+    pub allow_private_network: Option<bool>,
+    /// The address is a page with a video, which `yt-dlp` reads.
+    #[serde(default)]
+    pub page: bool,
+}
+
+/// What `yt-dlp` loads from a page.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PageVideoArgs {
+    /// `format` of a variant from `inspect_stream`; absent: the best one.
+    pub format: Option<String>,
+    pub title: Option<String>,
+    /// Every video of the list that the address names.
+    #[serde(default)]
+    pub all: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -4030,9 +4172,12 @@ pub struct EnqueueStreamArgs {
     pub folder: Option<FolderChoice>,
     pub filename: Option<String>,
     pub start_paused: Option<bool>,
+    pub allow_private_network: Option<bool>,
+    /// The address is a page with a video, which `yt-dlp` reads.
+    pub page: Option<PageVideoArgs>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamVariantView {
     pub id: u32,
@@ -4041,6 +4186,13 @@ pub struct StreamVariantView {
     pub bandwidth: Option<u64>,
     pub codecs: Option<String>,
     pub supported: bool,
+    /// The rest is there for the video of a page only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -4052,7 +4204,7 @@ pub struct StreamAudioView {
     pub default: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamInspectView {
     pub supported: bool,
@@ -4063,6 +4215,50 @@ pub struct StreamInspectView {
     pub audio: Vec<StreamAudioView>,
     pub duration_ms: Option<u64>,
     pub estimated_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// There are better qualities that need `FFmpeg`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_ffmpeg: bool,
+}
+
+impl From<dm_protocol::v1::MediaInspectResponse> for StreamInspectView {
+    fn from(found: dm_protocol::v1::MediaInspectResponse) -> Self {
+        let drm_protected = found.drm_status == "drm_unsupported";
+        let reason = if found.is_live {
+            Some("This video is live. Try again when it is over.")
+        } else if found.variants.is_empty() {
+            Some("There is no video on this page.")
+        } else {
+            None
+        };
+        Self {
+            supported: !drm_protected && reason.is_none(),
+            reason: reason.map(str::to_owned),
+            drm_protected,
+            variants: found
+                .variants
+                .into_iter()
+                .zip(0..)
+                .map(|(v, id)| StreamVariantView {
+                    id,
+                    supported: true,
+                    label: [v.label.or(v.resolution), v.ext]
+                        .into_iter()
+                        .flatten()
+                        .map(|text| display_text(&text))
+                        .reduce(|label, ext| format!("{label} · {ext}")),
+                    format: v.format_selector,
+                    bytes: v.estimated_bytes,
+                    ..StreamVariantView::default()
+                })
+                .collect(),
+            duration_ms: found.duration_ms,
+            title: found.title.as_deref().map(display_text),
+            needs_ffmpeg: found.needs_ffmpeg,
+            ..Self::default()
+        }
+    }
 }
 
 impl From<dm_protocol::v1::StreamInspectResponse> for StreamInspectView {
@@ -4082,6 +4278,7 @@ impl From<dm_protocol::v1::StreamInspectResponse> for StreamInspectView {
                     bandwidth: v.bandwidth,
                     codecs: v.codecs.as_deref().map(display_text),
                     supported: v.supported,
+                    ..StreamVariantView::default()
                 })
                 .collect(),
             audio: found
@@ -4096,6 +4293,7 @@ impl From<dm_protocol::v1::StreamInspectResponse> for StreamInspectView {
                 .collect(),
             duration_ms: found.duration_ms,
             estimated_bytes: found.estimated_bytes,
+            ..Self::default()
         }
     }
 }
@@ -4322,9 +4520,24 @@ pub async fn inspect_stream_impl(
     sup: &Supervisor,
     args: InspectStreamArgs,
 ) -> Result<StreamInspectView, CommandError> {
+    let url = validate_url(&args.url)?;
+    let headers = request_headers(args.headers)?;
+    let allow_private_network = args.allow_private_network.unwrap_or(false);
+    if args.page {
+        let request = dm_protocol::v1::MediaInspectRequest {
+            url,
+            referrer_url: None,
+            headers,
+            allow_private_network,
+        };
+        return with_client(sup, |c| async move { c.inspect_media(&request).await })
+            .await
+            .map(StreamInspectView::from);
+    }
     let request = dm_protocol::v1::StreamInspectRequest {
-        url: validate_url(&args.url)?,
-        headers: request_headers(args.headers)?,
+        url,
+        headers,
+        allow_private_network,
         ..Default::default()
     };
     with_client(sup, |c| async move { c.inspect_stream(&request).await })
@@ -4337,8 +4550,28 @@ pub async fn enqueue_stream_impl(
     args: EnqueueStreamArgs,
     dest_dir: Option<String>,
 ) -> Result<AddUrlResult, CommandError> {
+    let url = validate_url(&args.url)?;
+    if let Some(video) = args.page {
+        let request = dm_protocol::v1::MediaEnqueueRequest {
+            url,
+            dest_dir,
+            filename: None,
+            format_selector: video.format,
+            allow_playlist: video.all,
+            embed_subtitles: false,
+            embed_chapters: false,
+            embed_thumbnail: false,
+            allow_private_network: args.allow_private_network.unwrap_or(false),
+            source_title: video.title.as_deref().map(display_text),
+            tags: Vec::new(),
+            start_paused: args.start_paused.unwrap_or(false),
+        };
+        return with_client(sup, |c| async move { c.enqueue_media(&request).await })
+            .await
+            .map(AddUrlResult::from);
+    }
     let request = dm_protocol::v1::StreamEnqueueRequest {
-        url: validate_url(&args.url)?,
+        url,
         headers: request_headers(args.headers)?,
         variant_id: args.variant_id,
         audio_id: args.audio_id,
@@ -4349,6 +4582,7 @@ pub async fn enqueue_stream_impl(
             .map(validate_filename)
             .transpose()?,
         start_paused: args.start_paused.unwrap_or(false),
+        allow_private_network: args.allow_private_network.unwrap_or(false),
         ..Default::default()
     };
     with_client(sup, |c| async move { c.enqueue_stream(&request).await })
@@ -4860,6 +5094,27 @@ mod phase8_receipt_and_file_tests {
             hex: "g".repeat(32),
         };
         assert!(checksum_spec(odd).is_err());
+    }
+}
+
+#[cfg(test)]
+mod release_page_tests {
+    use super::release_page;
+
+    #[test]
+    fn only_a_version_becomes_part_of_the_address() {
+        let page = "https://github.com/MFayizE/downdeck/releases/tag/v0.2.0";
+        assert_eq!(release_page("0.2.0").expect("a version"), page);
+        for bad in [
+            "",
+            "0.2",
+            "0.2.0/../../other",
+            "0.2.0?x=1",
+            "0.2.0#x",
+            "latest",
+        ] {
+            assert!(release_page(bad).is_err(), "{bad}");
+        }
     }
 }
 

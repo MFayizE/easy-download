@@ -15,6 +15,8 @@ use super::{
 /// Deno release installed when the user has not asked for another one.
 pub const INITIAL_DENO_VERSION: &str = "2.9.9";
 
+/// Where the releases of Downdeck itself are.
+const OWN_REPOSITORY: &str = "MFayizE/downdeck";
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CHECKSUM_BYTES: usize = 1024 * 1024;
 /// Largest release file that is downloaded.
@@ -188,6 +190,19 @@ impl ReleaseSource {
         Ok(release)
     }
 
+    /// The highest released version of Downdeck itself. Only the tag counts, because GitHub may
+    /// call a release a preview that has a plain version, and `releases/latest` leaves it out.
+    pub async fn newest_downdeck(
+        &self,
+        transport: &SecureHttpTransport,
+        cancel: CancellationToken,
+    ) -> Result<ToolVersion, SidecarError> {
+        let url = format!("{}/repos/{OWN_REPOSITORY}/releases?per_page=20", self.api);
+        let private = self.allow_private_network;
+        let body = fetch_bounded(transport, &url, MAX_METADATA_BYTES, private, cancel).await?;
+        newest_version(&body)
+    }
+
     fn file_url(&self, release: &Release, file: &str) -> String {
         format!(
             "{}/{}/releases/download/{}{}/{file}",
@@ -240,6 +255,24 @@ impl ReleaseSource {
         )
         .await
     }
+}
+
+/// `v1.2.3` counts, `v1.2.3-rc.1` and drafts do not.
+fn newest_version(releases: &[u8]) -> Result<ToolVersion, SidecarError> {
+    #[derive(Deserialize)]
+    struct Listed {
+        tag_name: String,
+        #[serde(default)]
+        draft: bool,
+    }
+    let listed: Vec<Listed> =
+        serde_json::from_slice(releases).map_err(|e| SidecarError::Release(e.to_string()))?;
+    listed
+        .iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| ToolVersion::parse(release.tag_name.strip_prefix('v')?))
+        .max()
+        .ok_or_else(|| SidecarError::Release("there is no release yet".to_owned()))
 }
 
 fn read_release(body: &[u8], asset: Asset) -> Result<Release, SidecarError> {
@@ -314,6 +347,21 @@ mod tests {
     const LINUX_ZIP: &str = "deno-x86_64-unknown-linux-gnu.zip";
     const SHA256SUM: &str = "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909  \
         deno-x86_64-unknown-linux-gnu.zip\n";
+
+    #[test]
+    fn the_newest_release_is_the_one_with_the_highest_plain_version() {
+        let newest = |json: &str| newest_version(json.as_bytes()).map(|v| v.to_string());
+        let list = r#"[
+            {"tag_name": "v0.3.0-rc.1", "prerelease": true},
+            {"tag_name": "v0.4.0", "draft": true},
+            {"tag_name": "v0.2.10", "prerelease": true, "assets": []},
+            {"tag_name": "v0.2.9"},
+            {"tag_name": "nightly"}
+        ]"#;
+        assert_eq!(newest(list).ok().as_deref(), Some("0.2.10"));
+        assert!(newest("[]").is_err());
+        assert!(newest(r#"{"message": "API rate limit exceeded"}"#).is_err());
+    }
 
     #[test]
     fn both_published_checksum_formats_are_read() {

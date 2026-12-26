@@ -45,6 +45,7 @@ export const SHORTCUTS: readonly { group: string; items: readonly Shortcut[] }[]
       { keys: "Enter", label: "Open the file, or show the details of a download that is not complete" },
       { keys: "Space", label: "Pause or resume" },
       { keys: "Ctrl+C", label: "Copy the links" },
+      { keys: "Alt+↑ ↓", label: "Move in the waiting line, in the view “Queued”" },
       { keys: "Shift+F10", label: "Open the menu of the row" },
       { keys: "Delete", label: "Remove from the list" },
       { keys: "Shift+Delete", label: "Delete the file too" },

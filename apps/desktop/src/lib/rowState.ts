@@ -14,10 +14,18 @@ const PAUSABLE: readonly DownloadState[] = [
 
 export const canPause = (r: Row): boolean => PAUSABLE.includes(r.state);
 export const canResume = (r: Row): boolean => r.state === "Paused" || r.state === "Failed";
+export const canStartAgain = (r: Row): boolean =>
+  (r.state === "Completed" || r.state === "Cancelled") &&
+  /^(https?|s?ftps?|s3|hf|gh):/i.test(r.url);
 export const canCancel = (r: Row): boolean => r.state !== "Completed" && r.state !== "Cancelled";
 /** The file is where Downdeck knows it to be. */
 export const canOpen = (r: Row): boolean =>
   r.state === "Completed" && (r.filePresence === "Present" || r.filePresence === "Relocated");
+/** The site that a failed download needs a login for. The daemon names it in its message. */
+export const loginSite = (r: Row & Pick<DownloadRow, "errorCode" | "errorMessage">) =>
+  r.state === "Failed" && r.errorCode === "UNAUTHORIZED"
+    ? /^(\S+) asks for a name/.exec(r.errorMessage ?? "")?.[1]
+    : undefined;
 /** A failed download can go on with a new link, too. */
 export const canRefresh = (r: Row): boolean =>
   r.state === "AwaitingRefresh" ||

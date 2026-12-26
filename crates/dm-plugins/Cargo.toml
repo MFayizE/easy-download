@@ -49,7 +49,7 @@ aws-lc-rs = { workspace = true, optional = true, features = ["prebuilt-nasm"] }
 
 [dev-dependencies]
 # Enable the daemon-side half for this crate's own tests (the binary itself stays feature-free).
-dm-plugins = { path = ".", version = "0.1.0", features = ["supervisor"] }
+dm-plugins = { path = ".", version = "0.2.0", features = ["supervisor"] }
 dm-platform = { workspace = true }
 tempfile = { workspace = true }
 wat = { workspace = true }

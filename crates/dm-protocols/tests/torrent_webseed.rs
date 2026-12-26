@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use dm_net::{SecureHttpTransport, TransportConfig};
-use dm_protocol::v1::Http3Mode;
+use dm_protocol::v1::{Http3Mode, ProxyScheme, ProxySpec};
 use dm_protocols::torrent::engine::compute_effective_discovery;
 use dm_protocols::torrent::metadata::sha1_bytes;
 use dm_protocols::torrent::{
@@ -265,7 +265,22 @@ async fn spawn_mock_peer(
                 if sock.write_all(&hs_buf[..n]).await.is_err() {
                     return;
                 }
-                // Immediately send Unchoke
+                // All pieces, then immediately Unchoke
+                let pieces = d.len().div_ceil(piece_len);
+                let have: Vec<u8> = (0..pieces.div_ceil(8))
+                    .map(|at| {
+                        if at * 8 + 8 <= pieces {
+                            0xFF
+                        } else {
+                            !(0xFF >> (pieces % 8))
+                        }
+                    })
+                    .collect();
+                let len = u32::try_from(1 + have.len()).expect("len");
+                let bitfield = [&len.to_be_bytes()[..], &[5], &have].concat();
+                if sock.write_all(&bitfield).await.is_err() {
+                    return;
+                }
                 let mut out = vec![0u8; MAX_MSG_LEN + 64];
                 let ext = PeerExtendedMessageIds::default;
                 let un = Message::Unchoke.serialize(&mut out, &ext).expect("unchoke");
@@ -484,16 +499,47 @@ fn bep27_private_torrent_and_vpn_killswitch_disable_discovery_and_udp() {
         enable_utp: true,
         ..TorrentNetworkPolicy::default()
     };
-    let priv_eff = compute_effective_discovery(true, &policy, true);
-    assert!(!priv_eff.dht_enabled);
-    assert!(!priv_eff.pex_enabled);
-    assert!(!priv_eff.lsd_enabled);
+    let private = compute_effective_discovery(true, &policy);
+    assert!(!private.dht_enabled && !private.pex_enabled && !private.lsd_enabled);
+    let reason = private.dht_disabled_reason.expect("reason");
+    assert!(reason.contains("private"), "{reason}");
 
-    let ks_eff = compute_effective_discovery(false, &policy, false);
-    assert!(!ks_eff.dht_enabled);
-    assert!(!ks_eff.utp_enabled);
-    assert!(ks_eff.dht_disabled_reason.is_some());
-    assert!(ks_eff.utp_disabled_reason.is_some());
+    let armed = compute_effective_discovery(false, &policy);
+    assert!(!armed.dht_enabled && armed.pex_enabled);
+    let reason = armed.dht_disabled_reason.expect("reason");
+    assert!(reason.contains("kill-switch"), "{reason}");
+
+    let open = TorrentNetworkPolicy {
+        vpn_kill_switch: false,
+        ..policy
+    };
+    let bound = compute_effective_discovery(false, &open);
+    assert!(bound.dht_enabled && bound.pex_enabled);
+    assert_eq!(bound.dht_disabled_reason, None);
+    // There is neither local discovery nor uTP, whatever the settings say.
+    assert!(!bound.lsd_enabled && !bound.utp_enabled);
+    assert!(bound.utp_disabled_reason.is_some());
+
+    let proxied = TorrentNetworkPolicy {
+        proxy: Some(ProxySpec {
+            scheme: ProxyScheme::Socks5,
+            host: "127.0.0.1".to_owned(),
+            port: 1080,
+            username: None,
+            password: None,
+        }),
+        ..open.clone()
+    };
+    let reason = compute_effective_discovery(false, &proxied).dht_disabled_reason;
+    assert!(reason.is_some_and(|reason| reason.contains("proxy")));
+    let off = TorrentNetworkPolicy {
+        enable_dht: false,
+        ..open
+    };
+    assert!(!compute_effective_discovery(false, &off).dht_enabled);
+    // Public nodes are asked only when that is switched on.
+    let default = TorrentNetworkPolicy::default();
+    assert!(!compute_effective_discovery(false, &default).dht_enabled);
 }
 
 #[tokio::test]
@@ -629,6 +675,7 @@ async fn hybrid_peer_http_udp_tracker_and_partial_selection_pad_isolation() {
             allow_lan_peers: true,
             proxy: None,
             http3_mode: Http3Mode::Disabled,
+            nic: None,
         },
         CancellationToken::new(),
     )
@@ -713,6 +760,7 @@ async fn tracker_and_webseed_refuse_loopback_ssrf_with_zero_hits() {
             allow_lan_peers: false,
             proxy: None,
             http3_mode: Http3Mode::Disabled,
+            nic: None,
         },
         CancellationToken::new(),
     )
@@ -873,6 +921,7 @@ async fn udp_tracker_announce_tries_every_validated_address_not_just_the_first()
         allow_lan_peers: true,
         proxy: None,
         http3_mode: Http3Mode::Disabled,
+        nic: None,
     };
     let (peers, interval) = dm_protocols::torrent::tracker::announce_udp_tracker_with_resolver(
         &resolver,
@@ -1015,6 +1064,43 @@ async fn engine_publishes_a_live_peer_and_webseed_snapshot_with_host_only_websee
     assert_eq!(snap.webseeds[0].bytes, body.len() as u64);
     assert!(!snap.webseeds[0].evicted);
     assert!(!snap.webseeds[0].host.contains("snap.bin"));
+    assert_eq!(snap.verified_bytes, body.len() as u64);
+    assert_eq!(snap.total_bytes, body.len() as u64);
+    assert_eq!((snap.connected, snap.uploaded_bytes), (0, 0));
+    assert_eq!(snap.phase, dm_protocols::torrent::TorrentPhase::Downloading);
+}
+
+#[tokio::test]
+async fn a_web_seed_and_a_peer_load_one_torrent_together() {
+    let piece_len = 32 * 1024;
+    let body = make_pattern(piece_len * 50 + 11, 3);
+    let routes = BTreeMap::from([("/both.bin".to_owned(), body.clone())]);
+    let (web, _hits, _web) = spawn_http_file_server(routes, None).await;
+    let url = format!("http://{web}/both.bin");
+    let (raw, _, hash) =
+        make_single_file_torrent("both.bin", &body, piece_len, false, &[], &[&url]);
+    let meta = parse_torrent_bytes(&raw).expect("parse");
+    let (peer, _peer) = spawn_mock_peer(hash, body.clone(), piece_len).await;
+    let dir = TempDir::new().expect("tempdir");
+    let cfg = TorrentDownloadConfig {
+        network: TorrentNetworkPolicy {
+            allow_private_network: true,
+            allow_lan_peers: true,
+            http3_mode: Http3Mode::Disabled,
+            ..TorrentNetworkPolicy::default()
+        },
+        extra_peers: vec![peer],
+        ..TorrentDownloadConfig::default()
+    };
+    let transport = SecureHttpTransport::new(TransportConfig::default()).expect("transport");
+    let report = TorrentEngine::new(transport)
+        .download(&meta, dir.path(), cfg, CancellationToken::new())
+        .await
+        .expect("download");
+    assert_eq!(std::fs::read(&report.landed_files[0]).expect("final"), body);
+    let (webs, peers) = (report.bytes_from_webseeds, report.bytes_from_peers);
+    assert!(webs > 0, "the web seed starts at once");
+    assert_eq!(webs + peers, body.len() as u64, "every piece counts once");
 }
 
 #[test]

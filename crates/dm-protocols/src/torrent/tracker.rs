@@ -10,12 +10,13 @@ use dm_core::traits::DnsResolver;
 use dm_net::SecureHttpTransport;
 use dm_net::dns::{SystemDnsResolver, resolve_and_validate};
 use dm_net::ssrf::validate_ip;
+use dm_platform::NetworkInterface;
 use dm_protocol::v1::{Http3Mode, ProxySpec};
-use librqbit_bencode::{ByteBuf, from_bytes};
-use serde::Deserialize;
 use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 use url::Url;
+
+use super::wire::{Value, bytes, decode, field, whole_number};
 
 /// Hard response cap for HTTP/HTTPS tracker announces (`1 MiB`).
 pub const MAX_TRACKER_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -40,6 +41,8 @@ pub struct TrackerAnnounceRequest {
     pub allow_lan_peers: bool,
     pub proxy: Option<ProxySpec>,
     pub http3_mode: Http3Mode,
+    /// The network interface for `udp://` trackers. HTTP follows the binding of the transport.
+    pub nic: Option<NetworkInterface>,
 }
 
 /// Errors returned by HTTP/HTTPS or UDP tracker announces.
@@ -57,34 +60,6 @@ pub enum TrackerError {
     Io(#[from] std::io::Error),
     #[error("cancelled")]
     Cancelled,
-}
-
-#[derive(Debug, Deserialize)]
-struct HttpTrackerResponse<'a> {
-    #[serde(borrow, rename = "failure reason", default)]
-    failure_reason: Option<ByteBuf<'a>>,
-    #[serde(default)]
-    interval: Option<u64>,
-    #[serde(borrow, default)]
-    peers: Option<PeersField<'a>>,
-    #[serde(borrow, default)]
-    peers6: Option<ByteBuf<'a>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum PeersField<'a> {
-    #[serde(borrow)]
-    Compact(ByteBuf<'a>),
-    #[serde(borrow)]
-    DictList(Vec<PeerDict<'a>>),
-}
-
-#[derive(Debug, Deserialize)]
-struct PeerDict<'a> {
-    #[serde(borrow)]
-    ip: ByteBuf<'a>,
-    port: u16,
 }
 
 /// Announces to an `http://` or `https://` tracker strictly through `dm-net`
@@ -115,65 +90,54 @@ pub async fn announce_http_tracker(
         req.left,
     );
 
-    let resp = transport
-        .get_bounded(
-            &full_url,
-            BTreeMap::new(),
-            None,
-            req.proxy.as_ref(),
-            req.allow_private_network,
-            None,
-            MAX_TRACKER_RESPONSE_BYTES,
-            cancel,
-        )
-        .await
-        .map_err(|e| match e {
-            NetError::SsrfBlocked(msg) => TrackerError::SsrfBlocked(msg),
-            NetError::Cancelled => TrackerError::Cancelled,
-            other => TrackerError::Net(other),
-        })?;
+    let resp = crate::get_bounded(
+        transport,
+        &full_url,
+        BTreeMap::new(),
+        None,
+        req.proxy.as_ref(),
+        req.allow_private_network,
+        MAX_TRACKER_RESPONSE_BYTES,
+        cancel,
+    )
+    .await
+    .map_err(|e| match e {
+        NetError::SsrfBlocked(msg) => TrackerError::SsrfBlocked(msg),
+        NetError::Cancelled => TrackerError::Cancelled,
+        other => TrackerError::Net(other),
+    })?;
 
     if !(200..300).contains(&resp.status) {
         return Err(TrackerError::Failure(format!("HTTP {}", resp.status)));
     }
 
-    if !super::numbers::numbers_fit(&resp.body) {
-        return Err(TrackerError::Failure(
-            "invalid bencode response: a number is too large".to_owned(),
-        ));
-    }
-    let decoded: HttpTrackerResponse<'_> = from_bytes(&resp.body)
-        .map_err(|e| TrackerError::Failure(format!("invalid bencode response: {e}")))?;
-    if let Some(reason) = decoded.failure_reason {
-        return Err(TrackerError::Failure(
-            String::from_utf8_lossy(reason.as_ref()).into_owned(),
-        ));
+    let Some((answer @ Value::Dict(_), _)) = decode(&resp.body) else {
+        return Err(TrackerError::Failure("invalid bencode response".to_owned()));
+    };
+    if let reason @ Some(_) = field(&answer, "failure reason") {
+        let reason = String::from_utf8_lossy(bytes(reason)).into_owned();
+        return Err(TrackerError::Failure(reason));
     }
 
     let mut peers = Vec::new();
-    if let Some(pf) = decoded.peers {
-        match pf {
-            PeersField::Compact(buf) => {
-                parse_compact_v4(buf.as_ref(), req.allow_lan_peers, &mut peers);
-            }
-            PeersField::DictList(list) => {
-                for pd in list {
-                    if let Ok(ip_str) = std::str::from_utf8(pd.ip.as_ref())
-                        && let Ok(ip) = ip_str.parse::<IpAddr>()
-                        && pd.port > 0
-                        && is_peer_ip_allowed(ip, req.allow_lan_peers)
-                    {
-                        peers.push(SocketAddr::new(ip, pd.port));
-                    }
-                }
+    let named = field(&answer, "peers");
+    if let Some(Value::List(list)) = named {
+        for peer in list {
+            if let Ok(ip) = std::str::from_utf8(bytes(field(peer, "ip")))
+                && let Ok(ip) = ip.parse::<IpAddr>()
+                && let Some(port) = whole_number(field(peer, "port"))
+                && port > 0
+                && is_peer_ip_allowed(ip, req.allow_lan_peers)
+            {
+                peers.push(SocketAddr::new(ip, port));
             }
         }
     }
-    if let Some(p6) = decoded.peers6 {
-        parse_compact_v6(p6.as_ref(), req.allow_lan_peers, &mut peers);
-    }
+    parse_compact_v4(bytes(named), req.allow_lan_peers, &mut peers);
+    let named = bytes(field(&answer, "peers6"));
+    parse_compact_v6(named, req.allow_lan_peers, &mut peers);
 
-    Ok((peers, decoded.interval))
+    Ok((peers, whole_number(field(&answer, "interval"))))
 }
 
 /// Announces to a `udp://` tracker implementing BEP-15 (`connect` -> `announce`),
@@ -233,12 +197,7 @@ async fn announce_udp_to_target(
     req: &TrackerAnnounceRequest,
     cancel: &CancellationToken,
 ) -> Result<(Vec<SocketAddr>, Option<u64>), TrackerError> {
-    let bind_addr: SocketAddr = if target.is_ipv4() {
-        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
-    } else {
-        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
-    };
-    let sock = UdpSocket::bind(bind_addr).await?;
+    let sock = super::wire::bind_udp(req.nic.as_ref(), target.is_ipv6()).await?;
     sock.connect(target).await?;
 
     let tx_connect = random_u32();
@@ -329,7 +288,7 @@ pub fn is_peer_ip_allowed(ip: IpAddr, allow_lan_peers: bool) -> bool {
     validate_ip(ip, allow_lan_peers).is_ok()
 }
 
-fn parse_compact_v4(data: &[u8], allow_lan_peers: bool, out: &mut Vec<SocketAddr>) {
+pub(super) fn parse_compact_v4(data: &[u8], allow_lan_peers: bool, out: &mut Vec<SocketAddr>) {
     let (chunks, _) = data.as_chunks::<6>();
     for chunk in chunks {
         let ip = IpAddr::V4(Ipv4Addr::new(chunk[0], chunk[1], chunk[2], chunk[3]));
@@ -340,7 +299,7 @@ fn parse_compact_v4(data: &[u8], allow_lan_peers: bool, out: &mut Vec<SocketAddr
     }
 }
 
-fn parse_compact_v6(data: &[u8], allow_lan_peers: bool, out: &mut Vec<SocketAddr>) {
+pub(super) fn parse_compact_v6(data: &[u8], allow_lan_peers: bool, out: &mut Vec<SocketAddr>) {
     let (chunks, _) = data.as_chunks::<18>();
     for chunk in chunks {
         let mut octets = [0u8; 16];
@@ -366,7 +325,7 @@ fn percent_encode_bytes(bytes: &[u8]) -> String {
     out
 }
 
-fn random_u32() -> u32 {
+pub(super) fn random_u32() -> u32 {
     let mut b = [0u8; 4];
     let _ = aws_lc_rs::rand::fill(&mut b);
     u32::from_ne_bytes(b)

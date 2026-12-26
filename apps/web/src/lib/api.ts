@@ -120,6 +120,9 @@ export const api = {
     call<EnqueueResponse>("POST", "v1/downloads", { body: { url, start_paused: paused } }),
   pause: (id: string) => call<void>("POST", `v1/downloads/${enc(id)}/pause`),
   resume: (id: string) => call<void>("POST", `v1/downloads/${enc(id)}/resume`, { body: { restart_from_zero: false } }),
+  /** Puts a waiting download at the head of the line. */
+  downloadFirst: (id: string) =>
+    call<void>("POST", `v1/downloads/${enc(id)}/resume`, { body: { restart_from_zero: false, place: "first" } }),
   cancel: (id: string) => call<void>("POST", `v1/downloads/${enc(id)}/cancel`, { body: { delete_partial: true } }),
   remove: (id: string, deleteFile: boolean) =>
     call<void>("DELETE", `v1/downloads/${enc(id)}${deleteFile ? "?delete_file=true" : ""}`),

@@ -541,7 +541,7 @@ impl DownloadManager {
             return;
         };
         let handle = tokio::spawn(async move {
-            mgr.run_actions(&task_id, ctx, task_cancel).await;
+            Box::pin(mgr.run_actions(&task_id, ctx, task_cancel)).await;
             if let Ok(mut tasks) = mgr.actions.lock() {
                 tasks.remove(&task_id);
             }

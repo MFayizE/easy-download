@@ -366,6 +366,13 @@ impl DownloadManager {
 }
 
 impl Reporter {
+    /// Speeds count from here.
+    pub(super) fn begin(&self, done: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            *state = (Instant::now(), done);
+        }
+    }
+
     pub(super) fn over(self, protocol: ProtocolKind) -> Self {
         Self { protocol, ..self }
     }
@@ -545,6 +552,24 @@ impl DownloadManager {
                 .map_err(|e| ApiError::bad_request(e.to_error_code(), e.to_string()))?;
         }
         Ok((target, overflow))
+    }
+
+    /// The quality and the sound that a stream was started with, and whether it may load from the
+    /// own network.
+    pub(super) async fn stream_choice(
+        &self,
+        id: &str,
+    ) -> Result<(Option<u32>, Option<u32>, bool), ApiError> {
+        let key = format!("{DESCRIPTOR_KEY}:{id}");
+        let descriptor = self
+            .store
+            .get_setting(&key)
+            .await
+            .map_err(db_to_api_error)?
+            .and_then(|json| serde_json::from_str::<StreamDescriptor>(&json).ok());
+        Ok(descriptor.map_or((None, None, false), |d| {
+            (d.variant, d.audio, d.allow_private_network)
+        }))
     }
 
     /// Plans the stream and, only when it can be saved, creates its download. The caller has
@@ -950,7 +975,6 @@ fn request_config(
         proxy,
         allow_private_network,
         max_conns: None,
-        max_bps: None,
         explicit_dest_dir: None,
         explicit_filename: None,
         allowed_hosts: None,

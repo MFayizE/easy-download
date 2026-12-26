@@ -2,25 +2,28 @@
 //! `DoH`, `NIC binding`, fail-closed `VPN kill-switch`, and `SecretVault`-backed
 //! unified scheme dispatch for `sftp://`, `ftps://`, `ftp://`, `s3://`, `hf://`, `gh://`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dm_core::error::NetError;
 use dm_core::traits::BoxFuture;
 use dm_db::{NewDownloadRecord, SqliteStore};
 use dm_ipc::ApiError;
+use dm_net::login::site_of;
 use dm_net::{
-    CLOUDFLARE_BOOTSTRAP_IPS, CLOUDFLARE_DOH_ENDPOINT, DnsMode, QUAD9_BOOTSTRAP_IPS,
-    QUAD9_DOH_ENDPOINT, SecureHttpTransport, validate_doh_config,
+    BandwidthPacer, CLOUDFLARE_BOOTSTRAP_IPS, CLOUDFLARE_DOH_ENDPOINT, DnsMode,
+    QUAD9_BOOTSTRAP_IPS, QUAD9_DOH_ENDPOINT, SecureHttpTransport, validate_doh_config,
 };
 use dm_platform::{AppMode, NetworkBindingPolicy, NetworkInterface, list_network_interfaces};
 use dm_postproc::vault::{SecretKind, SecretVault};
 use dm_protocol::v1::{
     ChecksumAlgo, ChecksumSpec, DnsModeDto, DownloadState, EnqueueRequest, EnqueueResponse,
     MetalinkEnqueueRequest, NetworkInterfaceDto, NetworkSettingsDto, PriorityMode,
-    SftpApproveHostKeyRequest, SftpApproveHostKeyResponse, TorrentEnqueueRequest,
+    ProxySettingsDto, ProxySpec, SchemeOptions, SftpApproveHostKeyRequest,
+    SftpApproveHostKeyResponse,
 };
 use dm_protocol::{ErrorCode, Redacted};
 use dm_protocols::cloud::ResolvedCloudTarget;
@@ -32,6 +35,7 @@ use dm_protocols::cloud::s3::{
 use dm_protocols::ftps::{
     FtpsDownloadConfig, FtpsError, download_ftps_with_resolver, parse_ftp_url,
 };
+use dm_protocols::hooks::{Hooks, Progress};
 use dm_protocols::metalink::{
     MAX_METALINK_BYTES, MetalinkFile, MultiMirrorSwarm, SwarmConfig, SwarmError, parse_metalink,
 };
@@ -39,10 +43,8 @@ use dm_protocols::sftp::{
     KnownHostsMode, KnownHostsStore, SftpAuth, SftpClient, SftpDownloadConfig, SftpError,
     parse_sftp_url,
 };
-use dm_protocols::torrent::{
-    PeerSnapshot, TorrentDownloadConfig, TorrentEngine, TorrentEngineError, TorrentMetadata,
-    TorrentNetworkPolicy, parse_magnet_uri, parse_torrent_bytes,
-};
+use dm_protocols::site_login::FindLogin;
+use dm_protocols::torrent::{PeerSnapshot, parse_torrent_bytes};
 use http::StatusCode;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -50,6 +52,9 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::resume::{self, ResumeDescriptor, ResumeKind};
+
+mod torrents;
+pub use torrents::{NewTorrent, News, TORRENT_ORIGIN, TorrentChoice, TorrentRun, inner_folders};
 
 pub const NETWORK_SETTINGS_DB_KEY: &str = "network_settings_v1";
 
@@ -63,6 +68,8 @@ pub const MAX_BIND_INTERFACE_BYTES: usize = 128;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtocolSuccess {
     pub final_path: String,
+    /// The files beside it, when the download has several.
+    pub other_files: Vec<String>,
     pub total_bytes: u64,
     pub hash_hex: String,
 }
@@ -72,28 +79,54 @@ pub struct ProtocolSuccess {
 pub struct ProtocolFailure {
     pub code: ErrorCode,
     pub message: String,
+    /// The network failed. Another try can go on where this one stopped.
+    pub retry: bool,
+}
+
+impl ProtocolFailure {
+    #[allow(clippy::needless_pass_by_value)] // most callers have the error itself
+    fn new(code: ErrorCode, message: impl ToString) -> Self {
+        Self {
+            code,
+            message: message.to_string(),
+            retry: false,
+        }
+    }
+
+    fn net(err: &NetError) -> Self {
+        Self {
+            retry: err.is_retryable(),
+            ..Self::new(err.to_error_code(), err)
+        }
+    }
 }
 
 pub type ProtocolOutcome = Result<ProtocolSuccess, ProtocolFailure>;
 
-/// A fully-prepared non-HTTP transfer (Metalink, BitTorrent, direct `sftp://`/`ftps://`/`ftp://`).
-///
-/// The daemon owns the lifecycle: the orchestrator mints the [`CancellationToken`], registers the
-/// task in `DownloadManager::running` (so pause / cancel / delete / kill-switch / shutdown reach
-/// it exactly like an HTTP download) and persists the terminal state from the returned
-/// [`ProtocolOutcome`].
-pub struct ProtocolJob {
-    pub id: String,
-    pub run: Box<dyn FnOnce(CancellationToken) -> BoxFuture<'static, ProtocolOutcome> + Send>,
+/// What the daemon gives a transfer: its end from outside, its speed limit and its progress.
+pub struct JobAccess {
+    pub cancel: CancellationToken,
+    pub pacer: Arc<BandwidthPacer>,
+    pub progress: Progress,
+    /// The row has something new beside the progress.
+    pub changed: Arc<dyn Fn() + Send + Sync>,
 }
 
-impl std::fmt::Debug for ProtocolJob {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProtocolJob")
-            .field("id", &self.id)
-            .finish_non_exhaustive()
+impl JobAccess {
+    fn hooks(&self) -> Hooks {
+        Hooks {
+            pacer: Some(Arc::clone(&self.pacer)),
+            progress: Some(Arc::clone(&self.progress)),
+        }
     }
 }
+
+/// A fully-prepared non-HTTP transfer (Metalink, BitTorrent, direct `sftp://`/`ftps://`/`ftp://`).
+///
+/// The daemon owns the lifecycle: it runs in the slot of an ordinary download (so the waiting
+/// line, pause, cancel, delete, kill-switch and shutdown reach it exactly like an HTTP one), and
+/// the orchestrator persists the terminal state from the returned [`ProtocolOutcome`].
+pub type ProtocolJob = Box<dyn FnOnce(JobAccess) -> BoxFuture<'static, ProtocolOutcome> + Send>;
 
 /// Formats `t` as an AWS SigV4 `x-amz-date` value (`YYYYMMDDTHHMMSSZ`, UTC) without any
 /// date/time crate. Times before the Unix epoch clamp to the epoch.
@@ -153,52 +186,41 @@ fn swarm_failure(e: &SwarmError) -> ProtocolFailure {
         _ if e.to_string().contains("VPN kill-switch") => ErrorCode::VpnKillSwitchTriggered,
         _ => ErrorCode::InternalError,
     };
-    ProtocolFailure {
-        code,
-        message: e.to_string(),
-    }
+    ProtocolFailure::new(code, e)
 }
 
-fn torrent_failure(e: &TorrentEngineError) -> ProtocolFailure {
-    let code = match e {
-        TorrentEngineError::KillSwitch(_) => ErrorCode::VpnKillSwitchTriggered,
-        _ => ErrorCode::InternalError,
-    };
-    ProtocolFailure {
-        code,
-        message: e.to_string(),
-    }
+fn login_needed(site: &str) -> ProtocolFailure {
+    ProtocolFailure::net(&NetError::LoginNeeded {
+        site: site.to_owned(),
+    })
 }
 
-fn sftp_failure(e: &SftpError) -> ProtocolFailure {
+fn sftp_failure(e: &SftpError, site: &str) -> ProtocolFailure {
     let code = match e {
+        SftpError::Net(net) => return ProtocolFailure::net(net),
+        SftpError::AuthFailed => return login_needed(site),
         SftpError::KillSwitch(_) => ErrorCode::VpnKillSwitchTriggered,
         SftpError::SsrfBlocked(_) => ErrorCode::SsrfBlocked,
         SftpError::InvalidUrl(_) => ErrorCode::InvalidUrl,
-        SftpError::AuthFailed => ErrorCode::Unauthorized,
         SftpError::UnknownHostKey { .. }
         | SftpError::HostKeyMismatch { .. }
         | SftpError::DestinationExists(_) => ErrorCode::Conflict,
         _ => ErrorCode::InternalError,
     };
-    ProtocolFailure {
-        code,
-        message: e.to_string(),
-    }
+    ProtocolFailure::new(code, e)
 }
 
-fn ftps_failure(e: &FtpsError) -> ProtocolFailure {
+fn ftps_failure(e: &FtpsError, site: &str) -> ProtocolFailure {
     let code = match e {
+        FtpsError::Net(net) => return ProtocolFailure::net(net),
+        FtpsError::LoginNeeded => return login_needed(site),
         FtpsError::KillSwitch(_) => ErrorCode::VpnKillSwitchTriggered,
         FtpsError::SsrfBlocked(_) => ErrorCode::SsrfBlocked,
         FtpsError::InvalidUrl(_) | FtpsError::UnsafeInput { .. } => ErrorCode::InvalidUrl,
         FtpsError::TlsRequired(_) | FtpsError::DestinationExists(_) => ErrorCode::Conflict,
         _ => ErrorCode::InternalError,
     };
-    ProtocolFailure {
-        code,
-        message: e.to_string(),
-    }
+    ProtocolFailure::new(code, e)
 }
 
 /// Daemon-owned Phase 5 protocol, DoH, NIC binding, and SFTP `known_hosts` state.
@@ -211,9 +233,12 @@ pub struct DaemonProtocols {
     resume_dir: PathBuf,
     /// Live swarm view of each torrent job (`GET /v1/downloads/{id}/peers`).
     peer_snapshots: Mutex<HashMap<String, watch::Receiver<PeerSnapshot>>>,
+    vault: Arc<dyn SecretVault>,
+    logins: FindLogin,
 }
 
 impl DaemonProtocols {
+    #[allow(clippy::too_many_arguments)]
     pub async fn new(
         store: &SqliteStore,
         transport: Arc<SecureHttpTransport>,
@@ -221,6 +246,8 @@ impl DaemonProtocols {
         default_dest_dir: PathBuf,
         portable: bool,
         resume_dir: PathBuf,
+        vault: Arc<dyn SecretVault>,
+        logins: FindLogin,
     ) -> Self {
         let mode = if portable {
             AppMode::Portable(config_dir.to_path_buf())
@@ -235,7 +262,7 @@ impl DaemonProtocols {
             _ => NetworkSettingsDto::default(),
         };
         // Best-effort apply saved settings onto live transport on startup.
-        if let Err(err) = apply_network_settings_to_transport(&transport, &loaded) {
+        if let Err(err) = apply_network_settings(&transport, &loaded, vault.as_ref()) {
             warn!(error = %err.envelope.error.message, "failed applying saved network settings on startup; keeping defaults");
         }
         Self {
@@ -245,7 +272,18 @@ impl DaemonProtocols {
             default_dest_dir,
             resume_dir,
             peer_snapshots: Mutex::new(HashMap::new()),
+            vault,
+            logins,
         }
+    }
+
+    /// After the password of the proxy has changed.
+    pub fn apply_settings_again(&self) -> Result<(), ApiError> {
+        apply_network_settings(
+            &self.transport,
+            &self.current_settings(),
+            self.vault.as_ref(),
+        )
     }
 
     /// Directory holding the persisted Metalink / `.torrent` payloads.
@@ -290,6 +328,17 @@ impl DaemonProtocols {
             .and_then(|map| map.get(id).map(|rx| rx.borrow().clone()))
     }
 
+    /// Reads the swarm view of torrent `id` without a copy of its list of peers.
+    pub fn with_peer_snapshot<T>(
+        &self,
+        id: &str,
+        read: impl FnOnce(&PeerSnapshot) -> T,
+    ) -> Option<T> {
+        let seen = self.peer_snapshots.lock().ok()?.get(id).cloned()?;
+        let now = seen.borrow();
+        Some(read(&now))
+    }
+
     /// Drops the swarm view of a terminal / deleted download.
     pub fn forget_peer_snapshot(&self, id: &str) {
         if let Ok(mut map) = self.peer_snapshots.lock() {
@@ -319,6 +368,16 @@ impl DaemonProtocols {
         if let Some(raw) = dto.bind_interface.as_deref() {
             validate_bind_interface(raw.trim())?;
         }
+        let proxy = dto.proxy.map(checked_proxy).transpose()?;
+        // Who names the proxy sees the traffic and gets the password for it.
+        if dm_ipc::caller::is_remote() && proxy != self.current_settings().proxy {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Unauthorized,
+                "the proxy can only be changed on the computer itself",
+                false,
+            ));
+        }
         let clean = NetworkSettingsDto {
             dns_mode: dto.dns_mode,
             doh_endpoint: dto
@@ -336,8 +395,10 @@ impl DaemonProtocols {
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
             vpn_kill_switch: dto.vpn_kill_switch,
+            proxy,
+            no_dht: dto.no_dht,
         };
-        apply_network_settings_to_transport(&self.transport, &clean)?;
+        apply_network_settings(&self.transport, &clean, self.vault.as_ref())?;
 
         let json = serde_json::to_string(&clean).map_err(|e| ApiError::internal(e.to_string()))?;
         store
@@ -402,7 +463,7 @@ impl DaemonProtocols {
         store: &Arc<SqliteStore>,
         req: MetalinkEnqueueRequest,
         fetch_cancel: CancellationToken,
-    ) -> Result<(EnqueueResponse, ProtocolJob), ApiError> {
+    ) -> Result<EnqueueResponse, ApiError> {
         // Bound the payload BEFORE trimming/copying it anywhere.
         if req.xml_or_url.len() > MAX_METALINK_BYTES {
             return Err(ApiError::bad_request(
@@ -474,7 +535,7 @@ impl DaemonProtocols {
         if let Err(e) = store
             .insert_download(NewDownloadRecord {
                 id: Some(id.clone()),
-                state: DownloadState::Running,
+                state: DownloadState::Queued,
                 scheme: "metalink".to_owned(),
                 original_url: origin_label,
                 referrer_url: None,
@@ -496,270 +557,83 @@ impl DaemonProtocols {
             return Err(ApiError::internal(e.to_string()));
         }
 
-        let job = self.metalink_job(
-            id.clone(),
-            doc.files,
-            dest_dir,
-            req.allow_private_network,
-            false,
-        );
-        Ok((
-            EnqueueResponse {
-                id,
-                state: DownloadState::Running,
-                dedup_warning: None,
-            },
-            job,
-        ))
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub async fn enqueue_torrent(
-        &self,
-        store: &Arc<SqliteStore>,
-        req: TorrentEnqueueRequest,
-        is_watched: impl Fn(&Path) -> bool + Send,
-    ) -> Result<(EnqueueResponse, ProtocolJob), ApiError> {
-        if !req.seed_ratio.is_finite() || req.seed_ratio < 0.0 {
-            return Err(ApiError::bad_request(
-                ErrorCode::InvalidUrl,
-                "seed_ratio must be a finite number >= 0",
-            ));
-        }
-        // Bound the payload BEFORE any decode buffer is allocated.
-        if req.magnet_or_torrent_b64.len() > MAX_TORRENT_B64_BYTES {
-            return Err(ApiError::bad_request(
-                ErrorCode::PayloadTooLarge,
-                format!("torrent payload exceeds {MAX_TORRENT_B64_BYTES} bytes"),
-            ));
-        }
-        let input = req.magnet_or_torrent_b64.trim();
-        let (meta, raw_torrent) = if input.starts_with("magnet:") {
-            let magnet = parse_magnet_uri(input)
-                .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
-            let hash_label = magnet
-                .info_hash_v1
-                .as_ref()
-                .map_or_else(|| "v2".to_owned(), hex_prefix);
-            return Err(ApiError::bad_request(
-                ErrorCode::Conflict,
-                format!(
-                    "magnet parsed (info_hash={hash_label}..); metadata fetch requires BEP-9 peer discovery (upload .torrent file directly in M5.4)"
-                ),
-            ));
-        } else {
-            let raw = decode_base64_std(input).ok_or_else(|| {
-                ApiError::bad_request(ErrorCode::InvalidUrl, "invalid base64 .torrent payload")
-            })?;
-            let parsed = parse_torrent_bytes(&raw)
-                .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
-            (parsed, raw)
-        };
-        let dest_dir = req
-            .dest_dir
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map_or_else(|| self.default_dest_dir.clone(), PathBuf::from);
-        // The torrent names folders of its own, which can lead into the watch folder.
-        let folders: BTreeSet<&[String]> = meta
-            .files
-            .iter()
-            .filter_map(|file| file.segments.split_last().map(|(_, folders)| folders))
-            .collect();
-        if folders
-            .iter()
-            .any(|inner| is_watched(&dest_dir.join(inner.iter().collect::<PathBuf>())))
-        {
-            return Err(ApiError::bad_request(
-                ErrorCode::Conflict,
-                "the watch folder must not be a folder for downloads",
-            ));
-        }
-        let id = Uuid::now_v7().to_string();
-        let display_name = meta.name.clone();
-        let mut desc = ResumeDescriptor::new(ResumeKind::Torrent, &dest_dir);
-        desc.allow_private_network = req.allow_private_network;
-        desc.allow_lan_peers = req.allow_lan_peers;
-        desc.selected_files.clone_from(&req.selected_files);
-        desc.seed_ratio = req.seed_ratio;
-        self.persist_resume(store, &id, desc, Some(&raw_torrent))
-            .await?;
-
-        if let Err(e) = store
-            .insert_download(NewDownloadRecord {
-                id: Some(id.clone()),
-                state: DownloadState::Running,
-                scheme: "torrent".to_owned(),
-                original_url: meta.sanitized_origin_uri(),
-                referrer_url: None,
-                source_title: Some(display_name.clone()),
-                filename: display_name.clone(),
-                dest_dir: dest_dir.to_string_lossy().into_owned(),
-                final_path: None,
-                temp_path: None,
-                total_bytes: Some(meta.total_length),
-                priority_mode: PriorityMode::NormalSegmented,
-                expected_checksum: None,
-                category: "torrent".to_owned(),
-                tags: vec!["torrent".to_owned()],
-                notes: String::new(),
-            })
-            .await
-        {
-            self.scrub_resume(store, &id).await;
-            return Err(ApiError::internal(e.to_string()));
-        }
-
-        let cfg = self.torrent_config(
-            req.selected_files,
-            req.seed_ratio,
-            req.allow_private_network,
-            req.allow_lan_peers,
-            false,
-        );
-        let job = self.torrent_job(id.clone(), meta, dest_dir, cfg);
-        Ok((
-            EnqueueResponse {
-                id,
-                state: DownloadState::Running,
-                dedup_warning: None,
-            },
-            job,
-        ))
+        Ok(EnqueueResponse {
+            id,
+            state: DownloadState::Queued,
+            dedup_warning: None,
+        })
     }
 
     /// Builds the Metalink job. `resume` re-verifies an existing `.ddpart` piece by piece (and
     /// accepts an already-landed, fully verified file) instead of starting over.
     fn metalink_job(
         &self,
-        id: String,
         files: Vec<MetalinkFile>,
         dest_dir: PathBuf,
         allow_private_network: bool,
         resume: bool,
     ) -> ProtocolJob {
-        let coord = MultiMirrorSwarm::new(
-            (*self.transport).clone(),
-            SwarmConfig {
-                allow_private_network,
-                resume,
-                // Paused / kill-switched / crashed transfers keep their `.ddpart` for resume.
-                keep_partial: true,
-                ..SwarmConfig::default()
-            },
-        );
-        ProtocolJob {
-            id,
-            run: Box::new(move |cancel| {
-                Box::pin(async move {
-                    // Multi-file Metalinks are ONE download: aggregate every file, report once.
-                    let mut first_path: Option<String> = None;
-                    let mut first_hash = String::new();
-                    let mut total_bytes = 0u64;
-                    let file_count = files.len();
-                    for file in &files {
-                        let report = coord
-                            .download(file, &dest_dir, cancel.clone())
-                            .await
-                            .map_err(|e| swarm_failure(&e))?;
-                        total_bytes = total_bytes.saturating_add(report.total_bytes);
-                        if first_path.is_none() {
-                            first_path = Some(report.final_path.to_string_lossy().into_owned());
-                            first_hash = report
-                                .verified_full_hash
-                                .as_ref()
-                                .map(|h| h.hex.clone())
-                                .unwrap_or_default();
-                        }
-                    }
-                    Ok(ProtocolSuccess {
-                        final_path: first_path.unwrap_or_default(),
-                        total_bytes,
-                        // A single full-file digest only describes a single-file Metalink.
-                        hash_hex: if file_count == 1 {
-                            first_hash
-                        } else {
-                            String::new()
-                        },
-                    })
-                })
-            }),
-        }
-    }
-
-    /// Torrent engine configuration from the *current* network settings (so a resume after a
-    /// kill-switch trip honours the live bind interface / kill-switch state).
-    fn torrent_config(
-        &self,
-        selected_files: Option<Vec<usize>>,
-        seed_ratio: f64,
-        allow_private_network: bool,
-        allow_lan_peers: bool,
-        resume: bool,
-    ) -> TorrentDownloadConfig {
-        let net_settings = self.current_settings();
-        TorrentDownloadConfig {
-            selected_files,
-            seed_ratio,
-            network: TorrentNetworkPolicy {
-                bind_interface: net_settings.bind_interface,
-                vpn_kill_switch: net_settings.vpn_kill_switch,
-                allow_private_network,
-                allow_lan_peers,
-                ..TorrentNetworkPolicy::default()
-            },
-            resume,
-            ..TorrentDownloadConfig::default()
-        }
-    }
-
-    fn torrent_job(
-        &self,
-        id: String,
-        meta: TorrentMetadata,
-        dest_dir: PathBuf,
-        mut cfg: TorrentDownloadConfig,
-    ) -> ProtocolJob {
-        cfg.snapshot = Some(self.register_peer_snapshot(&id));
-        let engine = TorrentEngine::new((*self.transport).clone());
-        ProtocolJob {
-            id,
-            run: Box::new(move |cancel| {
-                Box::pin(async move {
-                    let report = engine
-                        .download(&meta, &dest_dir, cfg, cancel)
+        let transport = Arc::clone(&self.transport);
+        Box::new(move |access| {
+            Box::pin(async move {
+                let transport = transport.paced_by(Arc::clone(&access.pacer));
+                let all_sizes = files.iter().try_fold(0u64, |sum, f| Some(sum + f.size?));
+                // Multi-file Metalinks are ONE download: aggregate every file, report once.
+                let mut paths: Vec<String> = Vec::new();
+                let mut first_hash = String::new();
+                let mut total_bytes = 0u64;
+                let file_count = files.len();
+                for file in &files {
+                    let (progress, before) = (Arc::clone(&access.progress), total_bytes);
+                    let hooks = Hooks {
+                        pacer: None,
+                        progress: Some(Arc::new(move |done, _| {
+                            progress(before.saturating_add(done), all_sizes);
+                        })),
+                    };
+                    let config = SwarmConfig {
+                        allow_private_network,
+                        resume,
+                        // Paused / kill-switched / crashed transfers keep their `.ddpart` for resume.
+                        keep_partial: true,
+                        hooks,
+                        ..SwarmConfig::default()
+                    };
+                    let report = MultiMirrorSwarm::new(transport.clone(), config)
+                        .download(file, &dest_dir, access.cancel.clone())
                         .await
-                        .map_err(|e| torrent_failure(&e))?;
-                    // Landed sizes (not wire counters): a resumed transfer re-uses staged pieces.
-                    let landed_bytes = report
-                        .landed_files
-                        .iter()
-                        .filter_map(|p| std::fs::metadata(p).ok())
-                        .fold(0u64, |acc, m| acc.saturating_add(m.len()));
-                    Ok(ProtocolSuccess {
-                        final_path: report
-                            .landed_files
-                            .first()
-                            .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
-                        total_bytes: if landed_bytes > 0 {
-                            landed_bytes
-                        } else {
-                            report
-                                .bytes_from_webseeds
-                                .saturating_add(report.bytes_from_peers)
-                        },
-                        hash_hex: String::new(),
-                    })
+                        .map_err(|e| swarm_failure(&e))?;
+                    total_bytes = total_bytes.saturating_add(report.total_bytes);
+                    if paths.is_empty() {
+                        first_hash = report
+                            .verified_full_hash
+                            .as_ref()
+                            .map(|h| h.hex.clone())
+                            .unwrap_or_default();
+                    }
+                    paths.push(report.final_path.to_string_lossy().into_owned());
+                }
+                let mut paths = paths.into_iter();
+                Ok(ProtocolSuccess {
+                    final_path: paths.next().unwrap_or_default(),
+                    other_files: paths.collect(),
+                    total_bytes,
+                    // A single full-file digest only describes a single-file Metalink.
+                    hash_hex: if file_count == 1 {
+                        first_hash
+                    } else {
+                        String::new()
+                    },
                 })
-            }),
-        }
+            })
+        })
     }
 
     /// Rebuilds the job of a paused / failed / crash-recovered non-HTTP download from its
-    /// persisted descriptor. Credentials are read from `vault` only when the job runs.
+    /// persisted descriptor. Credentials are read from the vault only when the job runs.
     ///
-    /// `restart_from_zero` discards staged `.ddpart` data first (SFTP / FTPS / FTP) or disables
-    /// piece reuse (Metalink / BitTorrent).
+    /// `restart_from_zero` in `run` discards staged `.ddpart` data first (SFTP / FTPS / FTP) or
+    /// disables piece reuse (Metalink / BitTorrent). The rest of it is for torrents.
     ///
     /// # Errors
     /// [`ProtocolFailure`] (`INTERNAL_ERROR`) when the descriptor / payload is unusable.
@@ -769,12 +643,11 @@ impl DaemonProtocols {
         desc: &ResumeDescriptor,
         payload: Option<&[u8]>,
         origin_url: &str,
-        vault: Arc<dyn SecretVault>,
-        restart_from_zero: bool,
+        run: &TorrentRun,
     ) -> Result<ProtocolJob, ProtocolFailure> {
-        let bad = |what: &str| ProtocolFailure {
-            code: ErrorCode::InternalError,
-            message: format!("cannot resume: {what}"),
+        let restart_from_zero = run.restart_from_zero;
+        let bad = |what: &str| {
+            ProtocolFailure::new(ErrorCode::InternalError, format!("cannot resume: {what}"))
         };
         let dest_dir = PathBuf::from(&desc.dest_dir);
         match desc.kind {
@@ -782,7 +655,6 @@ impl DaemonProtocols {
                 let bytes = payload.ok_or_else(|| bad("Metalink payload missing"))?;
                 let doc = parse_metalink(bytes).map_err(|e| bad(&e.to_string()))?;
                 Ok(self.metalink_job(
-                    id.to_owned(),
                     doc.files,
                     dest_dir,
                     desc.allow_private_network,
@@ -792,14 +664,7 @@ impl DaemonProtocols {
             ResumeKind::Torrent => {
                 let bytes = payload.ok_or_else(|| bad("torrent payload missing"))?;
                 let meta = parse_torrent_bytes(bytes).map_err(|e| bad(&e.to_string()))?;
-                let cfg = self.torrent_config(
-                    desc.selected_files.clone(),
-                    desc.seed_ratio,
-                    desc.allow_private_network,
-                    desc.allow_lan_peers,
-                    !restart_from_zero,
-                );
-                Ok(self.torrent_job(id.to_owned(), meta, dest_dir, cfg))
+                Ok(self.torrent_job(id, meta, desc, run))
             }
             ResumeKind::Sftp | ResumeKind::Ftps | ResumeKind::Ftp => {
                 // `username` is stored exactly as it appeared in the (percent-encoded) URL
@@ -828,10 +693,9 @@ impl DaemonProtocols {
                     let _ = std::fs::remove_file(PathBuf::from(part));
                 }
                 Ok(self.direct_transfer_job(
-                    id.to_owned(),
                     raw_url,
                     dest_dir,
-                    vault,
+                    Arc::clone(&self.vault),
                     desc.allow_private_network,
                     desc.allow_plaintext_ftp,
                 ))
@@ -849,6 +713,7 @@ impl DaemonProtocols {
         raw_url: &str,
         vault: &dyn SecretVault,
         allow_private_network: bool,
+        options: &SchemeOptions,
         cancel: CancellationToken,
     ) -> Result<ResolvedCloudTarget, ApiError> {
         if raw_url.starts_with("hf://") {
@@ -900,7 +765,8 @@ impl DaemonProtocols {
                         "S3 secret key not configured in vault (`s3_secret_key`)",
                     )
                 })?;
-            return resolve_s3_target(raw_url, ak, sk, allow_private_network, SystemTime::now());
+            let now = SystemTime::now();
+            return resolve_s3_target(raw_url, ak, sk, options, allow_private_network, now);
         }
         Err(ApiError::bad_request(
             ErrorCode::InvalidUrl,
@@ -911,9 +777,8 @@ impl DaemonProtocols {
     /// Builds the [`ProtocolJob`] for a direct `sftp://`, `ftps://`, or `ftp://` transfer. The
     /// URL must already have passed [`validate_direct_transfer_url`]; credentials come from the
     /// vault at run time and never touch SQLite.
-    pub fn direct_transfer_job(
+    fn direct_transfer_job(
         self: &Arc<Self>,
-        id: String,
         raw_url: String,
         dest_dir: PathBuf,
         vault: Arc<dyn SecretVault>,
@@ -921,47 +786,60 @@ impl DaemonProtocols {
         allow_plaintext_ftp: bool,
     ) -> ProtocolJob {
         let this = Arc::clone(self);
-        ProtocolJob {
-            id,
-            run: Box::new(move |cancel| {
-                Box::pin(async move {
-                    let (final_path, total_bytes) = this
-                        .run_direct_sftp_or_ftps(
-                            &raw_url,
-                            &dest_dir,
-                            vault.as_ref(),
-                            allow_private_network,
-                            allow_plaintext_ftp,
-                            cancel,
-                        )
-                        .await?;
-                    Ok(ProtocolSuccess {
-                        final_path: final_path.to_string_lossy().into_owned(),
-                        total_bytes,
-                        hash_hex: String::new(),
-                    })
+        Box::new(move |access| {
+            Box::pin(async move {
+                let (final_path, total_bytes) = this
+                    .run_direct_sftp_or_ftps(
+                        &raw_url,
+                        &dest_dir,
+                        vault.as_ref(),
+                        allow_private_network,
+                        allow_plaintext_ftp,
+                        access,
+                    )
+                    .await?;
+                Ok(ProtocolSuccess {
+                    final_path: final_path.to_string_lossy().into_owned(),
+                    other_files: Vec::new(),
+                    total_bytes,
+                    hash_hex: String::new(),
                 })
-            }),
-        }
+            })
+        })
     }
 
     /// Runs a direct `sftp://`, `ftps://`, or `ftp://` transfer pulling credentials from `SecretVault`.
-    pub async fn run_direct_sftp_or_ftps(
+    async fn run_direct_sftp_or_ftps(
         &self,
         raw_url: &str,
         dest_dir: &Path,
         vault: &dyn SecretVault,
         allow_private_network: bool,
         allow_plaintext_ftp: bool,
-        cancel: CancellationToken,
+        access: JobAccess,
     ) -> Result<(PathBuf, u64), ProtocolFailure> {
+        let hooks = access.hooks();
+        let cancel = access.cancel;
         let binding = self.current_binding();
-        if raw_url.starts_with("sftp://") {
-            let username = url::Url::parse(raw_url)
-                .ok()
-                .filter(|u| !u.username().is_empty())
-                .map_or_else(|| "anonymous".to_owned(), |u| u.username().to_owned());
-            let auth = if let Ok(Some(pk)) = vault.get(&SecretKind::SshPrivateKey) {
+        let url = url::Url::parse(raw_url)
+            .map_err(|e| ProtocolFailure::new(ErrorCode::InvalidUrl, e.to_string()))?;
+        let host = url.host_str().unwrap_or_default();
+        let proxy = self.transport.proxy_for(host).map(|proxy| (*proxy).clone());
+        let site = site_of(&url).unwrap_or_default();
+        // The one for this server goes before the general ones.
+        let login = (self.logins)(site.clone()).await;
+        let username = match url.username() {
+            "" => login.as_ref().map(|login| login.name.clone()),
+            name => Some(name.to_owned()),
+        };
+        let username = username.unwrap_or_else(|| "anonymous".to_owned());
+        if url.scheme() == "sftp" {
+            let auth = if let Some(login) = login {
+                SftpAuth::Password {
+                    username,
+                    password: login.password,
+                }
+            } else if let Ok(Some(pk)) = vault.get(&SecretKind::SshPrivateKey) {
                 let passphrase = vault.get(&SecretKind::SshPassphrase).ok().flatten();
                 SftpAuth::PrivateKey {
                     username,
@@ -974,12 +852,7 @@ impl DaemonProtocols {
                     password: pw,
                 }
             } else {
-                return Err(ProtocolFailure {
-                    code: ErrorCode::Unauthorized,
-                    message:
-                        "configure `ssh_private_key` or `sftp_password` in vault before SFTP downloads"
-                            .to_owned(),
-                });
+                return Err(login_needed(&site));
             };
             let client =
                 SftpClient::with_resolver((*self.known_hosts).clone(), self.transport.resolver());
@@ -995,34 +868,42 @@ impl DaemonProtocols {
                         connect_timeout: Duration::from_secs(10),
                         origin_timestamp_secs: 0,
                         network_binding: binding,
+                        proxy,
+                        hooks,
                     },
                     cancel,
                 )
                 .await
-                .map_err(|e| sftp_failure(&e))?;
+                .map_err(|e| sftp_failure(&e, &site))?;
             return Ok((report.final_path, report.total_bytes));
         }
 
-        let pw = vault
-            .get(&SecretKind::FtpPassword)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| Redacted::new("anonymous@example.com".to_owned()));
+        let password = match login {
+            Some(login) => login.password,
+            None => vault
+                .get(&SecretKind::FtpPassword)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Redacted::new("anonymous@example.com".to_owned())),
+        };
         let report = download_ftps_with_resolver(
             raw_url,
             dest_dir,
             FtpsDownloadConfig {
-                password: pw,
+                username,
+                password,
                 allow_private_network,
                 allow_plaintext_ftp,
                 network_binding: binding,
+                proxy,
+                hooks,
                 ..FtpsDownloadConfig::default()
             },
             self.transport.resolver(),
             cancel,
         )
         .await
-        .map_err(|e| ftps_failure(&e))?;
+        .map_err(|e| ftps_failure(&e, &site))?;
         Ok((report.final_path, report.total_bytes))
     }
 }
@@ -1054,18 +935,32 @@ fn resolve_s3_target(
     raw_url: &str,
     access_key: Redacted<String>,
     secret_key: Redacted<String>,
+    options: &SchemeOptions,
     allow_private_network: bool,
     now: SystemTime,
 ) -> Result<ResolvedCloudTarget, ApiError> {
     let parsed = parse_s3_uri(raw_url)
         .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
-    let url = build_s3_endpoint_url(&parsed, None, "us-east-1", allow_private_network)
+    let region = options.s3_region.as_deref().unwrap_or("us-east-1").trim();
+    // It becomes part of the server name.
+    if region.is_empty()
+        || !region
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidUrl,
+            "the S3 region may only have letters, digits and `-`",
+        ));
+    }
+    let endpoint = options.s3_endpoint.as_deref();
+    let url = build_s3_endpoint_url(&parsed, endpoint, region, allow_private_network)
         .map_err(|e| ApiError::bad_request(ErrorCode::InvalidUrl, e.to_string()))?;
     let creds = SigV4Credentials {
         access_key_id: access_key,
         secret_access_key: secret_key,
         session_token: None,
-        region: "us-east-1".to_owned(),
+        region: region.to_owned(),
         service: "s3".to_owned(),
     };
     let headers = build_signed_s3_headers(&url, &creds, &format_amz_date_utc(now));
@@ -1121,11 +1016,53 @@ pub fn validate_direct_transfer_url(raw_url: &str) -> Result<ValidatedDirectUrl,
     ))
 }
 
-/// Applies `NetworkSettingsDto` atomically onto `SecureHttpTransport` (`DoH` + `NIC` + kill-switch).
-pub fn apply_network_settings_to_transport(
+fn checked_proxy(proxy: ProxySettingsDto) -> Result<ProxySettingsDto, ApiError> {
+    let bad = |message: &str| ApiError::bad_request(ErrorCode::InvalidUrl, message);
+    let host = proxy.host.trim();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let known = host.parse::<IpAddr>().is_ok() || url::Host::parse(host).is_ok();
+    if !known || host.len() > 253 {
+        return Err(bad("the name or address of the proxy is not valid"));
+    }
+    if proxy.port == 0 {
+        return Err(bad("the port of the proxy must be 1 to 65535"));
+    }
+    let username = proxy.username.filter(|name| !name.is_empty());
+    if let Some(name) = &username
+        && (name.len() > 255 || name.chars().any(|c| c.is_control() || c == ':'))
+    {
+        return Err(bad("the user name for the proxy is not valid"));
+    }
+    Ok(ProxySettingsDto {
+        scheme: proxy.scheme,
+        host: host.to_owned(),
+        port: proxy.port,
+        username,
+    })
+}
+
+/// Applies the settings to the transport: proxy, `DoH`, network adapter and kill switch.
+fn apply_network_settings(
     transport: &SecureHttpTransport,
     dto: &NetworkSettingsDto,
+    vault: &dyn SecretVault,
 ) -> Result<(), ApiError> {
+    let proxy = dto.proxy.as_ref().map(|proxy| {
+        // Without its password the proxy refuses, and nothing goes past it.
+        let password = proxy.username.as_ref();
+        let password = password.and_then(|_| vault.get(&SecretKind::ProxyPassword).ok());
+        ProxySpec {
+            scheme: proxy.scheme,
+            host: proxy.host.clone(),
+            port: proxy.port,
+            username: proxy.username.clone(),
+            password: password.flatten(),
+        }
+    });
+    // First, so that a mistake in the rest cannot leave it out.
+    transport
+        .set_proxy(proxy)
+        .map_err(|e| ApiError::internal(e.to_string()))?;
     let dns_mode = match dto.dns_mode {
         DnsModeDto::System => DnsMode::System,
         DnsModeDto::Cloudflare => DnsMode::Doh {
@@ -1231,15 +1168,6 @@ fn map_net_err(e: &dm_core::error::NetError) -> ApiError {
         _ => StatusCode::BAD_GATEWAY,
     };
     ApiError::new(status, code, e.to_string(), e.is_retryable())
-}
-
-fn hex_prefix(bytes: &[u8; 20]) -> String {
-    let mut s = String::with_capacity(8);
-    for b in &bytes[..4] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut s, "{b:02x}");
-    }
-    s
 }
 
 /// A metalink document for addresses of the same file, one in each line.
@@ -1382,6 +1310,7 @@ mod tests {
             "s3://bucket/dir/file.bin",
             Redacted::new("AKIDEXAMPLE".to_owned()),
             Redacted::new("secret".to_owned()),
+            &SchemeOptions::default(),
             false,
             now,
         )
@@ -1397,6 +1326,7 @@ mod tests {
             "s3://bucket/dir/file.bin",
             Redacted::new("AKIDEXAMPLE".to_owned()),
             Redacted::new("secret".to_owned()),
+            &SchemeOptions::default(),
             false,
             at(1_797_824_710),
         )
@@ -1437,6 +1367,7 @@ mod tests {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         }
     }
 

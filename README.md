@@ -37,7 +37,7 @@ The [website](https://mfayize.github.io/downdeck/#download) picks the right file
 | **Without installing** | `downdeck-portable-…`. It keeps its data in its own folder and has the `downdeck` command in it |
 | **Home server** | the container image, see [Run it on a home server](#run-it-on-a-home-server) |
 
-**This is an early version, and it has no paid signature yet.** Your system says so at the first start:
+**Downdeck has no paid signature yet.** Your system says so at the first start:
 
 - **Windows:** choose *More info*, then *Run anyway*.
 - **macOS:** open *System Settings*, *Privacy & Security*, and choose *Open Anyway*.
@@ -69,14 +69,15 @@ gh attestation verify <file> --repo MFayizE/downdeck
 | :--- | :--- |
 | **Web** | `http`, `https`, numbered files such as `part-[01-24].zip`, and copied `curl` commands, which are read and never run |
 | **Video streams** | Unprotected HLS and DASH streams as one `.mp4`, without any other program. For sites such as YouTube, Downdeck can load the free helper `yt-dlp` for you |
-| **Torrents** | `.torrent` files, magnet links and web seeds. It does not seed unless you ask for it |
+| **Torrents** | `.torrent` files and magnet links, with web seeds. It uploads nothing until you choose how much to share |
 | **Several mirrors** | Metalink files, or simply all addresses of the same file |
 | **Clouds and code** | S3 and compatible storage (`s3://`), Hugging Face (`hf://`), GitHub releases (`gh://`) |
-| **Servers** | SFTP and FTPS. Plain FTP only when you allow it |
+| **Servers** | SFTP and FTPS. Plain FTP only when you allow it, because it protects nothing |
+| **Closed doors** | Sites that ask for a name and a password, and files in your own network, such as on a NAS |
 
 ### In your browser
 
-The extension hands your downloads over, puts a download button on videos, and collects all links of a page, or of all pages of a list.
+The extension hands your downloads over, puts a download button on videos, and collects all links of a page, or of all pages of a list. Hold Alt while you click, and the browser keeps that one download.
 
 - **Chrome, Edge, Brave and other Chromium browsers:** the extension comes with the app. *Settings, Browser and video* shows the three steps to add it.
 - **Firefox:** the extension is finished, but Firefox only keeps extensions from Mozilla's store, and it is not there yet.
@@ -84,10 +85,12 @@ The extension hands your downloads over, puts a download button on videos, and c
 ### Order in your downloads
 
 - Folders by rules, by type of file or by website
-- Queues with their own limits and hours, and a speed plan for each hour of the week
+- The order of the waiting downloads is yours: drag them, or put one first
+- Queues with their own limits and hours, a speed plan for each hour of the week, and a limit for a single download
 - A folder to watch: put in a list of links or a torrent, and it is added
 - A search over everything you have ever loaded
-- A pause on metered connections, and a computer that switches itself off when all is done
+- A pause on metered connections. The computer stays awake while something loads, and can switch itself off when all is done
+- "Download again" for a file that is gone, and the recycle bin for a file that you delete
 
 ### After the download
 
@@ -157,10 +160,11 @@ How each number was measured is in [`docs/benchmarks/`](docs/benchmarks).
 
 ## Privacy and safety
 
-- No account, no adverts, no usage data. Downdeck never looks for updates on its own.
+- No account, no adverts, no usage data.
+- Once a day, Downdeck asks GitHub for the number of the newest version. It sends nothing about you and installs nothing, and you can switch it off.
 - No open network port, unless you start the server yourself.
 - Passwords and keys go into the password store of your system. The portable version forgets them when it closes.
-- Downloads can be tied to your VPN. If the VPN drops, they stop.
+- Downloads can be tied to your VPN. If the VPN drops, they stop. A proxy (HTTP or SOCKS5) counts for everything that Downdeck loads.
 - Archives cannot write outside their folder, and unpacking stops when an archive turns out far too big.
 - Files keep the mark "from the internet", so that your system still warns you.
 
@@ -175,6 +179,7 @@ The `downdeck` command is in the portable version and in the container image.
 ```sh
 downdeck add https://example.org/image.iso        # load a file
 downdeck add --dir ~/Films --max-bps 5M <address>  # into a folder, not faster than 5 MB/s
+downdeck add --seed-ratio 1 "magnet:?xt=…"         # a torrent, shared until others got its size once
 downdeck list                                     # all downloads with their ids
 downdeck why <id>                                 # why is this one slow?
 downdeck stream add https://example.org/talk/master.m3u8
@@ -189,7 +194,7 @@ downdeck mcp                                      # let an AI assistant read the
 The container image has the service, the `downdeck` command and a web page that fits a phone. It needs about 45 MB on the disk, has no shell inside, and speaks only TLS.
 
 ```sh
-docker pull ghcr.io/mfayize/downdeck:0.1.0
+docker pull ghcr.io/mfayize/downdeck:0.2.0
 ```
 
 The [guide for Docker and systemd](docs/deployment/docker-and-systemd.md) leads you through the certificate, the first key and the start. The desktop app can then hand a download over to that server.

@@ -70,10 +70,12 @@ const fake = vi.hoisted(() => {
       },
       webRequest: { onBeforeRequest: event(), onBeforeRedirect: event(), onHeadersReceived: event() },
       scripting: {
-        getRegisteredContentScripts: async () => [...state.scripts],
+        getRegisteredContentScripts: async ({ ids }: { ids: unknown[] }) => state.scripts.filter(({ id }) => ids.includes(id)),
         registerContentScripts: async (scripts: Array<Record<string, unknown>>) => void state.scripts.push(...scripts),
-        unregisterContentScripts: async () => void state.scripts.splice(0),
-        executeScript: async ({ target }: { target: { tabId: number } }) => void state.calls.push(`inject:${target.tabId}`),
+        unregisterContentScripts: async ({ ids }: { ids: unknown[] }) =>
+          void (state.scripts = state.scripts.filter(({ id }) => !ids.includes(id))),
+        executeScript: async ({ target, files }: { target: { tabId: number }; files: string[] }) =>
+          void state.calls.push(`inject:${target.tabId}:${files.join()}`),
       },
       tabs: {
         onRemoved: event(),
@@ -264,13 +266,51 @@ it("uses onCreated in Firefox, which has no such event", async () => {
   await vi.waitFor(() => expect(state.calls).toEqual(["enqueue", "confirm", "confirm", "cancel:5", "erase:5"]));
 });
 
+const grant = async (allUrls = true) => {
+  const { state, browser } = fake.now;
+  state.allUrls = allUrls;
+  (allUrls ? browser.permissions.onAdded : browser.permissions.onRemoved).fire({ origins: ["<all_urls>"] });
+  await settle();
+};
+const scripts = () => fake.now.state.scripts.map(({ js }) => String(js));
+
+describe("Alt and a click", () => {
+  it("leaves one download to the browser, and not the next", async () => {
+    (await start()).state.host = takes("yes");
+    await send({ type: "skip_next" }, PAGE);
+    expect(await determine()).toEqual(["suggest"]);
+    expect(await determine()).not.toEqual(["suggest"]);
+  });
+
+  it("lasts for a short time only", async () => {
+    (await start()).state.host = takes("yes");
+    await send({ type: "skip_next" }, PAGE);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 20_000);
+    expect(await determine()).not.toEqual(["suggest"]);
+    clock.mockRestore();
+  });
+
+  it("is noticed in the pages while downloads are captured", async () => {
+    const { state } = await start();
+    await grant();
+    expect(state.scripts).toContainEqual({
+      id: "downdeck-skip-key",
+      js: ["skip-key.js"],
+      matches: ["<all_urls>"],
+      allFrames: true,
+      runAt: "document_start",
+      persistAcrossSessions: true,
+    });
+    expect(state.calls).toContain("inject:7:/skip-key.js");
+    await send({ type: "toggle_capture", enabled: false }, OWN);
+    expect(scripts()).toEqual(["video-button.js"]);
+    await send({ type: "toggle_capture", enabled: true }, OWN);
+    expect(scripts()).toEqual(["video-button.js", "skip-key.js"]);
+  });
+});
+
 describe("the button on videos", () => {
-  const grant = async (allUrls = true) => {
-    const { state, browser } = fake.now;
-    state.allUrls = allUrls;
-    (allUrls ? browser.permissions.onAdded : browser.permissions.onRemoved).fire({ origins: ["<all_urls>"] });
-    await settle();
-  };
 
   it("comes with the access to the sites, also into open tabs, and goes with it", async () => {
     const { state, browser } = await start();
@@ -278,11 +318,11 @@ describe("the button on videos", () => {
     const before = browser.webRequest.onHeadersReceived.listeners.length;
     const remove = vi.spyOn(browser.webRequest.onHeadersReceived, "removeListener");
     await grant();
-    expect(state.scripts).toMatchObject([
+    expect(state.scripts[0]).toMatchObject(
       { js: ["video-button.js"], matches: ["<all_urls>"], allFrames: true, runAt: "document_idle", persistAcrossSessions: true },
-    ]);
+    );
     expect(state.scripts[0]!.excludeMatches).toBeUndefined();
-    expect(state.calls).toContain("inject:7");
+    expect(state.calls).toContain("inject:7:/video-button.js");
     // A listener from before the grant would get no event.
     expect(remove).toHaveBeenCalledTimes(1);
     expect(browser.webRequest.onHeadersReceived.listeners).toHaveLength(before);
@@ -291,13 +331,13 @@ describe("the button on videos", () => {
   });
 
   it("follows its switch", async () => {
-    const { state } = await start();
+    await start();
     await grant();
     await send({ type: "toggle_video_button", enabled: false }, OWN);
-    expect(state.scripts).toEqual([]);
+    expect(scripts()).toEqual(["skip-key.js"]);
     expect(await send({ type: "video_offer", src: FILE }, PAGE)).toEqual({ offer: null });
     await send({ type: "toggle_video_button", enabled: true }, OWN);
-    expect(state.scripts).toHaveLength(1);
+    expect(scripts()).toContain("video-button.js");
     expect(await send({ type: "video_offer", src: FILE }, PAGE)).toEqual({ offer: "file" });
   });
 

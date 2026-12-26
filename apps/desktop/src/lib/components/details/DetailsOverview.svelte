@@ -4,7 +4,9 @@
   import { isTorrent } from "../../fileKind";
   import { formatPostproc, formatSignature } from "../../checkLabels";
   import { formatProtocol } from "../../format";
+  import { lineNote } from "../../queues";
   import { canCancel } from "../../rowState";
+  import { shareNote } from "../../torrents";
   import type { SettingsTarget } from "../../settingsIndex";
   import type {
     DownloadDetailView,
@@ -68,6 +70,8 @@
       },
       { label: "File", value: PRESENCE[row.filePresence], bad: row.filePresence === "Missing" },
       { label: "Type", value: row.category },
+      lineNote(row).length > 0 && { label: "Speed and order", value: lineNote(row).join(", ") },
+      isTorrent(row) && { label: "Shared with others", value: shareNote(row) },
       detail &&
         canCancel(row) &&
         !isTorrent(row) && {

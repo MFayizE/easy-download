@@ -191,9 +191,11 @@ describe("Smart add dialog (M8.2)", () => {
       expect(screen.queryByLabelText(name)).toBeNull();
     }
     expect(screen.queryByRole("button", { name: "Add header" })).toBeNull();
-    expect(screen.getByText("There is nothing to set for a magnet link.")).toBeTruthy();
+    expect(screen.queryByText(/^Headers can be sent/)).toBeNull();
     await add();
-    expect(sent("enqueue_torrent")).toEqual([{ magnetOrTorrentB64: "magnet:?xt=urn:btih:0123" }]);
+    expect(sent("enqueue_torrent")).toEqual([
+      { magnetOrTorrentB64: "magnet:?xt=urn:btih:0123", seedRatio: 0 },
+    ]);
     await waitFor(() => expect(props.onClose).toHaveBeenCalled());
   });
 

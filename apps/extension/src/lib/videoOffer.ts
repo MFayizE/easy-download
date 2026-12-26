@@ -3,7 +3,7 @@ import { canSendStream, isSegmented, type DetectedStream } from "./streamSniffer
 
 /** The registered script behind the button on videos (`entrypoints/video-button.ts`). */
 export const VIDEO_SCRIPT_ID = "downdeck-video-button";
-export const VIDEO_SCRIPT_FILE = "video-button.js";
+export const VIDEO_SCRIPT_FILE = "video-button.js" as const;
 
 /** One thing to download: a file, one quality of a stream, or one format of the video of a page. */
 export interface VideoPick {

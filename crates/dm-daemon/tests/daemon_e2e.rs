@@ -236,6 +236,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             notes: Some("e2e test".to_owned()),
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue 1");
@@ -289,6 +290,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("dup enqueue");
@@ -351,6 +353,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue expiring");
@@ -438,6 +441,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue changing");
@@ -468,7 +472,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
                     &etag_job.id,
                     ResumeRequest {
                         restart_from_zero: false,
-                        queue: None,
+                        ..ResumeRequest::default()
                     },
                 )
                 .await
@@ -490,7 +494,7 @@ async fn e2e_download_dedup_secret_hygiene_relink_fts5_etag_resume_and_smart_ref
                 &etag_job.id,
                 ResumeRequest {
                     restart_from_zero: true,
-                    queue: None,
+                    ..ResumeRequest::default()
                 },
             )
             .await
@@ -570,6 +574,7 @@ async fn stop_mid_transfer_and_start_again(transfer_ends_first: bool) {
             notes: None,
             allowed_hosts: None,
             idempotency_key: None,
+            scheme: dm_protocol::v1::SchemeOptions::default(),
         })
         .await
         .expect("enqueue slow");
@@ -758,4 +763,47 @@ async fn cli_e2e_smoke_autostart_add_wait_search_verify_and_stop() {
         !Path::new(&token_file).exists(),
         "daemon.token should be unlinked after `downdeck daemon stop`"
     );
+}
+
+#[tokio::test]
+async fn stop_ends_the_running_daemon_and_the_log_has_no_secrets() {
+    let root = TempDir::new().expect("portable dir");
+    let daemon = |extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_downdeck-daemon"));
+        command.arg("--portable").arg(root.path()).args(extra);
+        command.stdout(std::process::Stdio::null());
+        command
+    };
+    let stop = || daemon(&["--stop"]).status().expect("run --stop").code();
+    assert_eq!(stop(), Some(0), "nothing runs yet");
+
+    let mut running = daemon(&[]).spawn().expect("start the daemon");
+    let dirs = resolve_app_dirs(Some(root.path()), None).expect("dirs");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let client = loop {
+        if let Ok(client) = IpcClient::from_app_dirs(&dirs)
+            && let Ok(health) = client.health().await
+        {
+            assert!(!health.replaced);
+            assert_eq!(health.can_restart, Some(true));
+            break client;
+        }
+        assert!(std::time::Instant::now() < deadline, "it does not start");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let request = serde_json::json!({
+        "url": "https://localhost:1/file.zip?token=hidden",
+        "allow_private_network": true,
+    });
+    let request: EnqueueRequest = serde_json::from_value(request).expect("request");
+    client.enqueue(&request).await.expect("enqueue");
+
+    assert_eq!(stop(), Some(0));
+    let end = running.wait().expect("the daemon has ended");
+    assert!(end.success(), "{end}");
+
+    let log = std::fs::read_to_string(dirs.logs_dir.join("downdeck.log")).expect("log");
+    assert!(log.contains("downdeck-daemon starts"), "{log}");
+    assert!(log.contains("localhost:1/file.zip"), "{log}");
+    assert!(!log.contains("hidden"), "{log}");
 }

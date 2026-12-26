@@ -1,5 +1,6 @@
 //! A proxy on this computer for programs that do their own networking, such as `yt-dlp`. It connects
-//! them to public addresses only, also after a redirect, and keeps to the chosen network adapter.
+//! them to public addresses only, also after a redirect, unless the user allows others. It keeps to
+//! the chosen network adapter, the proxy from the settings and the speed limits.
 //!
 //! It passes on `CONNECT` and plain `http://` requests, and reads nothing but the head of a request.
 
@@ -9,15 +10,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dm_core::error::NetError;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
 use url::Url;
 
-use crate::connector::{DEFAULT_CONNECT_TIMEOUT, dial_first_available, enforce_binding_policy};
-use crate::dns::resolve_and_validate;
-use crate::ssrf::validate_target_host;
+use crate::pacing::BandwidthPacer;
 use crate::transport::SecureHttpTransport;
 
 /// Some addresses of videos take several kilobytes.
@@ -25,6 +24,18 @@ const MAX_HEAD_BYTES: usize = 64 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// More connections wait for their turn.
 const MAX_CONNECTIONS: usize = 128;
+/// `yt-dlp` gives up a connection that is silent for 20 s. So a piece waits no longer than this,
+/// however low the limit is. While all downloads are on hold, only a trickle passes.
+const MAX_PIECE_WAIT: Duration = Duration::from_secs(10);
+const PIECE_BYTES: usize = 16 * 1024;
+
+/// What the program may do.
+#[derive(Debug, Clone, Default)]
+pub struct GuardRules {
+    pub allow_private_network: bool,
+    /// The speed limit of what comes in.
+    pub pacer: Option<Arc<BandwidthPacer>>,
+}
 
 /// Runs until it is dropped, which also ends its connections.
 #[derive(Debug)]
@@ -35,12 +46,12 @@ pub struct GuardProxy {
 
 impl GuardProxy {
     /// Listens on a free port that only this computer reaches.
-    pub async fn start(transport: SecureHttpTransport) -> io::Result<Self> {
+    pub async fn start(transport: SecureHttpTransport, rules: GuardRules) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
         Ok(Self {
             addr,
-            task: tokio::spawn(accept(listener, transport)),
+            task: tokio::spawn(accept(listener, transport, rules)),
         })
     }
 
@@ -57,7 +68,7 @@ impl Drop for GuardProxy {
     }
 }
 
-async fn accept(listener: TcpListener, transport: SecureHttpTransport) {
+async fn accept(listener: TcpListener, transport: SecureHttpTransport, rules: GuardRules) {
     let turns = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     // Dropped together with this task, which ends the connections.
     let mut open = JoinSet::new();
@@ -69,9 +80,10 @@ async fn accept(listener: TcpListener, transport: SecureHttpTransport) {
         match listener.accept().await {
             Ok((client, _)) => {
                 let transport = transport.clone();
+                let rules = rules.clone();
                 open.spawn(async move {
                     let _turn = turn;
-                    let _ = serve(client, &transport).await;
+                    let _ = serve(client, &transport, &rules).await;
                 });
             }
             Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
@@ -79,7 +91,11 @@ async fn accept(listener: TcpListener, transport: SecureHttpTransport) {
     }
 }
 
-async fn serve(mut client: TcpStream, transport: &SecureHttpTransport) -> io::Result<()> {
+async fn serve(
+    mut client: TcpStream,
+    transport: &SecureHttpTransport,
+    rules: &GuardRules,
+) -> io::Result<()> {
     let _ = client.set_nodelay(true);
     let Ok(head) = tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut client)).await else {
         return Ok(());
@@ -88,7 +104,9 @@ async fn serve(mut client: TcpStream, transport: &SecureHttpTransport) -> io::Re
     let Some(request) = Request::parse(&head) else {
         return refuse(&mut client, "400 Bad Request").await;
     };
-    let mut server = match dial(transport, &request.host, request.port).await {
+    let allow_private = rules.allow_private_network;
+    let server = transport.dial(&request.host, request.port, allow_private);
+    let mut server = match server.await {
         Ok(server) => server,
         Err(NetError::SsrfBlocked(_)) => {
             return refuse(&mut client, "403 Private Network Address").await;
@@ -98,7 +116,13 @@ async fn serve(mut client: TcpStream, transport: &SecureHttpTransport) -> io::Re
     let Some(forward) = request.forward else {
         client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
         server.write_all(&rest).await?;
-        tokio::io::copy_bidirectional(&mut client, &mut server).await?;
+        let (mut from_client, mut to_client) = client.split();
+        let (mut from_server, mut to_server) = server.split();
+        let send = async {
+            tokio::io::copy(&mut from_client, &mut to_server).await?;
+            to_server.shutdown().await
+        };
+        tokio::try_join!(send, bring(&mut from_server, &mut to_client, rules))?;
         return Ok(());
     };
     server.write_all(forward.head.as_bytes()).await?;
@@ -115,12 +139,28 @@ async fn serve(mut client: TcpStream, transport: &SecureHttpTransport) -> io::Re
         std::future::pending::<io::Result<()>>().await
     };
     tokio::select! {
-        failed = send => failed?,
-        done = tokio::io::copy(&mut from_server, &mut to_client) => {
-            done?;
-        }
+        failed = send => failed,
+        done = bring(&mut from_server, &mut to_client, rules) => done,
     }
-    to_client.shutdown().await
+}
+
+/// Passes on what the server sends, at the allowed speed, and then closes that direction.
+async fn bring(
+    from: &mut (impl AsyncRead + Unpin),
+    to: &mut (impl AsyncWrite + Unpin),
+    rules: &GuardRules,
+) -> io::Result<()> {
+    let mut piece = vec![0; PIECE_BYTES];
+    loop {
+        let bytes = from.read(&mut piece).await?;
+        if bytes == 0 {
+            return to.shutdown().await;
+        }
+        if let Some(pacer) = &rules.pacer {
+            let _ = tokio::time::timeout(MAX_PIECE_WAIT, pacer.take(bytes)).await;
+        }
+        to.write_all(&piece[..bytes]).await?;
+    }
 }
 
 async fn refuse(client: &mut TcpStream, status: &str) -> io::Result<()> {
@@ -222,19 +262,6 @@ impl Request {
     }
 }
 
-/// Connects to the address that was checked, so the name cannot lead somewhere else afterwards.
-async fn dial(
-    transport: &SecureHttpTransport,
-    host: &str,
-    port: u16,
-) -> Result<TcpStream, NetError> {
-    validate_target_host(host, false)?;
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let addrs = resolve_and_validate(&*transport.resolver(), host, port, false).await?;
-    let adapter = enforce_binding_policy(&transport.network_binding())?;
-    dial_first_available(&addrs, adapter.as_ref(), DEFAULT_CONNECT_TIMEOUT).await
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -277,7 +304,9 @@ mod tests {
         let inside = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = inside.local_addr().unwrap().port();
         let transport = SecureHttpTransport::new(TransportConfig::default()).unwrap();
-        let guard = GuardProxy::start(transport).await.unwrap();
+        let guard = GuardProxy::start(transport, GuardRules::default())
+            .await
+            .unwrap();
         let ask = async |request: String| {
             let mut client = TcpStream::connect(guard.addr).await.unwrap();
             client.write_all(request.as_bytes()).await.unwrap();
@@ -315,5 +344,52 @@ mod tests {
         drop(guard);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(TcpStream::connect(addr).await.is_err());
+    }
+
+    /// Sends `answer` to everybody and closes.
+    async fn server(answer: Vec<u8>) -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut peer, _)) = listener.accept().await {
+                let answer = answer.clone();
+                tokio::spawn(async move {
+                    let mut ask = [0; 1024];
+                    let _ = peer.read(&mut ask).await;
+                    let _ = peer.write_all(&answer).await;
+                    let _ = peer.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn the_own_network_when_it_is_allowed_and_no_faster_than_the_limit() {
+        const BYTES: usize = 120_000;
+        let port = server(vec![b'x'; BYTES]).await;
+        let pacer = Arc::new(BandwidthPacer::default());
+        let rules = GuardRules {
+            allow_private_network: true,
+            pacer: Some(Arc::clone(&pacer)),
+        };
+        let transport = SecureHttpTransport::new(TransportConfig::default()).unwrap();
+        let guard = GuardProxy::start(transport, rules).await.unwrap();
+        let load = async |request: String| {
+            let started = std::time::Instant::now();
+            let mut client = TcpStream::connect(guard.addr).await.unwrap();
+            client.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = Vec::new();
+            client.read_to_end(&mut answer).await.unwrap();
+            assert!(answer.len() >= BYTES, "{}", answer.len());
+            started.elapsed()
+        };
+        let tunnel = format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\nhello");
+        let plain = format!("GET http://127.0.0.1:{port}/ HTTP/1.1\r\n\r\n");
+        assert!(load(tunnel.clone()).await < Duration::from_millis(500));
+        pacer.set_limit(Some(200_000));
+        for request in [tunnel, plain] {
+            assert!(load(request).await > Duration::from_millis(400));
+        }
     }
 }

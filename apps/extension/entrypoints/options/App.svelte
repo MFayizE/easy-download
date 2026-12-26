@@ -221,6 +221,9 @@
         checked={settings.captureEnabled}
         onToggle={() => void toggleCapture()}
       />
+      <p class="hint">
+        Hold <kbd>Alt</kbd> (Option on a Mac) while you click, and the browser loads this one file itself.
+      </p>
       <form class="stack" onsubmit={(e) => void saveForm(e)} oninput={() => (edited = true)}>
         <div class="grid2">
           <div class="field">

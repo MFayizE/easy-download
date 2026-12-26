@@ -37,7 +37,7 @@ sudo chmod 0700 data && sudo chmod 0600 certs/server.key
 
 # Bootstrap the first API key BEFORE the first start (the remote listener refuses to start without
 # one). The secret is printed once and only its Argon2id verifier is stored.
-export DOWNDECK_VERSION=0.1.0           # a released tag, or a digest: sha256:...
+export DOWNDECK_VERSION=0.2.0           # a released tag, or a digest: sha256:...
 docker compose run --rm --no-deps --entrypoint /usr/local/bin/downdeck-daemon downdeck \
   --portable /data remote-key create --label web --scope control
 

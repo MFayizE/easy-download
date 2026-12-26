@@ -686,6 +686,5 @@ jobs:
         run: |
           gh release create "$TAG" dist-release/* \
             --draft \
-            --prerelease \
             --title "Downdeck $TAG (Draft)" \
             --generate-notes

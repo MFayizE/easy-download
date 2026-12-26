@@ -1189,6 +1189,7 @@ impl SessionState {
             } else {
                 vec![self.client_tag().to_owned()]
             },
+            start_paused: false,
         };
         match self.api.enqueue_media(&req).await {
             Ok(resp) => {
@@ -1471,6 +1472,7 @@ fn build_enqueue_request(
         notes: None,
         allowed_hosts: None,
         idempotency_key: None,
+        scheme: dm_protocol::v1::SchemeOptions::default(),
     }
 }
 
@@ -1846,8 +1848,11 @@ mod tests {
                 updated_at: 1_000,
                 completed_at: None,
                 pause_reason: None,
+                line_place: None,
+                max_bps: None,
                 queue: None,
                 extract: None,
+                torrent: None,
             },
             final_url: None,
             referrer_url: referrer.map(str::to_owned),
@@ -1889,6 +1894,8 @@ mod tests {
                     active_downloads: active,
                     insecure: false,
                     supports_allowed_hosts: true,
+                    replaced: false,
+                    can_restart: Some(true),
                 })
             })
         }
@@ -1929,6 +1936,7 @@ mod tests {
                     overwrite_existing: false,
                     sqlite_synchronous_full: false,
                     pause_on_metered: false,
+                    keep_awake: true,
                     overflow_dir: None,
                     queues: Vec::new(),
                     watch_dir: None,

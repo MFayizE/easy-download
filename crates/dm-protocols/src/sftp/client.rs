@@ -9,18 +9,20 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dm_core::error::NetError;
 use dm_core::traits::DnsResolver;
-use dm_net::connector::{dial_first_available, enforce_binding_policy};
-use dm_net::dns::{SystemDnsResolver, resolve_and_validate};
+use dm_net::connector::{SecureRawConnector, TlsRootPolicy, enforce_binding_policy};
+use dm_net::dns::SystemDnsResolver;
 use dm_platform::{NetworkBindingPolicy, OriginMetadata, PlatformError, apply_motw, probe_volume};
+use dm_protocol::v1::ProxySpec;
 use dm_protocol::{PARTIAL_FILE_EXTENSION, Redacted};
 use russh::client::{self, AuthResult, Config, Handler};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key};
-use russh_sftp::client::SftpSession;
+use russh_sftp::client::{SftpSession, error::Error as SessionError};
 use russh_sftp::protocol::OpenFlags;
-use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+use tokio::io::AsyncSeekExt as _;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::hooks::{Hooks, check_end};
 use crate::sftp::known_hosts::{HostKeyCheck, KnownHostsStore};
 
 const DEFAULT_SFTP_PORT: u16 = 22;
@@ -72,6 +74,8 @@ pub struct SftpDownloadConfig {
     pub connect_timeout: Duration,
     pub origin_timestamp_secs: u64,
     pub network_binding: NetworkBindingPolicy,
+    pub proxy: Option<ProxySpec>,
+    pub hooks: Hooks,
 }
 
 /// Completion telemetry returned by [`SftpClient::download`].
@@ -109,8 +113,10 @@ pub enum SftpError {
         expected_fingerprint: String,
         presented_fingerprint: String,
     },
-    #[error("SSH authentication failed")]
+    #[error("The server asks for a name and a password, or does not accept the ones it got")]
     AuthFailed,
+    #[error(transparent)]
+    Net(NetError),
     #[error("SSH private key error: {0}")]
     KeyError(String),
     #[error("SFTP protocol error: {0}")]
@@ -125,6 +131,40 @@ pub enum SftpError {
     KillSwitch(String),
     #[error("cancelled")]
     Cancelled,
+}
+
+impl From<NetError> for SftpError {
+    fn from(err: NetError) -> Self {
+        match err {
+            NetError::SsrfBlocked(msg) => Self::SsrfBlocked(msg),
+            NetError::VpnKillSwitchTriggered(msg) => Self::KillSwitch(msg),
+            other => Self::Net(other),
+        }
+    }
+}
+
+impl From<russh::Error> for SftpError {
+    fn from(err: russh::Error) -> Self {
+        use russh::Error::{
+            ConnectionTimeout, Disconnect, HUP, IO, InactivityTimeout, KeepaliveTimeout, SendError,
+        };
+        match err {
+            ConnectionTimeout | Disconnect | HUP | IO(_) | InactivityTimeout | KeepaliveTimeout
+            | SendError => Self::Net(NetError::Transport(err.to_string())),
+            other => Self::Protocol(other.to_string()),
+        }
+    }
+}
+
+impl From<SessionError> for SftpError {
+    fn from(err: SessionError) -> Self {
+        match err {
+            SessionError::IO(_) | SessionError::Timeout => {
+                Self::Net(NetError::Transport(err.to_string()))
+            }
+            other => Self::Protocol(other.to_string()),
+        }
+    }
 }
 
 /// Parses and validates an `sftp://[user@]host[:port]/path` URL, rejecting
@@ -248,21 +288,17 @@ impl SftpClient {
         if cancel.is_cancelled() {
             return Err(SftpError::Cancelled);
         }
-        let active_nic = enforce_binding_policy(&cfg.network_binding)
+        enforce_binding_policy(&cfg.network_binding)
             .map_err(|e| SftpError::KillSwitch(e.to_string()))?;
 
-        // Single-resolve DoH-aware connect-time SSRF validation (rejects dual-record rebinding).
-        let addrs = resolve_and_validate(
-            self.resolver.as_ref(),
-            &target.host,
-            target.port,
+        let connector = SecureRawConnector::with_rules(
+            Arc::clone(&self.resolver),
+            cfg.proxy.clone(),
             cfg.allow_private_network,
-        )
-        .await
-        .map_err(|e| match e {
-            NetError::SsrfBlocked(msg) => SftpError::SsrfBlocked(msg),
-            other => SftpError::Protocol(format!("DNS resolve failed: {other}")),
-        })?;
+            cfg.connect_timeout.max(Duration::from_millis(100)),
+            cfg.network_binding.clone(),
+            &TlsRootPolicy::PlatformVerifier,
+        )?;
 
         fs::create_dir_all(dest_dir)?;
         let volume = probe_volume(dest_dir)?;
@@ -275,14 +311,7 @@ impl SftpClient {
         part_os.push(PARTIAL_FILE_EXTENSION);
         let part_path = PathBuf::from(part_os);
 
-        let tcp = dial_first_available(
-            &addrs,
-            active_nic.as_ref(),
-            cfg.connect_timeout.max(Duration::from_millis(100)),
-        )
-        .await
-        .map_err(|e| SftpError::Protocol(e.to_string()))?;
-
+        let tcp = connector.dial(&target.host, target.port).await?;
         let verdict = Arc::new(Mutex::new(None));
         let handler = StrictHostKeyHandler {
             host: target.host.clone(),
@@ -334,7 +363,7 @@ impl SftpClient {
                         HostKeyCheck::Trusted { .. } => {}
                     }
                 }
-                return Err(SftpError::Protocol(err.to_string()));
+                return Err(err.into());
             }
         };
 
@@ -349,10 +378,11 @@ impl SftpClient {
 
         // Authenticate ONLY after host key is verified as Trusted.
         let auth_res = match &cfg.auth {
-            SftpAuth::Password { username, password } => session
-                .authenticate_password(username.as_str(), password.expose_secret())
-                .await
-                .map_err(|e| SftpError::Protocol(e.to_string()))?,
+            SftpAuth::Password { username, password } => {
+                session
+                    .authenticate_password(username.as_str(), password.expose_secret())
+                    .await?
+            }
             SftpAuth::PrivateKey {
                 username,
                 private_key_openssh,
@@ -361,38 +391,22 @@ impl SftpClient {
                 let pass = passphrase.as_ref().map(|p| p.expose_secret().as_str());
                 let key = decode_secret_key(private_key_openssh.expose_secret(), pass)
                     .map_err(|e| SftpError::KeyError(e.to_string()))?;
-                let hash_alg = session
-                    .best_supported_rsa_hash()
-                    .await
-                    .map_err(|e| SftpError::Protocol(e.to_string()))?
-                    .flatten();
+                let hash_alg = session.best_supported_rsa_hash().await?.flatten();
                 let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
                 session
                     .authenticate_publickey(username.as_str(), key_with_alg)
-                    .await
-                    .map_err(|e| SftpError::Protocol(e.to_string()))?
+                    .await?
             }
         };
         if !matches!(auth_res, AuthResult::Success) {
             return Err(SftpError::AuthFailed);
         }
 
-        let channel = session
-            .channel_open_session()
-            .await
-            .map_err(|e| SftpError::Protocol(e.to_string()))?;
-        channel
-            .request_subsystem(true, "sftp")
-            .await
-            .map_err(|e| SftpError::Protocol(e.to_string()))?;
-        let sftp = SftpSession::new(channel.into_stream())
-            .await
-            .map_err(|e| SftpError::Protocol(e.to_string()))?;
+        let channel = session.channel_open_session().await?;
+        channel.request_subsystem(true, "sftp").await?;
+        let sftp = SftpSession::new(channel.into_stream()).await?;
 
-        let meta = sftp
-            .metadata(&target.remote_path)
-            .await
-            .map_err(|e| SftpError::Protocol(e.to_string()))?;
+        let meta = sftp.metadata(&target.remote_path).await?;
         if let (Some(max_fs), Some(remote_size)) = (volume.max_file_size, meta.size)
             && remote_size > max_fs
         {
@@ -403,8 +417,7 @@ impl SftpClient {
 
         let mut remote_file = sftp
             .open_with_flags(&target.remote_path, OpenFlags::READ)
-            .await
-            .map_err(|e| SftpError::Protocol(e.to_string()))?;
+            .await?;
 
         let resume_offset = if cfg.resume && part_path.is_file() {
             let local_len = fs::metadata(&part_path)?.len();
@@ -433,19 +446,19 @@ impl SftpClient {
         let mut write_pos = resume_offset;
         let mut buf = vec![0u8; STREAM_BUF_BYTES];
         loop {
-            if cancel.is_cancelled() {
-                return Err(SftpError::Cancelled);
-            }
-            let n = remote_file
-                .read(&mut buf)
+            cfg.hooks.report(write_pos, meta.size);
+            let n = cfg
+                .hooks
+                .read(&mut remote_file, &mut buf, &cancel)
                 .await
-                .map_err(|e| SftpError::Protocol(e.to_string()))?;
+                .ok_or(SftpError::Cancelled)??;
             if n == 0 {
                 break;
             }
             dm_platform::write_all_at_offset(&out, write_pos, &buf[..n])?;
             write_pos = write_pos.saturating_add(n as u64);
         }
+        check_end(write_pos, meta.size)?;
         out.sync_all()?;
         drop(out);
 

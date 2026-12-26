@@ -25,6 +25,7 @@ import type {
   HandoffResult,
   HeaderDto,
   InspectedSegmentsPayload,
+  LinePlace,
   MediaRecipe,
   NativeHostPlanView,
   NativeHostStatusRowView,
@@ -96,10 +97,15 @@ export const api = {
     invoke<void>("resume_download", {
       args: { id, restartFromZero, ...(queue !== undefined && { queue }) },
     }),
+  /** Only a new place starts the download, when there is room. A ratio shares a complete torrent. */
+  changeDownload: (id: string, change: { place?: LinePlace; maxBps?: number; seedRatio?: number }) =>
+    invoke<void>("resume_download", { args: { id, ...change } }),
   cancelDownload: (id: string, deletePartial = true) =>
     invoke<void>("cancel_download", { args: { id, deletePartial } }),
   deleteDownload: (id: string, deleteFile = false) =>
     invoke<void>("delete_download", { args: { id, deleteFile } }),
+  /** Fails with status 422, and changes nothing, when no recycle bin can take the files. */
+  trashDownload: (id: string) => invoke<void>("delete_download", { args: { id, trash: true } }),
   getDownloadPeers: (id: string) =>
     invoke<DownloadPeersView>("get_download_peers", { args: { id } }),
   getDownloadDetail: (id: string) => invoke<DownloadDetailView>("get_download_detail", { args: { id } }),
@@ -180,7 +186,9 @@ export const api = {
   nativeHostUninstall: (args: { browsers?: string[]; confirmed: boolean }) =>
     invoke<NativeHostPlanView>("native_host_uninstall", { args }),
 
+  openLogFolder: () => invoke<void>("open_log_folder"),
   openExtensionFolder: () => invoke<{ path: string }>("open_extension_folder"),
+  openReleasePage: (version: string) => invoke<void>("open_release_page", { args: { version } }),
   openExtensionStore: (browser: string) => invoke<void>("open_extension_store", { args: { browser } }),
 
   // Phase 4 M4.4 commands
@@ -267,8 +275,13 @@ export const api = {
     invoke<EnqueueFileResult>("enqueue_torrent_file", { args: folder ? { folder } : {} }),
   enqueueMetalinkFile: (folder?: FolderChoice) =>
     invoke<EnqueueFileResult>("enqueue_metalink_file", { args: folder ? { folder } : {} }),
-  inspectStream: (args: { url: string; headers?: HeaderDto[] }) =>
-    invoke<StreamInspectView>("inspect_stream", { args }),
+  /** `page`: the address is a page with a video, and not the stream itself. */
+  inspectStream: (args: {
+    url: string;
+    headers?: HeaderDto[];
+    allowPrivateNetwork?: boolean;
+    page?: boolean;
+  }) => invoke<StreamInspectView>("inspect_stream", { args }),
   enqueueStream: (args: EnqueueStreamArgs) => invoke<AddUrlResult>("enqueue_stream", { args }),
   verifyReceiptFile: (checkFile = false) =>
     invoke<ReceiptCheckView>("verify_receipt_file", { args: { checkFile } }),

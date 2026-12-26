@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatHour } from "../../format";
+  import { bpsOf, BYTES_PER_MB } from "../../speedLimit";
   import type { QueueDto } from "../../types";
 
   let {
@@ -16,7 +17,6 @@
     onCancel: () => void;
   } = $props();
 
-  const BYTES_PER_MB = 1_000_000;
   const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
 
   // svelte-ignore state_referenced_locally (the form opens for one queue)
@@ -33,7 +33,7 @@
       ...saved,
       name: name.trim(),
       maxConcurrent,
-      maxBps: limitMb && limitMb > 0 ? Math.round(limitMb * BYTES_PER_MB) : null,
+      maxBps: bpsOf(limitMb),
       startHour: hasHours ? startHour : null,
       endHour: hasHours ? endHour : null,
     });

@@ -1,4 +1,5 @@
 import { SvelteMap } from "svelte/reactivity";
+import { messageOf } from "./errors";
 import { isArchive } from "./fileKind";
 import { addedAfter, filterOf, type AddedSince } from "./filters";
 import { clockTime, shortReason } from "./format";
@@ -13,6 +14,7 @@ import type {
   DiscreteEventView,
   DownloadRow,
   DownloadState,
+  LinePlace,
   ProgressPayload,
   QueueDto,
   QueueFilter,
@@ -60,6 +62,8 @@ export class Deck {
   /** The first answer of the daemon has arrived. */
   loaded = $state(false);
   filter = $state<QueueFilter>("All");
+  /** "Queued" shows the line as it is, until the user sorts by a column. */
+  #byPlace = $state(false);
   categories = $state.raw<readonly string[]>([]);
   addedSince = $state<AddedSince>("any");
   /** 0: downloads of any size, also of an unknown one. */
@@ -129,6 +133,16 @@ export class Deck {
   constructor(prefs: Preferences, notices: Notices) {
     this.#prefs = prefs;
     this.#notices = notices;
+  }
+
+  get sort(): SortPref {
+    const byPlace = this.#byPlace && !this.searching;
+    return byPlace ? { field: "linePlace", dir: "asc" } : this.#prefs.sort;
+  }
+
+  /** The whole line is on display, so that it can be put in another order. */
+  get canArrange(): boolean {
+    return this.#byPlace && !this.searching && !this.#narrowed && !this.#hasMore;
   }
 
   count(filter: QueueFilter): number {
@@ -280,7 +294,7 @@ export class Deck {
     const focused = this.rowOrder[this.focusedIndex];
     const anchor = this.rowOrder[this.selection.anchorIndex ?? -1];
     const present = items.filter((row) => !this.#removed.has(row.id));
-    this.cache.reset(sortLoadedRows(present, this.#prefs.sort), cursor);
+    this.cache.reset(sortLoadedRows(present, this.sort), cursor);
     // The page that is on its way belongs to the list before.
     this.#loadingMore = false;
     this.#sync();
@@ -327,6 +341,7 @@ export class Deck {
 
   setFilter(filter: QueueFilter): void {
     this.filter = filter;
+    this.#byPlace = filter === "Queued";
     this.query = this.search = "";
     this.selection = createSelection();
     this.focusedIndex = 0;
@@ -364,6 +379,7 @@ export class Deck {
   }
 
   setSort(sort: SortPref): void {
+    this.#byPlace = false;
     this.#prefs.update({ sort });
     const rows = this.cache.order.flatMap((id) => this.cache.rows.get(id) ?? []);
     if (this.cache.order.length <= PAGE_SIZE && rows.length === this.cache.order.length) {
@@ -424,9 +440,30 @@ export class Deck {
     await this.loadStats();
   }
 
+  /** Loads complete or cancelled downloads once more. Complete files stay. */
+  async again(ids: readonly string[]): Promise<void> {
+    let failure: unknown;
+    for (const id of ids) await api.resumeDownload(id, true).catch((err: unknown) => (failure = err));
+    if (failure) this.#notices.show(messageOf(failure, "Could not download it again."), "err");
+    await this.refresh();
+  }
+
   async pause(ids: readonly string[]): Promise<void> {
     for (const id of ids) await api.pauseDownload(id).catch(() => {});
     await this.loadStats();
+  }
+
+  /** Moves downloads in the waiting line. They keep their order among each other. */
+  async arrange(ids: readonly string[], place: LinePlace): Promise<void> {
+    for (const id of place === "first" ? [...ids].reverse() : ids) {
+      await api.changeDownload(id, { place }).catch(() => {});
+    }
+    await Promise.all([this.loadStats(), this.load(true)]);
+  }
+
+  async stopSharing(rows: readonly DownloadRow[]): Promise<void> {
+    for (const { id } of rows) await api.changeDownload(id, { seedRatio: 0 }).catch(() => {});
+    await this.load(true);
   }
 
   async cancel(ids: readonly string[]): Promise<void> {
@@ -516,17 +553,27 @@ export class Deck {
     void this.load();
   }
 
-  /** Removes downloads together with their files. The caller has asked the user. */
-  async deleteFiles(ids: readonly string[]): Promise<void> {
+  /**
+   * Removes downloads, and their files go to the recycle bin or away for good. The caller has asked
+   * the user. Returns those that no recycle bin can take: nothing has happened to them.
+   */
+  async deleteFiles(ids: readonly string[], forGood: boolean): Promise<string[]> {
     let kept = 0;
+    const left: string[] = [];
     // The daemon stops a running download itself.
-    for (const id of ids) await api.deleteDownload(id, true).catch(() => (kept += 1));
+    for (const id of ids) {
+      await (forGood ? api.deleteDownload(id, true) : api.trashDownload(id)).catch((err: unknown) => {
+        if (!forGood && (err as { status?: number } | null)?.status === 422) left.push(id);
+        else kept += 1;
+      });
+    }
     if (kept > 0) {
       const what = kept === 1 ? "1 file was" : `${kept} files were`;
       this.#notices.show(`${what} not deleted. Another program may be using it.`, "err");
     }
     this.selection = createSelection();
     await this.refresh();
+    return left;
   }
 
   // --- Metered connections -----------------------------------------------------------------------
@@ -626,8 +673,7 @@ export class Deck {
     switch (evt.type) {
       case "state_changed":
         if (evt.from === evt.to) {
-          // The user chose another drive, and the running download goes on there.
-          this.#log(evt.id, "Moved to the chosen folder");
+          // It goes on in another folder, or a torrent has news.
           void this.#readPlace(evt.id);
           this.onChanged(evt.id);
           break;
@@ -642,6 +688,8 @@ export class Deck {
         if (evt.to === "Queued" || evt.to === "AwaitingRefresh") void this.#readWaitReason(evt.id);
         this.#log(evt.id, `${evt.from} → ${evt.to}`);
         this.#changed(evt.id, evt.to);
+        // The others in the line have moved up.
+        if (evt.from === "Queued" && this.stats.queued > 1) void this.#showNew();
         break;
       case "completed": {
         const { totalBytes } = evt;
@@ -680,6 +728,13 @@ export class Deck {
         notices.announce(`${evt.filename} needs a new link`);
         notices.notify(`New link needed: ${evt.filename}`);
         this.#changed(evt.downloadId, "AwaitingRefresh");
+        break;
+      case "removed":
+        this.#removed.add(evt.id);
+        this.cache.remove([evt.id]);
+        this.#sync();
+        if (this.selection.ids.has(evt.id)) this.selection = createSelection();
+        void this.loadStats();
         break;
       case "actions_changed":
         this.#worked(evt.id, evt.status, evt.message);
@@ -765,7 +820,10 @@ export class Deck {
   async #readPlace(id: string): Promise<void> {
     try {
       const { summary } = await api.getDownloadDetail(id);
-      this.#patch(id, { destDir: summary.destDir, filename: summary.filename });
+      const { destDir, filename, totalBytes, torrent } = summary;
+      const before = this.cache.rows.get(id)?.destDir;
+      if (before && before !== destDir) this.#log(id, "Moved to the chosen folder");
+      this.#patch(id, { destDir, filename, totalBytes, torrent: torrent ?? null });
     } catch {
       // The next resync brings the folder.
     }

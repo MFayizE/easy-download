@@ -31,6 +31,9 @@ pub enum SecretKind {
     FtpPassword,
     /// API key of the saved remote with this id.
     RemoteApiKey(String),
+    ProxyPassword,
+    /// `name:password` for a site such as `https://example.com:8443`.
+    SiteLogin(String),
 }
 
 impl SecretKind {
@@ -57,6 +60,16 @@ impl SecretKind {
             Self::RemoteApiKey(id) => {
                 validate_secret_label(id)?;
                 Ok(format!("remote:{id}"))
+            }
+            Self::ProxyPassword => Ok("proxy_password".to_owned()),
+            Self::SiteLogin(site) => {
+                // A site has colons of its own. It is the last part, so nothing is mixed up.
+                if site.is_empty() || site.len() > 300 || site.chars().any(char::is_control) {
+                    return Err(VaultError::InvalidKey(
+                        "not the address of a site".to_owned(),
+                    ));
+                }
+                Ok(format!("site_login:{site}"))
             }
         }
     }

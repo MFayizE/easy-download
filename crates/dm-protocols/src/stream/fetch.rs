@@ -73,19 +73,17 @@ impl RequestContext {
     pub async fn document(&self, url: &Url, max: usize) -> Result<Document, StreamError> {
         retry(self, || async {
             let (headers, referrer) = self.credentials_for(url);
-            let response = self
-                .transport
-                .get_bounded(
-                    url.as_str(),
-                    headers,
-                    referrer.as_deref(),
-                    self.proxy.as_ref(),
-                    self.allow_private_network,
-                    None,
-                    max,
-                    self.cancel.clone(),
-                )
-                .await?;
+            let response = crate::get_bounded(
+                &self.transport,
+                url.as_str(),
+                headers,
+                referrer.as_deref(),
+                self.proxy.as_ref(),
+                self.allow_private_network,
+                max,
+                self.cancel.clone(),
+            )
+            .await?;
             status_error(response.status, response.retry_after_secs)?;
             let url = Url::parse(&response.final_url)
                 .map_err(|_| StreamError::Url("malformed redirect target"))?;
