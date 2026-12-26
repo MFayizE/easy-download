@@ -14,6 +14,7 @@ pub mod motw;
 pub mod net;
 pub mod paths;
 pub mod process;
+pub mod startup;
 
 #[cfg(windows)]
 pub mod windows;
@@ -83,7 +84,7 @@ pub use unix_common::current_euid;
 #[cfg(windows)]
 pub use windows::{
     hkcu_delete_subkey, hkcu_get_default_string, hkcu_set_default_string, is_foreground_window,
-    is_owned_by_current_user,
+    is_owned_by_current_user, raise_without_focus,
 };
 
 /// Detected filesystem family for allocation and limit decisions.
@@ -112,6 +113,32 @@ pub struct VolumeInfo {
     pub max_file_size: Option<u64>,
     pub supports_sparse_or_prealloc: bool,
     pub supports_motw: bool,
+}
+
+/// Whether two existing folders lie on one volume, so that a rename can move a file between them.
+pub fn same_volume(a: &Path, b: &Path) -> Result<bool, PlatformError> {
+    #[cfg(windows)]
+    {
+        windows::same_volume(a, b)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(std::fs::metadata(a)?.dev() == std::fs::metadata(b)?.dev())
+    }
+}
+
+/// What the file takes on its volume. Less than its length while it still has holes.
+pub fn allocated_size(path: &Path) -> Result<u64, PlatformError> {
+    #[cfg(windows)]
+    {
+        windows::allocated_size(path)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(std::fs::metadata(path)?.blocks().saturating_mul(512))
+    }
 }
 
 /// Exclusive single-instance daemon lockfile guard (released automatically on `Drop`).
@@ -508,6 +535,36 @@ mod tests {
         let lock2 = SingleInstanceLock::try_acquire(&lock_path)
             .expect("lock succeeds after first guard is dropped");
         drop(lock2);
+    }
+
+    #[test]
+    fn a_file_with_a_hole_takes_less_than_its_length() {
+        const MIB: u64 = 1024 * 1024;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("part.bin");
+        let file = std::fs::File::create(&path).expect("create");
+        let volume = probe_volume(dir.path()).expect("probe");
+        #[cfg(windows)]
+        prepare_partial_file(&file, 64 * MIB, volume.fs_kind).expect("prepare");
+        #[cfg(unix)]
+        file.set_len(64 * MIB).expect("length");
+        write_all_at_offset(&file, 0, &vec![7; 1024 * 1024]).expect("write");
+        file.sync_all().expect("sync");
+        let taken = allocated_size(&path).expect("size");
+        assert!(taken >= MIB, "{taken}");
+        if volume.supports_sparse_or_prealloc {
+            assert!(taken < 32 * MIB, "{taken}");
+        }
+        assert!(allocated_size(&dir.path().join("none")).is_err());
+    }
+
+    #[test]
+    fn folders_of_one_volume_are_known() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inner = dir.path().join("inner");
+        std::fs::create_dir(&inner).expect("folder");
+        assert!(same_volume(dir.path(), &inner).expect("volumes"));
+        assert!(same_volume(dir.path(), &dir.path().join("none")).is_err() || cfg!(windows));
     }
 
     #[test]

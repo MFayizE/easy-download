@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS,
     ERROR_INSUFFICIENT_BUFFER, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_WRITE,
-    GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+    GetLastError, HANDLE, HLOCAL, HWND, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
@@ -23,9 +23,10 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_ALWAYS, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, GetDiskFreeSpaceExW,
-    GetVolumeInformationW, GetVolumePathNameW, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
-    LockFileEx, MOVEFILE_REPLACE_EXISTING, MoveFileExW, UnlockFileEx,
+    CREATE_ALWAYS, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, GetCompressedFileSizeW,
+    GetDiskFreeSpaceExW, GetVolumeInformationW, GetVolumePathNameW, INVALID_FILE_SIZE,
+    LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, MOVEFILE_REPLACE_EXISTING,
+    MoveFileExW, UnlockFileEx,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -39,7 +40,10 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameW, STARTUPINFOW,
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos,
+};
 
 use crate::error::PlatformError;
 use crate::motw::{OriginMetadata, format_windows_zone_identifier};
@@ -308,6 +312,19 @@ fn program_of(process: u32) -> Option<PathBuf> {
 pub fn is_foreground_window(window: isize) -> bool {
     // SAFETY: the call has no arguments, and its result is only compared.
     window != 0 && unsafe { GetForegroundWindow() } as isize == window
+}
+
+/// Puts `window` (an `HWND`) above the other windows. The user goes on typing where they are.
+pub fn raise_without_focus(window: isize) {
+    if window == 0 {
+        return;
+    }
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+    // Only a window that stays above all may pass the one in front. After that it is a normal window.
+    for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+        // SAFETY: the call has no pointers to memory. For a handle that is no window it only fails.
+        unsafe { SetWindowPos(window as HWND, place, 0, 0, 0, 0, flags) };
+    }
 }
 
 /// The "Downloads" folder of the current user, wherever the user has moved it.
@@ -626,7 +643,8 @@ impl Drop for WindowsLock {
     }
 }
 
-pub fn probe_volume(dir: &Path) -> Result<VolumeInfo, PlatformError> {
+/// The root of the volume that `dir` lies on, with its NUL at the end.
+fn volume_root(dir: &Path) -> Result<Vec<u16>, PlatformError> {
     let dir_wide = to_wide_null(dir.as_os_str())?;
     let mut vol_root = vec![0u16; 512];
 
@@ -646,6 +664,37 @@ pub fn probe_volume(dir: &Path) -> Result<VolumeInfo, PlatformError> {
             context: "GetVolumePathNameW",
         });
     }
+    let end = vol_root.iter().position(|&c| c == 0);
+    vol_root.truncate(end.map_or(vol_root.len(), |end| end + 1));
+    Ok(vol_root)
+}
+
+pub fn allocated_size(path: &Path) -> Result<u64, PlatformError> {
+    let wide = to_wide_null(path.as_os_str())?;
+    let mut high = 0u32;
+    // SAFETY: `wide` is NUL-terminated UTF-16; `high` is a valid stack out-pointer.
+    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &raw mut high) };
+    if low == INVALID_FILE_SIZE {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let code = unsafe { GetLastError() };
+        if code != 0 {
+            return Err(PlatformError::Win32 {
+                code,
+                context: "GetCompressedFileSizeW",
+            });
+        }
+    }
+    Ok((u64::from(high) << 32) | u64::from(low))
+}
+
+pub fn same_volume(a: &Path, b: &Path) -> Result<bool, PlatformError> {
+    let root = |dir| volume_root(dir).map(|root| String::from_utf16_lossy(&root).to_lowercase());
+    Ok(root(a)? == root(b)?)
+}
+
+pub fn probe_volume(dir: &Path) -> Result<VolumeInfo, PlatformError> {
+    let dir_wide = to_wide_null(dir.as_os_str())?;
+    let vol_root = volume_root(dir)?;
 
     let mut fs_name_buf = [0u16; 64];
     // SAFETY: `vol_root` is NUL-terminated from `GetVolumePathNameW`; optional
@@ -998,19 +1047,49 @@ impl Drop for HKeyGuard {
 /// Reads the default (`""`) `REG_SZ` string value of `HKEY_CURRENT_USER\<subkey>`.
 /// Returns `Ok(None)` when the key or default value does not exist.
 pub fn hkcu_get_default_string(subkey: &str) -> Result<Option<String>, PlatformError> {
+    hkcu_get_string(subkey, "")
+}
+
+/// The same for the value `name`; `""` is the default value.
+pub fn hkcu_get_string(subkey: &str, name: &str) -> Result<Option<String>, PlatformError> {
+    use windows_sys::Win32::System::Registry::RRF_RT_REG_SZ;
+
+    let bytes = hkcu_get_value(subkey, name, RRF_RT_REG_SZ)?;
+    Ok(bytes.map(|bytes| {
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .take_while(|&unit| unit != 0)
+            .collect();
+        String::from_utf16_lossy(&units)
+    }))
+}
+
+/// The bytes of the `REG_BINARY` value `name`.
+pub fn hkcu_get_binary(subkey: &str, name: &str) -> Result<Option<Vec<u8>>, PlatformError> {
+    use windows_sys::Win32::System::Registry::RRF_RT_REG_BINARY;
+
+    hkcu_get_value(subkey, name, RRF_RT_REG_BINARY)
+}
+
+/// Another type than `kind` is an error.
+fn hkcu_get_value(subkey: &str, name: &str, kind: u32) -> Result<Option<Vec<u8>>, PlatformError> {
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegGetValueW};
 
     let subkey_w = to_wide_null(OsStr::new(subkey))?;
+    let name_w = to_wide_null(OsStr::new(name))?;
     let mut byte_len: u32 = 0;
-    // SAFETY: `subkey_w` is NUL-terminated UTF-16; null value name queries the
-    // default value; null data pointer queries required buffer size in bytes.
+    // SAFETY: `subkey_w` and `name_w` are NUL-terminated UTF-16; a null data pointer queries the
+    // required buffer size in bytes.
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             subkey_w.as_ptr(),
-            ptr::null(),
-            RRF_RT_REG_SZ,
+            name_w.as_ptr(),
+            kind,
             ptr::null_mut(),
             ptr::null_mut(),
             &raw mut byte_len,
@@ -1026,41 +1105,44 @@ pub fn hkcu_get_default_string(subkey: &str) -> Result<Option<String>, PlatformE
         });
     }
     if byte_len == 0 {
-        return Ok(Some(String::new()));
+        return Ok(Some(Vec::new()));
     }
-    let u16_cap = (byte_len as usize).div_ceil(2) + 1;
-    let mut buf = vec![0u16; u16_cap];
-    let mut actual_bytes = u32::try_from(buf.len() * 2).unwrap_or(u32::MAX);
-    // SAFETY: `buf` is allocated with `actual_bytes` writable bytes; `subkey_w` is NUL-terminated.
-    let status2 = unsafe {
+    // Room for the NUL that the system adds to a text without one.
+    let mut buf = vec![0u8; byte_len as usize + 2];
+    let mut actual_bytes = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+    // SAFETY: `buf` has `actual_bytes` writable bytes; both names are NUL-terminated.
+    let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             subkey_w.as_ptr(),
-            ptr::null(),
-            RRF_RT_REG_SZ,
+            name_w.as_ptr(),
+            kind,
             ptr::null_mut(),
             buf.as_mut_ptr().cast(),
             &raw mut actual_bytes,
         )
     };
-    if status2 == ERROR_FILE_NOT_FOUND {
+    if status == ERROR_FILE_NOT_FOUND {
         return Ok(None);
     }
-    if status2 != ERROR_SUCCESS {
+    if status != ERROR_SUCCESS {
         return Err(PlatformError::Win32 {
-            code: status2,
+            code: status,
             context: "RegGetValueW(read)",
         });
     }
-    let u16_len = (actual_bytes as usize) / 2;
-    let slice = &buf[..u16_len.min(buf.len())];
-    let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-    Ok(Some(String::from_utf16_lossy(&slice[..nul_pos])))
+    buf.truncate(actual_bytes as usize);
+    Ok(Some(buf))
 }
 
 /// Creates `HKEY_CURRENT_USER\<subkey>` (if missing) and sets its default (`""`)
 /// value to `REG_SZ` `value`. Strictly HKCU-only (never HKLM).
 pub fn hkcu_set_default_string(subkey: &str, value: &str) -> Result<(), PlatformError> {
+    hkcu_set_string(subkey, "", value)
+}
+
+/// The same for the value `name`; `""` is the default value.
+pub fn hkcu_set_string(subkey: &str, name: &str, value: &str) -> Result<(), PlatformError> {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCreateKeyExW,
@@ -1068,6 +1150,7 @@ pub fn hkcu_set_default_string(subkey: &str, value: &str) -> Result<(), Platform
     };
 
     let subkey_w = to_wide_null(OsStr::new(subkey))?;
+    let name_w = to_wide_null(OsStr::new(name))?;
     let val_w = to_wide_null(OsStr::new(value))?;
     let mut hkey: HKEY = ptr::null_mut();
     // SAFETY: `subkey_w` is NUL-terminated UTF-16; `HKEY_CURRENT_USER` is per-user root;
@@ -1095,12 +1178,12 @@ pub fn hkcu_set_default_string(subkey: &str, value: &str) -> Result<(), Platform
     let byte_len = u32::try_from(val_w.len() * 2).map_err(|_| {
         PlatformError::InvalidInput("registry value exceeds u32 byte length".to_owned())
     })?;
-    // SAFETY: `guard.0` is valid for `KEY_SET_VALUE`; `val_w` is NUL-terminated UTF-16
+    // SAFETY: `guard.0` is valid for `KEY_SET_VALUE`; `name_w` and `val_w` are NUL-terminated UTF-16
     // with exact byte length `val_w.len() * 2`.
     let set_rc = unsafe {
         RegSetValueExW(
             guard.0,
-            ptr::null(),
+            name_w.as_ptr(),
             0,
             REG_SZ,
             val_w.as_ptr().cast(),
@@ -1114,6 +1197,25 @@ pub fn hkcu_set_default_string(subkey: &str, value: &str) -> Result<(), Platform
         });
     }
     Ok(())
+}
+
+/// Deletes the value `name` of `HKEY_CURRENT_USER\<subkey>`. Returns `Ok(false)` when absent.
+pub fn hkcu_delete_value(subkey: &str, name: &str) -> Result<bool, PlatformError> {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyValueW};
+
+    let subkey_w = to_wide_null(OsStr::new(subkey))?;
+    let name_w = to_wide_null(OsStr::new(name))?;
+    // SAFETY: both names are NUL-terminated UTF-16; strictly deletes under `HKEY_CURRENT_USER`.
+    let rc = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, subkey_w.as_ptr(), name_w.as_ptr()) };
+    match rc {
+        ERROR_SUCCESS => Ok(true),
+        ERROR_FILE_NOT_FOUND => Ok(false),
+        code => Err(PlatformError::Win32 {
+            code,
+            context: "RegDeleteKeyValueW",
+        }),
+    }
 }
 
 /// Deletes `HKEY_CURRENT_USER\<subkey>`. Returns `Ok(false)` when absent.
