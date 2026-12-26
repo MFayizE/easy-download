@@ -1,5 +1,6 @@
 //! Named queues: their places, their speed limit, and downloads that move between them.
 
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use dm_protocol::v1::{DownloadQueueSpec, DownloadState, ListFilter, ResumeRequest, SettingsPatch};
@@ -41,9 +42,9 @@ async fn queue_of(bed: &Bed, id: &str) -> Option<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_queue_holds_its_downloads_and_no_others() {
     let mut bed = Bed::new().await;
+    // Two minutes for each file, so that none ends before it is moved, on a busy computer too.
     let slow = Faults::default();
-    slow.connection_bps
-        .store(MIB, std::sync::atomic::Ordering::SeqCst);
+    slow.connection_bps.store(16 * KIB, Ordering::SeqCst);
     let server = Server::start(2 * MIB, slow).await;
     let one = DownloadQueueSpec {
         max_concurrent: 1,
@@ -70,6 +71,7 @@ async fn a_queue_holds_its_downloads_and_no_others() {
     assert_eq!(queue_of(&bed, &free).await, None);
     assert!(bed.client.resume(&free, to("unknown")).await.is_err());
 
+    server.faults.connection_bps.store(0, Ordering::SeqCst);
     bed.until(&free, DownloadState::Completed, LONG).await;
     bed.until(&first, DownloadState::Completed, LONG).await;
     bed.until(&second, DownloadState::Completed, LONG).await;
@@ -96,7 +98,7 @@ async fn the_speed_limit_of_a_queue_is_for_its_downloads_only() {
     let bed = Bed::new().await;
     let server = Server::start(MIB, Faults::default()).await;
     let slow = DownloadQueueSpec {
-        max_bps: Some(256 * KIB),
+        max_bps: Some(128 * KIB),
         ..queue("slow")
     };
     set(&bed, vec![slow]).await;
@@ -110,9 +112,9 @@ async fn the_speed_limit_of_a_queue_is_for_its_downloads_only() {
     bed.until(&free, DownloadState::Completed, LONG).await;
     assert_ne!(bed.state(&limited).await, DownloadState::Completed);
     bed.until(&limited, DownloadState::Completed, LONG).await;
-    // 4 s without what is read ahead (see `speed.rs`).
+    // 8 s without what is read ahead (see `speed.rs`).
     let took = started.elapsed().as_secs_f64();
-    assert!(took > 2.0, "{took} s for 1 MiB at 256 KiB/s");
+    assert!(took > 4.0, "{took} s for 1 MiB at 128 KiB/s");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
