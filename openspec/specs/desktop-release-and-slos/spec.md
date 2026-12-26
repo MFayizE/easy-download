@@ -33,7 +33,7 @@ A release MUST NOT build or publish anything before the run of `ci.yml` for the 
 - **THEN** the release stops with an error that names the commit, and no installer, image or draft is made
 
 ### Requirement: Checksums and SLSA Build Provenance
-Each release SHALL publish a `SHA256SUMS` file covering every installer and an `actions/attest` SLSA build provenance attestation for the artifacts. Signing material MUST come only from a protected environment, and until certificates exist (pre-v1.0) builds MUST ship unsigned and be labeled pre-release.
+Each release SHALL publish a `SHA256SUMS` file covering every installer and an `actions/attest` SLSA build provenance attestation for the artifacts. Signing material MUST come only from a protected environment, and until certificates exist (pre-v1.0) builds MUST ship without the signature of an identity and be labeled pre-release. macOS apps MUST carry an ad-hoc signature that seals the whole bundle, because macOS calls an unsealed download damaged on Apple silicon and offers no way to open it.
 
 #### Scenario: Checksums verify
 - **WHEN** `sha256sum -c SHA256SUMS` runs on the downloaded release assets
@@ -42,6 +42,10 @@ Each release SHALL publish a `SHA256SUMS` file covering every installer and an `
 #### Scenario: Attestation verifies
 - **WHEN** `gh attestation verify` runs against a published installer
 - **THEN** it MUST succeed and identify this repository's `release.yml` workflow at the tagged commit
+
+#### Scenario: macOS app is sealed
+- **WHEN** `release.yml` has built a macOS app
+- **THEN** `codesign --verify --deep --strict` MUST succeed and report an ad-hoc signature with sealed resources
 
 #### Scenario: Missing signing secrets do not leak or fake trust
 - **WHEN** signing secrets are unavailable

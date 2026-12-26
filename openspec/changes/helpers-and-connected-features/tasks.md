@@ -30,6 +30,6 @@
 ## 5. Release checks
 
 - [x] 5.1 Contract of the new fields. Verify: `cargo test -p dm-protocol --test desktop_contract`, `npx vitest run src/lib/contract.test.ts`.
-- [ ] 5.2 All jobs of the CI, with the size of each installer. A local build of the Windows installer has 9,018,691 B, which is 554,887 B more than after Phase 7. `release.yml` stops above 320,000 B. Before this change it was 368,998 B already. The limit was made for Phase 8 and needs a decision before the next release run.
+- [x] 5.2 All jobs of the CI, with the size of each installer. The Windows installer has 8,901,583 B, which is 437,779 B more than after Phase 7. The largest growth is 810,902 B (the macOS installer for Intel processors). The owner raised the limit from 320,000 B to 850,000 B for version 0.1.0 on 2026-12-26.
 - [ ] 5.3 Look of the MSI installer and of the disk image on real systems.
 - [ ] 5.4 Review by the Architect.

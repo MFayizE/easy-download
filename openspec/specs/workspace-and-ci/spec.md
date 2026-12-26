@@ -109,7 +109,7 @@ CI MUST enforce default `downdeck-daemon` `<= 23,000,000 B`, `remote+web-ui` dae
 - **THEN** all 20 targets including `fuzz_remote_auth_header`, `fuzz_cookie_header`, `fuzz_plugin_manifest`, `fuzz_plugin_frame`, `fuzz_hls_segment_plan`, `fuzz_mp4_fmp4_demux` and `fuzz_curl_parser` compile
 
 ### Requirement: Desktop Installer Size Unchanged
-Desktop installers MUST stay `< 20,000,000 B` (AppImage, which bundles its runtime libraries: `< 120,000,000 B`), enforced by `release.yml`, and MUST NOT grow by more than `0.05 MB` against the previous phase's release dry run, except in Phase 7, where the native media engine is added and the limit is `1,000,000 B`, and in Phase 8, where the font and brand assets are added and the limit is `320,000 B`.
+Desktop installers MUST stay `< 20,000,000 B` (AppImage, which bundles its runtime libraries: `< 120,000,000 B`), enforced by `release.yml`, and MUST NOT grow by more than `0.05 MB` against the previous phase's release dry run, except in Phase 7, where the native media engine is added and the limit is `1,000,000 B`, in Phase 8, where the font and brand assets are added and the limit is `320,000 B`, and in version `0.1.0`, where the redesign, the helpers and the carried browser extension are added and the limit is `850,000 B` over Phase 7.
 
 #### Scenario: Release dry run compared
 - **WHEN** the Phase 6 release dry run finishes
@@ -122,6 +122,10 @@ Desktop installers MUST stay `< 20,000,000 B` (AppImage, which bundles its runti
 #### Scenario: Phase 8 growth checked
 - **WHEN** a Phase 8 release dry run finishes
 - **THEN** each installer is compared with the Phase 7 sizes in `.github/ci/phase-7-installer-sizes.txt`, and growth above `320,000 B` fails the run
+
+#### Scenario: Growth of version 0.1.0 checked
+- **WHEN** `release.yml` runs for version `0.1.0`
+- **THEN** each installer is compared with the Phase 7 sizes in `.github/ci/phase-7-installer-sizes.txt`, and growth above `850,000 B` fails the run
 
 #### Scenario: Missing baseline entry
 - **WHEN** an installer has no entry in the size list

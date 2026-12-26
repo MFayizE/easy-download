@@ -344,9 +344,9 @@ jobs:
             fi
             before="$(awk -v p="$PLATFORM_KEY" -v e="${SAFE_NAME##*.}" '$1 == p && $2 == e { print $3 }' .github/ci/phase-7-installer-sizes.txt | tr -d '\r')"
             [ -n "$before" ] || { echo "::error::no Phase 7 size for ${SAFE_NAME} on ${PLATFORM_KEY}"; exit 1; }
-            echo "Growth of ${SAFE_NAME} since Phase 7: ${before} -> ${SZ} bytes = $((SZ - before)) (limit 320000)"
-            if [ $((SZ - before)) -gt 320000 ]; then
-              echo "::error::${SAFE_NAME} grew by $((SZ - before)) bytes since Phase 7 (limit 320000)"
+            echo "Growth of ${SAFE_NAME} since Phase 7: ${before} -> ${SZ} bytes = $((SZ - before)) (limit 850000)"
+            if [ $((SZ - before)) -gt 850000 ]; then
+              echo "::error::${SAFE_NAME} grew by $((SZ - before)) bytes since Phase 7 (limit 850000)"
               exit 1
             fi
             cp "$f" "$OUT/${SAFE_NAME}"

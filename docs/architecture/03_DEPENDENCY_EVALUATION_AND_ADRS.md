@@ -373,6 +373,7 @@
 - **Status:** `ACCEPTED` (`R-8.1`–`R-8.5`)
 - **Decision:** the product is named Downdeck. All identifiers changed once, before the first release, without migration or aliases. Reverse-DNS identifiers start with `io.github.mfayize.downdeck`, because the project owns no domain. A CI guard refuses former names. Desktop and Web bundle one Latin subset of `Manrope` (OFL-1.1, `<= 40,000 B`); the extension uses system fonts. Desktop verifies receipts by running its bundled daemon once, so it links no signature library.
 - **Budgets:** installers `< 20,000,000 B` with at most `320,000 B` growth over Phase 7 (replaces the Phase 7 limit of ADR-039); `arm64` image `<= 49,000,000 B` (was `48,504,871 B`; the bundled font, icons and licences need the space); all other limits unchanged; no Rust crate added.
+- **Amendment for version 0.1.0 (2026-12-26, decided by the owner):** at most `850,000 B` growth over Phase 7 instead of `320,000 B`. The redesign, the helpers and the browser extension inside the application need the space; the largest growth measured was `810,902 B` (the macOS installer for Intel processors). The limit of `20,000,000 B` for each installer stays.
 - **Consequences:** data, keys, plugins and receipts of development builds are not accepted. Decisions of earlier ADRs stay in force under the new names.
 
 > ADR-017…ADR-026 (Phases 4–5) are recorded in the archived OpenSpec change designs (`openspec/changes/archive/*-phase-4-*`, `*-phase-5-multi-protocol`).
