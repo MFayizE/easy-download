@@ -85,11 +85,15 @@ async fn a_queue_holds_its_downloads_and_no_others() {
     };
     set(&bed, vec![one.clone(), closed.clone()]).await;
 
-    // Moved while they run: the first keeps its place, the second waits for it.
+    // Moved while they run: the first has the only place, the second waits for it. The first goes
+    // through the closed queue, because its old run still counts as running while it ends, and of
+    // two that end together either can be the first in the line.
     let first = bed.add(&server, "first.bin", 1).await;
     let second = bed.add(&server, "second.bin", 1).await;
     let free = bed.add(&server, "free.bin", 1).await;
     let held = bed.add(&server, "held.bin", 1).await;
+    bed.client.resume(&first, to("closed")).await.unwrap();
+    bed.until(&first, DownloadState::Queued, LONG).await;
     bed.client.resume(&first, to("one")).await.unwrap();
     bed.until(&first, DownloadState::Running, LONG).await;
     bed.client.resume(&second, to("one")).await.unwrap();
