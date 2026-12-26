@@ -152,7 +152,7 @@ describe("the window that asks where to save", () => {
     expect(await screen.findByText("4.0 MiB, 25% loaded")).toBeTruthy();
   });
 
-  it("changes nothing on Escape, and shows why a file was not saved", async () => {
+  it("shows why a file was not saved, and cancels the download on Escape", async () => {
     render(SavePrompt);
     const name = await screen.findByRole("textbox", { name: "File name" });
     await fireEvent.input(name, { target: { value: "a/b" } });
@@ -160,9 +160,8 @@ describe("the window that asks where to save", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect((await screen.findByRole("alert")).textContent).toBe("This file name cannot be used.");
     await fireEvent.keyDown(window, { key: "Escape" });
-    expect(sent("finish_save_prompt")[1]).toEqual({
-      args: { items: [{ id: "a", filename: "film.mp4" }], folder: null, stopAsking: false },
-    });
+    expect(sent("finish_save_prompt")).toHaveLength(1);
+    expect(sent("discard_save_prompt")).toHaveLength(1);
   });
 
   it("cancels a download, and names it when a finished file would be deleted", async () => {

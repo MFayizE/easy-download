@@ -51,7 +51,9 @@ export const SECTIONS = [
       { id: "sqlite", label: "Synchronous database writes", words: "advanced sqlite full power loss" },
       { id: "schedule", label: "Weekly schedule", words: "7x24 time night throttling adaptive" },
       { id: "dns", label: "DNS over HTTPS", words: "doh resolver cloudflare quad9" },
+      { id: "proxy", label: "Proxy", words: "socks5 http server company work tor" },
       { id: "interface", label: "Network interface and VPN kill switch", words: "bind adapter" },
+      { id: "dht", label: "Peers for torrents (DHT)", words: "magnet bittorrent share seed privacy" },
       { id: "connection-check", label: "Connection check", words: "diagnostics latency test" },
     ],
   },
@@ -84,7 +86,7 @@ export const SECTIONS = [
     icon: "shield",
     items: [
       { id: "scan", label: "Virus checks", words: "antivirus av virustotal malware scan" },
-      { id: "credentials", label: "Credential vault", words: "password token s3 github ssh sftp ftp" },
+      { id: "credentials", label: "Credential vault", words: "password token s3 github ssh sftp ftp login sites sign in" },
       { id: "receipt", label: "Verify a receipt", words: "proof checksum tamper" },
       { id: "keys", label: "Signing keys", words: "minisign publisher signature" },
       { id: "host-keys", label: "SFTP server keys", words: "advanced tofu known_hosts fingerprint" },

@@ -7,6 +7,7 @@ import { basename, join, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkCss, checkFontAndNotices, FONT_LIMIT } from "../../web/scripts/check-bundle-size.mjs";
 
+const WINDOWS = ["drop-basket.html", "index.html", "progress.html", "save.html"];
 const LIMITS = { ".js": 120_000, ".css": 20_000 };
 const root = fileURLToPath(new URL("../dist/", import.meta.url));
 const walk = (dir) =>
@@ -56,8 +57,13 @@ for (const page of pages) {
     if (!ok) failed = true;
   }
 }
-if (pages.length === 0 || unused.size > 0) {
-  console.error(`FAIL no window loads these files: ${[...unused].join(", ") || "no page found"}`);
+if (unused.size > 0) {
+  console.error(`FAIL no window loads these files: ${[...unused].join(", ")}`);
+  failed = true;
+}
+const missing = WINDOWS.filter((name) => !pages.some((page) => basename(page) === name));
+if (missing.length > 0) {
+  console.error(`FAIL the build has no page for: ${missing.join(", ")}`);
   failed = true;
 }
 const sizes = walk(root).map((p) => ({ path: p.replace(/\\/g, "/").split("/dist/")[1], size: statSync(p).size }));

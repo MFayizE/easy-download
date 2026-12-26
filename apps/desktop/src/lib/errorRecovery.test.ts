@@ -18,6 +18,8 @@ describe("what to do about a download that needs the user", () => {
     expect(title(full)).toBe("The disk is full");
     expect(title({ errorCode: "LOCAL_FILE_CORRUPTED" })).toMatch(/checksum/);
     expect(title({ errorCode: "VPN_KILL_SWITCH_TRIGGERED" })).toMatch(/network/);
+    const login = "https://files.example asks for a name and a password";
+    expect(title({ errorCode: "UNAUTHORIZED", errorMessage: login })).toMatch(/a password/);
   });
 
   it("reads the answer of the server when there is no telling code", () => {

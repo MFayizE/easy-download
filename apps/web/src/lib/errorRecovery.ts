@@ -37,6 +37,10 @@ const BY_CODE: Partial<Record<string, Recovery>> = {
     title: "The link leads into your own network",
     text: "A website can use this to reach your devices. If it is your own server, add the link again and allow it under “Advanced”.",
   },
+  UNAUTHORIZED: {
+    title: "The site asks for a name and a password",
+    text: "Choose “Sign in…” in Downdeck. The download then goes on.",
+  },
   VPN_KILL_SWITCH_TRIGGERED: {
     title: "The chosen network is gone",
     text: "The kill switch stopped the download, because your VPN or network interface is off.",

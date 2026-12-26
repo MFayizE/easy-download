@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/sv
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockActions, noWork } from "./__fixtures__/details";
 import AddUrlDialog from "./components/dialogs/AddUrlDialog.svelte";
-import LimitDialog from "./components/dialogs/LimitDialog.svelte";
+import ChangeDialog from "./components/dialogs/ChangeDialog.svelte";
 import DownloadTable from "./components/list/DownloadTable.svelte";
 import { Deck } from "./deck.svelte";
 import { Notices } from "./notices.svelte";
@@ -231,7 +231,7 @@ describe("the menu", () => {
 describe("the speed limit of a download", () => {
   const open = (rows: DownloadRow[]) => {
     const onClose = vi.fn();
-    render(LimitDialog, { rows, onSaved: vi.fn(), onClose });
+    render(ChangeDialog, { rows, onSaved: vi.fn(), onClose });
     return onClose;
   };
 

@@ -2,14 +2,21 @@
   import BrandMark from "../../brand/BrandMark.svelte";
   import { api } from "../../ipc";
   import { anchor } from "../../settingsIndex";
+  import type { NewVersion } from "../../newVersion.svelte";
   import { Task } from "../../task.svelte";
   import type { AppInfoView, PortableStatus, UpdateCheckView } from "../../types";
+  import SwitchRow from "./SwitchRow.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
   let {
     portable,
+    newVersion,
     onOpenShortcuts,
-  }: { portable: PortableStatus | null; onOpenShortcuts: () => void } = $props();
+  }: {
+    portable: PortableStatus | null;
+    newVersion: NewVersion;
+    onOpenShortcuts: () => void;
+  } = $props();
 
   let info = $state.raw<AppInfoView | null>(null);
   let update = $state.raw<UpdateCheckView | null>(null);
@@ -26,7 +33,11 @@
     updating.run("Could not check for updates.", async () => {
       downloaded = false;
       update = null;
-      update = await api.checkForUpdates();
+      await newVersion.look();
+      if (!newVersion.found) return "This is the newest version.";
+      // Only a build with the key for it can load and check an update itself.
+      const signed = await api.checkForUpdates();
+      if (signed.updateAvailable) update = signed;
     });
 
   const download = () =>
@@ -70,11 +81,29 @@
 
 <section class="panel" id={anchor("updates")}>
   <h3>Updates</h3>
+  <SwitchRow
+    label="Tell me about new versions"
+    hint="Asks GitHub once a day for the newest version. Nothing is installed by itself."
+    checked={newVersion.on}
+    onChange={(on) => newVersion.setOn(on)}
+  />
   <div class="inline">
     <button type="button" class="btn" disabled={updating.busy} onclick={() => void check()}>
       Check for updates
     </button>
-    {#if update?.updateAvailable}
+    {#if newVersion.found}
+      {@const version = newVersion.found}
+      <span role="status">Downdeck {version} is available.</span>
+      <button
+        type="button"
+        class="btn"
+        onclick={() =>
+          void updating.run("The page could not be opened.", () => api.openReleasePage(version))}
+      >
+        What is new
+      </button>
+    {/if}
+    {#if update}
       <button
         type="button"
         class="btn primary"
@@ -99,7 +128,6 @@
     {/if}
   </div>
   <TaskMessage task={updating} />
-  {#if update}<p class="hint" role="status">{update.message} (key: {update.keyStatus})</p>{/if}
 </section>
 
 <section class="panel" id={anchor("shortcuts")}>
@@ -123,6 +151,7 @@
   </dl>
   <p class="hint">
     The full texts are in the <code>licenses</code> folder of the installation. Downdeck collects no
-    usage data and contacts no server while it is idle.
+    usage data. While it is idle, it contacts no server but GitHub, once a day, for the number of the
+    newest version. You can switch this off above.
   </p>
 </section>

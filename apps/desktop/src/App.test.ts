@@ -179,14 +179,26 @@ describe("App shell (M2.3)", () => {
     expect(await screen.findByRole("alertdialog")).toBeTruthy();
     expect(screen.getByText("Delete the file?")).toBeTruthy();
 
-    await fireEvent.click(
-      within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete" }),
-    );
-    await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith("delete_download", {
-        args: { id: sampleRow.id, deleteFile: true },
-      });
+    const confirm = (name: string) =>
+      fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name }));
+    const base = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (cmd: string, payload?: { args: { trash?: boolean } }) => {
+      if (cmd === "delete_download" && payload?.args.trash) {
+        throw { kind: "api", status: 422, code: "CONFLICT", message: "no recycle bin" };
+      }
+      return base?.(cmd, payload);
     });
+    await confirm("Delete");
+    // Without a recycle bin nothing is deleted before a second question.
+    expect(await screen.findByText("Delete the file for good?")).toBeTruthy();
+    const deleted = () =>
+      invokeMock.mock.calls.filter(([cmd]) => cmd === "delete_download").map(([, payload]) => payload);
+    expect(deleted()).toEqual([{ args: { id: sampleRow.id, trash: true } }]);
+    await confirm("Delete for good");
+    await waitFor(() =>
+      expect(deleted()[1]).toEqual({ args: { id: sampleRow.id, deleteFile: true } }),
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
   it("shows Finalizing with a percentage while a stream is assembled (M7.1)", async () => {

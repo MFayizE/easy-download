@@ -13,6 +13,7 @@
     stateTone,
   } from "../../format";
   import { canCancel, canOpen, canPause, canResume } from "../../rowState";
+  import { torrentWork } from "../../torrents";
   import type { ProgressEntry, SegmentProgressView, SegmentViewDto } from "../../types";
   import StatusCell from "../list/StatusCell.svelte";
   import Connections from "./Connections.svelte";
@@ -75,6 +76,7 @@
   const headline = $derived.by(() => {
     if (doing) return shortWork(doing);
     if (complete) return "Complete";
+    if (torrentWork(row)) return torrentWork(row);
     if (running && percent !== null) return `${percent}%`;
     if (running) return row.downloadedBytes > 0 ? "Downloading" : "Starting…";
     return percent !== null && row.state === "Paused" ? `${label} at ${percent}%` : label;

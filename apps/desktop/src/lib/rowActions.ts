@@ -1,5 +1,6 @@
 import type { IconName } from "./brand/icons";
 import type { MenuItem } from "./components/Menu.svelte";
+import { isTorrent } from "./fileKind";
 import {
   canCancel,
   canConvert,
@@ -11,7 +12,10 @@ import {
   canRefresh,
   canRelink,
   canResume,
+  canStartAgain,
+  loginSite,
 } from "./rowState";
+import { isShared } from "./torrents";
 import type { DownloadRow, LinePlace, QueueDto } from "./types";
 
 /** What the list, its menu and the toolbar can do. The main window provides it. */
@@ -20,6 +24,8 @@ export interface RowActions {
   togglePause: (row: DownloadRow) => void;
   pause: (ids: string[]) => void;
   resume: (ids: string[]) => void;
+  /** Loads complete or cancelled ones once more. */
+  again: (ids: string[]) => void;
   open: (id: string) => void;
   reveal: (id: string) => void;
   refresh: (row: DownloadRow) => void;
@@ -35,9 +41,14 @@ export interface RowActions {
   arrange: (ids: string[], place: LinePlace) => void;
   /** Asks for the speed limit first. */
   limit: (rows: DownloadRow[]) => void;
+  /** Asks first how much of these torrents goes to others. */
+  share: (rows: DownloadRow[]) => void;
+  stopSharing: (rows: DownloadRow[]) => void;
+  /** Asks for the name and the password first. */
+  signIn: (rows: DownloadRow[]) => void;
   copyUrls: (rows: DownloadRow[]) => void;
   cancel: (ids: string[]) => void;
-  /** With `deleteFile` the user is asked first. */
+  /** With `deleteFile` the user is asked first, and the files go to the recycle bin. */
   remove: (ids: string[], deleteFile: boolean) => void;
 }
 
@@ -57,12 +68,16 @@ export type CommandId =
   | "skip"
   | "convert"
   | "stop"
+  | "signIn"
   | "resume"
+  | "again"
   | "pause"
   | "queue"
   | "soonest"
   | "latest"
   | "limit"
+  | "share"
+  | "unshare"
   | "refresh"
   | "relink"
   | "handOff"
@@ -128,13 +143,20 @@ export function commandsFor(
   const media = one.filter((r) => canConvert(r) && idle(r));
   add("convert", "Convert or cut…", "video", media, each(actions.convert));
   add("stop", "Stop this work", "stop", busy, actions.stopWork);
+  add("signIn", "Sign in…", "shield", rows.filter(loginSite), actions.signIn, true);
   add("resume", resume, "play", resumable, byId(actions.resume), true);
   add("pause", "Pause#", "pause", pausable, byId(actions.pause), resumable.length === 0);
+  const ended = rows.every(canStartAgain) ? rows : [];
+  add("again", "Download# again", "download", ended, byId(actions.again));
   const waiting = rows.filter((r) => r.state === "Queued");
   const arrange = (place: LinePlace) => byId((which) => actions.arrange(which, place));
   add("soonest", "Download# first", "chevron-up", [...waiting, ...resumable], arrange("first"));
   add("latest", "Download# last", "chevron-down", waiting, arrange("last"));
   add("limit", "Limit speed#…", "speed", rows.filter(canCancel), actions.limit);
+  const torrents = rows.filter((r) => isTorrent(r) && r.state !== "Cancelled");
+  const shared = torrents.filter((r) => r.state === "Completed" && isShared(r));
+  add("unshare", "Stop sharing#", "stop", shared, actions.stopSharing, true);
+  add("share", "Share# with others…", "torrent", torrents, actions.share);
   add("queue", "Move# to queue…", "layers", queueable, actions.moveToQueue);
   add("refresh", "New link…", "refresh", one.filter(canRefresh), each(actions.refresh));
   add("relink", "Locate file…", "link", one.filter(canRelink), each(actions.relink));

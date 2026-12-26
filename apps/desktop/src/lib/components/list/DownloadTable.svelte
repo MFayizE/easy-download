@@ -27,6 +27,7 @@
   import type { IconName } from "../../brand/icons";
   import { fileIcon, isTorrent } from "../../fileKind";
   import { lineNote, queueNote } from "../../queues";
+  import { torrentWork } from "../../torrents";
   import { commandsFor, type RowActions, type Work } from "../../rowActions";
   import { canExtract, canOpen, canPause, canResume, isMissing } from "../../rowState";
   import { rowWindow, scrollTopFor } from "../../rowWindow";
@@ -213,6 +214,7 @@
   const sourceOf = (row: DownloadRow): string =>
     [
       siteOf(row),
+      torrentWork(row),
       ...lineNote(row),
       queueNote(row, work.queues),
       work.willExtract(row) ? "Extracted when done" : "",

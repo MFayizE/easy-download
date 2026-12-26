@@ -60,6 +60,7 @@
     "allow-open-log-folder",
     "allow-open-extension-folder",
     "allow-open-extension-store",
+    "allow-open-release-page",
     "allow-list-sidecars",
     "allow-install-sidecar",
     "allow-approve-sidecar-path",

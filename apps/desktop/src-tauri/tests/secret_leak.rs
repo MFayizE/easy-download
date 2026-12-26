@@ -124,6 +124,7 @@ async fn no_token_authorization_pipe_or_socket_path_in_any_view_or_debug_output(
                     DeleteArgs {
                         id: SAMPLE_ID.into(),
                         delete_file: Some(false),
+                        trash: None,
                     },
                 )
                 .await
@@ -593,6 +594,8 @@ fn m44_args_redact_secrets_and_responses_stay_clean() {
             ssh_passphrase: false,
             sftp_password: true,
             ftp_password: false,
+            proxy_password: true,
+            site_logins: vec!["https://example.com".to_owned()],
             memory_only: false,
         },
     };

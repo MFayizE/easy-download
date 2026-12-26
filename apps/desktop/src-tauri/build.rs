@@ -65,6 +65,7 @@ const APP_COMMANDS: &[&str] = &[
     "open_log_folder",
     "open_extension_folder",
     "open_extension_store",
+    "open_release_page",
     "list_sidecars",
     "install_sidecar",
     "approve_sidecar_path",

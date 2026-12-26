@@ -184,6 +184,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::open_log_folder,
             commands::open_extension_folder,
             commands::open_extension_store,
+            commands::open_release_page,
             commands::list_sidecars,
             commands::install_sidecar,
             commands::approve_sidecar_path,

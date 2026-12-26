@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dm_ipc::FileRemoval;
 use dm_platform::AppDirs;
 use downdeck_desktop_lib::commands::{
     AddUrlArgs, CommandError, DeleteArgs, IdArgs, ListDownloadsArgs, RefreshArgs, RelinkArgs,
@@ -342,6 +343,7 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
             queue: None,
             place: None,
             max_bps: None,
+            seed_ratio: None,
         },
     )
     .await
@@ -349,12 +351,13 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
     assert_eq!(pause_all_impl(&sup).await.unwrap().affected, 3);
     assert_eq!(resume_all_impl(&sup).await.unwrap().affected, 2);
 
-    // Delete-file forwarding: plain delete keeps file (false), Shift+Delete removes file (true).
+    // A plain delete keeps the file; the others delete it for good or move it to the bin.
     delete_impl(
         &sup,
         DeleteArgs {
             id: SAMPLE_ID.into(),
             delete_file: None,
+            trash: None,
         },
     )
     .await
@@ -364,13 +367,25 @@ async fn validated_commands_reach_the_daemon_and_invalid_ones_do_not() {
         DeleteArgs {
             id: SAMPLE_ID.into(),
             delete_file: Some(true),
+            trash: None,
+        },
+    )
+    .await
+    .unwrap();
+    delete_impl(
+        &sup,
+        DeleteArgs {
+            id: SAMPLE_ID.into(),
+            delete_file: None,
+            trash: Some(true),
         },
     )
     .await
     .unwrap();
     assert_eq!(
         *mock.daemon.delete_calls.lock().unwrap(),
-        vec![(SAMPLE_ID.to_owned(), false), (SAMPLE_ID.to_owned(), true)]
+        [FileRemoval::Keep, FileRemoval::Delete, FileRemoval::Trash]
+            .map(|removal| (SAMPLE_ID.to_owned(), removal))
     );
 
     // Rejected inputs never reach the daemon.

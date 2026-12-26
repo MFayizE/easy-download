@@ -4,6 +4,7 @@
   import type { BrowserLinks } from "../../browserLinks.svelte";
   import type { Helpers } from "../../helpers.svelte";
   import { api } from "../../ipc";
+  import type { NewVersion } from "../../newVersion.svelte";
   import type { Preferences } from "../../preferences.svelte";
   import {
     anchor,
@@ -35,6 +36,7 @@
     prefs,
     links,
     helpers,
+    newVersion,
     portable,
     powerAction,
     onPowerAction,
@@ -47,6 +49,7 @@
     prefs: Preferences;
     links: BrowserLinks;
     helpers: Helpers;
+    newVersion: NewVersion;
     portable: PortableStatus | null;
     powerAction: SessionPowerAction;
     onPowerAction: (action: SessionPowerAction) => void;
@@ -179,7 +182,7 @@
             {:else if id === "remotes"}
               <RemotesSettings />
             {:else}
-              <AboutSettings {portable} {onOpenShortcuts} />
+              <AboutSettings {portable} {newVersion} {onOpenShortcuts} />
             {/if}
           </section>
         {/if}

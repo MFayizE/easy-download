@@ -166,6 +166,10 @@ pub enum DiscreteEventView {
         status: String,
         message: Option<String>,
     },
+    /// Another window has deleted it. The daemon has no event for this.
+    Removed {
+        id: String,
+    },
 }
 
 /// Single windowed resync payload emitted to the WebView as `"resync"`.

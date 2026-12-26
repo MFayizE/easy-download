@@ -14,6 +14,8 @@
     isCurlCommand,
     isOneSite,
     isOwnNetwork,
+    isVideoList,
+    pageKind,
     readInput,
     splitHosts,
     type InputLine,
@@ -24,10 +26,12 @@
     AddUrlResult,
     ChecksumAlgo,
     FolderChoice,
+    PageVideo,
     QueueDto,
   } from "../../types";
   import Dialog from "../Dialog.svelte";
   import ExtractChoice from "../ExtractChoice.svelte";
+  import ShareChoice from "../ShareChoice.svelte";
   import HeaderEditor from "./HeaderEditor.svelte";
   import StreamPicker from "./StreamPicker.svelte";
 
@@ -35,6 +39,8 @@
     initialText = "",
     queues = [],
     autoExtract = false,
+    hasVideoHelper = true,
+    onGetHelper,
     onClose,
     onAdded,
     onProblem,
@@ -45,6 +51,9 @@
     queues?: readonly QueueDto[];
     /** The settings extract every archive. */
     autoExtract?: boolean;
+    /** yt-dlp is there, which finds the videos of pages. */
+    hasVideoHelper?: boolean;
+    onGetHelper?: () => void;
     onClose: () => void;
     onAdded: (added: AddUrlResult[]) => void;
     /** Something that belongs to an added download did not work. */
@@ -76,6 +85,7 @@
   let ownAllowed = $state(false);
   let ftpAllowed = $state(false);
   let queue = $state(MAIN_QUEUE);
+  let seedRatio = $state(0);
   let extractChosen = $state<boolean | null>(null);
   let password = $state("");
   let asMirrors = $state(false);
@@ -83,6 +93,10 @@
   let variantId = $state<number>();
   let audioId = $state<number>();
   let streamBlocked = $state(false);
+  /** Whether the user wants the video of this page, and not the page. */
+  let videoWish = $state<{ url: string; on: boolean } | null>(null);
+  let video = $state<PageVideo>();
+  let wholeList = $state(false);
 
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -102,16 +116,25 @@
   const single = $derived(lines.length === 1 ? lines[0] : undefined);
   const stream = $derived(single?.kind === "stream" ? single : undefined);
   const good = $derived(lines.filter((l) => !l.problem));
+  const isVideo = (line: InputLine) =>
+    line === single && videoWish?.url === line.text ? videoWish.on : pageKind(line) === "video";
+  const videos = $derived(good.filter(isVideo));
+  const onePage = $derived(single && pageKind(single) ? single : undefined);
   // These belong to web links only: a torrent and a stream check their own parts. Without a link yet,
   // everything is there to fill in.
   const oneSite = $derived(lines.length === 0 || isOneSite(lines));
-  const plainLinks = $derived(oneSite && lines.every((l) => l.kind === "link"));
+  const plainLinks = $derived(
+    oneSite && videos.length === 0 && lines.every((l) => l.kind === "link"),
+  );
   const ownTyped = $derived(good.some((l) => l.kind !== "magnet" && isOwnNetwork(l.text)));
   const own = $derived((ownTyped || ownAllowed) && { allowPrivateNetwork: true });
   const plainFtp = $derived(good.some((l) => /^ftp:/i.test(l.text)));
-  const canPause = $derived(lines.length === 0 || lines.some((l) => l.kind !== "magnet"));
-  const hasFilename = $derived(!!single && !single.problem && single.kind !== "magnet");
-  const sentHeaders = $derived(oneSite ? headersToSend(headers) : []);
+  const magnets = $derived(lines.filter((l) => l.kind === "magnet").length);
+  const canPause = $derived(lines.length === 0 || magnets < lines.length);
+  const hasFilename = $derived(
+    !!single && !single.problem && single.kind !== "magnet" && videos.length === 0,
+  );
+  const sentHeaders = $derived(oneSite && videos.length === 0 ? headersToSend(headers) : []);
   const nameOf = (line: InputLine) =>
     (hasFilename && filename.trim()) || (line.kind === "link" && fileNameOf(line.text)) || "";
   const archives = $derived(good.map(nameOf).filter(isArchive));
@@ -123,6 +146,7 @@
     if (isCurl) return "curl command";
     if (single) {
       if (single.problem) return null;
+      if (videos.length > 0) return "Video";
       return { link: "Link", stream: "Video stream", magnet: "Magnet link" }[single.kind];
     }
     if (lines.length === 0) return null;
@@ -239,9 +263,12 @@
     }
   }
 
-  async function addLine({ text: url, kind }: InputLine): Promise<AddUrlResult> {
+  async function addLine(line: InputLine): Promise<AddUrlResult> {
+    const { text: url, kind } = line;
     const dest = destDir.trim() && { destDir: destDir.trim() };
-    if (kind === "magnet") return api.enqueueTorrent({ magnetOrTorrentB64: url, ...dest, ...own });
+    if (kind === "magnet") {
+      return api.enqueueTorrent({ magnetOrTorrentB64: url, seedRatio, ...dest, ...own });
+    }
     const shared = {
       url,
       // The queue decides when it starts.
@@ -250,6 +277,10 @@
       ...(sentHeaders.length > 0 && { headers: sentHeaders }),
       ...own,
     };
+    if (videos.includes(line)) {
+      const chosen = line === onePage ? { ...video, all: wholeList && isVideoList(url) } : {};
+      return api.enqueueStream({ ...shared, ...offeredFolder(), page: chosen });
+    }
     if (kind === "stream") {
       return api.enqueueStream({
         ...shared,
@@ -281,6 +312,10 @@
     }
     if (plainFtp && !ftpAllowed) {
       error = "Allow the unprotected connection first, or take the link out.";
+      return;
+    }
+    if (videos.length > 0 && !hasVideoHelper) {
+      error = "Set up the helper for videos first.";
       return;
     }
     busy = true;
@@ -441,6 +476,38 @@
     </label>
   {/if}
 
+  {#if onePage}
+    <label class="check">
+      <input
+        type="checkbox"
+        checked={videos.length > 0}
+        onchange={(e) => (videoWish = { url: onePage.text, on: e.currentTarget.checked })}
+      />
+      <span>Load the video of this page</span>
+    </label>
+  {/if}
+  {#if videos.length > 0 && !hasVideoHelper}
+    <div class="message warn" role="status">
+      <span>Downdeck needs the free helper yt-dlp to find videos on pages.</span>
+      <button type="button" class="btn small" onclick={onGetHelper}>Set it up…</button>
+    </div>
+  {:else if onePage && videos.length > 0}
+    {#if isVideoList(onePage.text)}
+      <label class="check">
+        <input type="checkbox" bind:checked={wholeList} />
+        <span>Load all videos of this list</span>
+      </label>
+    {/if}
+    <StreamPicker
+      page
+      url={onePage.text}
+      headers={() => []}
+      {own}
+      bind:video
+      bind:blocked={streamBlocked}
+      {onGetHelper}
+    />
+  {/if}
   {#if stream}
     <StreamPicker
       url={stream.text}
@@ -512,6 +579,9 @@
       onChange={(on) => (extractChosen = on)}
     />
   {/if}
+  {#if magnets > 0}
+    <ShareChoice bind:ratio={seedRatio} />
+  {/if}
   {#if queues.length > 0 && !startPaused}
     <label class="field">
       <span>Queue</span>
@@ -567,11 +637,11 @@
           />
         </label>
       {/if}
-      {#if oneSite}
+      {#if videos.length > 0}
+        <p class="hint">Headers are not sent for the video of a page.</p>
+      {:else if oneSite}
         <HeaderEditor bind:headers />
-      {:else if lines.every((l) => l.kind === "magnet")}
-        <p class="hint">There is nothing to set for a magnet link.</p>
-      {:else}
+      {:else if magnets < lines.length}
         <p class="hint">Headers can be sent when all links go to one website.</p>
       {/if}
       {#if !ownTyped}
@@ -590,16 +660,14 @@
       <label class="check later">
         <input type="checkbox" bind:checked={startPaused} />
         <span>
-          Start paused{lines.some((l) => l.kind === "magnet")
-            ? " (a magnet link always starts at once)"
-            : ""}
+          Start paused{magnets > 0 ? " (a magnet link always starts at once)" : ""}
         </span>
       </label>
     {/if}
     <button type="button" class="btn" onclick={onClose}>
       {addedCount > 0 ? "Close" : "Cancel"}
     </button>
-    <button type="submit" class="btn primary" disabled={busy || (!!stream && streamBlocked)}>
+    <button type="submit" class="btn primary" disabled={busy || streamBlocked}>
       {busy ? "Working…" : action}
     </button>
   {/snippet}

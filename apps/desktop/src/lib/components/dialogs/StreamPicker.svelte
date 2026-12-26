@@ -2,25 +2,36 @@
   import { messageOf } from "../../errors";
   import { formatBytes } from "../../format";
   import { api } from "../../ipc";
-  import type { HeaderDto, StreamInspectView, StreamVariantView } from "../../types";
+  import type { HeaderDto, PageVideo, StreamInspectView, StreamVariantView } from "../../types";
 
   let {
     url,
+    page = false,
     headers,
     own,
     variantId = $bindable(),
     audioId = $bindable(),
+    video = $bindable(),
     blocked = $bindable(false),
+    onGetHelper,
   }: {
     url: string;
+    /** The address is a page with a video. It is read at once. */
+    page?: boolean;
     /** Read when the user asks for the qualities. */
     headers: () => HeaderDto[];
     own: false | { allowPrivateNetwork: boolean };
     variantId?: number | undefined;
     audioId?: number | undefined;
+    /** What was chosen on a page. */
+    video?: PageVideo | undefined;
     /** The stream cannot be downloaded. */
     blocked?: boolean;
+    onGetHelper?: (() => void) | undefined;
   } = $props();
+
+  /** The user may still be typing. */
+  const PAGE_DELAY_MS = 600;
 
   let found = $state<StreamInspectView | null>(null);
   let problem = $state<string | null>(null);
@@ -29,7 +40,9 @@
   // What was found belongs to one address.
   $effect(() => {
     void url;
+    const timer = page ? setTimeout(() => void inspect(), PAGE_DELAY_MS) : undefined;
     return () => {
+      clearTimeout(timer);
       found = null;
       problem = null;
       variantId = audioId = undefined;
@@ -37,12 +50,22 @@
     };
   });
 
+  $effect(() => {
+    const format = found?.variants.find((v) => v.id === variantId)?.format;
+    video = page ? { format, title: found?.title } : undefined;
+  });
+
   async function inspect() {
     const asked = url;
     busy = true;
     problem = null;
     try {
-      const answer = await api.inspectStream({ url: asked, headers: headers(), ...own });
+      const answer = await api.inspectStream({
+        url: asked,
+        headers: headers(),
+        ...own,
+        ...(page && { page }),
+      });
       if (asked !== url) return;
       blocked = !answer.supported;
       if (answer.supported) {
@@ -57,27 +80,28 @@
     } catch (err) {
       if (asked === url) problem = messageOf(err, "The stream could not be read.");
     } finally {
-      busy = false;
+      if (asked === url) busy = false;
     }
   }
 
   function describe(v: StreamVariantView): string {
+    if (v.label) return [v.label, v.bytes && formatBytes(v.bytes)].filter(Boolean).join(" · ");
     const size = v.height ? `${v.height}p` : v.width ? `${v.width} px wide` : "Unknown size";
     const rate = v.bandwidth ? `${(v.bandwidth / 1_000_000).toFixed(1)} Mbit/s` : "";
     return [size, rate, v.codecs, v.supported ? "" : "not supported"].filter(Boolean).join(" · ");
   }
 
   const length = $derived(
-    found?.durationMs ? `${Math.round(found.durationMs / 60_000)} min` : null,
+    found?.durationMs ? `${Math.max(1, Math.round(found.durationMs / 60_000))} min` : null,
   );
 </script>
 
-<div class="stack" role="group" aria-label="Video stream">
+<div class="stack" role="group" aria-label={page ? "Video" : "Video stream"}>
   {#if found}
     <div class="grid2">
       {#if found.variants.length > 0}
         <label class="field">
-          <span>Video quality</span>
+          <span>{page ? "Quality" : "Video quality"}</span>
           <select bind:value={variantId}>
             {#each found.variants as v (v.id)}
               <option value={v.id} disabled={!v.supported}>{describe(v)}</option>
@@ -96,12 +120,26 @@
         </label>
       {/if}
     </div>
-    {#if length || found.estimatedBytes}
+    {#if found.title || length || found.estimatedBytes}
       <p class="hint">
-        {[length, found.estimatedBytes && `about ${formatBytes(found.estimatedBytes)}`]
+        {[
+          found.title,
+          length,
+          found.estimatedBytes && `about ${formatBytes(found.estimatedBytes)}`,
+        ]
           .filter(Boolean)
           .join(" · ")}
       </p>
+    {/if}
+    {#if found.needsFfmpeg}
+      <p class="hint">
+        Better qualities need the free helper FFmpeg.
+        <button type="button" class="btn small" onclick={onGetHelper}>Set it up…</button>
+      </p>
+    {/if}
+  {:else if page}
+    {#if !problem}
+      <p class="hint" role="status">Looking for the video. You can add it already: Downdeck takes the best quality.</p>
     {/if}
   {:else}
     <div class="inline">

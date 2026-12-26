@@ -14,7 +14,8 @@
   import QueueDialog from "./lib/components/dialogs/QueueDialog.svelte";
   import RefreshDialog from "./lib/components/dialogs/RefreshDialog.svelte";
   import RelinkDialog from "./lib/components/dialogs/RelinkDialog.svelte";
-  import LimitDialog from "./lib/components/dialogs/LimitDialog.svelte";
+  import ChangeDialog from "./lib/components/dialogs/ChangeDialog.svelte";
+  import SignInDialog from "./lib/components/dialogs/SignInDialog.svelte";
   import SettingsModal from "./lib/components/settings/SettingsModal.svelte";
   import ShortcutSheetModal from "./lib/components/dialogs/ShortcutSheetModal.svelte";
   import StartScreen from "./lib/components/dialogs/StartScreen.svelte";
@@ -28,10 +29,11 @@
   import { playCompletionChime } from "./lib/chime";
   import { openDialogs } from "./lib/focusTrap";
   import { formatSpeed, formatStateLabel } from "./lib/format";
-  import { Helpers } from "./lib/helpers.svelte";
+  import { Helpers, usable } from "./lib/helpers.svelte";
   import { Inspector } from "./lib/inspector.svelte";
   import { messageOf } from "./lib/errors";
   import { api } from "./lib/ipc";
+  import { NewVersion } from "./lib/newVersion.svelte";
   import { Notices } from "./lib/notices.svelte";
   import { paletteCommands } from "./lib/paletteCommands";
   import { Preferences } from "./lib/preferences.svelte";
@@ -66,6 +68,7 @@
   const inspector = new Inspector();
   const links = new BrowserLinks();
   const helpers = new Helpers(prefs);
+  const newVersion = new NewVersion();
   deck.onChanged = (id) => void inspector.reload(id);
   deck.onExtract = (row) => (extractRows = [row]);
 
@@ -87,8 +90,9 @@
   let extractRows = $state.raw<DownloadRow[]>([]);
   let convertRow = $state.raw<DownloadRow | null>(null);
   let queueRows = $state.raw<DownloadRow[]>([]);
-  let limitRows = $state.raw<DownloadRow[]>([]);
-  let deleteIds = $state<string[] | null>(null);
+  let changing = $state.raw<{ rows: DownloadRow[]; share: boolean } | null>(null);
+  let signInRows = $state.raw<DownloadRow[]>([]);
+  let deletion = $state.raw<{ ids: string[]; forGood: boolean } | null>(null);
   let paletteOpen = $state(false);
   let shortcutsOpen = $state(false);
   let startOpen = $state(false);
@@ -172,6 +176,14 @@
     if (inspector.id && ids.includes(inspector.id)) lookAt(null);
   }
 
+  /** Asks once more about those that no recycle bin can take. */
+  async function deleteFiles(ids: string[], forGood: boolean) {
+    deletion = null;
+    const left = await deck.deleteFiles(ids, forGood);
+    forget(ids.filter((id) => !left.includes(id)));
+    if (left.length > 0) deletion = { ids: left, forGood: true };
+  }
+
   function showDetails(id: string | null) {
     prefs.update({ drawerOpen: id !== null });
     lookAt(id);
@@ -238,6 +250,7 @@
     togglePause: (row) => void deck.togglePause(row),
     pause: (ids) => void deck.pause(ids),
     resume: (ids) => void deck.resume(ids),
+    again: (ids) => void deck.again(ids),
     open: (id) =>
       void api.openFile(id).catch((err: unknown) => {
         notices.show(messageOf(err, "Could not open the file."), "err");
@@ -254,7 +267,10 @@
     convert: (row) => (convertRow = row),
     moveToQueue: (rows) => (queueRows = rows),
     arrange: (ids, place) => void deck.arrange(ids, place),
-    limit: (rows) => (limitRows = rows),
+    limit: (rows) => (changing = { rows, share: false }),
+    share: (rows) => (changing = { rows, share: true }),
+    stopSharing: (rows) => void deck.stopSharing(rows),
+    signIn: (rows) => (signInRows = rows),
     copyUrls: (rows) =>
       void notices.copy(
         rows.map((r) => r.url).join("\n"),
@@ -262,7 +278,7 @@
       ),
     cancel: (ids) => void deck.cancel(ids),
     remove: (ids, deleteFile) => {
-      if (deleteFile) deleteIds = ids;
+      if (deleteFile) deletion = { ids, forGood: false };
       else {
         deck.remove(ids);
         forget(ids);
@@ -399,6 +415,7 @@
       api.onSegments((payload) => inspector.receiveSegments(payload)),
       api.onDownloadEvent((event) => {
         deck.event(event);
+        if (event.type === "removed") forget([event.id]);
         if (event.type === "completed") {
           const { completionSound, quietHours } = loadSoundPrefs();
           playCompletionChime({ enabled: completionSound, quietHours });
@@ -435,6 +452,7 @@
       if (deck.connection.state === "connected" && document.visibilityState === "visible") {
         void deck.loadStats();
         void readDiskSpace();
+        void newVersion.lookIfDue().catch(() => {});
       }
       // The extension can start to work while this window is in view but has no new focus.
       if (document.visibilityState === "visible") void checkBrowsers();
@@ -489,6 +507,25 @@
               onclick={() => prefs.update({ firstRunDismissed: true })}
             >
               <Icon name="close" size={16} />
+            </button>
+          </section>
+        {/if}
+
+        {#if newVersion.shown}
+          {@const version = newVersion.shown}
+          <section class="banner" aria-label="New version">
+            <Icon name="refresh" size={16} />
+            <span>Downdeck {version} is available.</span>
+            <button
+              type="button"
+              class="btn small"
+              onclick={() =>
+                void notices.attempt(api.openReleasePage(version), "The page could not be opened.")}
+            >
+              What is new
+            </button>
+            <button type="button" class="btn ghost small" onclick={() => newVersion.skip()}>
+              Skip this version
             </button>
           </section>
         {/if}
@@ -582,6 +619,11 @@
     initialText={addText}
     queues={deck.queues}
     autoExtract={deck.autoExtract}
+    hasVideoHelper={helpers.rows.length === 0 || usable(helpers.row("yt-dlp"))}
+    onGetHelper={() => {
+      addText = null;
+      settingsAt = "media-tools";
+    }}
     onClose={() => (addText = null)}
     onAdded={(added) => void deck.added(added)}
     onProblem={(message) => notices.show(message, "err")}
@@ -640,11 +682,19 @@
   />
 {/if}
 
-{#if limitRows.length > 0}
-  <LimitDialog
-    rows={limitRows}
+{#if changing}
+  <ChangeDialog
+    {...changing}
     onSaved={() => void deck.load(true)}
-    onClose={() => (limitRows = [])}
+    onClose={() => (changing = null)}
+  />
+{/if}
+
+{#if signInRows.length > 0}
+  <SignInDialog
+    rows={signInRows}
+    onSignedIn={(ids) => void deck.resume(ids)}
+    onClose={() => (signInRows = [])}
   />
 {/if}
 
@@ -663,6 +713,7 @@
     {prefs}
     {links}
     {helpers}
+    {newVersion}
     {portable}
     {powerAction}
     onPowerAction={setPowerAction}
@@ -688,16 +739,13 @@
   />
 {/if}
 
-{#if deleteIds}
-  {@const ids = deleteIds}
+{#if deletion}
+  {@const { ids, forGood } = deletion}
   <DeleteFilesDialog
     count={ids.length}
-    onCancel={() => (deleteIds = null)}
-    onConfirm={() => {
-      void deck.deleteFiles(ids);
-      forget(ids);
-      deleteIds = null;
-    }}
+    {forGood}
+    onCancel={() => (deletion = null)}
+    onConfirm={() => void deleteFiles(ids, forGood)}
   />
 {/if}
 

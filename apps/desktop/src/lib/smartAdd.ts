@@ -47,6 +47,21 @@ function readLine(text: string): InputLine {
   return { text, kind: isStream ? "stream" : "link" };
 }
 
+/** Sites whose links lead to a page with a video and not to a file. yt-dlp knows many more. */
+const VIDEO_SITES =
+  /(^|\.)(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|dai\.ly|twitch\.tv|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|twitter\.com|x\.com|reddit\.com|soundcloud\.com|bilibili\.com|streamable\.com|rumble\.com|odysee\.com)$/;
+
+/** Whether a web link can lead to a page, and whether that page is one of a site for videos. */
+export function pageKind({ text, kind, problem }: InputLine): "video" | "page" | null {
+  const url = kind === "link" && !problem && /^https?:/i.test(text) ? parse(text) : null;
+  if (!url) return null;
+  if (VIDEO_SITES.test(url.hostname)) return "video";
+  return /\/[^/]+\.(?!(html?|php|aspx?|jsp)$)[a-z\d]{1,8}$/i.test(url.pathname) ? null : "page";
+}
+
+/** Whether the address names a list of videos. */
+export const isVideoList = (text: string): boolean => /[?&]list=|\/playlist\b/i.test(text);
+
 /** One entry for each line (expanding batch wildcards like `[01-10]`). Empty and repeated lines do not count. */
 export function readInput(text: string): InputLine[] {
   const rawLines = text

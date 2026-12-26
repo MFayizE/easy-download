@@ -2,6 +2,7 @@
   import { api } from "../../ipc";
   import { Task } from "../../task.svelte";
   import type { VaultConfiguredView } from "../../types";
+  import SavedList from "./SavedList.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
   const SECRETS = [
@@ -37,11 +38,12 @@
     });
   }
 
-  const clear = (kind: string, label: string) =>
-    task.run(`Could not remove: ${label}.`, async () => {
-      await api.vaultDeleteSecret({ kind });
+  /** `site`: the login of this site only. */
+  const clear = (kind: string, name: string, site?: string) =>
+    task.run(`Could not remove: ${name}.`, async () => {
+      await api.vaultDeleteSecret({ kind, ...(site && { label: site }) });
       await readVault();
-      return `Removed: ${label}.`;
+      return `Removed: ${name}.`;
     });
 </script>
 
@@ -95,7 +97,22 @@
   {/each}
 </div>
 
+{#if vault?.site_logins.length}
+  <h4>Logins of sites</h4>
+  <SavedList
+    items={vault.site_logins.map((id) => ({ id }))}
+    nameOf={({ id }) => id}
+    disabled={task.busy}
+    onRemove={({ id }) => clear("site_login", id, id)}
+  />
+{/if}
+
 <style>
+  h4 {
+    margin: var(--sp-4) 0 var(--sp-2);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
+  }
   .secrets {
     display: flex;
     flex-direction: column;

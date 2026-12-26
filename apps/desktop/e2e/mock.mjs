@@ -54,7 +54,11 @@ export function mockTauri(options) {
           speedBps: 9_800_000,
           etaSecs: 123,
         }),
-        row("r3", "debian-13-netinst", "Running", { category: "torrent", etaSecs: 610 }),
+        row("r3", "debian-13-netinst", "Running", {
+          category: "torrent",
+          etaSecs: 610,
+          torrent: { activity: "downloading", uploadedBytes: 0, shareGoalBytes: 0 },
+        }),
         row("r4", "field-recordings.flac", "Queued", { category: "Music", downloadedBytes: 0 }),
         row("r5", "annual-report-2026.pdf", "Paused", {
           category: "Documents",
@@ -214,7 +218,15 @@ export function mockTauri(options) {
       bytesFromPeers: 1000,
       bytesFromWebseeds: 0,
       webseeds: [],
-      peers: [{ addr: "192.0.2.7:6881", bytesDownloaded: 1000, evicted: false }],
+      peers: [
+        {
+          addr: "192.0.2.7:6881",
+          bytesDownloaded: 1000,
+          bytesUploaded: 0,
+          connected: true,
+          evicted: false,
+        },
+      ],
     }),
     get_recent_folders: () => ["D:\\ISOs", "D:\\Media\\Video", "E:\\Work", "E:\\Backup", "F:\\USB"],
     add_url: () => added,
@@ -285,6 +297,8 @@ export function mockTauri(options) {
         ssh_passphrase: false,
         sftp_password: false,
         ftp_password: false,
+        proxy_password: false,
+        site_logins: [],
         memory_only: false,
       },
     }),
@@ -304,6 +318,12 @@ export function mockTauri(options) {
       managed_install: false,
       ...tool,
     })),
+    check_sidecar_update: () => ({
+      installed: "0.1.0",
+      latest: options.newVersion ?? "0.1.0",
+      update_available: options.newVersion !== undefined,
+      download_bytes: 0,
+    }),
     list_remotes: () => [
       { id: "nas", label: "Home server", url: "https://nas.example:8443", pinSha256: "3f".repeat(32) },
     ],

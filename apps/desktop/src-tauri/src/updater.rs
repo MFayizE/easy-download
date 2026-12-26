@@ -10,7 +10,8 @@
 //!    pinned release URL prefix.
 //! 4. Each platform artifact MUST carry a 64-character hexadecimal `sha256` digest that is passed
 //!    to `downdeck-daemon` enqueue + verified before user-confirmed `open_path`.
-//! 5. Zero background auto-checks on startup; updates are checked only when explicitly clicked.
+//! 5. This manifest is fetched only when explicitly clicked. The daily note about a new version reads
+//!    the list of releases on GitHub, through the daemon, and neither loads nor installs anything.
 
 use std::collections::BTreeMap;
 

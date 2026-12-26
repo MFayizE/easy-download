@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use dm_ipc::{ApiError, BearerToken, BoxFuture, DaemonService, IpcClient, IpcEndpoint, serve_ipc};
+use dm_ipc::{
+    ApiError, BearerToken, BoxFuture, DaemonService, FileRemoval, IpcClient, IpcEndpoint, serve_ipc,
+};
 use dm_platform::{AppDirs, resolve_app_dirs_with_env};
 use dm_protocol::receipt::{RECEIPT_SCHEMA, Receipt};
 use dm_protocol::v1::{
@@ -36,7 +38,7 @@ pub struct MockDaemon {
     /// Cancelled by a request to shut down.
     pub ends: std::sync::Mutex<Option<CancellationToken>>,
     pub enqueue_calls: AtomicU32,
-    pub delete_calls: std::sync::Mutex<Vec<(String, bool)>>,
+    pub delete_calls: std::sync::Mutex<Vec<(String, FileRemoval)>>,
     pub last_enqueued_url: std::sync::Mutex<Option<String>>,
     pub last_enqueued: std::sync::Mutex<Option<EnqueueRequest>>,
     pub last_remote: std::sync::Mutex<Option<SavedRemoteCreateRequest>>,
@@ -141,6 +143,7 @@ pub fn sample_summary() -> DownloadSummary {
         max_bps: None,
         queue: None,
         extract: None,
+        torrent: None,
     }
 }
 
@@ -313,9 +316,9 @@ impl DaemonService for MockDaemon {
     fn delete_download(
         &self,
         id: String,
-        delete_file: bool,
+        removal: FileRemoval,
     ) -> BoxFuture<'_, Result<(), ApiError>> {
-        self.delete_calls.lock().unwrap().push((id, delete_file));
+        self.delete_calls.lock().unwrap().push((id, removal));
         Box::pin(async { Ok(()) })
     }
     fn refresh(

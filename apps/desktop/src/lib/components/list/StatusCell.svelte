@@ -4,6 +4,7 @@
   import { shortWork } from "../../checkLabels";
   import { formatPercent, formatStateLabel, stateTone } from "../../format";
   import { isMissing } from "../../rowState";
+  import { torrentWork } from "../../torrents";
   import type { DownloadRow, DownloadState } from "../../types";
 
   /** How far a download is, or what became of it. */
@@ -30,7 +31,9 @@
   const missing = $derived(isMissing(row));
   const tone = $derived(missing ? "warning" : stateTone(row.state));
   const label = $derived(
-    missing ? "File missing" : formatStateLabel(row.state, row.pauseReason, row.errorCode),
+    missing
+      ? "File missing"
+      : (torrentWork(row) ?? formatStateLabel(row.state, row.pauseReason, row.errorCode)),
   );
   const percent = $derived(
     row.totalBytes && PARTLY.includes(row.state)
