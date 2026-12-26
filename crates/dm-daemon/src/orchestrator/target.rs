@@ -135,18 +135,22 @@ impl DownloadManager {
         Ok(others)
     }
 
-    /// `wanted`, with a number when another unfinished download has that name. The caller holds
-    /// `target_lock` until the choice is stored.
+    /// `wanted`, with a number when another unfinished download has that name, and with `chosen`,
+    /// a place of the user, also when a file has it: the windows then show the name that stays.
+    /// Otherwise the end of the download looks for that, because the setting can say "overwrite".
+    /// The caller holds `target_lock` until the choice is stored.
     pub(super) async fn free_target(
         &self,
         id: &str,
         wanted: SafeDestPath,
+        chosen: bool,
     ) -> Result<SafeDestPath, (ErrorCode, String)> {
         let others = self
             .others_partials(id)
             .await
             .map_err(|e| (e.to_error_code(), e.to_string()))?;
-        if !in_use(&others, &wanted) {
+        let taken = in_use(&others, &wanted) || (chosen && wanted.final_path().exists());
+        if !taken {
             return Ok(wanted);
         }
         (1..=999)

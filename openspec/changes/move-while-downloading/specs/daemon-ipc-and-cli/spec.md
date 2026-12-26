@@ -21,7 +21,7 @@ When `relink` with `move_file` names a folder on another volume for a running HT
 
 #### Scenario: Name is taken
 - **WHEN** a file or a partial file of another download has the wanted name
-- **THEN** it stays unchanged and the moved file gets a number
+- **THEN** it stays unchanged, the moved file gets a number at once, and that name does not change again after the download is `Completed`
 
 #### Scenario: The move does not work
 - **WHEN** the chosen volume fails before the switch

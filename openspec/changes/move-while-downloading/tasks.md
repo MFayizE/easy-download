@@ -18,6 +18,7 @@
 
 ## 4. Real program
 
-- [ ] 4.1 Windows 11, two drives, slow local server, choice in the save window.
-- [ ] 4.2 macOS and Linux by hand.
-- [ ] 4.3 Review by the Architect.
+- [x] 4.1 Windows 11, real daemon, two real drives, slow local server: the file left the first drive 0.1 s after the choice, over the same connections, and the complete file has the right bytes. A drive without enough space was refused.
+- [ ] 4.2 The same through the save window of the installed program.
+- [ ] 4.3 macOS and Linux by hand.
+- [ ] 4.4 Review by the Architect.

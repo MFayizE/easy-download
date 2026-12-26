@@ -20,7 +20,7 @@ Before the database gets new progress, both files are written to the disk. An er
 
 ## Names
 
-The second file gets its name under the same lock as a new download. The names of partial files in the database and of moves that run now count as taken. The setting "overwrite" does not count for a place that the user chose.
+The second file gets its name under the same lock as a new download. The names of partial files in the database, of moves that run now and of files that exist count as taken, so the windows show the name with its number from the start. A complete file keeps its number, also when a lower one looks free: that one belongs to a download that still runs. The setting "overwrite" does not count for a place that the user chose.
 
 ## Free space
 

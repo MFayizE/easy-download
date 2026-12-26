@@ -236,7 +236,7 @@ impl DownloadManager {
     ) -> Result<SafeDestPath, String> {
         let choosing = self.target_lock.lock().await;
         let target = self
-            .free_target(id, wanted)
+            .free_target(id, wanted, true)
             .await
             .map_err(|(_, message)| message)?;
         if let Ok(mut moving) = self.moving_to.lock() {
@@ -331,6 +331,11 @@ impl DownloadManager {
         let Ok(wanted) = wanted else {
             return current;
         };
+        // The name is taken, and the file has a number already. A lower one that is free now belongs
+        // to a download that is not complete.
+        if wanted.final_path().exists() && is_numbered(Path::new(&current), &wanted) {
+            return current;
+        }
         match self.move_placed(id, PathBuf::from(&current), wanted).await {
             Ok(path) => path,
             Err(error) => {
@@ -414,6 +419,12 @@ fn like_video(path: &str, current: &str) -> String {
         Some(ending) => with_ending(path, &ending.to_string_lossy()),
         None => path.to_owned(),
     }
+}
+
+/// Whether the file at `path` got a number because the name of `wanted` was taken.
+fn is_numbered(path: &Path, wanted: &SafeDestPath) -> bool {
+    path.parent() == Some(wanted.dest_dir())
+        && (1..=999).any(|n| wanted.numbered(n).final_path() == path)
 }
 
 /// Never overwrites. Another volume needs a copy, which `staged` holds until it is whole.

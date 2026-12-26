@@ -29,6 +29,7 @@ None.
 ## Impact
 
 - **For the Architect:** (1) the disk writer has two new commands, `BeginMove` and `EndMove`. It still is the only owner of the files. (2) `StateChanged` is sent with the same state twice (`Running`, `Running`) after a move, so that the windows read the row again. (3) `dm-platform` has two new calls with `unsafe` on Windows, `same_volume` and `allocated_size`.
+- **Size of the container image:** the image for `arm64` had 23 KB left under its limit of 49,000,000 B. `regex-automata` and `aho-corasick`, which only the routing rules use, are now built for size. The limit stays.
 - **Protocol, routes, extension, crates, npm dependencies:** unchanged.
 
 ## Non-Goals

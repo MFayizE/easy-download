@@ -159,6 +159,19 @@ async fn server(size: u64, connection_bps: u64) -> Server {
     server
 }
 
+/// How much of the file was asked for. What was sent is no measure: near the end a connection takes
+/// over a part of another one, and what the server had sent for it already is lost.
+fn asked_bytes(server: &Server) -> u64 {
+    let mut asked = server.faults.asked.lock().unwrap().clone();
+    asked.sort_unstable();
+    let (mut bytes, mut until) = (0, 0);
+    for (start, end) in asked {
+        bytes += (end + 1).saturating_sub(start.max(until));
+        until = until.max(end + 1);
+    }
+    bytes
+}
+
 fn hurry(server: &Server) {
     server.faults.connection_bps.store(0, Ordering::SeqCst);
 }
@@ -211,12 +224,12 @@ async fn after_a_pause_and_a_restart_it_goes_on_where_it_was_moved_to() {
 
     two.bed.restart().await;
     hurry(&server);
-    server.faults.sent.store(0, Ordering::SeqCst);
+    server.faults.asked.lock().unwrap().clear();
     let resume = two.bed.client.resume(&id, ResumeRequest::default());
     resume.await.expect("resume");
     two.is_whole(&id, &film, 60 * MIB).await;
-    let sent = server.faults.sent.load(Ordering::SeqCst);
-    assert!(sent <= 60 * MIB - kept + MIB, "it began again: {sent}");
+    let again = asked_bytes(&server);
+    assert!(again <= 60 * MIB - kept + MIB, "it began again: {again}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -317,5 +330,44 @@ async fn two_downloads_with_one_name_and_an_old_file_all_keep_their_bytes() {
         assert_eq!(std::fs::metadata(path).unwrap().len(), 60 * MIB);
     }
     assert_eq!(std::fs::read(&film).unwrap(), b"old");
-    assert_eq!(names(folder).len(), 3, "{:?}", names(folder));
+    let mut left = names(folder);
+    left.sort();
+    assert_eq!(left, ["film (1).bin", "film (2).bin", "film.bin"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_complete_file_does_not_take_the_number_of_one_that_still_loads() {
+    let two = Two::new(None).await;
+    let slow = server(60 * MIB, 3 * MIB).await;
+    let quick = server(60 * MIB, 3 * MIB).await;
+    let film = two.on_d("film.bin");
+    let folder = film.parent().unwrap();
+    std::fs::create_dir(folder).unwrap();
+    std::fs::write(&film, b"old").unwrap();
+    let mut ids = Vec::new();
+    for server in [&slow, &quick] {
+        let id = two.add(server, "a.bin", 1).await;
+        two.loaded(&id, MIB).await;
+        two.choose(&id, &film).await.expect("choice");
+        two.moved(&id, folder).await;
+        ids.push(id);
+    }
+    // The list has the name that stays, and the second one is complete first.
+    let shown = two.bed.detail(&ids[0]).await.summary.filename;
+    assert_eq!(shown, "film (1).bin");
+    for (server, id, name) in [
+        (&quick, &ids[1], "film (2).bin"),
+        (&slow, &ids[0], "film (1).bin"),
+    ] {
+        hurry(server);
+        two.bed.until(id, DownloadState::Completed, LONG).await;
+        let path = two.bed.detail(id).await.summary.final_path;
+        assert_eq!(path.as_deref(), folder.join(name).to_str());
+        assert_eq!(
+            std::fs::metadata(folder.join(name)).unwrap().len(),
+            60 * MIB
+        );
+    }
+    let path = two.bed.detail(&ids[1]).await.summary.final_path;
+    assert_eq!(path.as_deref(), folder.join("film (2).bin").to_str());
 }

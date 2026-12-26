@@ -1284,13 +1284,14 @@ impl DownloadManager {
             });
         }
         // The user can choose before the first byte is there.
+        let mut chosen = false;
         if !preserve_existing_dest && let Some(place) = self.chosen_place(id).await {
             if let Err((code, message)) = self.pin_folder(id, place.dest_dir()).await {
                 self.fail_download(id, DownloadState::Probing, code, message, true)
                     .await;
                 return;
             }
-            safe_dest = place;
+            (safe_dest, chosen) = (place, true);
         }
         // Decided once, before anything is written: a job with data stays in its folder.
         if let (false, Some(size)) = (preserve_existing_dest, probe.total_bytes) {
@@ -1331,7 +1332,7 @@ impl DownloadManager {
         }
         let choosing = self.target_lock.lock().await;
         if !preserve_existing_dest {
-            safe_dest = match self.free_target(id, safe_dest).await {
+            safe_dest = match self.free_target(id, safe_dest, chosen).await {
                 Ok(target) => target,
                 Err((code, message)) => {
                     self.fail_download(id, DownloadState::Probing, code, message, false)
