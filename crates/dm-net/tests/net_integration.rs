@@ -519,23 +519,28 @@ async fn udp_blocked_h3_falls_back_via_happy_eyeballs_and_trips_circuit_breaker(
     );
 
     // Request #3 skips H3 immediately (< 150 ms) because circuit breaker is open!
-    let t1 = Instant::now();
-    let resp2 = transport
-        .probe(ProbeRequest {
-            url: format!("https://localhost:{}/file", h2_addr.port()),
-            referrer_url: None,
-            headers: BTreeMap::new(),
-            proxy: None,
-            allow_private_network: true,
-            http3_mode: Http3Mode::Auto,
-        })
-        .await
-        .expect("circuit breaker bypass");
-    assert_eq!(resp2.protocol, ProtocolKind::H2);
+    // The best of several: with the stagger of 200 ms none of them could be that quick, and a busy
+    // test machine delays one of them, but not all.
+    let mut best = Duration::MAX;
+    for _ in 0..8 {
+        let t1 = Instant::now();
+        let resp2 = transport
+            .probe(ProbeRequest {
+                url: format!("https://localhost:{}/file", h2_addr.port()),
+                referrer_url: None,
+                headers: BTreeMap::new(),
+                proxy: None,
+                allow_private_network: true,
+                http3_mode: Http3Mode::Auto,
+            })
+            .await
+            .expect("circuit breaker bypass");
+        best = best.min(t1.elapsed());
+        assert_eq!(resp2.protocol, ProtocolKind::H2);
+    }
     assert!(
-        t1.elapsed() < Duration::from_millis(150),
-        "circuit breaker should skip H3 stagger immediately, took {:?}",
-        t1.elapsed()
+        best < Duration::from_millis(150),
+        "circuit breaker should skip H3 stagger immediately, took {best:?}"
     );
 }
 

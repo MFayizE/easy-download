@@ -338,6 +338,8 @@ test("a WebSocket upgrade from a foreign Origin is refused even with a valid ses
       },
       failOnStatusCode: false,
       maxRedirects: 0,
+      // The daemon closes the connection after a refusal, and the client may just be using it again.
+      maxRetries: 3,
     });
   expect((await upgrade("https://evil.example")).status()).toBe(403);
   expect((await upgrade(`${ORIGIN}.evil.example`)).status()).toBe(403);
