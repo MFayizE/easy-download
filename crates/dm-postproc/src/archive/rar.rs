@@ -16,7 +16,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use dm_platform::{
-    RawMotw, apply_raw_motw, configure_command_process_group, read_origin_or_raw_motw,
+    ProcessTreeGuard, RawMotw, apply_raw_motw, configure_command_process_group,
+    read_origin_or_raw_motw,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -252,6 +253,15 @@ fn run_cancellable(
     .stderr(Stdio::piped());
     configure_command_process_group(&mut cmd);
     let mut child = cmd.spawn()?;
+    let tree = match ProcessTreeGuard::attach(&child) {
+        Ok(tree) => tree,
+        Err(error) => {
+            // Nothing could stop it later.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.into());
+        }
+    };
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         // A program that has ended already says why.
         let _ = stdin.write_all(input.as_bytes());
@@ -283,7 +293,8 @@ fn run_cancellable(
             Ok(())
         };
         if let Err(why) = refused {
-            let _ = child.kill();
+            // With everything it has started, which would keep files open in the staging folder.
+            let _ = tree.terminate_tree();
             let _ = child.wait();
             return Err(why);
         }

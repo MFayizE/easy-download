@@ -29,6 +29,8 @@ use dm_platform::{OriginMetadata, PlatformError, read_origin_or_raw_motw, rename
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::media::private_temp::remove_folder;
+
 pub use beside::{archive_stem, extract_beside, split_part};
 pub use budget::{BombLimitError, ExtractBudget, ExtractLimits};
 pub use multivolume::{MultiVolumeSet, inspect_multivolume};
@@ -184,8 +186,8 @@ impl StagingGuard {
 
 impl Drop for StagingGuard {
     fn drop(&mut self) {
-        if self.active && self.path.exists() {
-            let _ = fs::remove_dir_all(&self.path);
+        if self.active {
+            remove_folder(&self.path);
         }
     }
 }
@@ -459,5 +461,33 @@ fn resolve_archive_source(
         Ok((format, total, Some(reader)))
     } else {
         Ok((format, fs::metadata(&req.archive_path)?.len(), None))
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// As when a program was just stopped: Windows holds its file for a moment longer.
+    #[test]
+    fn the_staging_folder_goes_when_its_file_is_let_go_later() {
+        let dest = tempfile::tempdir().expect("tempdir");
+        let staging = StagingGuard::create_sibling(dest.path()).expect("staging");
+        let held = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(staging.path().join("big.bin"))
+            .expect("file");
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(held);
+        });
+        drop(staging);
+        holder.join().expect("holder");
+        assert_eq!(fs::read_dir(dest.path()).expect("list").count(), 0);
     }
 }

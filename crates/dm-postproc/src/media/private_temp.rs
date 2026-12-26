@@ -34,14 +34,19 @@ impl PrivateTempDir {
 
 impl Drop for PrivateTempDir {
     fn drop(&mut self) {
-        // Windows releases the files of a killed process a moment after it is gone.
-        for _ in 0..20 {
-            match std::fs::remove_dir_all(&self.path) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                _ => return,
+        remove_folder(&self.path);
+    }
+}
+
+/// Removes `path` with everything in it, and tries for three seconds. Windows releases the files of
+/// a killed process a moment after it is gone.
+pub(crate) fn remove_folder(path: &Path) {
+    for _ in 0..60 {
+        match std::fs::remove_dir_all(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                std::thread::sleep(Duration::from_millis(50));
             }
+            _ => return,
         }
     }
 }
