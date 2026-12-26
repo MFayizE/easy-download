@@ -62,6 +62,7 @@ const APP_COMMANDS: &[&str] = &[
     "native_host_install_plan",
     "native_host_install",
     "native_host_uninstall",
+    "open_log_folder",
     "open_extension_folder",
     "open_extension_store",
     "list_sidecars",

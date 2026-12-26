@@ -141,6 +141,7 @@ impl DownloadManager {
             meters.insert(id.to_owned(), Arc::default());
         }
         self.speed_wake.notify_one();
+        self.awake_wake.notify_one();
         if self.current_settings().pause_on_metered {
             self.metered.wake();
         }
@@ -151,6 +152,7 @@ impl DownloadManager {
             meters.remove(id);
         }
         self.speeds.forget(id);
+        self.awake_wake.notify_one();
     }
 
     /// The meter of a running transfer.

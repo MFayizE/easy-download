@@ -450,6 +450,7 @@ pub struct RelinkView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // independent switches, as the daemon sends them
 pub struct SettingsViewDto {
     pub default_dest_dir: String,
     pub max_concurrent_downloads: u8,
@@ -460,6 +461,7 @@ pub struct SettingsViewDto {
     pub overwrite_existing: bool,
     pub sqlite_synchronous_full: bool,
     pub pause_on_metered: bool,
+    pub keep_awake: bool,
     pub overflow_dir: Option<String>,
     pub queues: Vec<QueueDto>,
     pub watch_dir: Option<String>,
@@ -519,6 +521,7 @@ impl From<SettingsView> for SettingsViewDto {
             overwrite_existing: s.overwrite_existing,
             sqlite_synchronous_full: s.sqlite_synchronous_full,
             pause_on_metered: s.pause_on_metered,
+            keep_awake: s.keep_awake,
             overflow_dir: s.overflow_dir,
             queues: s.queues.into_iter().map(QueueDto::from).collect(),
             watch_dir: s.watch_dir,
@@ -540,6 +543,7 @@ pub struct SettingsPatchDto {
     pub overwrite_existing: Option<bool>,
     pub sqlite_synchronous_full: Option<bool>,
     pub pause_on_metered: Option<bool>,
+    pub keep_awake: Option<bool>,
     /// `null` removes the folder.
     #[serde(default, deserialize_with = "dm_protocol::v1::present")]
     pub overflow_dir: Option<Option<String>>,
@@ -1119,6 +1123,7 @@ pub async fn update_settings_impl(
         overwrite_existing: patch.overwrite_existing,
         sqlite_synchronous_full: patch.sqlite_synchronous_full,
         pause_on_metered: patch.pause_on_metered,
+        keep_awake: patch.keep_awake,
         overflow_dir,
         queues: patch
             .queues
@@ -2797,6 +2802,22 @@ pub async fn native_host_install(
 pub struct ExtensionFolderView {
     /// For display and for the clipboard only. No command takes it back.
     pub path: String,
+}
+
+/// Shows the log of the download service in the file manager. Takes nothing from the web view.
+#[tauri::command]
+pub async fn open_log_folder<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    let folder = state.supervisor.logs_dir();
+    let file = folder.join("downdeck.log");
+    let shown = if file.is_file() { file } else { folder };
+    app.opener()
+        .reveal_item_in_dir(&shown)
+        .map_err(|_| CommandError::Internal {
+            message: "The folder with the log could not be opened.".to_owned(),
+        })
 }
 
 /// Writes the extension that the application carries into its folder and shows the folder in the file

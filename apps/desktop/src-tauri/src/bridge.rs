@@ -30,7 +30,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::{Notify, watch};
 
 use crate::commands::{DownloadRow, StatsView};
-use crate::daemon::{Supervisor, public_reason};
+use crate::daemon::{Supervisor, follow_updates, public_reason};
 use crate::notifications::{NotifyKind, send_os_notification};
 use crate::state::AppState;
 
@@ -706,6 +706,7 @@ impl EventBridge {
         let source = Arc::new(IpcBridgeSource {
             supervisor: Arc::clone(&supervisor),
         });
+        tauri::async_runtime::spawn(follow_updates(Arc::clone(&supervisor)));
         let sink = Arc::new(TauriBridgeSink { app, supervisor });
         let notify_bg = Arc::clone(&resync_notify);
         tauri::async_runtime::spawn(async move {

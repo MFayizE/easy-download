@@ -113,6 +113,7 @@ export function mockTauri(options) {
     overwriteExisting: false,
     sqliteSynchronousFull: false,
     pauseOnMetered: false,
+    keepAwake: true,
     queues: options.queues ?? [],
     watchDir: null,
   };

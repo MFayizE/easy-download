@@ -7,6 +7,7 @@
 //! Every `unsafe` block carries an explicit `// SAFETY:` proof.
 
 pub mod acl_check;
+pub mod awake;
 pub mod error;
 #[cfg(feature = "metered")]
 pub mod metered;
@@ -15,6 +16,7 @@ pub mod net;
 pub mod paths;
 pub mod process;
 pub mod startup;
+pub mod trash;
 
 #[cfg(windows)]
 pub mod windows;
@@ -31,6 +33,7 @@ pub mod macos;
 use std::fs::File;
 use std::path::Path;
 
+pub use awake::StayAwake;
 pub use error::PlatformError;
 pub use motw::{
     OriginMetadata, RawMotw, apply_motw, apply_raw_motw, ensure_windows_internet_zone,
@@ -51,6 +54,8 @@ pub use process::{
     ProcessTreeGuard, SystemPowerAction, configure_command_process_group, parent_programs,
     trigger_system_power_action,
 };
+
+pub use trash::move_to_trash;
 
 /// Returns the current local wall-clock `(day_of_week, hour)` using OS timezone/DST rules
 /// (`GetLocalTime` on Windows, `localtime_r` on Unix — zero new crates).

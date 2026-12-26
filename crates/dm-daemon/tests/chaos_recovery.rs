@@ -1280,6 +1280,7 @@ async fn max_concurrent_downloads_keeps_excess_downloads_queued() {
             overflow_dir: None,
             queues: None,
             watch_dir: None,
+            keep_awake: Some(false),
         })
         .await
         .expect("set max_concurrent_downloads=1");

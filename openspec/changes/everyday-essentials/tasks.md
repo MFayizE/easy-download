@@ -2,8 +2,8 @@
 
 ## 1. Daemon and network
 
-- [ ] 1.1 Stay awake. Verify: `cargo test -p dm-platform awake`, on Windows `powercfg /requests`.
-- [ ] 1.2 Log file. Verify: `cargo test -p dm-daemon log`.
+- [x] 1.1 Stay awake. Verify: `cargo test -p dm-platform awake`, on Windows `powercfg /requests`.
+- [x] 1.2 Log file. Verify: `cargo test -p dm-daemon log`.
 - [ ] 1.3 Order of the line. Verify: `cargo test -p dm-daemon line`.
 - [ ] 1.4 Logins of sites, Basic and Digest. Verify: `cargo test -p dm-net login`, `cargo test -p dm-daemon login`.
 - [ ] 1.5 Proxy for everything. Verify: `cargo test -p dm-net proxy`, `cargo test -p dm-daemon proxy`.

@@ -45,6 +45,7 @@ export const SECTIONS = [
       { id: "concurrent", label: "Downloads at the same time", words: "concurrent parallel queue" },
       { id: "connections", label: "Connections per download", words: "segments threads" },
       { id: "metered", label: "Pause on metered connections", words: "hotspot mobile data" },
+      { id: "awake", label: "Keep the computer awake", words: "sleep standby energy power night" },
       { id: "http3", label: "HTTP/3", words: "quic protocol h3" },
       { id: "write-buffer", label: "Write buffer", words: "advanced memory disk cache" },
       { id: "sqlite", label: "Synchronous database writes", words: "advanced sqlite full power loss" },
@@ -103,6 +104,7 @@ export const SECTIONS = [
     icon: "info",
     items: [
       { id: "version", label: "Version", words: "daemon build system portable mode data" },
+      { id: "log", label: "Log", words: "file error fault problem support" },
       { id: "updates", label: "Updates", words: "updater new release installer" },
       { id: "shortcuts", label: "Keyboard shortcuts", words: "f1 keys help" },
       { id: "licenses", label: "Licenses", words: "third-party open source font privacy telemetry" },

@@ -543,6 +543,7 @@ export interface SettingsViewDto {
   overwriteExisting: boolean;
   sqliteSynchronousFull: boolean;
   pauseOnMetered: boolean;
+  keepAwake: boolean;
   /** Used when a new download does not fit in its normal folder. */
   overflowDir?: string | null;
   /** Beside the main queue. */
@@ -572,6 +573,7 @@ export interface SettingsPatchDto {
   overwriteExisting?: boolean;
   sqliteSynchronousFull?: boolean;
   pauseOnMetered?: boolean;
+  keepAwake?: boolean;
   overflowDir?: string | null;
   queues?: QueueDto[];
   watchDir?: string | null;

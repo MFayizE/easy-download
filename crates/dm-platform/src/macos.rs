@@ -191,3 +191,77 @@ pub fn program_of(process: u32) -> Option<std::path::PathBuf> {
     let path = buf.get(..usize::try_from(len).ok()?)?;
     (!path.is_empty()).then(|| std::ffi::OsStr::from_bytes(path).into())
 }
+
+// SAFETY: the signatures of `objc/runtime.h`. `objc_msgSend` is cast to the type of each method
+// before it is called, as the runtime demands.
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_getClass(name: *const libc::c_char) -> *mut libc::c_void;
+    fn sel_registerName(name: *const libc::c_char) -> *mut libc::c_void;
+    fn objc_msgSend();
+    fn objc_autoreleasePoolPush() -> *mut libc::c_void;
+    fn objc_autoreleasePoolPop(pool: *mut libc::c_void);
+}
+#[link(name = "Foundation", kind = "framework")]
+unsafe extern "C" {}
+
+/// `-[NSFileManager trashItemAtURL:resultingItemURL:error:]`
+pub fn move_to_trash(path: &Path) -> Result<(), PlatformError> {
+    type Object = *mut libc::c_void;
+    type Get = unsafe extern "C" fn(Object, Object) -> Object;
+    type GetNumber = unsafe extern "C" fn(Object, Object) -> isize;
+    type MakeUrl =
+        unsafe extern "C" fn(Object, Object, *const libc::c_char, bool, Object) -> Object;
+    type Trash = unsafe extern "C" fn(Object, Object, Object, *mut Object, *mut Object) -> bool;
+    const NO_TRASH: isize = 3328; // NSFeatureUnsupportedError
+
+    let is_dir = std::fs::symlink_metadata(path)?.is_dir();
+    let file = path_to_cstring(path)?;
+    let send: unsafe extern "C" fn() = objc_msgSend;
+    // SAFETY: the classes and methods exist since macOS 10.8, and each cast has the signature of
+    // the method that is called. Objects are used only while the pool holds them, `file` lives
+    // until the end, and a null result is not used.
+    let code = unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let get: Get = std::mem::transmute(send);
+        let get_number: GetNumber = std::mem::transmute(send);
+        let make_url: MakeUrl = std::mem::transmute(send);
+        let trash: Trash = std::mem::transmute(send);
+        let manager = get(
+            objc_getClass(c"NSFileManager".as_ptr()),
+            sel_registerName(c"defaultManager".as_ptr()),
+        );
+        let url = make_url(
+            objc_getClass(c"NSURL".as_ptr()),
+            sel_registerName(
+                c"fileURLWithFileSystemRepresentation:isDirectory:relativeToURL:".as_ptr(),
+            ),
+            file.as_ptr(),
+            is_dir,
+            std::ptr::null_mut(),
+        );
+        let mut error: Object = std::ptr::null_mut();
+        let done = !url.is_null()
+            && trash(
+                manager,
+                sel_registerName(c"trashItemAtURL:resultingItemURL:error:".as_ptr()),
+                url,
+                std::ptr::null_mut(),
+                &raw mut error,
+            );
+        let code = if done {
+            0
+        } else if error.is_null() {
+            -1
+        } else {
+            get_number(error, sel_registerName(c"code".as_ptr()))
+        };
+        objc_autoreleasePoolPop(pool);
+        code
+    };
+    match code {
+        0 => Ok(()),
+        NO_TRASH => Err(PlatformError::Unsupported("recycle bin".to_owned())),
+        code => Err(io::Error::other(format!("trashItemAtURL: error {code}")).into()),
+    }
+}

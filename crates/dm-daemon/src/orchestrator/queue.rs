@@ -120,6 +120,13 @@ impl DownloadManager {
             .is_ok_and(|queue| queue.iter().any(|w| w.id == id))
     }
 
+    /// A download waits for its next try after a network failure.
+    pub(super) fn tries_again(&self) -> bool {
+        self.pending_queue
+            .lock()
+            .is_ok_and(|queue| queue.iter().any(|w| w.not_before.is_some()))
+    }
+
     pub(super) fn drain_queue(self: &Arc<Self>) {
         while !self.shutdown_token.is_cancelled() {
             let Ok(mut running) = self.running.lock() else {

@@ -180,6 +180,7 @@ export const api = {
   nativeHostUninstall: (args: { browsers?: string[]; confirmed: boolean }) =>
     invoke<NativeHostPlanView>("native_host_uninstall", { args }),
 
+  openLogFolder: () => invoke<void>("open_log_folder"),
   openExtensionFolder: () => invoke<{ path: string }>("open_extension_folder"),
   openExtensionStore: (browser: string) => invoke<void>("open_extension_store", { args: { browser } }),
 

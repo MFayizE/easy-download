@@ -213,7 +213,7 @@ fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn is_strictly_newer(current: &str, offered: &str) -> Result<bool, UpdaterError> {
+pub(crate) fn is_strictly_newer(current: &str, offered: &str) -> Result<bool, UpdaterError> {
     let cur = parse_semver(current)?;
     let off = parse_semver(offered)?;
     match (off.major, off.minor, off.patch).cmp(&(cur.major, cur.minor, cur.patch)) {

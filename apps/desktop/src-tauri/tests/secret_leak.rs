@@ -1393,7 +1393,7 @@ async fn app_info_holds_versions_and_no_location() {
         info,
         serde_json::json!({
             "desktopVersion": env!("CARGO_PKG_VERSION"),
-            "daemonVersion": "0.1.0-mock",
+            "daemonVersion": env!("CARGO_PKG_VERSION"),
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "portable": true,

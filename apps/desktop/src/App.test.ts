@@ -118,6 +118,7 @@ describe("App shell (M2.3)", () => {
             overwriteExisting: false,
             sqliteSynchronousFull: false,
             pauseOnMetered: true,
+            keepAwake: true,
           };
         case "list_rules":
         case "list_sidecars":

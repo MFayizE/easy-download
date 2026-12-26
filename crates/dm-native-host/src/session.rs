@@ -1889,6 +1889,8 @@ mod tests {
                     active_downloads: active,
                     insecure: false,
                     supports_allowed_hosts: true,
+                    replaced: false,
+                    can_restart: Some(true),
                 })
             })
         }
@@ -1929,6 +1931,7 @@ mod tests {
                     overwrite_existing: false,
                     sqlite_synchronous_full: false,
                     pause_on_metered: false,
+                    keep_awake: true,
                     overflow_dir: None,
                     queues: Vec::new(),
                     watch_dir: None,

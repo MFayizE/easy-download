@@ -189,7 +189,67 @@ SetFont "Segoe UI" 9
   FunctionEnd
 !macroend
 
+; --- Programs that run --------------------------------------------------------------------------
+; The daemon goes on when the window is closed, and a browser keeps the connector open. Windows does
+; not let anybody write to their files then.
+
+!macro DeckStopDaemon
+  ; The application comes first, because it would start the daemon again.
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  ${If} ${FileExists} "$INSTDIR\downdeck-daemon.exe"
+    ; It writes everything down and ends. Version 0.1.0 does not know this and answers at once.
+    nsExec::Exec /TIMEOUT=20000 '"$INSTDIR\downdeck-daemon.exe" --stop'
+    Pop $0
+  ${EndIf}
+!macroend
+
+; Windows lets a program that runs get another name. The next start of Downdeck deletes it.
+!macro DeckMakeRoom NAME
+  Delete "$INSTDIR\${NAME}.old"
+  ClearErrors
+  Delete "$INSTDIR\${NAME}"
+  ${If} ${Errors}
+    ClearErrors
+    Rename "$INSTDIR\${NAME}" "$INSTDIR\${NAME}.old"
+    ${If} ${Errors}
+      ; The one from the update before runs too.
+      Delete "$INSTDIR\${NAME}.older.old"
+      Rename "$INSTDIR\${NAME}" "$INSTDIR\${NAME}.older.old"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+!macroend
+
+; Ends every program that was started from this file.
+!macro DeckEndFile NAME
+  !insertmacro RestartManager_StartSession $RestartManagerSession
+  ${If} $RestartManagerSession != ""
+    !insertmacro RestartManager_RegisterFile $RestartManagerSession "$INSTDIR\${NAME}"
+    ${If} $0 = 0
+      !insertmacro RestartManager_Shutdown $RestartManagerSession
+    ${EndIf}
+    !insertmacro RestartManager_EndSession $RestartManagerSession
+  ${EndIf}
+!macroend
+
+; The names of DeckMakeRoom too.
+!macro DeckEnd NAME
+  !insertmacro DeckEndFile "${NAME}"
+  !insertmacro DeckEndFile "${NAME}.old"
+  !insertmacro DeckEndFile "${NAME}.older.old"
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro DeckStopDaemon
+  !insertmacro DeckMakeRoom "downdeck-daemon.exe"
+  !insertmacro DeckMakeRoom "downdeck-native-host.exe"
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro DeckStopDaemon
+  !insertmacro DeckEnd "downdeck-daemon.exe"
+  !insertmacro DeckEnd "downdeck-native-host.exe"
+  Delete "$INSTDIR\*.old"
   ; Still there only when Downdeck never started.
   DeleteRegKey HKCU "${MANUPRODUCTKEY}\Helpers"
 !macroend

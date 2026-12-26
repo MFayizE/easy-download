@@ -27,6 +27,7 @@
   let http3Mode = $state<Http3Mode>(saved.http3Mode);
   let sqliteFull = $state(saved.sqliteSynchronousFull);
   let pauseOnMetered = $state(saved.pauseOnMetered);
+  let keepAwake = $state(saved.keepAwake);
 
   let schedule = $state.raw<ScheduleConfigDto | null>(null);
   const loading = new Task();
@@ -50,6 +51,7 @@
       http3Mode,
       sqliteSynchronousFull: sqliteFull,
       pauseOnMetered,
+      keepAwake,
     }}
     {onSave}
   >
@@ -78,6 +80,10 @@
     <label class="check" id={anchor("metered")}>
       <input type="checkbox" bind:checked={pauseOnMetered} />
       <span>Pause on metered connections, such as a mobile hotspot, and go on afterwards</span>
+    </label>
+    <label class="check" id={anchor("awake")}>
+      <input type="checkbox" bind:checked={keepAwake} />
+      <span>Keep the computer awake while something downloads. The screen may still turn off.</span>
     </label>
     <details class="advanced">
       <summary>Advanced</summary>

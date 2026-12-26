@@ -19,6 +19,7 @@ const settings: SettingsViewDto = {
   overwriteExisting: false,
   sqliteSynchronousFull: false,
   pauseOnMetered: false,
+  keepAwake: true,
 };
 
 const postproc = (): PostProcSettingsView => ({
@@ -215,11 +216,13 @@ describe("settings", () => {
     expect(box.checked).toBe(false);
     expect(screen.queryByRole("button", { name: "Save settings" })).toBeNull();
     await fireEvent.click(box);
+    await fireEvent.click(screen.getByRole("checkbox", { name: /computer awake/ }));
     await fireEvent.input(screen.getByLabelText(/^Speed limit/), { target: { value: "2.5" } });
     await fireEvent.click(button("Save settings"));
     await screen.findByText("Settings saved.");
     expect(api.updateSettings).toHaveBeenCalledWith({
       pauseOnMetered: true,
+      keepAwake: false,
       globalMaxBps: 2_500_000,
     });
     expect(props.onChanged).toHaveBeenCalled();

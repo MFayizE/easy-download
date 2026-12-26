@@ -16,6 +16,7 @@
   let downloaded = $state(false);
   const version = new Task();
   const updating = new Task();
+  const log = new Task();
 
   void version.run("The versions could not be read.", async () => {
     info = await api.getAppInfo();
@@ -54,6 +55,17 @@
     {/if}
   </dl>
   {#if portable?.caveat}<p class="message warn">{portable.caveat}</p>{/if}
+  <div class="inline" id={anchor("log")}>
+    <button
+      type="button"
+      class="btn"
+      onclick={() => void log.run("The log could not be shown.", () => api.openLogFolder())}
+    >
+      Show the log
+    </button>
+    <span class="hint">Helps to find a fault. It holds no passwords and no complete links.</span>
+  </div>
+  <TaskMessage task={log} />
 </section>
 
 <section class="panel" id={anchor("updates")}>

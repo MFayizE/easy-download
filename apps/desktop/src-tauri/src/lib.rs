@@ -181,6 +181,7 @@ fn try_run() -> Result<(), Box<dyn std::error::Error>> {
             commands::native_host_install_plan,
             commands::native_host_install,
             commands::native_host_uninstall,
+            commands::open_log_folder,
             commands::open_extension_folder,
             commands::open_extension_store,
             commands::list_sidecars,

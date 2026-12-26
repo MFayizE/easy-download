@@ -13,9 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dm_ipc::{IpcClient, IpcError};
-use dm_platform::{AppDirs, AppMode};
+use dm_platform::{AppDirs, AppMode, SingleInstanceLock};
 use dm_protocol::v1::{HealthResponse, ShutdownRequest};
 use serde::Serialize;
+
+use crate::updater::is_strictly_newer;
 
 /// Upper bound for sidecar startup (`GET /v1/health` polled with bounded backoff).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -23,6 +25,10 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Graceful daemon shutdown budget requested on explicit "quit and stop daemon".
 const SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
+/// So long a daemon from before an update gets to write everything down and to end.
+const END_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often one that was busy is looked at again.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 /// Supervised daemon connection state, emitted to the UI as `daemon-connection`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -46,6 +52,11 @@ pub enum ConnectionState {
 pub trait DaemonSpawner: Send + Sync + 'static {
     /// Starts a detached `downdeck-daemon` for `dirs`' mode. Must not block on daemon readiness.
     fn spawn(&self, dirs: &AppDirs) -> Result<(), SpawnError>;
+
+    /// Whether there is a program to start. Asked before a running daemon is ended for it.
+    fn is_ready(&self) -> bool {
+        true
+    }
 }
 
 /// Failure to launch the sidecar (deliberately carries no path).
@@ -131,6 +142,21 @@ impl DaemonSpawner for SidecarSpawner {
         }
         dm_platform::spawn_detached_background(&exe, &args).map_err(|_| SpawnError::LaunchFailed)
     }
+
+    fn is_ready(&self) -> bool {
+        daemon_binary().is_some()
+    }
+}
+
+/// An update has replaced the programs, but the daemon from before still runs.
+fn is_outdated(health: &HealthResponse) -> bool {
+    health.replaced
+        || is_strictly_newer(&health.daemon_version, env!("CARGO_PKG_VERSION")).unwrap_or(false)
+}
+
+/// A daemon that is too old to say it is ended only while it does nothing.
+fn may_end(health: &HealthResponse) -> bool {
+    health.can_restart.unwrap_or(health.active_downloads == 0)
 }
 
 /// Maps an IPC error to text that is safe to show in the UI (no paths, pipe names, or tokens).
@@ -254,6 +280,10 @@ impl Supervisor {
         &self.dirs.mode
     }
 
+    pub fn logs_dir(&self) -> std::path::PathBuf {
+        self.dirs.logs_dir.clone()
+    }
+
     async fn probe(&self) -> Result<(IpcClient, HealthResponse), IpcError> {
         let client = IpcClient::from_app_dirs(&self.dirs)?;
         let health = tokio::time::timeout(PROBE_TIMEOUT, client.health())
@@ -288,8 +318,10 @@ impl Supervisor {
         };
         self.set(&ConnectionState::Starting, None);
 
-        // 1. Adopt an existing daemon (never spawn a duplicate).
-        if let Ok((client, health)) = self.probe().await {
+        // 1. Adopt an existing daemon (never spawn a duplicate), unless it is from before an update.
+        if let Ok((client, health)) = self.probe().await
+            && !self.end_outdated(&client, &health).await
+        {
             return self.connected(client, &health);
         }
 
@@ -313,6 +345,41 @@ impl Supervisor {
             }
             tokio::time::sleep(delay).await;
             delay = (delay * 2).min(Duration::from_millis(250));
+        }
+    }
+
+    /// Ends a daemon from before an update. `false`: it goes on, because it is current, busy with
+    /// something that would be lost, or does not end.
+    async fn end_outdated(&self, client: &IpcClient, health: &HealthResponse) -> bool {
+        if !is_outdated(health) || !may_end(health) || !self.spawner.is_ready() {
+            return false;
+        }
+        let request = ShutdownRequest {
+            timeout_ms: SHUTDOWN_TIMEOUT_MS,
+        };
+        if client.shutdown(request).await.is_err() {
+            return false;
+        }
+        // It writes everything down first, and gives the lock back last.
+        let lock = self.dirs.lock_path();
+        let deadline = Instant::now() + END_TIMEOUT;
+        while lock.exists() && SingleInstanceLock::try_acquire(&lock).is_err() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        true
+    }
+
+    /// Looks whether a daemon from before an update can be replaced now.
+    pub async fn replace_outdated(&self) {
+        if let Some(client) = self.client()
+            && let Ok(Ok(health)) = tokio::time::timeout(PROBE_TIMEOUT, client.health()).await
+            && is_outdated(&health)
+            && may_end(&health)
+        {
+            self.connect().await;
         }
     }
 
@@ -346,6 +413,37 @@ impl Supervisor {
     }
 }
 
+/// Programs that ran during an update got the ending `.old` from the installer. One that still runs
+/// cannot be deleted, and goes the next time.
+fn remove_old_programs(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("downdeck-")
+            && (name.ends_with(".exe.old") || name.ends_with(".exe.older.old"))
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Replaces a daemon that was busy when the application found it, as soon as that is possible.
+pub async fn follow_updates(supervisor: Arc<Supervisor>) {
+    if cfg!(windows)
+        && let Ok(program) = std::env::current_exe()
+        && let Some(folder) = program.parent()
+    {
+        remove_old_programs(folder);
+    }
+    loop {
+        tokio::time::sleep(LOOK_AGAIN).await;
+        supervisor.replace_outdated().await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -363,6 +461,23 @@ mod tests {
         let sibling = dir.path().join(daemon_file_name());
         fs::write(&sibling, b"x").expect("write");
         assert_eq!(locate_daemon_binary(&exe, None, false), Some(sibling));
+    }
+
+    #[test]
+    fn only_programs_of_an_update_are_removed() {
+        let dir = TempDir::new().expect("tempdir");
+        let names = [
+            "downdeck-daemon.exe",
+            "downdeck-daemon.exe.old",
+            "downdeck-native-host.exe.older.old",
+            "notes.old",
+        ];
+        for name in names {
+            fs::write(dir.path().join(name), b"x").expect("write");
+        }
+        remove_old_programs(dir.path());
+        let left = names.map(|name| dir.path().join(name).exists());
+        assert_eq!(left, [true, false, false, true]);
     }
 
     #[test]

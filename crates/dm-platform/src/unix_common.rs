@@ -68,10 +68,9 @@ pub fn current_euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// Returns current local wall-clock `(day_of_week, hour)` where
-/// `day_of_week` is `0 = Monday .. 6 = Sunday` and `hour` is `0..=23`.
-/// Automatically respects OS timezone and DST rules via thread-safe `localtime_r`.
-pub fn local_weekday_hour() -> (u8, u8) {
+/// The wall-clock time of now. Respects the time zone of the system through the thread-safe
+/// `localtime_r`.
+fn local_now() -> Option<libc::tm> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
@@ -80,11 +79,33 @@ pub fn local_weekday_hour() -> (u8, u8) {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: `t` and `tm` are valid aligned stack pointers; `localtime_r` is thread-safe.
     let res = unsafe { libc::localtime_r(&raw const t, &raw mut tm) };
-    if res.is_null() {
+    (!res.is_null()).then_some(tm)
+}
+
+/// Returns current local wall-clock `(day_of_week, hour)` where
+/// `day_of_week` is `0 = Monday .. 6 = Sunday` and `hour` is `0..=23`.
+pub fn local_weekday_hour() -> (u8, u8) {
+    let Some(tm) = local_now() else {
         return (0, 0);
-    }
+    };
     // POSIX `tm_wday` is 0=Sunday..6=Saturday -> map to 0=Monday..6=Sunday.
     let dow = u8::try_from((tm.tm_wday + 6).rem_euclid(7)).unwrap_or(0);
     let hour = u8::try_from(tm.tm_hour.rem_euclid(24)).unwrap_or(0);
     (dow, hour)
+}
+
+/// `2026-12-26T18:05:00`
+#[cfg(target_os = "linux")]
+pub(crate) fn local_date_time() -> String {
+    local_now().map_or_else(String::new, |tm| {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        )
+    })
 }

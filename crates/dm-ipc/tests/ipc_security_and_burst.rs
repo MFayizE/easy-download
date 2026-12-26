@@ -46,6 +46,8 @@ impl DaemonService for MockDaemon {
                 active_downloads: 0,
                 insecure: false,
                 supports_allowed_hosts: true,
+                replaced: false,
+                can_restart: Some(true),
             })
         })
     }

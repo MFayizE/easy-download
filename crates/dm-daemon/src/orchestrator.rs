@@ -51,15 +51,18 @@ use crate::protocols_api::{
 use crate::resume::{self, ResumeDescriptor, ResumeKind};
 
 mod after_download;
+mod awake;
 mod convert;
 mod handoff;
 mod place;
 mod policies;
+pub use awake::spawn_awake_watcher;
 pub use policies::spawn_speed_governor;
 pub use queues::spawn_queue_clock;
 pub use watching::spawn_watcher;
 mod queue;
 mod queues;
+mod restart;
 mod speeds;
 mod streams;
 mod target;
@@ -153,6 +156,25 @@ const DOWNLOAD_KEYS: &[&str] = &[
     after_download::POSTPROC_KEY,
 ];
 
+/// The settings of a new installation.
+fn first_settings(default_dest_dir: String) -> SettingsView {
+    SettingsView {
+        default_dest_dir,
+        max_concurrent_downloads: 4,
+        default_max_conns_per_download: 8,
+        write_buffer_mb: 16,
+        global_max_bps: None,
+        http3_mode: Http3Mode::Auto,
+        overwrite_existing: false,
+        sqlite_synchronous_full: false,
+        pause_on_metered: false,
+        overflow_dir: None,
+        queues: Vec::new(),
+        watch_dir: None,
+        keep_awake: true,
+    }
+}
+
 /// Paths of one download, checked by [`DownloadManager::deletable_files`].
 struct DeletableFiles {
     dest_dir: String,
@@ -192,6 +214,8 @@ pub struct DownloadManager {
     plans: unpacking::Plans,
     /// The user chose another watch folder.
     watch_wake: tokio::sync::Notify,
+    awake_wake: tokio::sync::Notify,
+    program: restart::Program,
     /// Failed tries of downloads that wait after a network failure.
     tries: Mutex<HashMap<String, queue::Tries>>,
     /// Makes choosing a partial file and storing the choice one unit.
@@ -245,20 +269,7 @@ impl DownloadManager {
         portable: bool,
         shutdown_token: CancellationToken,
     ) -> Self {
-        let default_settings = SettingsView {
-            default_dest_dir: default_dest_dir.to_string_lossy().into_owned(),
-            max_concurrent_downloads: 4,
-            default_max_conns_per_download: 8,
-            write_buffer_mb: 16,
-            global_max_bps: None,
-            http3_mode: Http3Mode::Auto,
-            overwrite_existing: false,
-            sqlite_synchronous_full: false,
-            pause_on_metered: false,
-            overflow_dir: None,
-            queues: Vec::new(),
-            watch_dir: None,
-        };
+        let default_settings = first_settings(default_dest_dir.to_string_lossy().into_owned());
 
         // `<data>/downloads`, next to `<data>/sidecars`.
         let private_downloads_dir = sidecars_dir.with_file_name("downloads");
@@ -319,6 +330,8 @@ impl DownloadManager {
             queues,
             plans,
             watch_wake: tokio::sync::Notify::new(),
+            awake_wake: tokio::sync::Notify::new(),
+            program: restart::Program::running(),
             tries: Mutex::new(HashMap::new()),
             target_lock: tokio::sync::Mutex::new(()),
             shutdown_token,
@@ -348,6 +361,11 @@ impl DownloadManager {
         manager.sweep_stream_staging().await;
         manager.refresh_speed_limit();
         manager
+    }
+
+    /// The daemon was started with options that only its starter knows.
+    pub fn set_started_by_hand(&self) {
+        self.program.set_started_by_hand();
     }
 
     /// Marks the daemon as serving a plaintext remote listener (`/v1/health` `insecure: true`).
@@ -567,23 +585,9 @@ impl DownloadManager {
     }
 
     fn current_settings(&self) -> SettingsView {
-        self.settings.read().map_or_else(
-            |_| SettingsView {
-                default_dest_dir: ".".to_owned(),
-                max_concurrent_downloads: 4,
-                default_max_conns_per_download: 8,
-                write_buffer_mb: 16,
-                global_max_bps: None,
-                http3_mode: Http3Mode::Auto,
-                overwrite_existing: false,
-                sqlite_synchronous_full: false,
-                pause_on_metered: false,
-                overflow_dir: None,
-                queues: Vec::new(),
-                watch_dir: None,
-            },
-            |g| g.clone(),
-        )
+        self.settings
+            .read()
+            .map_or_else(|_| first_settings(".".to_owned()), |g| g.clone())
     }
 
     fn emit(&self, event: DownloadEvent) {
@@ -629,6 +633,9 @@ impl DownloadManager {
     }
 
     fn emit_state_change(&self, id: &str, from: DownloadState, to: DownloadState) {
+        if from != to {
+            info!(download_id = %id, ?from, ?to, "state");
+        }
         self.emit(DownloadEvent::StateChanged {
             id: id.to_owned(),
             from,
@@ -962,6 +969,7 @@ impl DownloadManager {
                 .await;
             return;
         }
+        info!(download_id = %id, url = %detail.summary.original_url, "download starts");
         if let Some(scheme) = scheme
             && ResumeKind::from_scheme(&scheme).is_some()
         {
@@ -2593,6 +2601,7 @@ impl DownloadManager {
                 Some(message.clone()),
             )
             .await;
+        warn!(download_id = %id, ?code, error = %message, "download failed");
         self.emit_state_change(id, from, DownloadState::Failed);
         self.emit(DownloadEvent::DownloadFailed {
             id: id.to_owned(),
@@ -2751,6 +2760,8 @@ impl DaemonService for DaemonServiceAdapter {
                 active_downloads: active,
                 insecure: mgr.remote_insecure.load(Ordering::SeqCst),
                 supports_allowed_hosts: true,
+                replaced: mgr.program.is_replaced(),
+                can_restart: Some(mgr.can_restart().await),
             })
         })
     }
@@ -3854,6 +3865,9 @@ impl DaemonService for DaemonServiceAdapter {
                 if let Some(v) = patch.pause_on_metered {
                     g.pause_on_metered = v;
                 }
+                if let Some(v) = patch.keep_awake {
+                    g.keep_awake = v;
+                }
                 if let Some(v) = patch.overflow_dir {
                     g.overflow_dir = v;
                 }
@@ -3879,6 +3893,7 @@ impl DaemonService for DaemonServiceAdapter {
                 mgr.queues.set(registry);
             }
             mgr.watch_wake.notify_one();
+            mgr.awake_wake.notify_one();
             mgr.drain_queue();
             debug!("updated daemon global settings");
             Ok(watching::shown(updated))

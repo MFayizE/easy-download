@@ -613,6 +613,7 @@ pub struct RecentFoldersResponse {
 
 /// Response payload for `GET /v1/health`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent facts
 pub struct HealthResponse {
     pub api_version: u32,
     pub daemon_version: String,
@@ -629,6 +630,15 @@ pub struct HealthResponse {
     /// caller that depends on them must check this first.
     #[serde(default)]
     pub supports_allowed_hosts: bool,
+    /// The program file is not the one any more that this daemon was started from: an update has
+    /// replaced it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replaced: bool,
+    /// Another program may end this daemon and start it again, and nothing is lost: no running
+    /// download would begin again, and it was started without options of its own. An older daemon
+    /// omits it, and then nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_restart: Option<bool>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -651,6 +661,7 @@ impl Default for ShutdownRequest {
 
 /// Global daemon settings view returned by `GET /v1/settings`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent facts
 pub struct SettingsView {
     pub default_dest_dir: String,
     pub max_concurrent_downloads: u8,
@@ -673,6 +684,9 @@ pub struct SettingsView {
     /// Lists of links, torrent and metalink files that appear in this folder are loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_dir: Option<String>,
+    /// Keep the computer from going to sleep by itself while something is loaded.
+    #[serde(default = "default_true")]
+    pub keep_awake: bool,
 }
 
 /// Partial update payload for `PUT /v1/settings`.
@@ -701,6 +715,8 @@ pub struct SettingsPatch {
     pub sqlite_synchronous_full: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_on_metered: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_awake: Option<bool>,
     /// An existing folder with an absolute path; `null` removes it, an absent field keeps it.
     #[serde(
         default,

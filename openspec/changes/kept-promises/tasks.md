@@ -2,8 +2,8 @@
 
 ## 1. Update
 
-- [ ] 1.1 `downdeck-daemon --stop`, `replaced` and `restart_loses_progress`. Verify: `cargo test -p dm-daemon`.
-- [ ] 1.2 The application replaces an outdated background program. Verify: `cargo test --lib daemon` in `apps/desktop/src-tauri`.
+- [x] 1.1 `downdeck-daemon --stop`, `replaced` and `can_restart`. Verify: `cargo test -p dm-daemon`.
+- [x] 1.2 The application replaces an outdated background program. Verify: `cargo test --lib daemon` in `apps/desktop/src-tauri`.
 - [ ] 1.3 Installer and uninstaller. Verify: install version 0.1.0, start a download, install the new one in the same folder: new files, new process, the download goes on.
 
 ## 2. Speed limit of one download

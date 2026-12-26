@@ -79,7 +79,7 @@ async fn existing_daemon_is_adopted_and_never_duplicated() {
     assert_eq!(
         state,
         ConnectionState::Connected {
-            daemon_version: "0.1.0-mock".into(),
+            daemon_version: env!("CARGO_PKG_VERSION").into(),
             portable: true
         }
     );
@@ -121,6 +121,46 @@ async fn absent_daemon_triggers_exactly_one_sidecar_spawn_then_connects() {
     // A second connect() adopts the now-running daemon; still exactly one spawn.
     let again = sup.connect().await;
     assert!(matches!(again, ConnectionState::Connected { .. }));
+    assert_eq!(spawner.calls.load(Ordering::SeqCst), 1);
+    if let Some(cancel) = spawner.started.lock().unwrap().as_ref() {
+        cancel.cancel();
+    }
+}
+
+#[tokio::test]
+async fn a_daemon_from_before_an_update_is_replaced_when_nothing_is_lost() {
+    let old = start_mock(true, 1).await;
+    let spawner = Arc::new(StartsMockSpawner {
+        calls: AtomicU32::new(0),
+        started: Mutex::new(None),
+        portable_seen: Mutex::new(None),
+    });
+    let (sup, _) = supervisor(old.dirs.clone(), spawner.clone(), Duration::from_secs(5));
+    let version = |state: ConnectionState| match state {
+        ConnectionState::Connected { daemon_version, .. } => daemon_version,
+        other => panic!("not connected: {other:?}"),
+    };
+
+    // A newer one, and one that is busy: with a word about it, and without one as in 0.1.0.
+    for (has, can_restart) in [
+        ("99.0.0", Some(true)),
+        ("0.0.9", Some(false)),
+        ("0.0.9", None),
+    ] {
+        *old.daemon.version.lock().unwrap() = has.to_owned();
+        *old.daemon.can_restart.lock().unwrap() = can_restart;
+        assert_eq!(version(sup.connect().await), has);
+        sup.replace_outdated().await;
+        assert_eq!(version(sup.state()), has);
+    }
+    assert_eq!(old.daemon.shutdown_calls.load(Ordering::SeqCst), 0);
+
+    // The download has ended.
+    *old.daemon.ends.lock().unwrap() = Some(old.shutdown.clone());
+    old.daemon.active_downloads.store(0, Ordering::SeqCst);
+    sup.replace_outdated().await;
+    assert_eq!(version(sup.state()), env!("CARGO_PKG_VERSION"));
+    assert_eq!(old.daemon.shutdown_calls.load(Ordering::SeqCst), 1);
     assert_eq!(spawner.calls.load(Ordering::SeqCst), 1);
     if let Some(cancel) = spawner.started.lock().unwrap().as_ref() {
         cancel.cancel();
