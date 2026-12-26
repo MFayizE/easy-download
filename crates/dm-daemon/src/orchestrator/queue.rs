@@ -122,10 +122,10 @@ impl DownloadManager {
 
     pub(super) fn drain_queue(self: &Arc<Self>) {
         while !self.shutdown_token.is_cancelled() {
+            let Ok(mut running) = self.running.lock() else {
+                break;
+            };
             let next = {
-                let Ok(running) = self.running.lock() else {
-                    break;
-                };
                 if running.len() >= self.max_running() {
                     break;
                 }
@@ -141,7 +141,7 @@ impl DownloadManager {
             let Some(next) = next else {
                 break;
             };
-            self.start_runner_now(next.id, next.restart_from_zero);
+            self.start_registered(&mut running, next.id, next.restart_from_zero);
         }
     }
 
@@ -165,13 +165,13 @@ impl DownloadManager {
 
     /// Starts a download now, or puts it in the line when it has no place.
     pub(super) fn spawn_download_runner(self: &Arc<Self>, id: String, restart_from_zero: bool) {
+        let Ok(mut running) = self.running.lock() else {
+            return;
+        };
+        if running.contains_key(&id) {
+            return;
+        }
         {
-            let Ok(running) = self.running.lock() else {
-                return;
-            };
-            if running.contains_key(&id) {
-                return;
-            }
             let Ok(mut queue) = self.pending_queue.lock() else {
                 return;
             };
@@ -189,7 +189,7 @@ impl DownloadManager {
             }
             queue.retain(|w| w.id != id);
         }
-        self.start_runner_now(id, restart_from_zero);
+        self.start_registered(&mut running, id, restart_from_zero);
     }
 
     /// Downloads that wait after a network failure try again now. Returns how many there are.

@@ -39,6 +39,35 @@ async fn queue_of(bed: &Bed, id: &str) -> Option<String> {
     rows.find(|row| row.id == id).unwrap().queue
 }
 
+/// Each move ends the run, and the next one can come while it is still ending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quick_moves_end_in_the_last_queue() {
+    let bed = Bed::new().await;
+    let slow = Faults::default();
+    slow.connection_bps.store(16 * KIB, Ordering::SeqCst);
+    let server = Server::start(2 * MIB, slow).await;
+    let closed = DownloadQueueSpec {
+        enabled: false,
+        ..queue("closed")
+    };
+    set(&bed, vec![queue("open"), closed]).await;
+
+    let id = bed.add(&server, "moved.bin", 1).await;
+    for round in 0..40_u64 {
+        bed.until(&id, DownloadState::Running, LONG).await;
+        for name in ["open", "default", "open"] {
+            bed.client.resume(&id, to(name)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(round % 8)).await;
+        }
+        bed.client.resume(&id, to("closed")).await.unwrap();
+        bed.until(&id, DownloadState::Queued, Duration::from_secs(5))
+            .await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(bed.state(&id).await, DownloadState::Queued, "round {round}");
+        bed.client.resume(&id, to("default")).await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_queue_holds_its_downloads_and_no_others() {
     let mut bed = Bed::new().await;

@@ -394,7 +394,11 @@ impl DownloadManager {
         let Ok(mut running) = self.running.lock() else {
             return;
         };
-        if running.remove(id).is_some()
+        let left = running.remove(id).is_some();
+        // Its queue can have ended the run a second time while it was ending. A mark that stays
+        // would hide the next run from its queue.
+        self.queues.release(id);
+        if left
             && self.shutdown_token.is_cancelled()
             && let Ok(mut stopped) = self.stopped_early.lock()
         {
@@ -774,6 +778,19 @@ impl DownloadManager {
     }
 
     fn start_runner_now(self: &Arc<Self>, id: String, restart_from_zero: bool) {
+        if let Ok(mut registry) = self.running.lock() {
+            self.start_registered(&mut registry, id, restart_from_zero);
+        }
+    }
+
+    /// Starts a run while the caller holds the registry. A caller that has looked for a place holds
+    /// it from there on, so that neither the places nor the queue of `id` change in between.
+    fn start_registered(
+        self: &Arc<Self>,
+        registry: &mut HashMap<String, RunningTaskEntry>,
+        id: String,
+        restart_from_zero: bool,
+    ) {
         let cancel = self.shutdown_token.child_token();
         let pause_requested = Arc::new(AtomicBool::new(false));
         let mgr = Arc::clone(self);
@@ -781,11 +798,8 @@ impl DownloadManager {
         let cancel_clone = cancel.clone();
         let pause_clone = Arc::clone(&pause_requested);
 
-        // Hold the registry lock across spawn + insert, as `start_protocol_job` does: the task
+        // The registry stays locked across spawn + insert, as in `start_protocol_job`: the task
         // removes its own entry and must not do so before the entry exists.
-        let Ok(mut registry) = self.running.lock() else {
-            return;
-        };
         if registry.contains_key(&id) {
             return;
         }

@@ -15,6 +15,10 @@ The user SHALL be able to make queues with a name, a number of downloads at the 
 - **WHEN** the user removes a queue
 - **THEN** its downloads are in the main queue
 
+#### Scenario: Moved again while it stops
+- **WHEN** a running download is moved to a queue and, before its run has ended, to another one that is closed
+- **THEN** it waits as "Queued" there and does not run
+
 ### Requirement: Watch Folder
 The user SHALL be able to name one folder whose lists of links (`.txt`), torrent and metalink files are added as downloads. A file MUST be read only when it has not changed for `3 s`, and MUST move to `processed` afterwards. What could not be added MUST be in `failed`, with the reason. Only a caller on this computer MUST be able to set the folder.
 
