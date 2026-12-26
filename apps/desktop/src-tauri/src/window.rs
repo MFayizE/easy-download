@@ -2,6 +2,7 @@
 //! handling. Both first launch and tray restore go through [`create_main_window`], so the
 //! hardening (`on_navigation`, `on_new_window`) can never be skipped on one path.
 
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -15,8 +16,8 @@ use url::Url;
 use crate::notifications::{NotificationMessage, send_os_notification};
 use crate::state::AppState;
 use crate::ui_state::{
-    BASKET_SIZE, EXTRACT_HEIGHT, MonitorRect, SAVE_SIZE, validate_basket_position,
-    validate_geometry,
+    BASKET_SIZE, EXTRACT_HEIGHT, MonitorRect, PROGRESS_FRAME, PROGRESS_HEIGHTS, PROGRESS_SIZE,
+    SAVE_SIZE, corner, place_small, top_after_resize, validate_geometry,
 };
 use crate::validate::validate_url;
 
@@ -26,8 +27,12 @@ pub const MAIN_LABEL: &str = "main";
 pub const BASKET_LABEL: &str = "drop-basket";
 /// Label of the window that asks where to save browser downloads.
 pub const SAVE_LABEL: &str = "save";
+/// Label of the window that shows the progress of new downloads.
+pub const PROGRESS_LABEL: &str = "progress";
 /// Start in the tray. The browser connector starts the app this way.
 pub const BACKGROUND_FLAG: &str = "--background";
+/// Two downloads that come together must not both create the same window.
+static CREATING: Mutex<()> = Mutex::new(());
 
 /// Returns `true` only for the application's own origin. Everything else — remote sites, `file:`,
 /// `javascript:`, `data:`, `blob:`, look-alike hosts, userinfo tricks — is denied.
@@ -184,7 +189,7 @@ pub fn create_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Webvi
         if let Ok(guard) = state.bridge.lock()
             && let Some(bridge) = guard.as_ref()
         {
-            bridge.set_window_visible(true);
+            bridge.set_main_visible(true);
         }
     }
 
@@ -255,7 +260,7 @@ fn on_minimized<R: Runtime>(app: &AppHandle<R>, minimized: bool) {
     if let Ok(guard) = state.bridge.lock()
         && let Some(bridge) = guard.as_ref()
     {
-        bridge.set_window_visible(!minimized);
+        bridge.set_main_visible(!minimized);
     }
 }
 
@@ -307,7 +312,7 @@ pub fn destroy_to_tray<R: Runtime>(app: &AppHandle<R>) {
         if let Ok(guard) = state.bridge.lock()
             && let Some(bridge) = guard.as_ref()
         {
-            bridge.set_window_visible(false);
+            bridge.set_main_visible(false);
         }
     }
     // Run on the main thread's event loop (this may be called from inside a window event).
@@ -336,7 +341,7 @@ pub fn create_drop_basket_window<R: Runtime>(
         return Ok(existing);
     }
 
-    let mut builder = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         BASKET_LABEL,
         WebviewUrl::App("drop-basket.html".into()),
@@ -352,14 +357,11 @@ pub fn create_drop_basket_window<R: Runtime>(
     .on_navigation(is_allowed_navigation)
     .on_new_window(|_url, _features| NewWindowResponse::Deny);
 
-    let saved_pos = app
+    let saved = app
         .try_state::<AppState>()
         .and_then(|s| s.ui.drop_basket_pos());
-    if let Some((x, y)) = validate_basket_position(saved_pos, &monitor_rects(app)) {
-        builder = builder.position(f64::from(x), f64::from(y));
-    }
-
     let window = builder.build()?;
+    put_back(&window, saved);
     window.show()?;
 
     let handle = app.clone();
@@ -383,6 +385,16 @@ pub fn create_drop_basket_window<R: Runtime>(
     Ok(window)
 }
 
+/// Moves a small window to where the user left it, if that place is still there.
+fn put_back<R: Runtime>(window: &WebviewWindow<R>, saved: Option<(i32, i32)>) -> bool {
+    let Ok(size) = window.outer_size() else {
+        return false;
+    };
+    let monitors = monitor_rects(window.app_handle());
+    let place = saved.and_then(|at| place_small(at, (size.width, size.height), &monitors));
+    place.is_some_and(|(x, y)| window.set_position(PhysicalPosition::new(x, y)).is_ok())
+}
+
 /// Destroys (never hides) the floating Drop Basket window so its WebView memory is reclaimed.
 pub fn destroy_drop_basket_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(BASKET_LABEL) {
@@ -402,6 +414,7 @@ pub fn destroy_drop_basket_window<R: Runtime>(app: &AppHandle<R>) {
 /// the files where they are.
 pub fn create_save_window<R: Runtime>(app: &AppHandle<R>, archive: bool) -> tauri::Result<()> {
     let height = SAVE_SIZE.1 + if archive { EXTRACT_HEIGHT } else { 0.0 };
+    let _one = CREATING.lock();
     if let Some(existing) = app.get_webview_window(SAVE_LABEL) {
         if archive {
             let size = tauri::LogicalSize::new(SAVE_SIZE.0, height);
@@ -426,12 +439,197 @@ pub fn create_save_window<R: Runtime>(app: &AppHandle<R>, archive: bool) -> taur
         if matches!(event, WindowEvent::Destroyed)
             && let Some(state) = handle.try_state::<AppState>()
         {
-            state.save_prompt.clear();
+            crate::progress_window::follow(&handle, state.save_prompt.clear());
         }
     });
     window.show()?;
     let _ = window.set_focus();
     Ok(())
+}
+
+pub fn progress_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    app.get_webview_window(PROGRESS_LABEL)
+}
+
+/// Shows the window with the progress of new downloads: above the other windows, but the focus stays
+/// where the user types.
+pub fn create_progress_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    let _one = CREATING.lock();
+    if progress_window(app).is_some() {
+        return Ok(());
+    }
+    let Some(state) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
+    let monitors = monitor_rects(app);
+    let place = |size| {
+        let left = state.ui.progress_pos();
+        left.and_then(|at| place_small(at, size, &monitors))
+            .or_else(|| monitors.first().map(|monitor| corner(size, monitor)))
+    };
+    let page = WebviewUrl::App("progress.html".into());
+    // It is visible from the start, because a later `show` would give it the focus.
+    let mut builder = WebviewWindowBuilder::new(app, PROGRESS_LABEL, page)
+        .title("Downloading")
+        .inner_size(PROGRESS_SIZE.0, PROGRESS_SIZE.1)
+        .min_inner_size(PROGRESS_SIZE.0, PROGRESS_HEIGHTS.0)
+        .maximizable(false)
+        .focused(false)
+        // Windows has a way of its own, see `raise_progress_window`.
+        .always_on_top(cfg!(not(windows)))
+        .on_navigation(is_allowed_navigation)
+        .on_new_window(|_url, _features| NewWindowResponse::Deny);
+    let scale = monitors.first().map_or(1.0, |m| m.scale_factor);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let about = |inner: f64, frame: f64| ((inner + frame) * scale).round() as u32;
+    let size = (
+        about(PROGRESS_SIZE.0, PROGRESS_FRAME.0),
+        about(PROGRESS_SIZE.1, PROGRESS_FRAME.1),
+    );
+    if let Some((x, y)) = place(size) {
+        builder = builder.position(f64::from(x) / scale, f64::from(y) / scale);
+    }
+    let window = builder.build()?;
+    // Now the real size is known.
+    if let Ok(size) = window.outer_size()
+        && let Some((x, y)) = place((size.width, size.height))
+    {
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
+    #[cfg(windows)]
+    if let Ok(handle) = window.hwnd() {
+        state
+            .progress_handle
+            .store(handle.0 as isize, Ordering::SeqCst);
+    }
+    let handle = app.clone();
+    window.on_window_event(move |event| on_progress_window_event(&handle, event));
+    watch_progress(app, true);
+    raise_progress_window(app);
+    Ok(())
+}
+
+fn on_progress_window_event<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
+    match event {
+        WindowEvent::Moved(at) => {
+            // A minimized window is far outside of the screen.
+            if let Some(state) = app.try_state::<AppState>()
+                && let Some(window) = progress_window(app)
+                && !window.is_minimized().unwrap_or(true)
+            {
+                state.ui.set_progress_pos((at.x, at.y));
+            }
+        }
+        WindowEvent::Resized(_) => {
+            if let Some(window) = progress_window(app) {
+                watch_progress(app, !window.is_minimized().unwrap_or(false));
+            }
+        }
+        WindowEvent::CloseRequested { .. } => {
+            if app.get_webview_window(MAIN_LABEL).is_none() && tray_available(app) {
+                say_once_that_it_goes_on(app);
+            }
+        }
+        WindowEvent::Destroyed => {
+            watch_progress(app, false);
+            if let Some(state) = app.try_state::<AppState>() {
+                state.progress_window.closed();
+                state.progress_handle.store(0, Ordering::SeqCst);
+                state.inspect(PROGRESS_LABEL, None);
+                let _ = state.ui.persist();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn watch_progress<R: Runtime>(app: &AppHandle<R>, visible: bool) {
+    if let Some(state) = app.try_state::<AppState>()
+        && let Ok(guard) = state.bridge.lock()
+        && let Some(bridge) = guard.as_ref()
+    {
+        bridge.set_progress_visible(visible);
+    }
+}
+
+/// Brings the open window above the others, without the focus. A minimized one stays in the task bar.
+pub fn raise_progress_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = progress_window(app)
+        && !window.is_minimized().unwrap_or(true)
+    {
+        // On Windows, each change of `always_on_top` would activate the window.
+        #[cfg(windows)]
+        if let Ok(handle) = window.hwnd() {
+            dm_platform::raise_without_focus(handle.0 as isize);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_always_on_top(false);
+        }
+    }
+}
+
+/// Gives the window the height of what it holds. Its width belongs to the user.
+pub fn fit_progress_window<R: Runtime>(
+    window: &WebviewWindow<R>,
+    height: f64,
+) -> tauri::Result<()> {
+    if !height.is_finite() || window.is_minimized()? {
+        return Ok(());
+    }
+    let scale = window.scale_factor()?;
+    let inner = window.inner_size()?.to_logical::<f64>(scale);
+    let (outer, at) = (window.outer_size()?, window.outer_position()?);
+    let height = height.ceil().clamp(PROGRESS_HEIGHTS.0, PROGRESS_HEIGHTS.1);
+    if (inner.height - height).abs() < 1.0 {
+        return Ok(());
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let after = (f64::from(outer.height) + (height - inner.height) * scale).round() as u32;
+    let monitors = monitor_rects(window.app_handle());
+    let here = monitors.iter().find(|m| {
+        let x = i64::from(at.x) + i64::from(outer.width / 2);
+        (i64::from(m.x)..i64::from(m.x) + i64::from(m.width)).contains(&x)
+    });
+    let top = here.map_or(at.y, |m| top_after_resize(at.y, outer.height, after, m));
+    // The lower edge first moves up or stays, so that the window never hangs over the task bar.
+    if top < at.y {
+        window.set_position(PhysicalPosition::new(at.x, top))?;
+    }
+    window.set_size(LogicalSize::new(inner.width, height))?;
+    if top > at.y {
+        window.set_position(PhysicalPosition::new(at.x, top))?;
+    }
+    Ok(())
+}
+
+pub fn destroy_progress_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = progress_window(app) {
+        let _ = app.run_on_main_thread(move || {
+            // On macOS and Linux the bar belongs to the whole app.
+            let _ = window.set_progress_bar(crate::progress_window::task_bar(
+                None,
+                crate::progress_window::Standing::Done,
+            ));
+            let _ = window.destroy();
+        });
+    }
+}
+
+/// Whether the user looks at the progress window, which then says itself how a download ended.
+pub fn user_looks_at_progress<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> bool {
+    #[cfg(windows)]
+    let looks = {
+        let _ = app;
+        dm_platform::is_foreground_window(state.progress_handle.load(Ordering::SeqCst))
+    };
+    #[cfg(not(windows))]
+    let looks = {
+        let _ = state;
+        progress_window(app).is_some_and(|window| window.is_focused().unwrap_or(false))
+    };
+    looks
 }
 
 pub fn destroy_save_window<R: Runtime>(app: &AppHandle<R>) {

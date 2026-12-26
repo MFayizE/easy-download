@@ -43,6 +43,12 @@ export type Http3Mode = "disabled" | "auto" | "prefer";
 export type SegmentState = "Pending" | "Active" | "Done";
 export type RefreshVerificationMethod = "etag" | "block0_blake3" | "restart_from_zero";
 
+/** Whether the system starts Downdeck when the user signs in. Not possible for the portable version. */
+export interface StartupView {
+  available: boolean;
+  on: boolean;
+}
+
 export interface UiPreferencesView {
   theme: ThemePref;
   density: DensityPref;
@@ -61,6 +67,8 @@ export interface UiPreferencesView {
   meteredOfferSeen?: boolean;
   firstRunDismissed?: boolean;
   askWhereToSave?: boolean;
+  /** A window shows the progress of new downloads. */
+  showProgress?: boolean;
   /** The user has closed the start screen. */
   welcomeSeen?: boolean;
   /** Those that the user agreed to and that are not installed yet. */
@@ -85,6 +93,8 @@ export interface UiPreferencesPatch {
   meteredOfferSeen?: boolean;
   firstRunDismissed?: boolean;
   askWhereToSave?: boolean;
+  /** A window shows the progress of new downloads. */
+  showProgress?: boolean;
   welcomeSeen?: boolean;
   helpersWanted?: string[];
 }
@@ -106,6 +116,38 @@ export interface SavePromptView {
   /** Archives are extracted if nothing else is chosen. */
   autoExtract: boolean;
   theme: ThemePref;
+}
+
+/** A download as the progress window shows it. */
+export interface ProgressEntry {
+  row: DownloadRow;
+  /** It can go on after a break. Otherwise it starts again. */
+  acceptRanges: boolean;
+  /** What is done with the complete file, or what became of it. */
+  postprocStatus: string | null;
+  postprocMessage: string | null;
+  segments: SegmentViewDto[];
+}
+
+export interface ProgressWindowView {
+  /** The newest one is the first. */
+  items: ProgressEntry[];
+  /** Of all downloads, also of those that are not in the window. */
+  stats: StatsView;
+  closeWhenDone: boolean;
+  /** The window opens by itself. */
+  shows: boolean;
+  theme: ThemePref;
+}
+
+/** What the frame of the progress window shows. */
+export interface ArrangeProgressArgs {
+  /** Of what the window holds, in CSS pixels. */
+  height: number;
+  title: string;
+  /** Absent: not known. */
+  percent?: number;
+  standing: "running" | "paused" | "failed" | "done";
 }
 
 export interface SaveItemArgs {

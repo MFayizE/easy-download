@@ -11,7 +11,8 @@ html,
 body,
 #app,
 #basket-root,
-#save-root {
+#save-root,
+#progress-root {
   margin: 0;
   padding: 0;
   height: 100%;

@@ -129,18 +129,53 @@ export const DROP_BASKET_PERMISSIONS = [
   "allow-get-basket-recent",
 ];
 
-/** The window that asks where to save browser downloads: its own commands and nothing else. */
-export const SAVE_PERMISSIONS = [
-  "core:event:allow-listen",
-  "core:event:allow-unlisten",
+/** Commands that only the window that asks where to save browser downloads may call. */
+const SAVE_COMMANDS = [
   "allow-get-save-prompt",
   "allow-pick-save-folder",
   "allow-finish-save-prompt",
   "allow-discard-save-prompt",
 ];
 
+/** Commands that only the window with the progress of new downloads may call. */
+const PROGRESS_COMMANDS = [
+  "allow-get-progress-window",
+  "allow-arrange-progress-window",
+  "allow-set-progress-options",
+  "allow-dismiss-progress",
+  "allow-open-downdeck",
+  "allow-set-speed-limit",
+];
+
+/** The save window: its own commands and nothing else. */
+export const SAVE_PERMISSIONS = [
+  "core:event:allow-listen",
+  "core:event:allow-unlisten",
+  ...SAVE_COMMANDS,
+];
+
+/**
+ * The progress window: its own commands, and of the main window's commands only those that act on
+ * one download by its id.
+ */
+export const PROGRESS_PERMISSIONS = [
+  "core:event:allow-listen",
+  "core:event:allow-unlisten",
+  ...PROGRESS_COMMANDS,
+  "allow-set-inspected-download",
+  "allow-pause-download",
+  "allow-resume-download",
+  "allow-cancel-download",
+  "allow-open-file",
+  "allow-reveal-in-folder",
+];
+
 /** Each secondary window with exactly the permissions it has. */
-const SECONDARY = { "drop-basket": DROP_BASKET_PERMISSIONS, save: SAVE_PERMISSIONS };
+const SECONDARY = {
+  "drop-basket": DROP_BASKET_PERMISSIONS,
+  save: SAVE_PERMISSIONS,
+  progress: PROGRESS_PERMISSIONS,
+};
 
 /** `["get_health", ...]` from build.rs `APP_COMMANDS`. */
 export function parseBuildCommands(buildRs) {
@@ -246,9 +281,9 @@ const CORE_PERMISSIONS = ["core:event:allow-listen", "core:event:allow-unlisten"
 
 function checkCapabilities(capabilities, buildCommands, fail) {
   const allowedPlain = new Set(buildCommands.map((c) => `allow-${c.replaceAll("_", "-")}`));
-  const saveOnly = SAVE_PERMISSIONS.filter((p) => !CORE_PERMISSIONS.includes(p));
+  const notMain = [...SAVE_COMMANDS, ...PROGRESS_COMMANDS];
   const allowedMain = new Set([...CORE_PERMISSIONS, ...allowedPlain]);
-  for (const p of saveOnly) allowedMain.delete(p);
+  for (const p of notMain) allowedMain.delete(p);
   const grantedMain = new Set();
   const entries = Object.entries(capabilities);
   if (entries.length === 0) fail("no capability files found");
@@ -266,7 +301,7 @@ function checkCapabilities(capabilities, buildCommands, fail) {
       if (wins !== JSON.stringify([label]))
         fail(`capabilities/${file}: windows must be exactly ["${label}"]`);
     } else {
-      fail(`capabilities/${file}: unexpected capability file (windows must be strictly ["main"], ["drop-basket"] or ["save"])`);
+      fail(`capabilities/${file}: unexpected capability file (windows must be strictly ["main"], ["drop-basket"], ["save"] or ["progress"])`);
     }
     const allowSet = exact ? new Set(exact) : allowedMain;
     const seen = new Set();
@@ -289,7 +324,7 @@ function checkCapabilities(capabilities, buildCommands, fail) {
   }
   for (const label of Object.keys(SECONDARY))
     if (!capabilities[`${label}.json`]) fail(`capabilities/${label}.json is missing`);
-  for (const c of allowedPlain) if (!saveOnly.includes(c) && !grantedMain.has(c)) fail(`no capability grants ${c} (command would be uncallable)`);
+  for (const c of allowedPlain) if (!notMain.includes(c) && !grantedMain.has(c)) fail(`no capability grants ${c} (command would be uncallable)`);
 }
 
 /** Pure checker. Returns an array of error strings (empty = pass). */

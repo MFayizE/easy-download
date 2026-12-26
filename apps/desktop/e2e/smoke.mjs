@@ -498,6 +498,71 @@ jobs.push(() =>
   }),
 );
 
+/** Gives the page the height that it asked for, like the real window does, and tells that height. */
+async function fitWindow(page) {
+  const wanted = () =>
+    page.evaluate(() => window.__calls.findLast((c) => c.cmd === "arrange_progress_window")?.args.args.height);
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "arrange_progress_window"));
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const height = Math.min(await wanted(), 620);
+  await page.setViewportSize({ width: 460, height });
+  return height;
+}
+const pace = (id, downloadedBytes, totalBytes) => ({
+  globalBps: 12_400_000,
+  items: [{ id, downloadedBytes, totalBytes, speedBps: 12_400_000, etaSecs: 34, activeWorkers: 8 }],
+});
+
+for (const [name, options, expected] of [
+  ["one, light", { theme: "light", progress: ["r1"] }, "42% of ubuntu-26.04-desktop-amd64.iso"],
+  ["one, dark", { theme: "dark", progress: ["r1"], canContinue: false }, "42% of ubuntu-26.04-desktop-amd64.iso"],
+  ["one, forced colours", { progress: ["r1"], forcedColors: "active" }, "42% of ubuntu-26.04-desktop-amd64.iso"],
+  ["several, light", { theme: "light", progress: ["r1", "r2", "r5", "r6"] }, "70% of 2 downloads"],
+  ["several, dark", { theme: "dark", progress: ["r1", "r2", "r5", "r6"] }, "70% of 2 downloads"],
+  ["paused", { progress: ["r5"] }, "Paused: annual-report-2026.pdf"],
+  ["failed", { theme: "dark", progress: ["r10"] }, "Stopped: broken-mirror.deb"],
+  ["link expired", { progress: ["r9"] }, "Stopped: expired-link.tar.zst"],
+  ["complete", { progress: ["r6"] }, "Complete: holiday-photos.zip"],
+  ["complete, dark", { theme: "dark", progress: ["r6"] }, "Complete: holiday-photos.zip"],
+]) {
+  jobs.push(() =>
+    check(`progress window, ${name}`, { width: 460, height: 292, path: "progress.html", ...options }, async (page, shoot) => {
+      await page.getByRole("switch", { name: "Close when done" }).waitFor();
+      if (options.progress[0] === "r1") {
+        await page.evaluate((p) => window.__emit("progress", p), pace("r1", 312_475_648, 734_003_200));
+        await page.getByRole("button", { name: "8 connections" }).waitFor();
+      }
+      const fits = async (part) => {
+        const height = await fitWindow(page);
+        assert.deepEqual(await clipped(page), [], `${part}: nothing is cut off`);
+        const scrolls = await page.evaluate(() => {
+          const main = document.querySelector("main");
+          return main.scrollHeight - main.clientHeight;
+        });
+        assert(scrolls <= 0 || height === 620, `${part}: no scroll bar below the largest height (${scrolls})`);
+        // What is scrolled out of sight cannot be measured.
+        const seen = scrolls > 0 ? ".options" : "body";
+        if (options.forcedColors !== "active") assert.deepEqual(await illegible(page, seen), [], `${part}: legible`);
+        await shoot(part);
+      };
+      await fits("window");
+      const title = await page.evaluate(
+        () => window.__calls.findLast((c) => c.cmd === "arrange_progress_window").args.args.title,
+      );
+      assert.equal(title, expected);
+      const more = page.getByRole("button", { name: /^(8 connections|Details)$/ });
+      if (await more.count()) {
+        await more.click();
+        await fits("details");
+      }
+      assert.deepEqual(await withoutRing(page, 8), [], "the focus is visible");
+      await page.keyboard.press("Escape");
+      const calls = await page.evaluate(() => window.__calls);
+      assert.deepEqual(calls.findLast((c) => c.cmd === "dismiss_progress").args.args, { id: null });
+    }),
+  );
+}
+
 const NIGHT = { id: "night", name: "Night", maxConcurrent: 1, maxBps: null, startHour: 23, endHour: 7, enabled: true };
 for (const [theme, width, forcedColors] of [
   ["light", 720, "none"],

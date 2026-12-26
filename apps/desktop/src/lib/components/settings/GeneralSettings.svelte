@@ -11,6 +11,7 @@
   import ChoiceRow from "./ChoiceRow.svelte";
   import DaemonForm, { type SaveSettings } from "./DaemonForm.svelte";
   import FolderField from "./FolderField.svelte";
+  import StartWithComputer from "./StartWithComputer.svelte";
   import SwitchRow from "./SwitchRow.svelte";
   import TaskMessage from "./TaskMessage.svelte";
 
@@ -104,6 +105,7 @@
 
 <section class="panel">
   <h3>Behaviour</h3>
+  <StartWithComputer id={anchor("start-with-computer")} />
   <SwitchRow
     id={anchor("clipboard")}
     label="Watch the clipboard"
@@ -122,6 +124,13 @@
     hint="For each download from the browser. It already loads meanwhile."
     checked={prefs.askWhereToSave}
     onChange={(askWhereToSave) => prefs.update({ askWhereToSave })}
+  />
+  <SwitchRow
+    id={anchor("show-progress")}
+    label="Show the progress of new downloads"
+    hint="In a small window, when a download starts while you use another program."
+    checked={prefs.showProgress}
+    onChange={(showProgress) => prefs.update({ showProgress })}
   />
   <SwitchRow
     id={anchor("silent")}

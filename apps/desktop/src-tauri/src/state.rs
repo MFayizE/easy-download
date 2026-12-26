@@ -3,17 +3,20 @@
 //! Holds the daemon [`Supervisor`] (which owns the `IpcClient` and, inside it, the bearer token —
 //! never exposed, `Debug`-redacted), the quit flag that keeps the tray host alive, and UI state.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicIsize};
 use std::sync::{Arc, Mutex};
 
 use dm_platform::{AppDirs, AppMode};
 
+use crate::arrival::Arrivals;
 use crate::bridge::EventBridge;
 use crate::clipboard::ClipboardMonitor;
 use crate::commands::FolderChoice;
 use crate::daemon::Supervisor;
 use crate::notifications::NotificationCoalescer;
+use crate::progress_window::ProgressWindow;
 use crate::save_prompt::SavePrompt;
 use crate::ui_state::UiStore;
 
@@ -77,8 +80,8 @@ pub struct AppState {
     pub basket_recent: Mutex<Vec<BasketItemView>>,
     /// Bounded `id -> filename` lookup cache (cap 512) for silent-mode OS completion notifications.
     pub filename_cache: Mutex<std::collections::HashMap<String, String>>,
-    /// Currently inspected download ID for targeted segment telemetry.
-    pub inspected_id: Arc<Mutex<Option<String>>>,
+    /// The download whose segments a window shows, by the label of the window.
+    inspected: Mutex<BTreeMap<String, String>>,
     /// Verified signed update artifact awaiting user-confirmed download/open (url, sha256, download_id).
     pub verified_update: Mutex<Option<(String, String, Option<String>)>>,
     /// Rust-only opt-in clipboard URL monitor (strictly OFF by default).
@@ -90,7 +93,12 @@ pub struct AppState {
     offered_folders: Mutex<(Option<String>, Vec<String>)>,
     /// The last file that the user chose in the file window.
     picked_file: Mutex<Option<String>>,
+    /// The downloads that have started since the app runs.
+    pub arrivals: Arrivals,
     pub save_prompt: SavePrompt,
+    pub progress_window: ProgressWindow,
+    /// The `HWND` of the progress window on Windows; `0` while it is closed.
+    pub progress_handle: AtomicIsize,
 }
 
 impl AppState {
@@ -117,14 +125,36 @@ impl AppState {
             notifications: Mutex::new(NotificationCoalescer::new()),
             basket_recent: Mutex::new(Vec::new()),
             filename_cache: Mutex::new(std::collections::HashMap::new()),
-            inspected_id: Arc::new(Mutex::new(None)),
+            inspected: Mutex::default(),
             verified_update: Mutex::new(None),
             clipboard: ClipboardMonitor::new(initial_clipboard),
             armed_power_countdown: Mutex::new(None),
             offered_folders: Mutex::default(),
             picked_file: Mutex::default(),
+            arrivals: Arrivals::default(),
             save_prompt: SavePrompt::default(),
+            progress_window: ProgressWindow::default(),
+            progress_handle: AtomicIsize::new(0),
         }
+    }
+
+    /// The window with this label shows the segments of this download, or none any more.
+    pub fn inspect(&self, window: &str, id: Option<String>) {
+        if let Ok(mut inspected) = self.inspected.lock() {
+            match id {
+                Some(id) => inspected.insert(window.to_owned(), id),
+                None => inspected.remove(window),
+            };
+        }
+    }
+
+    /// The downloads whose segments a window shows.
+    #[must_use]
+    pub fn inspected_ids(&self) -> Vec<String> {
+        self.inspected
+            .lock()
+            .map(|inspected| inspected.values().cloned().collect())
+            .unwrap_or_default()
     }
 
     pub fn offer_picked_file(&self, file: &str) {

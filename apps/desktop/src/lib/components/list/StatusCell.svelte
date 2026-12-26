@@ -55,7 +55,7 @@
     <span class="ellipsis">{label}</span>
   </span>
 {/if}
-{#if percent !== null}<span class="num percent">{Math.round(percent)}%</span>{/if}
+{#if percent !== null}<span class="num percent">{Math.floor(percent)}%</span>{/if}
 
 <style>
   .track {

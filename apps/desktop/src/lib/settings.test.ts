@@ -73,6 +73,7 @@ beforeEach(() => {
     nativeHostStatus: [],
     listSigningKeys: [],
     listRemotes: [],
+    getStartWithComputer: { available: true, on: false },
     getAppInfo: {
       desktopVersion: "1.2.3",
       daemonVersion: "1.2.2",
@@ -147,6 +148,30 @@ describe("settings", () => {
       expect(closed.some((d) => d.contains(place))).toBe(false);
     },
   );
+
+  it("starts with the computer only when the system says so", async () => {
+    const set = vi.spyOn(api, "setStartWithComputer");
+    set.mockRejectedValueOnce({ message: "The system did not take the change." });
+    set.mockResolvedValueOnce({ available: true, on: true });
+    await open("general");
+    const box = await screen.findByRole<HTMLInputElement>("switch", { name: "Start with the computer" });
+    await waitFor(() => expect(box.disabled).toBe(false));
+    await fireEvent.click(box);
+    expect((await screen.findByRole("alert")).textContent).toContain("did not take the change");
+    expect(box.checked).toBe(false);
+    await fireEvent.click(box);
+    await waitFor(() => expect(box.checked).toBe(true));
+    expect(set.mock.calls).toEqual([[true], [true]]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not offer it in the portable version", async () => {
+    vi.mocked(api.getStartWithComputer).mockResolvedValue({ available: false, on: false });
+    await open("general");
+    await screen.findByText(/Not in the portable version/);
+    const box = screen.getByRole<HTMLInputElement>("switch", { name: "Start with the computer" });
+    expect(box.disabled).toBe(true);
+  });
 
   it("finds a setting by other words and keeps expert settings closed until then", async () => {
     await open("network");

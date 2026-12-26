@@ -90,6 +90,10 @@ describe("App shell (M2.3)", () => {
           };
         case "take_pending_urls":
           return [];
+        case "get_start_with_computer":
+          return { available: true, on: false };
+        case "set_start_with_computer":
+          return { available: true, on: true };
         case "get_stats":
           return {
             countsByState: { Running: 1, Completed: 49999 },
@@ -470,6 +474,12 @@ describe("App shell (M2.3)", () => {
       await fireEvent.click(within(start).getByRole("button", { name: "Check again" }));
       await within(start).findByText("1 of 2 connected");
       expect(start.querySelectorAll(".state.ok")).toHaveLength(1);
+
+      const autostart = within(start).getByRole<HTMLInputElement>("checkbox", { name: "Start with the computer" });
+      expect(autostart.checked).toBe(false);
+      await fireEvent.click(autostart);
+      expect(invokeMock).toHaveBeenCalledWith("set_start_with_computer", { args: { enabled: true } });
+      await waitFor(() => expect(autostart.checked).toBe(true));
 
       await fireEvent.click(within(start).getByRole("button", { name: "Start using Downdeck" }));
       expect(screen.queryByRole("dialog")).toBeNull();

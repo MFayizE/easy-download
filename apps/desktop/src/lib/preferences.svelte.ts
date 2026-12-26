@@ -50,6 +50,7 @@ export class Preferences {
   meteredOfferSeen = $state(true);
   firstRunDismissed = $state(true);
   askWhereToSave = $state(true);
+  showProgress = $state(true);
   welcomeSeen = $state(true);
   helpersWanted = $state.raw<string[]>([]);
 

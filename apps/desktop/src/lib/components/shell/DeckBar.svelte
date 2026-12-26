@@ -4,13 +4,13 @@
   import type { BrowserLinks } from "../../browserLinks.svelte";
   import { listNames } from "../../browsers";
   import type { Deck } from "../../deck.svelte";
-  import { formatBytes, formatSpeed } from "../../format";
+  import { formatBytes } from "../../format";
   import type { Helpers } from "../../helpers.svelte";
   import type { SettingsTarget } from "../../settingsIndex";
   import { keysHere } from "../../shortcuts";
   import type { DiskSpaceView, SessionPowerAction } from "../../types";
   import Menu, { type MenuItem } from "../Menu.svelte";
-  import SpeedSparkline from "./SpeedSparkline.svelte";
+  import SpeedMeter from "./SpeedMeter.svelte";
 
   let {
     deck,
@@ -36,25 +36,17 @@
     onOpenSettings: (at: SettingsTarget) => void;
   } = $props();
 
-  const LIMITS_MB = [null, 0.5, 1, 5, 10, 25];
-  const LIMIT_REASONS: Partial<Record<string, string>> = {
-    schedule: "by schedule",
-    rtt_bufferbloat: "busy connection",
-  };
   const POWER: Record<SessionPowerAction, string> = {
     none: "Do nothing",
     sleep: "Sleep",
     shutdown: "Shut down",
   };
-  /** One sample for each second, for a graph of the last minute. */
-  const SAMPLES = 60;
 
   const stats = $derived(deck.stats);
   const waiting = $derived(deck.count("Queued"));
   const paused = $derived(deck.count("Paused"));
   const active = $derived(deck.count("Active"));
   const connected = $derived(deck.connection.state === "connected");
-  const limit = $derived(stats.effectiveMaxBps ?? null);
 
   const activity = $derived.by(() => {
     if (deck.connection.state === "disconnected") return "Not running";
@@ -65,28 +57,11 @@
     ].filter(Boolean);
     return parts.length > 0 ? parts.join(", ") : "Nothing to download";
   });
-  const limitText = $derived.by(() => {
-    if (limit === null) return "No speed limit";
-    const reason = LIMIT_REASONS[stats.throttleReason ?? ""];
-    return `Limit ${formatSpeed(limit)}${reason ? `, ${reason}` : ""}`;
-  });
 
   /** Which helpers work and which do not. */
   const helped = $derived({
     on: helpers.parts.filter((part) => part.ready).map((part) => part.label),
     off: helpers.parts.filter((part) => !part.ready).map((part) => part.label),
-  });
-
-  let samples = $state.raw<number[]>([]);
-  $effect(() => {
-    if (active === 0) {
-      samples = [];
-      return;
-    }
-    const timer = setInterval(() => {
-      samples = [...samples.slice(1 - SAMPLES), deck.stats.globalBps];
-    }, 1000);
-    return () => clearInterval(timer);
   });
 
   let menu = $state<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
@@ -102,17 +77,6 @@
     menuWasOpen = false;
   }
 
-  const limitItems = (): MenuItem[] => [
-    ...LIMITS_MB.map((mb) => {
-      const bps = mb === null ? null : mb * 1_000_000;
-      return {
-        label: bps === null ? "No limit" : formatSpeed(bps),
-        checked: limit === bps,
-        run: () => onSetSpeedLimit(bps),
-      };
-    }),
-    { label: "Another limit…", icon: "sliders", first: true, run: onOpenLimits },
-  ];
   const powerItems = (): MenuItem[] =>
     (Object.keys(POWER) as SessionPowerAction[]).map((action) => ({
       label: POWER[action],
@@ -158,21 +122,13 @@
 {/snippet}
 
 <footer class="deck">
-  <button
-    type="button"
-    class="meter"
-    aria-haspopup="menu"
-    aria-label={`Speed ${formatSpeed(stats.globalBps)}. ${limitText}. Change the limit`}
+  <SpeedMeter
+    {stats}
+    active={active > 0}
     disabled={!connected}
-    onpointerdown={() => (menuWasOpen = menu !== null)}
-    onclick={(e) => openMenu(e, "Speed limit", limitItems())}
-  >
-    <SpeedSparkline {samples} width={96} height={28} />
-    <span class="reading">
-      <span class="speed">{active > 0 ? formatSpeed(stats.globalBps) : "0 KB/s"}</span>
-      <span class="sub">{limitText}</span>
-    </span>
-  </button>
+    {onSetSpeedLimit}
+    {onOpenLimits}
+  />
 
   <span class="activity" class:off={deck.connection.state === "disconnected"} role="status">
     {activity}
@@ -256,37 +212,11 @@
     color: inherit;
     cursor: pointer;
   }
-  button:hover:not(:disabled) {
+  button:hover {
     background: var(--deck-hover);
-  }
-  button:disabled {
-    cursor: default;
   }
   button:focus-visible {
     outline-offset: -2px;
-  }
-  .meter {
-    gap: var(--sp-3);
-    height: 42px;
-    padding: 0 10px;
-    text-align: left;
-  }
-  .reading {
-    display: flex;
-    flex-direction: column;
-    min-width: 96px;
-    line-height: 16px;
-  }
-  .speed {
-    font-size: var(--fs-lg);
-    font-weight: var(--fw-bold);
-    font-variant-numeric: tabular-nums;
-    letter-spacing: -0.01em;
-    line-height: 18px;
-  }
-  .sub {
-    color: var(--deck-muted);
-    font-size: var(--fs-xs);
   }
   .activity {
     display: inline-flex;
@@ -368,10 +298,10 @@
   }
   @media (max-width: 800px) {
     .key,
-    .meter {
+    .deck > :global(.meter) {
       padding: 0 6px;
     }
-    .meter > :global(:first-child) {
+    .deck > :global(.meter > :first-child) {
       display: none;
     }
   }
