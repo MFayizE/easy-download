@@ -35,6 +35,8 @@ use super::wire::{BLOCK, Dialer, End, bit, bits_of, set_bit};
 const MAX_CONNECTIONS: usize = 50;
 const DIALS_PER_SECOND: usize = 5;
 const MAX_KNOWN: usize = 500;
+/// So many messages of connections wait at most.
+const MAX_EVENTS: usize = 128;
 /// More peers than this are not looked for in the DHT.
 const ENOUGH_PEERS: usize = 30;
 /// After so many failures in a row, a source is no hope any more. It may still be tried. A peer
@@ -359,7 +361,7 @@ impl Swarm {
             known: HashMap::new(),
             conns: HashMap::new(),
             sessions: JoinSet::new(),
-            events: mpsc::channel(128),
+            events: mpsc::channel(MAX_EVENTS),
             jobs: JoinSet::new(),
             unwritten: VecDeque::new(),
             writers: 0,
@@ -1180,13 +1182,24 @@ impl Swarm {
         let mut whole = Vec::new();
         for (addr, conn) in &self.conns {
             if conn.facts.deaf || conn.task.is_finished() {
-                lost.push(*addr);
+                lost.push((*addr, conn.link));
             } else if share && !conn.have.is_empty() && (0..pieces).all(|at| bit(&conn.have, at)) {
                 whole.push(*addr);
             }
         }
-        for addr in lost {
-            self.close(addr, "the connection is stuck");
+        if !lost.is_empty() {
+            // Its last message may still wait here, and says whether the peer broke the rules.
+            for _ in 0..MAX_EVENTS {
+                let Ok(event) = self.events.1.try_recv() else {
+                    break;
+                };
+                self.on_event(event);
+            }
+        }
+        for (addr, link) in lost {
+            if self.conns.get(&addr).is_some_and(|conn| conn.link == link) {
+                self.close(addr, "the connection is stuck");
+            }
         }
         // Two that have everything have nothing to say to each other.
         for addr in whole {
