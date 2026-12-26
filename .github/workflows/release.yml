@@ -42,7 +42,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          sha="$(gh api "repos/$REPO/commits/tags/$TAG" --jq .sha)"
+          sha="$(gh api "repos/$REPO/commits/refs/tags/$TAG" --jq .sha)"
           echo "$TAG is commit $sha"
           not_green=0
           while true; do
@@ -680,6 +680,8 @@ jobs:
       - name: Create Draft Release with checksums & manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Without a checkout, `gh` does not know the repository.
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" dist-release/* \
