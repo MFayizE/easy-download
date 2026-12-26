@@ -9,6 +9,7 @@ pub mod guard;
 pub mod h1_h2;
 pub mod h3_driver;
 pub mod headers;
+pub mod login;
 pub mod meter;
 pub mod pacing;
 pub mod proxy;
@@ -43,7 +44,7 @@ pub use redirect::{
     AllowedHosts, MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, is_sensitive_header,
     origin_only_referrer, referrer_for, same_origin, sanitize_for_final_url, validate_request_url,
 };
-pub use ssrf::{validate_ip, validate_target_host};
+pub use ssrf::{is_own_network, validate_ip, validate_target_host};
 pub use transport::{
     JsonPostRequest, SecureHttpTransport, SimpleHttpResponse, SingleHopHttpResponse,
     TransportConfig,

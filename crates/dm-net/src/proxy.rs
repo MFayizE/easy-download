@@ -1,11 +1,14 @@
+use std::net::IpAddr;
+
 use dm_core::error::NetError;
 use dm_core::traits::DnsResolver;
 use dm_protocol::v1::{ProxyScheme, ProxySpec};
 use fast_socks5::client::{Config as SocksConfig, Socks5Stream};
-use fast_socks5::{AuthenticationMethod, Socks5Command, util::target_addr::TargetAddr};
+use fast_socks5::{AuthenticationMethod, Socks5Command, SocksError, util::target_addr::TargetAddr};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use crate::dns::resolve_and_validate;
+use crate::ssrf::validate_ip;
 
 /// Hard maximum size for HTTP proxy `CONNECT` response headers (`16 KiB`).
 const MAX_CONNECT_RESPONSE_BYTES: usize = 16 * 1024;
@@ -126,7 +129,7 @@ where
 
     match status_code {
         200..=299 => Ok(stream),
-        407 => Err(NetError::AuthExpired { status: 407 }),
+        407 => Err(NetError::ProxyLogin),
         other => Err(NetError::Transport(format!(
             "HTTP proxy rejected CONNECT with status {other}"
         ))),
@@ -163,9 +166,15 @@ where
         }
     });
 
-    let target_addr = match proxy.scheme {
-        ProxyScheme::Socks5h => TargetAddr::Domain(target_host.to_owned(), target_port),
-        ProxyScheme::Socks5 => {
+    let target_host = target_host.trim_start_matches('[').trim_end_matches(']');
+    let literal = target_host.parse::<IpAddr>().ok();
+    let target_addr = match (proxy.scheme, literal) {
+        (ProxyScheme::Socks5 | ProxyScheme::Socks5h, Some(ip)) => {
+            validate_ip(ip, allow_private_network)?;
+            TargetAddr::Ip((ip, target_port).into())
+        }
+        (ProxyScheme::Socks5h, None) => TargetAddr::Domain(target_host.to_owned(), target_port),
+        (ProxyScheme::Socks5, None) => {
             let addrs =
                 resolve_and_validate(resolver, target_host, target_port, allow_private_network)
                     .await?;
@@ -175,7 +184,7 @@ where
                 .ok_or_else(|| NetError::Dns(format!("no addresses resolved for {target_host}")))?;
             TargetAddr::Ip(first)
         }
-        ProxyScheme::Http | ProxyScheme::Https => {
+        (ProxyScheme::Http | ProxyScheme::Https, _) => {
             return Err(NetError::Transport(
                 "non-SOCKS5 proxy passed to SOCKS5 tunnel builder".to_owned(),
             ));
@@ -184,7 +193,12 @@ where
 
     let mut socks = Socks5Stream::use_stream(stream, auth, SocksConfig::default())
         .await
-        .map_err(|err| NetError::Transport(format!("SOCKS5 handshake failed: {err}")))?;
+        .map_err(|err| match err {
+            SocksError::AuthMethodUnacceptable(_) | SocksError::AuthenticationRejected(_) => {
+                NetError::ProxyLogin
+            }
+            err => NetError::Transport(format!("SOCKS5 handshake failed: {err}")),
+        })?;
 
     let _ = socks
         .request(Socks5Command::TCPConnect, target_addr)

@@ -1,6 +1,6 @@
 //! A proxy on this computer for programs that do their own networking, such as `yt-dlp`. It connects
 //! them to public addresses only, also after a redirect, unless the user allows others. It keeps to
-//! the chosen network adapter and to the speed limits.
+//! the chosen network adapter, the proxy from the settings and the speed limits.
 //!
 //! It passes on `CONNECT` and plain `http://` requests, and reads nothing but the head of a request.
 
@@ -16,10 +16,7 @@ use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
 use url::Url;
 
-use crate::connector::{DEFAULT_CONNECT_TIMEOUT, dial_first_available, enforce_binding_policy};
-use crate::dns::resolve_and_validate;
 use crate::pacing::BandwidthPacer;
-use crate::ssrf::validate_target_host;
 use crate::transport::SecureHttpTransport;
 
 /// Some addresses of videos take several kilobytes.
@@ -108,7 +105,8 @@ async fn serve(
         return refuse(&mut client, "400 Bad Request").await;
     };
     let allow_private = rules.allow_private_network;
-    let mut server = match dial(transport, &request.host, request.port, allow_private).await {
+    let server = transport.dial(&request.host, request.port, allow_private);
+    let mut server = match server.await {
         Ok(server) => server,
         Err(NetError::SsrfBlocked(_)) => {
             return refuse(&mut client, "403 Private Network Address").await;
@@ -262,20 +260,6 @@ impl Request {
             }),
         })
     }
-}
-
-/// Connects to the address that was checked, so the name cannot lead somewhere else afterwards.
-async fn dial(
-    transport: &SecureHttpTransport,
-    host: &str,
-    port: u16,
-    allow_private: bool,
-) -> Result<TcpStream, NetError> {
-    validate_target_host(host, allow_private)?;
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let addrs = resolve_and_validate(&*transport.resolver(), host, port, allow_private).await?;
-    let adapter = enforce_binding_policy(&transport.network_binding())?;
-    dial_first_available(&addrs, adapter.as_ref(), DEFAULT_CONNECT_TIMEOUT).await
 }
 
 #[cfg(test)]

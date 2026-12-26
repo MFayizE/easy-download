@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use dm_core::error::NetError;
 use dm_net::BandwidthPacer;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio_util::sync::CancellationToken;
@@ -32,19 +33,29 @@ impl Hooks {
         }
     }
 
-    /// The next piece, at the allowed speed. `None` when `cancel` came first, also while the
-    /// server is silent.
+    /// The next piece, at the allowed speed. Empty at the end of the file. `None` when `cancel`
+    /// came first, also while the server is silent.
     pub(crate) async fn read(
         &self,
         from: &mut (impl AsyncRead + Unpin),
         buf: &mut [u8],
         cancel: &CancellationToken,
-    ) -> Option<std::io::Result<usize>> {
+    ) -> Option<Result<usize, NetError>> {
         let read = cancel.run_until_cancelled(from.read(buf)).await?;
         if let (Ok(bytes), Some(pacer)) = (&read, &self.pacer) {
             cancel.run_until_cancelled(pacer.take(*bytes)).await?;
         }
-        Some(read)
+        Some(read.map_err(|err| NetError::Transport(err.to_string())))
+    }
+}
+
+/// A connection can end like a file does. The size says which one it was.
+pub(crate) fn check_end(done: u64, size: Option<u64>) -> Result<(), NetError> {
+    match size {
+        Some(size) if done < size => Err(NetError::Transport(format!(
+            "the connection ended after {done} of {size} bytes"
+        ))),
+        _ => Ok(()),
     }
 }
 

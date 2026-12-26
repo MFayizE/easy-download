@@ -259,8 +259,36 @@ impl QuinnH3Driver {
     ///
     /// Performs single-resolve DNS + SSRF IP validation before sending any UDP
     /// packet. Callers MUST NOT invoke H3 when a TCP proxy is configured.
+    ///
+    /// Boxed for the same reason as in the driver for HTTP/1.1 and HTTP/2.
     #[allow(clippy::too_many_arguments)]
-    pub async fn send_once(
+    pub fn send_once<'a>(
+        &'a self,
+        method: Method,
+        url: &'a Url,
+        udp_port: u16,
+        headers: &'a BTreeMap<String, Redacted<String>>,
+        referrer_url: Option<&'a str>,
+        range: Option<(u64, u64)>,
+        if_range: Option<&'a str>,
+        allow_private_network: bool,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<RawHttpResponse, NetError>> {
+        Box::pin(self.exchange(
+            method,
+            url,
+            udp_port,
+            headers,
+            referrer_url,
+            range,
+            if_range,
+            allow_private_network,
+            cancel,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exchange(
         &self,
         method: Method,
         url: &Url,

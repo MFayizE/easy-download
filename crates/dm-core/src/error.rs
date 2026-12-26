@@ -103,6 +103,15 @@ pub enum NetError {
     #[error("The link has expired, or the site wants you to sign in (HTTP {status})")]
     AuthExpired { status: u16 },
 
+    /// The interface reads the site from this text.
+    #[error("{site} asks for a name and a password, or does not accept the ones it got")]
+    LoginNeeded { site: String },
+
+    #[error(
+        "The proxy asks for a name and a password, or does not accept the ones in the settings"
+    )]
+    ProxyLogin,
+
     #[error("The server is busy (HTTP {status})")]
     RateLimited {
         status: u16,
@@ -140,7 +149,7 @@ impl NetError {
         match self {
             Self::SsrfBlocked(_) => ErrorCode::SsrfBlocked,
             Self::InvalidUrl(_) | Self::InsecureDowngrade => ErrorCode::InvalidUrl,
-            Self::AuthExpired { .. } => ErrorCode::Unauthorized,
+            Self::AuthExpired { .. } | Self::LoginNeeded { .. } => ErrorCode::Unauthorized,
             Self::VpnKillSwitchTriggered(_) => ErrorCode::VpnKillSwitchTriggered,
             _ => ErrorCode::InternalError,
         }

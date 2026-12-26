@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::{Bytes, BytesMut};
@@ -13,10 +13,11 @@ use dm_platform::{NetworkBindingPolicy, NetworkInterface};
 use dm_protocol::Redacted;
 use dm_protocol::v1::{Http3Mode, ProxySpec};
 use http::{HeaderMap, Method, StatusCode};
+use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
-use url::Url;
+use url::{Position, Url};
 
-use crate::connector::TlsRootPolicy;
+use crate::connector::{SecureRawConnector, TlsRootPolicy};
 use crate::dns::{DnsMode, SwitchableDnsResolver, SystemDnsResolver};
 use crate::h1_h2::{HyperH1H2Driver, NetworkTimeouts, RawHttpResponse};
 use crate::h3_driver::{DEFAULT_HAPPY_EYEBALLS_STAGGER, QuinnH3Driver};
@@ -24,6 +25,7 @@ use crate::headers::{
     parse_alt_svc_h3, parse_content_disposition_filename, parse_content_range,
     parse_retry_after_clamped,
 };
+use crate::login::{AuthRequest, SiteLogins, asks_for_login, site_of};
 use crate::pacing::BandwidthPacer;
 use crate::redirect::{
     AllowedHosts, MAX_REDIRECT_HOPS, RedirectPolicy, RedirectState, origin_only_referrer,
@@ -96,6 +98,7 @@ pub struct SecureHttpTransport {
     binding_policy: Arc<RwLock<NetworkBindingPolicy>>,
     pacer: Arc<BandwidthPacer>,
     allowed_hosts: Option<AllowedHosts>,
+    logins: Arc<OnceLock<Arc<dyn SiteLogins>>>,
     config: TransportConfig,
 }
 
@@ -139,6 +142,7 @@ impl SecureHttpTransport {
             binding_policy,
             pacer: Arc::default(),
             allowed_hosts: None,
+            logins: Arc::default(),
             config,
         })
     }
@@ -193,6 +197,61 @@ impl SecureHttpTransport {
         self.binding_policy
             .read()
             .map_or_else(|_| NetworkBindingPolicy::default(), |g| g.clone())
+    }
+
+    /// The proxy for every request that names none, for all clones of this transport. Servers in
+    /// the own network are reached without it. When it does not answer, nothing goes past it.
+    pub fn set_proxy(&self, proxy: Option<ProxySpec>) -> Result<(), NetError> {
+        self.h1_h2.set_default_proxy(proxy)
+    }
+
+    /// The proxy from [`Self::set_proxy`].
+    #[must_use]
+    pub fn proxy(&self) -> Option<Arc<ProxySpec>> {
+        self.h1_h2.proxy()
+    }
+
+    /// The proxy from [`Self::set_proxy`] that a connection to `host` takes.
+    #[must_use]
+    pub fn proxy_for(&self, host: &str) -> Option<Arc<ProxySpec>> {
+        self.h1_h2.proxy_for(host)
+    }
+
+    /// Connects to a server for a protocol other than HTTP, by the same rules and through the
+    /// same proxy.
+    pub async fn dial(
+        &self,
+        host: &str,
+        port: u16,
+        allow_private_network: bool,
+    ) -> Result<TcpStream, NetError> {
+        self.h1_h2.dial(host, port, allow_private_network).await
+    }
+
+    /// For connections by rules of their own. Looks names up as this transport does, and trusts
+    /// the same certificates.
+    pub fn connector(
+        &self,
+        proxy: Option<ProxySpec>,
+        allow_private_network: bool,
+        connect_timeout: Duration,
+        binding: NetworkBindingPolicy,
+    ) -> Result<SecureRawConnector, NetError> {
+        let roots = &self.config.tls_roots;
+        let resolver = self.resolver();
+        SecureRawConnector::with_rules(
+            resolver,
+            proxy,
+            allow_private_network,
+            connect_timeout,
+            binding,
+            roots,
+        )
+    }
+
+    /// Who knows the logins of websites, for all clones of this transport. Counts once.
+    pub fn set_logins(&self, logins: Arc<dyn SiteLogins>) {
+        let _ = self.logins.set(logins);
     }
 
     /// Exposes the shared DNS resolver handle for non-HTTP protocol drivers.
@@ -254,8 +313,7 @@ impl SecureHttpTransport {
 
         loop {
             let resp = self
-                .h1_h2
-                .send_once(
+                .send_hop(
                     state.current_method().clone(),
                     state.current_url(),
                     state.headers(),
@@ -264,6 +322,7 @@ impl SecureHttpTransport {
                     None,
                     proxy,
                     allow_private_network,
+                    Http3Mode::Disabled,
                     cancel.clone(),
                 )
                 .await?;
@@ -558,7 +617,7 @@ impl SecureHttpTransport {
 
         loop {
             let resp = self
-                .dispatch_hop(
+                .send_hop(
                     state.current_method().clone(),
                     state.current_url(),
                     state.headers(),
@@ -607,6 +666,74 @@ impl SecureHttpTransport {
 
             return Ok((state.current_url().clone(), resp));
         }
+    }
+
+    /// One request. When the site asks for a login that is stored, it goes out a second time with
+    /// it. A login that the request brings along goes first.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_hop(
+        &self,
+        method: Method,
+        url: &Url,
+        headers: &BTreeMap<String, Redacted<String>>,
+        referrer_url: Option<&str>,
+        range: Option<(u64, u64)>,
+        if_range: Option<&str>,
+        proxy: Option<&ProxySpec>,
+        allow_private_network: bool,
+        http3_mode: Http3Mode,
+        cancel: CancellationToken,
+    ) -> Result<RawHttpResponse, NetError> {
+        let send = |headers| {
+            self.dispatch_hop(
+                method.clone(),
+                url,
+                headers,
+                referrer_url,
+                range,
+                if_range,
+                proxy,
+                allow_private_network,
+                http3_mode,
+                cancel.clone(),
+            )
+        };
+        let brings_one = headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("authorization"));
+        let (Some(logins), Some(site), false) = (self.logins.get(), site_of(url), brings_one)
+        else {
+            return send(headers).await;
+        };
+        let request = AuthRequest {
+            site: &site,
+            method: method.as_str(),
+            target: &url[Position::BeforePath..Position::AfterQuery],
+        };
+        let with = |login| {
+            let mut headers = headers.clone();
+            headers.insert("authorization".to_owned(), login);
+            headers
+        };
+        let known = logins.known(request).map(with);
+        let resp = send(known.as_ref().unwrap_or(headers)).await?;
+        let Some(challenges) = login_question(&resp) else {
+            return Ok(resp);
+        };
+        drop(resp);
+        if known.is_some() {
+            logins.refused(&site);
+        }
+        let Some(login) = logins.answer(request, &challenges).await else {
+            return Err(NetError::LoginNeeded { site });
+        };
+        let headers = with(login);
+        let resp = send(&headers).await?;
+        if login_question(&resp).is_some() {
+            logins.refused(&site);
+            return Err(NetError::LoginNeeded { site });
+        }
+        Ok(resp)
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -764,6 +891,9 @@ impl SecureHttpTransport {
             return None;
         }
         let host = url.host_str()?.to_owned();
+        if self.proxy_for(&host).is_some() {
+            return None;
+        }
         let origin_port = url.port_or_known_default().unwrap_or(443);
 
         let udp_port = match mode {
@@ -795,11 +925,25 @@ impl HttpTransport for SecureHttpTransport {
     }
 }
 
+/// What a site wants to know when it asks for a name and a password.
+fn login_question(resp: &RawHttpResponse) -> Option<Vec<String>> {
+    if resp.status != StatusCode::UNAUTHORIZED {
+        return None;
+    }
+    let asked = resp.headers.get_all(http::header::WWW_AUTHENTICATE);
+    let asked: Vec<_> = asked
+        .iter()
+        .filter_map(|value| value.to_str().ok().map(str::to_owned))
+        .collect();
+    asks_for_login(&asked).then_some(asked)
+}
+
 fn classify_status(status: StatusCode, headers: &HeaderMap) -> Result<(), NetError> {
     let code = status.as_u16();
     match code {
         200..=299 => Ok(()),
         401 | 403 => Err(NetError::AuthExpired { status: code }),
+        407 => Err(NetError::ProxyLogin),
         429 | 503 => {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

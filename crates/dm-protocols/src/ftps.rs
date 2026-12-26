@@ -11,20 +11,22 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use dm_core::error::NetError;
 use dm_core::traits::DnsResolver;
 use dm_net::connector::{
-    TlsRootPolicy, build_rustls_client_config, dial_first_available, dial_tcp_tuned,
+    SecureRawConnector, TlsRootPolicy, build_rustls_client_config, dial_tcp_tuned,
     enforce_binding_policy,
 };
-use dm_net::dns::{SystemDnsResolver, resolve_and_validate};
+use dm_net::dns::SystemDnsResolver;
 use dm_net::ssrf::validate_ip;
 use dm_platform::{NetworkBindingPolicy, OriginMetadata, PlatformError, apply_motw, probe_volume};
+use dm_protocol::v1::ProxySpec;
 use dm_protocol::{PARTIAL_FILE_EXTENSION, Redacted};
+use suppaftp::Status;
 use suppaftp::tokio::{AsyncRustlsConnector, AsyncRustlsFtpStream, ImplAsyncFtpStream};
 use suppaftp::tokio_rustls::TlsConnector;
 use suppaftp::types::FileType;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::hooks::Hooks;
+use crate::hooks::{Hooks, check_end};
 
 const DEFAULT_FTP_PORT: u16 = 21;
 const DEFAULT_FTPS_PORT: u16 = 990;
@@ -74,6 +76,7 @@ pub struct FtpsDownloadConfig {
     pub tls_roots: TlsRootPolicy,
     pub origin_timestamp_secs: u64,
     pub network_binding: NetworkBindingPolicy,
+    pub proxy: Option<ProxySpec>,
     pub hooks: Hooks,
 }
 
@@ -90,6 +93,7 @@ impl Default for FtpsDownloadConfig {
             tls_roots: TlsRootPolicy::PlatformVerifier,
             origin_timestamp_secs: 0,
             network_binding: NetworkBindingPolicy::default(),
+            proxy: None,
             hooks: Hooks::default(),
         }
     }
@@ -115,6 +119,10 @@ pub enum FtpsError {
     TlsRequired(String),
     #[error("FTP(S) host blocked by SSRF policy: {0}")]
     SsrfBlocked(String),
+    #[error("The server asks for a name and a password, or does not accept the ones it got")]
+    LoginNeeded,
+    #[error(transparent)]
+    Net(NetError),
     #[error("FTP(S) protocol error: {0}")]
     Protocol(String),
     #[error("destination already exists: {0}")]
@@ -127,6 +135,34 @@ pub enum FtpsError {
     KillSwitch(String),
     #[error("cancelled")]
     Cancelled,
+}
+
+impl From<NetError> for FtpsError {
+    fn from(err: NetError) -> Self {
+        match err {
+            NetError::SsrfBlocked(msg) => Self::SsrfBlocked(msg),
+            NetError::VpnKillSwitchTriggered(msg) => Self::KillSwitch(msg),
+            other => Self::Net(other),
+        }
+    }
+}
+
+impl From<suppaftp::FtpError> for FtpsError {
+    fn from(err: suppaftp::FtpError) -> Self {
+        match err {
+            suppaftp::FtpError::ConnectionError(io)
+                if io.kind() != std::io::ErrorKind::PermissionDenied =>
+            {
+                Self::Net(NetError::Transport(io.to_string()))
+            }
+            suppaftp::FtpError::UnexpectedResponse(response)
+                if response.status == Status::NotLoggedIn =>
+            {
+                Self::LoginNeeded
+            }
+            other => Self::Protocol(other.to_string()),
+        }
+    }
 }
 
 /// Rejects `\r`, `\n`, and `\0` in any FTP command argument (defense-in-depth
@@ -239,18 +275,14 @@ pub async fn download_ftps_with_resolver(
     let active_nic = enforce_binding_policy(&cfg.network_binding)
         .map_err(|e| FtpsError::KillSwitch(e.to_string()))?;
 
-    // Single-resolve DoH-aware connect-time SSRF validation rejecting dual-record rebinding.
-    let addrs = resolve_and_validate(
-        resolver.as_ref(),
-        &target.host,
-        target.port,
+    let connector = SecureRawConnector::with_rules(
+        resolver,
+        cfg.proxy.clone(),
         cfg.allow_private_network,
-    )
-    .await
-    .map_err(|e| match e {
-        NetError::SsrfBlocked(msg) => FtpsError::SsrfBlocked(msg),
-        other => FtpsError::Protocol(format!("DNS resolve failed: {other}")),
-    })?;
+        cfg.connect_timeout.max(Duration::from_millis(100)),
+        cfg.network_binding.clone(),
+        &cfg.tls_roots,
+    )?;
 
     fs::create_dir_all(dest_dir)?;
     let volume = probe_volume(dest_dir)?;
@@ -263,16 +295,8 @@ pub async fn download_ftps_with_resolver(
     part_os.push(PARTIAL_FILE_EXTENSION);
     let part_path = PathBuf::from(part_os);
 
-    let tcp = dial_first_available(
-        &addrs,
-        active_nic.as_ref(),
-        cfg.connect_timeout.max(Duration::from_millis(100)),
-    )
-    .await
-    .map_err(|e| FtpsError::Protocol(e.to_string()))?;
-
-    let tls_config = build_rustls_client_config(&cfg.tls_roots, &[])
-        .map_err(|e| FtpsError::Protocol(e.to_string()))?;
+    let tcp = connector.dial(&target.host, target.port).await?;
+    let tls_config = build_rustls_client_config(&cfg.tls_roots, &[])?;
     let tls_connector = AsyncRustlsConnector::from(TlsConnector::from(Arc::new(tls_config)));
 
     let (mut stream, tls_used) = if target.implicit_tls {
@@ -281,13 +305,10 @@ pub async fn download_ftps_with_resolver(
             tls_connector,
             &target.host,
         )
-        .await
-        .map_err(|e| FtpsError::Protocol(e.to_string()))?;
+        .await?;
         (s, true)
     } else {
-        let plain = ImplAsyncFtpStream::connect_with_stream(tcp)
-            .await
-            .map_err(|e| FtpsError::Protocol(e.to_string()))?;
+        let plain = ImplAsyncFtpStream::connect_with_stream(tcp).await?;
         match plain.into_secure(tls_connector, &target.host).await {
             Ok(secured) => (secured, true),
             Err(err) => {
@@ -295,16 +316,8 @@ pub async fn download_ftps_with_resolver(
                     return Err(FtpsError::TlsRequired(err.to_string()));
                 }
                 // Reconnect cleanly for explicit opt-in plaintext FTP (keeping NIC binding!).
-                let tcp2 = dial_first_available(
-                    &addrs,
-                    active_nic.as_ref(),
-                    cfg.connect_timeout.max(Duration::from_millis(100)),
-                )
-                .await
-                .map_err(|e| FtpsError::Protocol(e.to_string()))?;
-                let s = ImplAsyncFtpStream::connect_with_stream(tcp2)
-                    .await
-                    .map_err(|e| FtpsError::Protocol(e.to_string()))?;
+                let tcp2 = connector.dial(&target.host, target.port).await?;
+                let s = ImplAsyncFtpStream::connect_with_stream(tcp2).await?;
                 (s, false)
             }
         }
@@ -316,10 +329,25 @@ pub async fn download_ftps_with_resolver(
     let data_policy = cfg.network_binding.clone();
     let data_allow_private = cfg.allow_private_network;
     let data_timeout = cfg.connect_timeout.max(Duration::from_millis(100));
+    // Behind a proxy, the address in `data_addr` is the one of the proxy. Only the port counts.
+    let behind_proxy = cfg
+        .proxy
+        .is_some()
+        .then(|| (connector, target.host.clone()));
     stream = stream.passive_stream_builder(move |data_addr| {
         let nic = data_nic.clone();
         let policy = data_policy.clone();
+        let behind_proxy = behind_proxy.clone();
         Box::pin(async move {
+            if let Some((connector, host)) = behind_proxy {
+                // A task of its own, as the library wants a future that is `Sync`.
+                let port = data_addr.port();
+                let dial = tokio::spawn(async move { connector.dial(&host, port).await });
+                let data = dial.await.map_err(std::io::Error::other);
+                return data
+                    .and_then(|data| data.map_err(std::io::Error::other))
+                    .map_err(suppaftp::FtpError::ConnectionError);
+            }
             validate_ip(data_addr.ip(), data_allow_private).map_err(|e| {
                 suppaftp::FtpError::ConnectionError(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
@@ -344,12 +372,8 @@ pub async fn download_ftps_with_resolver(
     reject_ftp_crlf("username", effective_user)?;
     stream
         .login(effective_user, cfg.password.expose_secret())
-        .await
-        .map_err(|e| FtpsError::Protocol(e.to_string()))?;
-    stream
-        .transfer_type(FileType::Binary)
-        .await
-        .map_err(|e| FtpsError::Protocol(e.to_string()))?;
+        .await?;
+    stream.transfer_type(FileType::Binary).await?;
 
     let remote_size = stream
         .size(&target.remote_path)
@@ -378,10 +402,7 @@ pub async fn download_ftps_with_resolver(
     if resume_offset > 0 {
         let usize_off = usize::try_from(resume_offset).unwrap_or(0);
         if usize_off > 0 {
-            stream
-                .resume_transfer(usize_off)
-                .await
-                .map_err(|e| FtpsError::Protocol(e.to_string()))?;
+            stream.resume_transfer(usize_off).await?;
         }
     }
 
@@ -392,10 +413,7 @@ pub async fn download_ftps_with_resolver(
         .truncate(resume_offset == 0)
         .open(&part_path)?;
 
-    let mut data_stream = stream
-        .retr_as_stream(&target.remote_path)
-        .await
-        .map_err(|e| FtpsError::Protocol(e.to_string()))?;
+    let mut data_stream = stream.retr_as_stream(&target.remote_path).await?;
     let mut write_pos = resume_offset;
     let mut buf = vec![0u8; STREAM_BUF_BYTES];
     loop {
@@ -411,10 +429,8 @@ pub async fn download_ftps_with_resolver(
         dm_platform::write_all_at_offset(&out, write_pos, &buf[..n])?;
         write_pos = write_pos.saturating_add(n as u64);
     }
-    data_stream
-        .finish()
-        .await
-        .map_err(|e| FtpsError::Protocol(e.to_string()))?;
+    check_end(write_pos, remote_size)?;
+    data_stream.finish().await?;
     let _ = stream.quit().await;
 
     out.sync_all()?;
